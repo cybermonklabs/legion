@@ -9,6 +9,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+// streamReadStep names the steps of StreamExists and AwaitConnected before which each takes a
+// lock that a reconnect's handshake can hold (streamReadStepForTest).
+type streamReadStep uint8
+
+const (
+	beforeStreamJS streamReadStep = iota
+	beforeConnectionChanged
+	beforeConnected
+)
+
 // StreamExists reads the notification stream's info once. A stream with no leader still exists.
 // Only a not-found answer means absence; a denied read, a lost connection or a server without
 // JetStream leaves presence unknown and returns an error.
@@ -21,9 +31,7 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 	}
 	answer := make(chan error, 1)
 	go func() {
-		if hook := streamReadStepHook.Load(); hook != nil {
-			(*hook)(c, beforeStreamJS)
-		}
+		streamReadStepForTest(c, beforeStreamJS)
 		js := c.JS()
 		if err := ctx.Err(); err != nil {
 			answer <- err
@@ -67,16 +75,12 @@ func (c *Client) AwaitConnected(ctx context.Context) bool {
 	connected := make(chan struct{}, 1)
 	go func() {
 		for ctx.Err() == nil {
-			if hook := streamReadStepHook.Load(); hook != nil {
-				(*hook)(c, beforeConnectionChanged)
-			}
+			streamReadStepForTest(c, beforeConnectionChanged)
 			changed := c.ConnectionChanged()
 			if ctx.Err() != nil {
 				return
 			}
-			if hook := streamReadStepHook.Load(); hook != nil {
-				(*hook)(c, beforeConnected)
-			}
+			streamReadStepForTest(c, beforeConnected)
 			if c.Connected() {
 				connected <- struct{}{}
 				return

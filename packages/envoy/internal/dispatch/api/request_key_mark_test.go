@@ -162,7 +162,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 				// this transaction's connection alone, up to its COMMIT. It starts at from, read after
 				// Begin returned: the transaction has held its connection since its begin, so what the
 				// pool's earlier work sent on it was answered, and recorded, before from.
-				conn, recorded := storetest.SentConn(store.InnerConnForTest(tx))
+				conn, recorded := storetest.SentConn(storetest.InnerConn(tx))
 				if !recorded {
 					operationErr = errors.New("the recorder does not wrap the transaction's connection")
 					return

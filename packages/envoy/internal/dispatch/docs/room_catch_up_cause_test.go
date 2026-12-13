@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -431,7 +433,7 @@ func newHookedService(t *testing.T) (*Service, *store.Store, string) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
-	service.hooks = newTestHooks()
+	service.hooks = newTestHooks(TestHooks{Enabled: true})
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	return service, database, artifactID
 }

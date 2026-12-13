@@ -14,14 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
 
+// writeOracle and classCensus are a test binary's commit oracle and statement census, which only
+// storetest installs (SetWriteOracleForTest, SetClassCensusForTest, the testhooks build's alone).
+// The production build installs neither, so both stay nil there and every read of them below
+// observes nothing.
 var writeOracle txrecord.Oracle
 var classCensus *txrecord.Census
-
-// SetWriteOracleForTest installs the commit oracle. Only storetest's TestMain setup may call it.
-func SetWriteOracleForTest(oracle txrecord.Oracle) { writeOracle = oracle }
-
-// SetClassCensusForTest installs the statement census for the lifetime of a test binary.
-func SetClassCensusForTest(c *txrecord.Census) { classCensus = c }
 
 func recordClassedText(s RanStatement) {
 	if classCensus != nil && s.SQL != "" {

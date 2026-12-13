@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -75,7 +74,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 		return installed
 	}
 
-	options := dispatchOptions{Binary: cmdtest.Build(t, "envoy-dispatch")}
+	options := dispatchOptions{Binary: dispatchdTestBinary(t)}
 	first := startDispatchProcessWith(t, databaseURL, options)
 	first.waitHealthy(t)
 	installed := readAfterBoot("first boot")

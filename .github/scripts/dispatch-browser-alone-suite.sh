@@ -71,7 +71,7 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
 # from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
 # this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatchd-test"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.

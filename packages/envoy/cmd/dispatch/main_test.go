@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1977,7 +1976,6 @@ var stopFailoverBroker func() error
 // again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
 // TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)

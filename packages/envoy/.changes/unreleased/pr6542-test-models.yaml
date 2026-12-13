@@ -1,6 +1,7 @@
 kind: Added
 body: |-
-  Nine test-only settings, read only with `DISPATCH_TEST_HOOKS=1`. `DISPATCH_TEST_MODEL_URL` sends
+  Nine settings belong only to `dispatchd-test`, built with `-tags testhooks`.
+  The production build refuses each setting by name. `DISPATCH_TEST_MODEL_URL` sends
   every model group's calls to a stand-in model, with no credential. `DISPATCH_TEST_MODELS`
   (`name=kind,…`) lists the models a test request may name in its `Dispatch-Test-Model` header,
   and the other seven set those models up: four `DISPATCH_TEST_MODELS_AZURE_*` and three

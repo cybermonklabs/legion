@@ -30,11 +30,11 @@ Each item below names an input and its default, then what it means.
 
 - `DISPATCH_BIN` — unset
 
-  the `envoy-dispatch` every server runs but the base one of `c-l-served` (6); unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+  the Dispatch server every server runs but the base one of `c-l-served` (6); unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`, with `-tags testhooks` (as `dispatchd-test`) where that tree holds the tag, by the rule of `packages/envoy/scripts/build-dispatch-build.sh`
 
 - `BASE_BIN` — unset
 
-  the base commit's `envoy-dispatch`, whose answers to `c-l-served` (1) to (4) this build's with no served or former list must equal (`c-l-served` (6)); unset, the script builds it from `BASE_COMMIT`'s tree, which it takes with `git archive` into its work directory, so the checkout is never touched
+  the base commit's Dispatch server, whose answers to `c-l-served` (1) to (4) this build's with no served or former list must equal (`c-l-served` (6)); unset, the script builds it from `BASE_COMMIT`'s tree, which it takes with `git archive` into its work directory, so the checkout is never touched, and it builds that tree with `-tags testhooks` where the tree holds the tag and with no tag where it does not
 
 - `BASE_COMMIT` — the script's `BASE_COMMIT` default
 

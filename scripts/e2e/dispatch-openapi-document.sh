@@ -103,8 +103,8 @@ fi
 
 stage=build
 if [ -z "$dispatch_bin" ]; then
-  dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  dispatch_bin=$work/bin/dispatchd-test
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "the head's dispatchd-test did not build"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
 fi
@@ -118,7 +118,13 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
-  go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+  # A base whose tree holds the testhooks tag is built with it, as dispatchd-test, and one from
+  # before the tag with none (packages/envoy/scripts/build-dispatch-build.sh applies the same rule).
+  base_tags=()
+  if grep -qE '^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)' "$work/base/packages/envoy/cmd/dispatch/"*.go; then
+    base_tags=(-tags testhooks)
+  fi
+  go -C "$work/base/packages/envoy" build "${base_tags[@]}" -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
 else
   base_bin=$(absolute_bin "$base_bin")
 fi
@@ -131,7 +137,7 @@ log=$work/go-test.log
     SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
     SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
     TMPDIR="$work/tmp" \
-    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -run '^TestOpenAPIDocumentLive$' ./cmd/dispatch 2>&1 | tee "$log"
+    go -C "$root/packages/envoy" test -tags e2e,testhooks -count=1 -v -run '^TestOpenAPIDocumentLive$' ./cmd/dispatch 2>&1 | tee "$log"
 ) || fail "go test or its log writer exited $?"
 missing=$(go_tests_passed "$log" TestOpenAPIDocumentLive) || fail "$missing printed no --- PASS line"
 run_end

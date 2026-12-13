@@ -45,7 +45,7 @@ A tree that no longer pins a value the Job reads stops the run in its `tools` st
 ## What the Job runs
 
 From the tree's root, `bun install --frozen-lockfile --ignore-scripts`;
-in `packages/envoy`, `go build -o ./dispatch-e2e ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
+in `packages/envoy`, `go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
 in `packages/dispatch`, `bun run build:contracts` and `bun run build:web`;
 then, from `packages/dispatch`, with the image's PostgreSQL 18:
 

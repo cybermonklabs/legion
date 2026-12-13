@@ -10,8 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -229,10 +227,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 				defer live.spool.close()
 			}
 		}
-		var requestID string
-		if s.conflictHook != nil {
-			requestID = uuid.NewString()
-		}
+		requestID := s.writeAttemptRequestID()
 		for number := 1; ; number++ {
 			attemptCtx, attempt := store.WithAttempt(ctx)
 			answered := &answeredWriteError{number: number}
@@ -251,20 +246,13 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			case live != nil:
 				run.Body = live.reader()
 			}
-			var trace writeAttemptTrace
-			if s.conflictHook != nil {
-				trace = s.conflictHook.start(r, requestID, number, s.clock().Now(), attempt)
-			}
+			traced := s.traceWriteAttempt(r, requestID, number, attempt)
 			if number > 1 {
 				s.writeAttemptsRetried.Inc(label)
 			}
 			s.runWriteAttempt(answer, run, decoder, handler, number)
 			status := answer.finalStatus()
-			var updateRooms func()
-			if s.conflictHook != nil {
-				trace.EndedAt = s.clock().Now()
-				updateRooms = s.conflictHook.record(r, trace, status, attempt)
-			}
+			updateRooms := s.recordWriteAttempt(r, traced, status, attempt)
 			if live != nil && live.err != nil && status != http.StatusUnauthorized && !answer.passed {
 				// There is no complete prefix to replay. Keep the existing exception for a
 				// 401, and do not replace an answer that already reached the client.
@@ -366,18 +354,16 @@ func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, decoder
 		// Keep the same Request so form cleanup sees the fields the handler populated.
 		*r = *decoded
 	}
-	if s.deps.TestHooksEnabled && s.deps.BeforeWriteAttemptForTest != nil {
-		if err := s.deps.BeforeWriteAttemptForTest(r, number); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if err := s.beforeWriteAttempt(r, number); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	handler(w, r)
 }
 
 func (s *server) writeAttemptWait() time.Duration {
-	if s.writeAttemptDelay != nil {
-		return min(max(s.writeAttemptDelay(), 0), maxWriteAttemptWait)
+	if delay, set := s.testWriteAttemptWait(); set {
+		return min(max(delay, 0), maxWriteAttemptWait)
 	}
 	return rand.N(maxWriteAttemptWait + 1)
 }

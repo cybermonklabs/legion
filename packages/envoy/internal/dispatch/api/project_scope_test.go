@@ -22,7 +22,7 @@ import (
 // one classed as a project's write whose address names no object, fails on each.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
-	served := &server{deps: Deps{TestHooksEnabled: true}}
+	served := &server{deps: everyRouteDeps()}
 	routes := served.routes()
 	if undecidable := served.undecidableWrites(routes); len(undecidable) > 0 {
 		t.Fatalf("%d mutating row(s) the project check cannot decide:\n%s", len(undecidable), strings.Join(undecidable, "\n"))
@@ -261,7 +261,7 @@ func unexercisedProjectAddresses(routes []apiRoute, writes []addressedWrite) []s
 // negative control: the same walk without the check result's row names the retraction route.
 func TestEveryProjectAddressHasAnAddressedWrite(t *testing.T) {
 	t.Parallel()
-	served := &server{deps: Deps{TestHooksEnabled: true}}
+	served := &server{deps: everyRouteDeps()}
 	routes := served.routes()
 	probe := projectFixture{
 		key: "KEY", issue: "KEY-1", document: "document", ask: "ask", comment: "comment", message: "message", result: "result",

@@ -103,12 +103,12 @@ func TestEveryAgentTokenAnswerCarriesItsExpiry(t *testing.T) {
 	}
 }
 
-// routesAnsweringAgentTokens is every route the table mounts, test hooks included, whose success
-// answer, or another answer it declares (routeShape.Also), holds model.AgentToken, by
-// "<method> <pattern>".
+// routesAnsweringAgentTokens is every route the table mounts, the test hooks included in the
+// testhooks build (everyRouteDeps), whose success answer, or another answer it declares
+// (routeShape.Also), holds model.AgentToken, by "<method> <pattern>".
 func routesAnsweringAgentTokens() map[string]apiRoute {
 	answering := map[string]apiRoute{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		bodies := []any{route.Shape.Response}
 		for _, also := range route.Shape.Also {
 			bodies = append(bodies, also.Body)

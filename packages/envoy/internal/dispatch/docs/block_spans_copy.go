@@ -308,42 +308,12 @@ type copyEvent struct {
 }
 
 // blockTextsCopy is the copy arm's own part of the document service: its limits, the test hooks,
-// which only a test sets, and the caps it halves after a missed deadline. The zero value copies by
-// the constants above.
+// which only a test sets and only the testhooks build holds (copyHooks), and the caps it halves
+// after a missed deadline. The zero value copies by the constants above.
 type blockTextsCopy struct {
+	// hooks come first because a final zero-sized field can still pad the production struct.
+	hooks  copyHooks
 	limits copyLimits
-	// hold is refs.HoldTexts where it is nil; a test sets one that stores every row as its own
-	// text (TestTheBlockTextRuleHoldsTheStatedBytesPerItem's -block-texts-rule-off).
-	hold func(ids []string, texts []*string) []refs.BlockSpan
-	// now is the clock rehold_since is set from and the age of the oldest is read on; the
-	// service's clock where it is nil.
-	now func() time.Time
-	// duringCopyBatch runs in each locked batch that writes (a copy, a sub-batch, a detach, a
-	// replacement, a repair, a stored form batch, the naming of a version in rehold) at each of
-	// its stages; an error from it at an open stage rolls the batch back.
-	duringCopyBatch func(ctx context.Context, event copyEvent) error
-	// duringVerifyRange runs in each check range, the verification sweep's and a document's own
-	// check before the delete of its entry, as duringCopyBatch runs in a batch.
-	duringVerifyRange func(ctx context.Context, event copyEvent) error
-	// duringOversizedCopy runs in each transaction of a large key in place of duringCopyBatch or
-	// duringVerifyRange, from its lock to its commit or rollback.
-	duringOversizedCopy func(ctx context.Context, event copyEvent) error
-	// oversizedGoDeadline is given a large key's scaled Go deadline and answers the one its
-	// transaction runs under; the scaled one where it is nil.
-	oversizedGoDeadline func(scaled time.Duration) time.Duration
-	// duringCopyPlan runs in a plan's read-only transaction between its read of the rows and its
-	// read of the generation.
-	duringCopyPlan func(ctx context.Context, event copyEvent)
-	// duringOwedEntry runs in the sweep's transaction that gives a document its owed entry and in
-	// the guarded delete of an entry, as duringCopyBatch runs in a batch, and once before the
-	// delete's transaction begins (copyStageChecked).
-	duringOwedEntry func(ctx context.Context, event copyEvent) error
-	// stopCopy is given each step once its transaction has committed and each plan once it is
-	// made; where it answers true, the tick ends there, as a stop of the process would end it.
-	stopCopy func(event copyEvent) bool
-	// serverVersion is given the server_version_num a tick read and answers the one the tick goes
-	// by; the read one where it is nil.
-	serverVersion func(read int) int
 
 	mu sync.Mutex
 	// sizes is, by document, the cap of its batches and the keys of its check ranges that a
@@ -441,8 +411,8 @@ func (c *blockTextsCopy) forgetKeys(document string) {
 }
 
 func (c *blockTextsCopy) holdTexts(ids []string, texts []*string) []refs.BlockSpan {
-	if c.hold != nil {
-		return c.hold(ids, texts)
+	if hold := c.hooks.holdOverride(); hold != nil {
+		return hold(ids, texts)
 	}
 	return refs.HoldTexts(ids, texts)
 }
@@ -844,8 +814,8 @@ func (tick *copyTick) fits(rows int) bool {
 }
 
 func (tick *copyTick) now() time.Time {
-	if tick.c.now != nil {
-		return tick.c.now()
+	if now := tick.c.hooks.clockOverride(); now != nil {
+		return now()
 	}
 	return tick.s.clock.Now()
 }
@@ -867,9 +837,7 @@ func (s *Service) copyBlockTexts(ctx context.Context, after string) (BlockTextsC
 	if !present {
 		return BlockTextsCopied{Absent: true}, "", nil
 	}
-	if hook := s.blockTextsCopy.serverVersion; hook != nil {
-		version = hook(version)
-	}
+	version = s.blockTextsCopy.hooks.serverVersionOf(version)
 	if version < copyServerVersion {
 		s.log().Warn("dispatch: block texts copy copies nothing: the server lacks transaction_timeout, which PostgreSQL 17 added and every transaction of the copy sets first, so the copy, and the contract migration C1 that waits for it, wait for PostgreSQL 17 or later",
 			"server_version_num", version)
@@ -1109,10 +1077,8 @@ func (tick *copyTick) copyDocument(ctx context.Context, document string) error {
 	if tick.stopped {
 		return nil
 	}
-	if hook := tick.c.duringOwedEntry; hook != nil {
-		if err := hook(ctx, copyEvent{Step: copyStepOwedDelete, Stage: copyStageChecked, Artifact: document}); err != nil {
-			return tick.fail(ctx, document, copyStepOwedDelete, err)
-		}
+	if err := tick.c.hooks.owedEntry(ctx, copyEvent{Step: copyStepOwedDelete, Stage: copyStageChecked, Artifact: document}); err != nil {
+		return tick.fail(ctx, document, copyStepOwedDelete, err)
 	}
 	deleted := false
 	err = tick.inTx(ctx, copyTx{step: copyStepOwedDelete, document: document},
@@ -1278,9 +1244,7 @@ func (tick *copyTick) readVersions(ctx context.Context, document string, numbers
 			return err
 		}
 		versions = read
-		if hook := tick.c.duringCopyPlan; hook != nil {
-			hook(ctx, copyEvent{Step: step, Stage: copyStageRowsRead, Artifact: document, Version: numbers[0]})
-		}
+		tick.c.hooks.planRead(ctx, copyEvent{Step: step, Stage: copyStageRowsRead, Artifact: document, Version: numbers[0]})
 		entry, err = readEntry(ctx, tx, document)
 		return err
 	})
@@ -1402,7 +1366,7 @@ func (tick *copyTick) plannedCopy(ctx context.Context, document string, number i
 // planned hands a plan of document's version to the stop hook, and reports whether it stopped the
 // tick there.
 func (tick *copyTick) planned(document string, number int, step string) bool {
-	if tick.c.stopCopy != nil && tick.c.stopCopy(copyEvent{Step: step, Stage: copyStagePlanned, Artifact: document, Version: number}) {
+	if tick.c.hooks.stops(copyEvent{Step: step, Stage: copyStagePlanned, Artifact: document, Version: number}) {
 		tick.stopped = true
 	}
 	return tick.stopped
@@ -2127,19 +2091,17 @@ func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx conte
 		deadline = c.limits.checkDeadline()
 	}
 	statement, transaction := copyStatementBound, copyTransactionBound
-	hook := c.duringCopyBatch
+	hook := c.hooks.batchHook()
 	switch {
 	case spec.oversized:
 		scaled := c.limits.scaled(spec.bytes)
 		statement, transaction, deadline = max(statement, scaled), max(transaction, scaled), max(deadline, scaled)
-		if c.oversizedGoDeadline != nil {
-			deadline = c.oversizedGoDeadline(deadline)
-		}
-		hook = c.duringOversizedCopy
+		deadline = c.hooks.oversizedDeadline(deadline)
+		hook = c.hooks.oversizedHook()
 	case spec.step == copyStepCheck || spec.step == copyStepVerify:
-		hook = c.duringVerifyRange
+		hook = c.hooks.verifyHook()
 	case spec.step == copyStepOwedEntry || spec.step == copyStepOwedDelete:
-		hook = c.duringOwedEntry
+		hook = c.hooks.owedHook()
 	}
 	event := copyEvent{Step: spec.step, Artifact: spec.document, Version: spec.version, Block: spec.block, Bytes: spec.bytes}
 	call := func(ctx context.Context, stage string, tx pgx.Tx) error {
@@ -2208,7 +2170,7 @@ func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx conte
 	}
 	_ = call(ctx, ended, nil)
 	if err == nil {
-		if c.stopCopy != nil && c.stopCopy(event) {
+		if c.hooks.stops(event) {
 			tick.stopped = true
 		}
 		return nil

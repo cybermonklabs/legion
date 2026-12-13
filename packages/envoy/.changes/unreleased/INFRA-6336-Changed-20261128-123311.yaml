@@ -4,7 +4,8 @@ body: |-
   rooms, room-appends and compaction pools already name theirs, so `pg_stat_activity` tells the
   probe's connections from the shared pool's. Like those pools, it sets this name over an
   `application_name` that `DATABASE_URL` gives, on the health pool's connections only.
-  Five new test-only settings require `DISPATCH_TEST_HOOKS=1`. Four accept short durations
+  Five new settings are settings of `dispatchd-test`, the build with `-tags testhooks`, which the
+  production build refuses. Four accept short durations
   and reject values above their bounds: `DISPATCH_TEST_RATE_READING_BEFORE_RESET` (the GitHub
   rate reading's lead before a reset, at most `60s`), `DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY`
   (the keyword fill's standby retry, at most `10s`), `DISPATCH_TEST_OIDC_DISCOVERY_RETRY`

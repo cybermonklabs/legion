@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -336,7 +339,7 @@ func TestAttemptsShareOneClaimOfTheKey(t *testing.T) {
 			}
 			answerRun(run, w, r)
 		})
-		rig.server.writeAttemptDelay = func() time.Duration { return 0 }
+		rig.server.hooks.writeAttemptDelay = func() time.Duration { return 0 }
 		rig.server.requestKeyRenewal = time.Second
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- rig.send(t, "a", nil, "alice", "same-claim") }()
@@ -421,15 +424,6 @@ func TestAConflictThatRunsOutOfAttemptsAnswersWriteConflict(t *testing.T) {
 			}
 		}
 	})
-}
-
-func requireWriteConflict(t *testing.T, response *httptest.ResponseRecorder, key string) {
-	t.Helper()
-	code, _ := refusalOf(t, response)
-	if response.Code != 503 || code != "WRITE_CONFLICT" || response.Header().Get("Retry-After") != "1" ||
-		response.Header().Get("Cache-Control") != "no-store" || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
-		t.Fatalf("write conflict for key %q: %d %s, headers %v", key, response.Code, response.Body.String(), response.Header())
-	}
 }
 
 func TestTheConflictHookFailsTheTransactionItNames(t *testing.T) {
@@ -706,5 +700,64 @@ func TestAConditionalEditAdmittedByAFailedAttemptIsAdmittedAgain(t *testing.T) {
 	}
 	if after := readDocumentPrecondition(t, handler, document); after.Markdown != "after\n" {
 		t.Fatalf("conditional edit stored %q", after.Markdown)
+	}
+}
+
+func checkCanceledAttempt(t *testing.T) {
+	t.Helper()
+	var s server
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runs := 0
+	h := testAttempt(&s, func(w http.ResponseWriter, r *http.Request) {
+		runs++
+		store.AttemptFrom(r.Context()).AddWait(func(ctx context.Context) error {
+			cancel()
+			return ctx.Err()
+		})
+		s.writeHandlerError(w, r, serializationFailure(r))
+	})
+	response := httptest.NewRecorder()
+	h(response, httptest.NewRequest(http.MethodPost, "/writes", nil).WithContext(ctx))
+	requireWriteConflict(t, response, "")
+	if runs != 1 || response.Flushed || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("canceled attempt ran %d times (want 1), flushed=%t (want false), context error=%v (want canceled)", runs, response.Flushed, ctx.Err())
+	}
+}
+
+func checkRetryBudget(t *testing.T) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		const budget = 10 * time.Second
+		s := server{requestKeyRunLimit: budget}
+		start := time.Now()
+		runs := 0
+		h := testAttempt(&s, func(w http.ResponseWriter, r *http.Request) {
+			runs++
+			time.Sleep(7 * time.Second)
+			store.AttemptFrom(r.Context()).AddWait(func(ctx context.Context) error {
+				<-ctx.Done()
+				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					t.Errorf("room recovery ended with %v, want the deadline", ctx.Err())
+				}
+				return ctx.Err()
+			})
+			s.writeHandlerError(w, r, serializationFailure(r))
+		})
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodPost, "/writes", nil))
+		requireWriteConflict(t, w, "")
+		if elapsed := time.Since(start); elapsed != budget || runs != 1 {
+			t.Fatalf("waited %v over %d attempts, want %v with no second attempt", elapsed, runs, budget)
+		}
+	})
+}
+
+func requireWriteConflict(t *testing.T, response *httptest.ResponseRecorder, key string) {
+	t.Helper()
+	code, _ := refusalOf(t, response)
+	if response.Code != 503 || code != "WRITE_CONFLICT" || response.Header().Get("Retry-After") != "1" ||
+		response.Header().Get("Cache-Control") != "no-store" || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Fatalf("write conflict for key %q: %d %s, headers %v", key, response.Code, response.Body.String(), response.Header())
 	}
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 // The class recorder of the commit classification tests (commit_classification_test.go) has two

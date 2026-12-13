@@ -16,9 +16,9 @@ body: |-
   Concurrent first requests on one credential share one read, so a burst runs each identity
   statement once and writes a personal token's use once.
   Open `/ws/live` and `/ws/doc/{room}` sockets now re-resolve their caller every 1 s
-  (`api.Deps.CredentialCheck`, overridable under `DISPATCH_TEST_HOOKS=1` via
-  `DISPATCH_TEST_CREDENTIAL_CHECK`), apart from the live socket's 15 s ping and heartbeat frame
-  (`defaultStreamHeartbeat`), using `ciphertoken.Verifier.LiveKeptUntil` for broker tokens without
+  (`api.Deps.CredentialCheck`, overridable in `dispatchd-test` via
+  `DISPATCH_TEST_CREDENTIAL_CHECK`, which the production build refuses), apart from the live socket's
+  15 s ping and heartbeat frame (`defaultStreamHeartbeat`), using `ciphertoken.Verifier.LiveKeptUntil` for broker tokens without
   spending the source address's rate bucket and writing no frame after the cancel. A broker
   token's check waits for the broker at most one check past the verifier's kept answer: a
   not-live answer closes the socket `1008`, and no answer by then closes it `4001`, on which the

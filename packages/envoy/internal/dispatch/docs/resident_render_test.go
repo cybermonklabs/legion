@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -164,15 +165,6 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 			}
 		})
 	}
-}
-
-func newResidentReadService(t *testing.T, markdown string) (*Service, string) {
-	t.Helper()
-	service, id := newTestService(t)
-	service.settle = time.Hour
-	holdRoomsResident(t, service)
-	seedServiceText(t, service, id, markdown)
-	return service, id
 }
 
 func residentTextBlocks(service *Service, ctx context.Context, id string) ([]model.ArtifactBlock, error) {

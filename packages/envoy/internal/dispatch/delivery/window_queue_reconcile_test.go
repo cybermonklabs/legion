@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -589,7 +590,7 @@ type tornTx struct {
 
 // Conn exposes the wrapped connection to the census without bypassing the torn-read hook.
 func (t *tornTx) Conn() *pgx.Conn {
-	return store.InnerConnForTest(t.Tx)
+	return storetest.InnerConn(t.Tx)
 }
 
 func (t *tornTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

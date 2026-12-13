@@ -426,7 +426,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.
 }
 
 // watchForSend waits within ctx for c's connection to take a request, watches it, and runs
-// beforeRequestSend.
+// beforeRequestSendForTest.
 func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return connWatch{}, err
@@ -435,9 +435,7 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	if !read {
 		return connWatch{}, reconnectWaitEnded(ctx)
 	}
-	if c.beforeRequestSend != nil {
-		c.beforeRequestSend()
-	}
+	c.beforeRequestSendForTest()
 	return watch, nil
 }
 

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package agentstream
 
 import (
@@ -8,11 +10,11 @@ import (
 
 // Memory is an in-process Source. The e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no bus to take frames from; a test hook publishes into this
-// instead. It is mounted only where Deps.TestHooksEnabled is set. It keeps no published frame:
-// Publish hands each one to the viewers attached at that moment. The replay, history and
-// responder answers a test hook seeds, and the interrupt answers SetInterrupt seeds, stay until
-// the next browser reset clears them with ResetAnswers; SetResponder(sessionID, false) also
-// clears one session's replay and history.
+// instead. Only dispatchd-test, built with -tags testhooks, compiles it for api.Deps.TestHooks.
+// It keeps no published frame: Publish hands each one to the viewers attached at that moment.
+// The replay, history and responder answers a test hook seeds, and the interrupt answers
+// SetInterrupt seeds, stay until the next browser reset clears them with ResetAnswers.
+// SetResponder(sessionID, false) also clears one session's replay and history.
 type Memory struct {
 	mu            sync.Mutex
 	next          int

@@ -444,10 +444,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	wildcards := patternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
 	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
-	run := handler
-	if s.deps.TestHooksEnabled {
-		run = s.slowedByTestHook(handler)
-	}
+	// The run, behind the slow-write test hook where the testhooks build has it on (slowed).
+	run := s.slowed(handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := mounted.keyed(r)
 		if refused, ok := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); ok {

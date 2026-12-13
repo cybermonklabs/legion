@@ -111,10 +111,11 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 	return ""
 }
 
-// readOnlyTable is the table register mounts with its test hooks in: every row a read-only token
-// could be sent to on a server that serves the hooks, which is the most rows any server mounts.
+// readOnlyTable is the table register mounts with its test hooks in, where the build has them
+// (everyRouteDeps): every row a read-only token could be sent to on a server that serves the
+// hooks, which is the most rows any server mounts.
 func readOnlyTable() []apiRoute {
-	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	return (&server{deps: everyRouteDeps()}).routes()
 }
 
 // replaceHandler instruments a copy of a mounted route without changing its keyed readers.
@@ -279,7 +280,7 @@ func declaredClass(route apiRoute) readEntry {
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range routeRegistry {
 		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
+			(declaration.TestHook && declaration.Method+" "+hookV2Pattern(declaration.Pattern) == name) {
 			return declaration.Read
 		}
 	}

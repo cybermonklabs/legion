@@ -12,11 +12,12 @@ import (
 // No count of the table's rows is pinned, for the reason routes_table_test.go gives above
 // TestRoutesTablePinsEveryRegisteredRoute: a count is one number two branches cannot both be
 // right about. A route added or removed is a route file or a routeRow added or removed, which a
-// reviewer sees. Of the test-hook routes only their number is pinned: len(routes)+2*15 in
-// TestRoutesTablePinsEveryRegisteredRoute, fifteen hooks at two paths each.
+// reviewer sees. Nor is a count of the test-hook routes pinned: TestTheHookPathsAreEveryMountedHook
+// names each hook at its two paths, and the walks here read every route the build declares, the
+// hooks included where the build has them (everyRouteDeps).
 func TestRouteShapesCoverEveryRouteTheTableMounts(t *testing.T) {
 	t.Parallel()
-	if shapeless := shapelessRoutes((&server{deps: Deps{TestHooksEnabled: true}}).routes()); len(shapeless) > 0 {
+	if shapeless := shapelessRoutes((&server{deps: everyRouteDeps()}).routes()); len(shapeless) > 0 {
 		t.Fatalf("mounted routes with no shape: %v", shapeless)
 	}
 }
@@ -31,7 +32,7 @@ func TestRouteShapesCoverEveryRouteTheTableMounts(t *testing.T) {
 // alike.
 func TestRouteShapesDescribeASuccess(t *testing.T) {
 	t.Parallel()
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		name, shape := route.Method+" "+route.Pattern, route.shape()
 		if shape.Status < http.StatusOK || shape.Status >= http.StatusMultipleChoices {
 			t.Errorf("%s: success status %d is not a 2xx", name, shape.Status)

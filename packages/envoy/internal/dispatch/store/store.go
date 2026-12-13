@@ -118,9 +118,9 @@ type openOptions struct {
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
 // connections to Postgres in all (ScaledPoolSizes), so the Dispatch processes a test suite starts
-// fit a test server too small for production's sizes. cmd/dispatch passes it only under
-// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
-// below MinBudget is refused.
+// fit a test server too small for production's sizes. cmd/dispatch passes it only in
+// dispatchd-test, with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget below
+// MinBudget is refused.
 func WithPoolBudget(budget int) OpenOption {
 	return func(options *openOptions) {
 		options.budget = budget
@@ -130,9 +130,8 @@ func WithPoolBudget(budget int) OpenOption {
 
 // WithMaxConnIdleTime retires idle connections in Open's shared pool and every pool copied from
 // its configuration (Pool.separate, Pool.healthPool and Pool.Config) after idle, and sets their
-// HealthCheckPeriod to max(idle/5, time.Second). cmd/dispatch passes it only under
-// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_IDLE set, which no deployment sets. A non-positive
-// duration is refused.
+// HealthCheckPeriod to max(idle/5, time.Second). cmd/dispatch passes it only in dispatchd-test,
+// with DISPATCH_TEST_POOL_IDLE set, which no deployment sets. A non-positive duration is refused.
 func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle

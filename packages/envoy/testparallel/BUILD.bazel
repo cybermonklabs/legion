@@ -9,6 +9,9 @@ go_library(
 
 go_test(
     name = "testparallel_test",
-    srcs = ["testparallel_test.go"],
+    srcs = [
+        "tag_with_base_test.go",
+        "testparallel_test.go",
+    ],
     embed = [":testparallel"],
 )

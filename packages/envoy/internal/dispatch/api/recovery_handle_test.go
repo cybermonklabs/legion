@@ -133,7 +133,7 @@ func TestEveryRouteThatKeepsARecoveryPointTakesItsWriterAndReaderFromOneBinding(
 		"POST /api/v2/projects/{key}/artifacts":      false,
 		"PATCH /api/v2/issues/{key}":                 true,
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		name := route.Method + " " + route.Pattern
 		resumes, keepsPoint := want[name]
 		delete(want, name)

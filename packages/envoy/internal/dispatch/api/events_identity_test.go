@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -10,7 +12,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,16 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// endableIdentity names one person until their session ends.
-type endableIdentity struct{ ended atomic.Bool }
-
-func (i *endableIdentity) Login(*http.Request) (string, error) {
-	if i.ended.Load() {
-		return "", identity.ErrNoIdentity
-	}
-	return "alice@d.example", nil
-}
 
 // lookupCheck is the credential check of the servers whose sockets close once their caller ends
 // (Deps.CredentialCheck). It runs on the server's clock, a fake the row moves one check at a time

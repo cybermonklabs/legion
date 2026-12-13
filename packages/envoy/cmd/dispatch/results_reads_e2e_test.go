@@ -54,7 +54,8 @@ import (
 )
 
 // resultsReadsBinEnv names a prebuilt envoy-dispatch the driver runs in place of this tree's own
-// build (cmdtest.Build, where it is empty). The negative control names the base commit's build:
+// dispatchd-test (dispatchdTestBinary, where it is empty). The negative control names the base
+// commit's build, which mounts its hooks only with the DISPATCH_TEST_HOOKS=1 the driver sets:
 // its first read of the state whose result commit has no stored pull request sends GitHub that
 // commit's pull request read, and the state's subtest fails naming it.
 const resultsReadsBinEnv = "RESULTS_READS_E2E_DISPATCH_BIN"

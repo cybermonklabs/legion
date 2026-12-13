@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Boot the actual linker-stamped Dispatch on a real database so its production emitter must
+// Boot the actual linker-stamped dispatchd-test on a real database so its production emitter must
 // write an open receipt with that revision. One installation REST request supplies an exact
 // caller/credential/API total. Wait for the sampled pass, then terminate and drain the process:
 // its production shutdown must write the matching close receipt, not a test-made substitute.
@@ -60,7 +60,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	env["DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT"] = quickShutdownProbe.String()
 	stepDone("fixtures, GitHub stand-in and App key")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit), Env: env,
+		Binary: stampedDispatchdTest(t, "dispatchd-test-nats-down", natsDownCommit), Env: env,
 	})
 	stepDone("process start: slot, connection ceiling, stamped build, exec")
 	process.waitHealthy(t)

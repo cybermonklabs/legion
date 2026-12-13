@@ -11,7 +11,11 @@
 // The baseline, a rollback and the legacy producer are binaries the run builds before the test,
 // each from its commit's own source and stamped with it, at $TMPDIR/base-dispatch,
 // $TMPDIR/rollback-dispatch and $TMPDIR/restore-producer-dispatch (releaseBinary). The legacy producer
-// makes legacy state and is never substituted for the comparison baseline. An ordinary comparison
+// makes legacy state and is never substituted for the comparison baseline. A tree that holds the
+// testhooks build tag is built with -tags testhooks, as dispatchd-test, and a tree from before the
+// tag with no tag, since the run starts every process with the end-to-end tests' settings, which
+// the production build of a tree that holds the tag refuses: the procedure below decides the tag by
+// the rule scripts/build-dispatch-build.sh gives. An ordinary comparison
 // runs from a clean checkout of the named head. Restore also accepts a recorded patch, including
 // a baseline-red copy with HEAD_SHA=BASELINE_SHA. Use Bash from packages/envoy, with TMPDIR
 // outside the checkout and the test's name for <Test>:
@@ -27,7 +31,9 @@
 //		mkdir "$source/tree"
 //		git -C ../.. archive --format=tar "$BASELINE_SHA" > "$source/source.tar"
 //		tar -xf "$source/source.tar" -C "$source/tree"
-//		(cd "$source/tree/packages/envoy" && GOWORK="$source/tree/go.work" GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
+//		tags=
+//		if grep -qE '^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)' "$source/tree/packages/envoy/cmd/dispatch/"*.go; then tags=testhooks; fi
+//		(cd "$source/tree/packages/envoy" && GOWORK="$source/tree/go.work" GOTOOLCHAIN=auto go build ${tags:+-tags "$tags"} -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
 //		log="$TMPDIR/<Test>.log"
 //		DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence" go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^<Test>$' -count=1 -v 2>&1 | tee "$log" &&
 //			grep -q '^--- PASS: <Test> ' "$log" &&
@@ -40,7 +46,9 @@
 // HEAD_SHA is the commit the checkout's files are: in a jj checkout whose working-copy commit is
 // empty, git rev-parse HEAD names that commit's parent, the commit the files are.
 //
-// The head is this checkout's own build, cmdtest.BuildStamped with HEAD_SHA, so the run holds the
+// The head is this checkout's own build, dispatchd-test (stampedDispatchdTest: cmdtest.BuildStamped
+// with HEAD_SHA and -tags testhooks), since the test harness starts every process with the
+// end-to-end tests' settings, which the production build refuses. So the run holds the
 // checkout's files to HEAD_SHA's tree before that build and after it (sourceCheckout.requireTree).
 // It compares the files with the tree rather than git's HEAD with the commit: in a jj checkout git's
 // HEAD names the working-copy commit's parent, and the working-copy commit is never HEAD_SHA itself,
@@ -86,7 +94,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
@@ -227,7 +234,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Cleanup(func() { run.keep(t) })
 
 	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
-	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
+	binaries[headBuild.name] = stampedDispatchdTest(t, "dispatchd-test", commits[headBuild.name])
 	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
 	for _, role := range roles {
 		run.recordBuild(t, checkout, role, commits[role.name], binaries[role.name])
@@ -363,7 +370,7 @@ func prepareRestoreBuilds(t *testing.T) *namedBuildRun {
 			}
 		}()
 		defer func() { run.testedHead.BuildStamp = head.BuildStamp }()
-		head.Binary = cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+		head.Binary = stampedDispatchdTest(t, "dispatchd-test", headBuildStamp)
 		run.testedHead.Binary = head.Binary
 		var err error
 		if head.BinarySHA256, err = fileSHA256(head.Binary); err != nil {

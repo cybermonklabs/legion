@@ -21,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -131,8 +130,8 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	// key holds: every start's lookup finds the binary built here.
 	dispatchSlots.reserve(t, testlimits.MaxProcessesAtOnce)
 	phase = time.Now()
-	cmdtest.Build(t, "envoy-dispatch")
-	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))
+	dispatchdTestBinary(t)
+	t.Logf("shared dispatchd-test binary resolved in %v", time.Since(phase).Round(time.Millisecond))
 	start := func(i int, extra map[string]string) *dispatchProcess {
 		started := time.Now()
 		env := map[string]string{"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(budget)}

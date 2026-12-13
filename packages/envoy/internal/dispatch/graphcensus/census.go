@@ -309,27 +309,8 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	return storeCensus(ctx, databaseURL, sizing, declined, censusHooks{})
 }
 
-// censusHooks are where a test steps into a census (storeCensus). StoreCensus passes none, a nil
-// hook runs nothing, and each runs on the census's own context, where its error ends the census.
-type censusHooks struct {
-	// afterHistoryLookup runs once the census has looked up which relation holds the block
-	// history and before it opens its transaction (openCensusSnapshot): where a test drops that
-	// relation, as the migration that drops document_block_texts would between the two.
-	afterHistoryLookup func(ctx context.Context) error
-	// afterCensusSnapshot runs once the census has looked up the store (storeAbsence), whose
-	// first select takes the census's snapshot, and before it reads anything else: where a test
-	// commits a write, or starts a migration, that the census's later reads must not see.
-	afterCensusSnapshot func(ctx context.Context) error
-	// afterKind runs once each kind has been read and before anything after it is: how a test
-	// commits a write between two of the census's reads and asks whether the reads after it
-	// still answer the snapshot the first one took.
-	afterKind func(ctx context.Context, kind string) error
-	// lockOff leaves the block history unlocked, the control of the test that holds a census
-	// and the drop of document_block_texts to one order.
-	lockOff bool
-}
-
-// storeCensus is StoreCensus with hooks, which only a test passes.
+// storeCensus is StoreCensus with hooks (censusHooks), which only a test passes, and only in the
+// testhooks build: the production build's censusHooks is struct{}.
 func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, hooks censusHooks) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
@@ -350,10 +331,8 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, err
 	}
 	report.Absent = report.AbsentBecause != ""
-	if hooks.afterCensusSnapshot != nil {
-		if err := hooks.afterCensusSnapshot(ctx); err != nil {
-			return nil, err
-		}
+	if err := hooks.snapshotTaken(ctx); err != nil {
+		return nil, err
 	}
 	if !report.Absent {
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
@@ -362,7 +341,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
-		if report.Kinds, err = censusOfKinds(ctx, tx, hooks.afterKind); err != nil {
+		if report.Kinds, err = censusOfKinds(ctx, tx, hooks.kindRead()); err != nil {
 			return nil, err
 		}
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
@@ -459,17 +438,15 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 			if history, held, err = lookUpBlockHistory(ctx, conn); err != nil {
 				return nil, "", err
 			}
-			if hooks.afterHistoryLookup != nil {
-				if err := hooks.afterHistoryLookup(ctx); err != nil {
-					return nil, "", err
-				}
+			if err := hooks.historyLooked(ctx); err != nil {
+				return nil, "", err
 			}
 		}
 		tx, err := store.SnapshotOn(ctx, conn)
 		if err != nil {
 			return nil, "", fmt.Errorf("open the census snapshot: %w", err)
 		}
-		if held && !hooks.lockOff {
+		if held && !hooks.historyUnlocked() {
 			if err := store.LockForSnapshot(ctx, tx, history); err != nil {
 				_ = tx.Rollback(ctx)
 				if attempt > 0 || !sqlstate.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -212,7 +211,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	t.Helper()
 	var binary string
 	if enabled {
-		binary = cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+		binary = stampedDispatchdTest(t, "dispatchd-test-merge-group-cancel", groupCancelCommit)
 	}
 	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)

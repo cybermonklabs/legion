@@ -29,13 +29,12 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 	database := storetest.Open(t)
 	const person = "alice@example.com"
 
-	// The same boot settings enable the host and trusted-proxy refusals in both inventories.
-	router := func(t *testing.T, hooks string) http.Handler {
+	// The same boot settings enable the host and trusted-proxy refusals in every inventory.
+	router := func(t *testing.T) http.Handler {
 		t.Helper()
 		boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{
 			"DISPATCH_SERVER_URL":           devSignInOrigin,
 			"DISPATCH_TRUSTED_PROXY_RANGES": "192.0.2.0/24",
-			"DISPATCH_TEST_HOOKS":           hooks,
 		}))
 		if err != nil {
 			t.Fatal(err)
@@ -74,43 +73,41 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		return readServiceDescReply(t, response)
 	}
 
+	// The router of this test binary's build: dispatchd-test's mounts every test hook with no setting
+	// to turn them on (appTestHooks), and the production build's mounts none.
 	t.Run("every-mounted-route", func(t *testing.T) {
 		wildcard := regexp.MustCompile(`\{[^{}]+\}`)
-		for _, mount := range []struct{ name, hooks string }{{"no-hooks", ""}, {"with-hooks", "1"}} {
-			t.Run(mount.name, func(t *testing.T) {
-				url := serviceDescServer(t, serve(router(t, mount.hooks)))
-				index := send(t, request(t, url, http.MethodGet, "/api/v2", ""))
-				index.require(t, http.StatusOK, "")
-				var inventory struct {
-					Total int `json:"total"`
-					Items []struct {
-						Method string `json:"method"`
-						Path   string `json:"path"`
-					} `json:"items"`
-				}
-				if err := json.Unmarshal(index.body, &inventory); err != nil {
-					t.Fatalf("read route index: %v", err)
-				}
-				walked, hasHooks := 0, false
-				for _, entry := range inventory.Items {
-					hasHooks = hasHooks || strings.HasPrefix(entry.Path, "/api/v2/_test/")
-					path := wildcard.ReplaceAllString(entry.Path, "x")
-					answer := send(t, request(t, url, entry.Method, path, ""))
-					answer.requireLink(t)
-					walked++
-				}
-				if inventory.Total == 0 || walked < inventory.Total {
-					t.Errorf("walked %d routes on the index's first page, want all %d routes and a nonempty index", walked, inventory.Total)
-				}
-				if hasHooks != (mount.hooks == "1") {
-					t.Errorf("the index lists test hooks: %t, want %t", hasHooks, mount.hooks == "1")
-				}
-				t.Logf("walked %d of %d routes", walked, inventory.Total)
-			})
+		url := serviceDescServer(t, serve(router(t)))
+		index := send(t, request(t, url, http.MethodGet, "/api/v2", ""))
+		index.require(t, http.StatusOK, "")
+		var inventory struct {
+			Total int `json:"total"`
+			Items []struct {
+				Method string `json:"method"`
+				Path   string `json:"path"`
+			} `json:"items"`
 		}
+		if err := json.Unmarshal(index.body, &inventory); err != nil {
+			t.Fatalf("read route index: %v", err)
+		}
+		walked, hasHooks := 0, false
+		for _, entry := range inventory.Items {
+			hasHooks = hasHooks || strings.HasPrefix(entry.Path, "/api/v2/_test/")
+			path := wildcard.ReplaceAllString(entry.Path, "x")
+			answer := send(t, request(t, url, entry.Method, path, ""))
+			answer.requireLink(t)
+			walked++
+		}
+		if inventory.Total == 0 || walked < inventory.Total {
+			t.Errorf("walked %d routes on the index's first page, want all %d routes and a nonempty index", walked, inventory.Total)
+		}
+		if hasHooks != testSettingsTaken {
+			t.Errorf("the index lists test hooks: %t, want %t in this build (testSettingsTaken)", hasHooks, testSettingsTaken)
+		}
+		t.Logf("walked %d of %d routes", walked, inventory.Total)
 	})
 
-	handler := serve(router(t, ""))
+	handler := serve(router(t))
 	url := serviceDescServer(t, handler)
 	for _, row := range []struct {
 		name, method, path string

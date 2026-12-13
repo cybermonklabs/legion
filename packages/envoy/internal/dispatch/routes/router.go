@@ -45,7 +45,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -182,11 +181,7 @@ type AppContextOptions struct {
 	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
 	// api.Deps.RewriteDefine.
-	RewriteDefine *api.RewriteDefine
-	// TestModels are the models a test request may name in its Dispatch-Test-Model header
-	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
-	// api.Deps.TestModels.
-	TestModels               map[string]reviewer.Model
+	RewriteDefine            *api.RewriteDefine
 	Events                   *events.Broker
 	ResolveWriteDestinations api.WriteDestinationResolver
 	App                      *auth.AppConfig
@@ -233,8 +228,10 @@ type AppContextOptions struct {
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
-	Files            files.Store
-	TestHooksEnabled bool
+	Files files.Store
+	// TestHooks is the API's test hooks' switch, handed to api.DepsInput as it is. See
+	// api.Deps.TestHooks.
+	TestHooks api.TestHooks
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -355,7 +352,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
 		RewriteDefine:            opts.RewriteDefine,
-		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		Renames:                  opts.Renames,
@@ -376,7 +372,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
-		TestHooksEnabled:         opts.TestHooksEnabled,
+		TestHooks:                opts.TestHooks,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,

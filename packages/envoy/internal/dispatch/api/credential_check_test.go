@@ -48,6 +48,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// endableIdentity names one person until their session ends.
+type endableIdentity struct{ ended atomic.Bool }
+
+func (i *endableIdentity) Login(*http.Request) (string, error) {
+	if i.ended.Load() {
+		return "", identity.ErrNoIdentity
+	}
+	return "alice@d.example", nil
+}
+
 // checkPerson is the person every cookie row of the state table signs in.
 const checkPerson = "a.person@d.example"
 

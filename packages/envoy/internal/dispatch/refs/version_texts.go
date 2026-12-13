@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
-	"sync/atomic"
 
 	"golang.org/x/sync/singleflight"
 
@@ -59,14 +58,16 @@ type versionEntry struct {
 // concurrent requests. A server holds one for its process, every request shares it, and each
 // test's server holds its own.
 type VersionTexts struct {
-	mu sync.Mutex
+	// parses counts parsed versions in the testhooks build. It comes first because a final
+	// zero-sized field can still pad the production struct.
+	parses versionParseCounter
+	mu     sync.Mutex
 	// entries finds each held version's element of order, which lists the held versions most
 	// recently read first.
 	entries map[versionKey]*list.Element
 	order   list.List
 	// parsing parses each key's version once however many reads miss it at the same moment.
 	parsing singleflight.Group
-	parses  atomic.Uint64
 }
 
 // BlockText is the text of block blockID in version of document artifactID, as the block index's
@@ -92,12 +93,6 @@ func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactI
 	return text, held, nil
 }
 
-// Parses is how many versions c has parsed (parse): one for each version a read found unheld,
-// which a test reads to tell a read that parsed from one the cache answered.
-func (c *VersionTexts) Parses() uint64 {
-	return c.parses.Load()
-}
-
 // parse is the texts of stored, key's stored version (versionTextsOf), held from then on under
 // key. Reads that miss one key at the same moment share one parse, whose singleflight key names
 // the schema version too, so no read takes a parse made under another schema version; a read
@@ -109,7 +104,7 @@ func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]
 			return texts, nil
 		}
 		texts := versionTextsOf(stored)
-		c.parses.Add(1)
+		c.parses.add()
 		c.put(key, texts)
 		return texts, nil
 	})

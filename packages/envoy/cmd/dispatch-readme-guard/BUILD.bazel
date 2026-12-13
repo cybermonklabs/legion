@@ -5,6 +5,7 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-readme-guard",
     visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/dispatch/openapifiles"],
 )
 
 go_binary(
@@ -25,5 +26,8 @@ go_test(
         "no-sandbox",
         "x86_64",
     ],  # keep
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/internal/dispatch/openapifiles",
+        "//packages/envoy/testcheckout",
+    ],
 )

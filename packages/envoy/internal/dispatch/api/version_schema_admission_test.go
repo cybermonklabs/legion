@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // version_schema_admission_test.go holds the routes' test of the admission by the stored schema
 // version: a version that declares a schema version this build does not read is refused by that
 // declaration before any parse, and each branch that parses a stored version then answers it as

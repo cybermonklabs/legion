@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
 
 // PoolPing is the statement pgxpool sends to check a connection that sat idle before it hands the
@@ -693,4 +695,10 @@ func (c *sendingConn) readyForQuery(body []byte) {
 	if body[0] == 'I' {
 		clear(c.portals)
 	}
+}
+
+// hiddenObservation reports whether sql is the commit oracle's or the statement census's own
+// statement, which a fixture's record of what a test sent leaves out.
+func hiddenObservation(sql string) bool {
+	return strings.HasPrefix(sql, txrecord.OracleComment) || strings.HasPrefix(sql, txrecord.CensusComment)
 }

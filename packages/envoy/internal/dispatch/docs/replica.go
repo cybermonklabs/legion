@@ -2,13 +2,11 @@ package docs
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -98,9 +96,8 @@ type roomRendering struct {
 	lastTaken takenRendering
 	// scratch is what the note reuses from one commit to the next.
 	scratch noteScratch
-	// notes are the JSON of the notes made while a test's commit note hook is set
-	// (CommitNotesForTest), written in the note and read inside a View.
-	notes [][]byte
+	// notes records test-hook commit notes; its production twin keeps nothing.
+	notes commitNotes
 	// resident holds the live room's read entry, by fragment generation (residentRead).
 	resident residentRendering
 	// verdict is what the room's rendering said of its document against the Proof schema
@@ -134,17 +131,6 @@ func verdictOf(err error) schemaVerdict {
 		return verdictOutsideSchema
 	}
 	return verdictUnknown
-}
-
-// String is the word a commit note's JSON gives the verdict.
-func (v schemaVerdict) String() string {
-	switch v {
-	case verdictInsideSchema:
-		return "inside"
-	case verdictOutsideSchema:
-		return "outside"
-	}
-	return "unknown"
 }
 
 // residentRoom is room's resident document and rendering state. It answers nil, nil where no room
@@ -314,50 +300,6 @@ const (
 	blockTouchDeleted
 )
 
-// String is the word a commit note's JSON gives the touch.
-func (k blockTouch) String() string {
-	switch k {
-	case blockTouchChanged:
-		return "changed"
-	case blockTouchInserted:
-		return "inserted"
-	case blockTouchDeleted:
-		return "deleted"
-	}
-	return ""
-}
-
-// MarshalJSON writes the note as {"seq", "contentChanged", "asks", "verdict", "touched"}: asks
-// sorted, touched sorted by kind and then id, and each an array even when empty.
-func (n *commitNote) MarshalJSON() ([]byte, error) {
-	type touchedJSON struct {
-		ID   string `json:"id"`
-		Kind string `json:"kind"`
-	}
-	asks := make([]string, 0, len(n.asks))
-	for id := range n.asks {
-		asks = append(asks, id)
-	}
-	slices.Sort(asks)
-	touched := make([]touchedJSON, len(n.touched))
-	for index, block := range n.touched {
-		touched[index] = touchedJSON{ID: block.id, Kind: block.kind.String()}
-	}
-	slices.SortFunc(touched, func(a, b touchedJSON) int {
-		if order := strings.Compare(a.Kind, b.Kind); order != 0 {
-			return order
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return json.Marshal(struct {
-		Seq            uint64        `json:"seq"`
-		ContentChanged bool          `json:"contentChanged"`
-		Asks           []string      `json:"asks"`
-		Verdict        string        `json:"verdict"`
-		Touched        []touchedJSON `json:"touched"`
-	}{n.seq, n.contentChanged, asks, n.verdict.String(), touched})
-}
-
 // roomBlock is one top-level child of the room's fragment as the rendering state records it: the
 // child (an element, or a text, which no document inside the schema holds at its top level), its
 // block id ("" for none), and the non-empty credited block ids its tree holds (each ask, decision
@@ -406,34 +348,6 @@ func (s *noteScratch) clear() {
 	clear(s.spare)
 	s.droppedAsks = false
 	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
-}
-
-// commitHooks are the service's test hooks of the rooms' commit notes, deliveries and queued
-// classes. Each is nil outside tests; a test sets it before the room loads, and may clear it while
-// rooms commit, so each is held atomically.
-type commitHooks struct {
-	// afterCommitNote runs inside the note, under the document's write lock, once the note is
-	// complete, with the note's JSON. While it is set every note is also recorded for
-	// CommitNotesForTest.
-	afterCommitNote atomic.Pointer[func(room string, note []byte)]
-	// afterClassDelivered runs under deliver for each entry a drain hands over, a replay too,
-	// before the room's classifier queues it, with the room instance's cursor, the entry's
-	// position (0 for a replay), the entry and its note (nil for a replay).
-	afterClassDelivered atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
-	// afterClassQueued runs in queueUpdateClass, under the room state's lock, with the class it
-	// queues.
-	afterClassQueued atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
-	// afterForkPointPosition runs inside forkPoint's live-document read, after it has read the
-	// commit position and before it copies the document.
-	afterForkPointPosition atomic.Pointer[func(room string)]
-	// beforeReadPointDrain runs in atPoint after its live-document read has returned and before
-	// its drain under deliver.
-	beforeReadPointDrain atomic.Pointer[func(room string)]
-	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
-	// returned (with the snapshot taken) and before it installs its entry.
-	beforeResidentBuildPublish atomic.Pointer[func(room string)]
-	// beforeStoredTextCounts runs in storedText after allClassified and before the unstored counts.
-	beforeStoredTextCounts atomic.Pointer[func(room string)]
 }
 
 // note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write
@@ -916,25 +830,6 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
 	r.resident.mu.Unlock()
 }
 
-// noted runs the test's commit note hook, still under the write lock, and records the note's JSON
-// for CommitNotesForTest while a hook is set.
-func (r *roomRendering) noted(note *commitNote) {
-	if r.hooks == nil {
-		return
-	}
-	hook := r.hooks.afterCommitNote.Load()
-	if hook == nil {
-		return
-	}
-	raw, err := json.Marshal(note)
-	if err != nil {
-		logTo(r.logger).Error("dispatch: encode a commit note for a test", "room", r.room, "error", err)
-		return
-	}
-	r.notes = append(r.notes, raw)
-	(*hook)(r.room, raw)
-}
-
 // drainedOutcome is what one slice of delivered log entries asks of the room's settlement: whether
 // any entry is one a settlement follows, whether any changed the content, and whether any was made
 // on this process.
@@ -1030,11 +925,7 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 		if seq != 0 {
 			r.delivered = seq
 		}
-		if r.hooks != nil {
-			if hook := r.hooks.afterClassDelivered.Load(); hook != nil {
-				(*hook)(r.room, r.cursor, seq, entry, note)
-			}
-		}
+		r.hooks.classDelivered(r.room, r.cursor, seq, entry, note)
 		if r.classify == nil || (seq == 0 && len(entry.Parked) == 0) {
 			continue
 		}

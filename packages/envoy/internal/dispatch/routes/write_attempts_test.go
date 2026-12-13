@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -26,13 +29,13 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey: testSigningKey, People: people, Identity: identity.HeaderIdentity{People: people},
-		Store: database, Lifetime: t.Context(), TestHooksEnabled: true,
+		Store: database, Lifetime: t.Context(), TestHooks: api.TestHooks{Enabled: true},
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var numbers []int
-	ctx.apiDeps.BeforeWriteAttemptForTest = func(r *http.Request, number int) error {
+	ctx.apiDeps.TestHooks.BeforeWriteAttempt = func(r *http.Request, number int) error {
 		if r.Header.Get("X-Test-Write-Attempt") == "" {
 			return nil
 		}

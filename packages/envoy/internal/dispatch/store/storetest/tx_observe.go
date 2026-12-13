@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package storetest
 
 import (
@@ -57,10 +59,6 @@ func SerializationFailure(ctx context.Context, db interface {
 	defer tx.Rollback(ctx)
 	_, err = tx.Exec(ctx, statement)
 	return err
-}
-
-func hiddenObservation(sql string) bool {
-	return strings.HasPrefix(sql, txrecord.OracleComment) || strings.HasPrefix(sql, txrecord.CensusComment)
 }
 
 type writeOracle struct {

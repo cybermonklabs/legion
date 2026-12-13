@@ -45,7 +45,7 @@ func (r versionTextRoute) returnsText() bool {
 }
 
 // versionTextRoutes classes every production GET row mounted by (&server{}).routes() (test hooks
-// excluded, since Deps.TestHooksEnabled is false and test hooks are never served in production).
+// excluded, since Deps.TestHooks is off and test hooks are never served in production).
 // Entries are ordered by pattern, matching the route table's order.
 var versionTextRoutes = []versionTextRoute{
 	// /api/v1 routes.
@@ -90,7 +90,10 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/ci-reconcile/passes", class: noVersion, handler: "(*server).listCIReconcilePasses"},
 	{route: "GET /api/v1/comments/{id}", class: noVersion, handler: "(*server).getComment"},
 	{route: "GET /api/v1/comments/{id}/blocks", class: noVersion, handler: "(*server).getCommentBlocks"},
+	// Thread and spec credits read artifact_versions.authors through threadreach.DocumentCreditsSQL.
+	{route: "GET /api/v1/comments/{id}/followers", class: versionMetadata, handler: "(*server).listCommentThreadFollowers"},
 	{route: "GET /api/v1/comments/{id}/history", class: noVersion, handler: "(*server).getCommentHistory"},
+	{route: "GET /api/v1/covered-repositories", class: noVersion, handler: "(*server).listCoveredRepositories"},
 	{route: "GET /api/v1/credential-grants", class: noVersion, handler: "(*server).listCredentialGrants"},
 	{route: "GET /api/v1/credential-requests", class: noVersion, handler: "(*server).listCredentialPending"},
 	{route: "GET /api/v1/credentials/capabilities", class: noVersion, handler: "(*server).getCredentialCapabilities"},
@@ -183,6 +186,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
 	{route: "GET /api/v1/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
 	{route: "GET /api/v1/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
+	{route: "GET /api/v1/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
 	{route: "GET /api/v1/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlans"},
 	{route: "GET /api/v1/projects/{key}/related", class: returnsVersionText, handler: "(*server).getRelated"},
 	{route: "GET /api/v1/projects/{key}/results", class: noVersion, handler: "(*server).listSpecCheckResults"},
@@ -244,6 +248,9 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/comments/{id}", class: noVersion, handler: "(*server).getCommentV2"},
 	{route: "GET /api/v2/comments/{id}/body", class: noVersion, handler: "(*server).getCommentBodyV2"},
 	{route: "GET /api/v2/comments/{id}/corrections", class: noVersion, handler: "(*server).listCommentCorrectionsV2"},
+	// Thread and spec credits read artifact_versions.authors through threadreach.DocumentCreditsSQL.
+	{route: "GET /api/v2/comments/{id}/followers", class: versionMetadata, handler: "(*server).listCommentThreadFollowers"},
+	{route: "GET /api/v2/covered-repositories", class: noVersion, handler: "(*server).listCoveredRepositories"},
 	{route: "GET /api/v2/credential-grants", class: noVersion, handler: "(*server).listCredentialGrantsV2"},
 	{route: "GET /api/v2/credential-requests", class: noVersion, handler: "(*server).listCredentialRequestsV2"},
 	{route: "GET /api/v2/dashboard-builds", class: noVersion, handler: "(*server).listDashboardBuildsV2"},
@@ -317,6 +324,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/projects/{key}/issues", class: noVersion, handler: "(*server).listProjectIssuesV2"},
 	{route: "GET /api/v2/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
 	{route: "GET /api/v2/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
+	{route: "GET /api/v2/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
 	{route: "GET /api/v2/projects/{key}/near-copy-checks", class: noVersion, handler: "(*server).listNearCopyChecksV2"},
 	{route: "GET /api/v2/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlansV2"},
 	{route: "GET /api/v2/reference-targets", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferenceTargetsV2"},
@@ -378,7 +386,7 @@ func productionGETHandlers() map[string]string {
 
 // TestEveryGETRowIsClassifiedForVersionText holds the classification table (versionTextRoutes) to
 // the production route table ((&server{}).routes(), which excludes test hooks because
-// Deps.TestHooksEnabled is false). A GET row added to the server fails here until someone reads
+// Deps.TestHooks is off). A GET row added to the server fails here until someone reads
 // its handler and classes it, and an entry naming a removed route fails too.
 func TestEveryGETRowIsClassifiedForVersionText(t *testing.T) {
 	t.Parallel()

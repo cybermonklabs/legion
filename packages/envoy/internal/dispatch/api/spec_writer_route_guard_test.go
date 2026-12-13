@@ -65,7 +65,7 @@ const anchoredWriteExemption = "an anchored comment, ask or suggestion writes a 
 // the table serves it, so a renamed row leaves no reason pointing at nothing, and its path still
 // does not call the check, so an exemption that has stopped being true is deleted rather than left
 // to describe the opposite of what the handler does. No test hook reaches a document write today:
-// a hook that does goes in with the reason "a test hook, mounted only with TestHooksEnabled".
+// a hook that does goes in with the reason "a test hook, mounted only with Deps.TestHooks on".
 var specWriterExempt = map[string]string{
 	"POST /api/v1/issues/{key}/comments":   anchoredWriteExemption,
 	"POST /api/v1/artifacts/{id}/comments": anchoredWriteExemption,
@@ -245,7 +245,7 @@ func staleSpecWriterExemptions(routes map[string]specWriterReach, exempt map[str
 func specWriterRoutes(t *testing.T, graph *lockGraph) map[string]specWriterReach {
 	t.Helper()
 	handlers := specWriterRouteHandlers(t, graph)
-	mounted := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	mounted := (&server{deps: everyRouteDeps()}).routes()
 	for _, route := range mounted {
 		if _, read := handlers[route.Method+" "+route.Pattern]; !read {
 			t.Errorf("the guard reads no %s %s off the route declarations, and the server mounts it", route.Method, route.Pattern)
@@ -279,7 +279,7 @@ func specWriterRouteHandlers(t *testing.T, graph *lockGraph) map[string][]*lockF
 // OAuthScopes (v1Route) and a routeRow names in its own column.
 func mountedRouteScopes() map[string]routeScopeSet {
 	scopes := map[string]routeScopeSet{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		scopes[route.Method+" "+route.Pattern] = route.OAuthScopes
 	}
 	return scopes

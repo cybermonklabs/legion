@@ -62,7 +62,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 		t.Fatalf("could not run: read the checkout's actual commit: %q, %v", commit, err)
 	}
 	checkout.requireTree(t, commit, "before building the standalone readers' server")
-	binary := cmdtest.BuildStamped(t, "standalone-envoy-dispatch", commit)
+	binary := stampedDispatchdTest(t, "standalone-dispatchd-test", commit)
 	loadgen := cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "standalone-loadgen", Dir: filepath.Join(checkout.root, "packages/envoy"), Target: "./loadtest",
 	})
@@ -72,7 +72,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	proof.keepJSON(t, "builds.json", map[string]any{
 		"commit": commit, "go": runtime.Version(),
 		"dispatch": proof.binary(t, binary), "loadgen": proof.binary(t, loadgen),
-		"dispatch_build": "cmdtest.BuildStamped: -X main.buildCommit=" + commit,
+		"dispatch_build": "stampedDispatchdTest: -tags=testhooks -ldflags \"-X main.buildCommit=" + commit + "\"",
 		"loadgen_build":  "cmdtest.BuildCommand: ./loadtest",
 	})
 	for _, fault := range standaloneReaderFaults() {

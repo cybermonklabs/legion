@@ -37,7 +37,7 @@ const architectureImportLease = "architecture-import"
 // boot if the lease pool cannot be opened).
 //
 // atStart runs one pass as Run starts, before its jittered ticks, for an end-to-end test that must
-// see a pass inside its window (DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START, under the test hooks),
+// see a pass inside its window (DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START, in dispatchd-test),
 // as delivery.Reconcile.FirstPassAtStart does for the delivery reconcile. The pass takes the lease
 // for the period its start falls in, as any tick's does: a bucket of duty.LeasePeriod(SyncInterval),
 // aligned to the epoch. The first jittered tick comes within one SyncInterval of the start, so it

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -90,7 +92,7 @@ func TestTheBlockTextRuleHoldsTheStatedBytesPerItem(t *testing.T) {
 	}
 	service, _ := copyService(t, subject)
 	if *blockTextsRuleOff {
-		service.blockTextsCopy.hold = ownTexts
+		service.blockTextsCopy.hooks.hold = ownTexts
 	}
 	(&copyLoop{service: service}).toTheEnd(t, subject)
 	if !*blockTextsRuleOff {
@@ -222,14 +224,14 @@ func TestTheCopyCopiesAgainWhatAnEarlierBuildWrote(t *testing.T) {
 		service.blockTextsCopy.limits.batchRows = 100
 		defer func() { service.blockTextsCopy.limits.batchRows = 0 }()
 		rewrote := false
-		service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 			if !rewrote && event.Artifact == over.ID && event.Step == copyStepSubBatch && event.Stage == copyStageCommitted {
 				legacyWrite(t, database, over.ID, 1, []string{"c0001"}, []string{newer})
 				rewrote = true
 			}
 			return nil
 		}
-		defer func() { service.blockTextsCopy.duringCopyBatch = nil }()
+		defer func() { service.blockTextsCopy.hooks.duringCopyBatch = nil }()
 		// A missed batch leaves no committed row to rewrite, so wait for the hook's write.
 		for range copyTicksBound {
 			if loop.tick(t); rewrote {
@@ -324,7 +326,7 @@ func TestAKeyTheSpansLackFailsThePreDropCheck(t *testing.T) {
 	// so each tick here starts at the start. A batch of the first that misses its bound under load
 	// leaves the first owed, and the tick goes on to the second: so the tick also stops at the
 	// second's first step, before its owed delete, which a stopped tick does not run.
-	service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
+	service.blockTextsCopy.hooks.stopCopy = func(event copyEvent) bool {
 		return event.Artifact == second.ID || event.Step == copyStepOwedDelete && event.Artifact == first.ID && event.Rows == 1
 	}
 	for range copyTicksBound {
@@ -333,7 +335,7 @@ func TestAKeyTheSpansLackFailsThePreDropCheck(t *testing.T) {
 			break
 		}
 	}
-	service.blockTextsCopy.stopCopy = nil
+	service.blockTextsCopy.hooks.stopCopy = nil
 	if owedOf(t, database, first.ID) || !owedOf(t, database, second.ID) {
 		t.Fatalf("after the copy of %s, %s is owed %v and %s %v, want only the second", first.Slug, first.Slug,
 			owedOf(t, database, first.ID), second.Slug, owedOf(t, database, second.ID))
@@ -355,7 +357,7 @@ func TestACopyThatReadsBackAnotherTextStops(t *testing.T) {
 	legacyWrite(t, database, document.ID, 1, []string{"child", "holder"}, []string{"beta", "alpha beta gamma"})
 	service, logs := copyService(t, database)
 	var before map[textKey]*string
-	service.blockTextsCopy.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
 		if event.Step != copyStepCopy && event.Step != copyStepSubBatch {
 			return nil
 		}
@@ -376,7 +378,7 @@ func TestACopyThatReadsBackAnotherTextStops(t *testing.T) {
 			break
 		}
 	}
-	service.blockTextsCopy.duringCopyBatch = nil
+	service.blockTextsCopy.hooks.duringCopyBatch = nil
 	if copied.Mismatches != 1 || copied.Documents != 0 {
 		t.Errorf("the tick copied %d documents and found %d mismatches, want none copied and 1 mismatch", copied.Documents, copied.Mismatches)
 	}
@@ -451,14 +453,14 @@ func TestTheCopyCopiesNothingOnAServerBelowPostgreSQL17(t *testing.T) {
 		fired = append(fired, event.Step+" "+event.Stage)
 		return nil
 	}
-	c.duringCopyBatch, c.duringVerifyRange, c.duringOversizedCopy, c.duringOwedEntry = record, record, record, record
-	c.duringCopyPlan = func(ctx context.Context, event copyEvent) { _ = record(ctx, event) }
-	c.stopCopy = func(event copyEvent) bool {
+	c.hooks.duringCopyBatch, c.hooks.duringVerifyRange, c.hooks.duringOversizedCopy, c.hooks.duringOwedEntry = record, record, record, record
+	c.hooks.duringCopyPlan = func(ctx context.Context, event copyEvent) { _ = record(ctx, event) }
+	c.hooks.stopCopy = func(event copyEvent) bool {
 		_ = record(context.Background(), event)
 		return false
 	}
 	read := 0
-	c.serverVersion = func(version int) int {
+	c.hooks.serverVersion = func(version int) int {
 		read = version
 		return 160000
 	}
@@ -495,7 +497,7 @@ func TestTheCopyCopiesNothingOnAServerBelowPostgreSQL17(t *testing.T) {
 		t.Errorf("after the ticks the copy reads %s, want it as it was: %s", state, copyRow)
 	}
 
-	c.serverVersion, c.duringCopyBatch, c.duringVerifyRange, c.duringOversizedCopy, c.duringOwedEntry, c.duringCopyPlan, c.stopCopy =
+	c.hooks.serverVersion, c.hooks.duringCopyBatch, c.hooks.duringVerifyRange, c.hooks.duringOversizedCopy, c.hooks.duringOwedEntry, c.hooks.duringCopyPlan, c.hooks.stopCopy =
 		nil, nil, nil, nil, nil, nil, nil
 	loop.untilCopied(t, database, document.ID)
 	requireConsistent(t, database)
@@ -568,7 +570,7 @@ func TestATickThatRunsOutOfRowsInAPlannedBatchEndsThere(t *testing.T) {
 	// cap, until a tick really reaches the planned batch's row-budget boundary.
 	c := &service.blockTextsCopy
 	planned := false
-	c.stopCopy = func(event copyEvent) bool {
+	c.hooks.stopCopy = func(event copyEvent) bool {
 		planned = planned || event.Artifact == first && event.Step == copyStepSubBatch && event.Stage == copyStagePlanned
 		return false
 	}
@@ -629,7 +631,7 @@ func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 	service, _ := copyService(t, source)
 	// held is the document the sweep gave its owed entry first, the one document it may copy.
 	held := ""
-	service.blockTextsCopy.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringOwedEntry = func(_ context.Context, event copyEvent) error {
 		switch {
 		case event.Step != copyStepOwedEntry:
 		case held == "":
@@ -640,7 +642,7 @@ func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 		return nil
 	}
 	stopped := false
-	service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
+	service.blockTextsCopy.hooks.stopCopy = func(event copyEvent) bool {
 		stopped = stopped || event.Step == copyStepOwedDelete && event.Rows == 1 &&
 			copyCount(t, source, `select count(*) from document_block_spans_owed`) == 0
 		return stopped
@@ -713,7 +715,7 @@ func TestAVerificationOfALargeDocumentRunsInRangesAndKeepsItsEntryAfterALegacyWr
 		var entryAfterRange []bool
 		missed := false
 		var once sync.Once
-		service.blockTextsCopy.duringVerifyRange = func(_ context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringVerifyRange = func(_ context.Context, event copyEvent) error {
 			switch {
 			case event.Step != copyStepCheck:
 			case event.Stage == copyStageRolledBack:
@@ -774,7 +776,7 @@ func TestAVerificationOfALargeDocumentRunsInRangesAndKeepsItsEntryAfterALegacyWr
 		database, service, document := seed(t)
 		var ranges []int
 		missed := false
-		service.blockTextsCopy.duringVerifyRange = func(_ context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringVerifyRange = func(_ context.Context, event copyEvent) error {
 			switch {
 			case event.Step != copyStepCheck:
 			case event.Stage == copyStageCommitted:
@@ -823,7 +825,7 @@ func TestACopiedHolderBesideAWholeRowHoldsIt(t *testing.T) {
 	service, _ := copyService(t, database)
 	var named []int
 	pending := 0
-	service.blockTextsCopy.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
 		if event.Artifact != document.ID || event.Step != copyStepRepair {
 			return nil
 		}
@@ -842,7 +844,7 @@ func TestACopiedHolderBesideAWholeRowHoldsIt(t *testing.T) {
 		return nil
 	}
 	var before spanAs
-	service.blockTextsCopy.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringOwedEntry = func(_ context.Context, event copyEvent) error {
 		if event.Artifact == document.ID && event.Stage == copyStageChecked {
 			before = readSpan(t, database, document.ID, "beta", 1)
 		}
@@ -894,7 +896,7 @@ func TestTheStoredFormOfALargeVersionIsSetInBoundedBatches(t *testing.T) {
 	}
 	service, _ := copyService(t, database)
 	var plans int
-	service.blockTextsCopy.duringCopyPlan = func(ctx context.Context, event copyEvent) {
+	service.blockTextsCopy.hooks.duringCopyPlan = func(ctx context.Context, event copyEvent) {
 		if event.Step != copyStepForm {
 			return
 		}
@@ -905,7 +907,7 @@ func TestTheStoredFormOfALargeVersionIsSetInBoundedBatches(t *testing.T) {
 	}
 	var batches []int
 	var once sync.Once
-	service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 		if event.Step != copyStepForm || event.Stage != copyStageCommitted {
 			return nil
 		}
@@ -984,13 +986,13 @@ func TestAStalePlanOfAStoredFormIsNotApplied(t *testing.T) {
 			var once sync.Once
 			write := func() { once.Do(func() { c.write(t, database, document.ID) }) }
 			if c.duringPlan {
-				service.blockTextsCopy.duringCopyPlan = func(_ context.Context, event copyEvent) {
+				service.blockTextsCopy.hooks.duringCopyPlan = func(_ context.Context, event copyEvent) {
 					if event.Step == copyStepForm && event.Stage == copyStageRowsRead {
 						write()
 					}
 				}
 			} else {
-				service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
+				service.blockTextsCopy.hooks.stopCopy = func(event copyEvent) bool {
 					if event.Step == copyStepForm && event.Stage == copyStagePlanned {
 						write()
 					}
@@ -998,7 +1000,7 @@ func TestAStalePlanOfAStoredFormIsNotApplied(t *testing.T) {
 				}
 			}
 			var formBatches []copyEvent
-			service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+			service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 				if event.Step == copyStepForm && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack) {
 					formBatches = append(formBatches, event)
 				}
@@ -1057,14 +1059,14 @@ func TestAStalePlanOfARepairIsNotApplied(t *testing.T) {
 			legacyWrite(t, database, document.ID, 1, []string{c.rewrite[0]}, []string{c.rewrite[1]})
 			service, logs := copyService(t, database)
 			rewrote := false
-			service.blockTextsCopy.duringCopyPlan = func(_ context.Context, event copyEvent) {
+			service.blockTextsCopy.hooks.duringCopyPlan = func(_ context.Context, event copyEvent) {
 				if !rewrote && event.Artifact == document.ID && event.Step == copyStepForm && event.Stage == copyStageRowsRead {
 					writeHandVersion(t, database, document.ID, 1, c.markdown, true, c.blocks...)
 					rewrote = true
 				}
 			}
 			var repairBatches []copyEvent
-			service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+			service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 				switch event.Step {
 				case copyStepDetach, copyStepReplace, copyStepRepair:
 					if event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack {
@@ -1146,7 +1148,7 @@ func TestAnUnmarkedDocumentsStalePlanDoesNoWork(t *testing.T) {
 	service, logs := copyService(t, database)
 	service.blockTextsCopy.limits.batchRows = 50
 	rewrote := false
-	service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
+	service.blockTextsCopy.hooks.stopCopy = func(event copyEvent) bool {
 		if !rewrote && event.Step == copyStepSubBatch && event.Stage == copyStagePlanned {
 			edited, editedBlocks := listOfItems(120, func(item int) string {
 				if item == 7 {
@@ -1160,7 +1162,7 @@ func TestAnUnmarkedDocumentsStalePlanDoesNoWork(t *testing.T) {
 		return false
 	}
 	var subBatches []copyEvent
-	service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 		if event.Step == copyStepSubBatch && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack) {
 			subBatches = append(subBatches, event)
 		}
@@ -1214,7 +1216,7 @@ func TestAnInitialCopyOfALargeVersionChoosesTheHolderByText(t *testing.T) {
 	service, _ := copyService(t, database)
 	service.blockTextsCopy.limits.batchRows = 2
 	var subBatches [][2]int
-	service.blockTextsCopy.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
 		if event.Step != copyStepSubBatch {
 			return nil
 		}
@@ -1272,9 +1274,9 @@ func TestTheOldestReholdAgeIsTheVersionThatWaitedLongest(t *testing.T) {
 	service, logs := copyService(t, database)
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	now := start
-	service.blockTextsCopy.now = func() time.Time { return now }
+	service.blockTextsCopy.hooks.now = func() time.Time { return now }
 	loop := &copyLoop{service: service}
-	stopAt := func(stop func(event copyEvent) bool) { service.blockTextsCopy.stopCopy = stop }
+	stopAt := func(stop func(event copyEvent) bool) { service.blockTextsCopy.hooks.stopCopy = stop }
 	versionB := func() map[textKey]*string {
 		return textsOf(t, database, `select artifact_id::text, block_id, version, coalesce(text, held_in || '@' || start || '+' || length) from document_block_spans where artifact_id = $1 and version = 2`, document.ID)
 	}
@@ -1335,7 +1337,7 @@ func TestACopyBatchOverItsDeadlineRetriesWithAHalfCap(t *testing.T) {
 	service, logs := copyService(t, database)
 	service.blockTextsCopy.limits.batchRows = 100
 	var tried, copied []int
-	service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+	service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 		if event.Step == copyStepSubBatch && event.Stage == copyStageCommitted {
 			copied = append(copied, event.Rows)
 		}
@@ -1390,7 +1392,7 @@ func TestARepairOfAHolderWithMoreDependentsThanABatchRunsAcrossTransactions(t *t
 	watch := func(t *testing.T, database *store.Store, service *Service, document string, items, cap int) *[]repairBatch {
 		var batches []repairBatch
 		replaced := false
-		service.blockTextsCopy.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
 			if event.Artifact != document {
 				return nil
 			}
@@ -1424,7 +1426,7 @@ func TestARepairOfAHolderWithMoreDependentsThanABatchRunsAcrossTransactions(t *t
 			}
 			return nil
 		}
-		service.blockTextsCopy.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringOwedEntry = func(_ context.Context, event copyEvent) error {
 			if event.Artifact == document && event.Stage == copyStageChecked {
 				if held := copyCount(t, database, `select count(*) from document_block_spans where artifact_id = $1 and version = 1 and held_in = 'list'`, document); held != int64(items) {
 					t.Errorf("before the entry went, %d of the %d items of version 1 were spans of the list", held, items)
@@ -1498,7 +1500,7 @@ func TestARepairOfAHolderWithMoreDependentsThanABatchRunsAcrossTransactions(t *t
 		service, _ := copyService(t, database)
 		service.blockTextsCopy.limits.batchRows = 100
 		// The stored-form plan follows the holder's write, whether a replacement or a retry's repair.
-		service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
+		service.blockTextsCopy.hooks.stopCopy = func(event copyEvent) bool {
 			return event.Step == copyStepForm && event.Stage == copyStagePlanned
 		}
 		loop := &copyLoop{service: service}
@@ -1522,7 +1524,7 @@ func TestARepairOfAHolderWithMoreDependentsThanABatchRunsAcrossTransactions(t *t
 		service, _ := copyService(t, database)
 		service.blockTextsCopy.limits.batchRows = 100
 		detached := false
-		service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
+		service.blockTextsCopy.hooks.stopCopy = func(event copyEvent) bool {
 			detached = detached || event.Step == copyStepDetach && event.Rows > 0
 			return detached
 		}
@@ -1557,7 +1559,7 @@ func TestARepairOfAHolderWithMoreDependentsThanABatchRunsAcrossTransactions(t *t
 		legacyWrite(t, database, document, 1, []string{"list"}, []string{heading + markdown})
 		service, _ := copyService(t, database)
 		var detaches []int
-		service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 			if event.Step == copyStepDetach && event.Stage == copyStageCommitted && event.Rows > 0 {
 				detaches = append(detaches, event.Rows)
 			}
@@ -1632,8 +1634,8 @@ func TestARepairOfAHolderWithMoreDependentsThanABatchRunsAcrossTransactions(t *t
 		service.blockTextsCopy.limits.batchRows = items / 4
 		batches := watch(t, database, service, document, items, items/4)
 		calls := newBoundedCalls(t, database, document, items)
-		watched := service.blockTextsCopy.duringCopyBatch
-		service.blockTextsCopy.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
+		watched := service.blockTextsCopy.hooks.duringCopyBatch
+		service.blockTextsCopy.hooks.duringCopyBatch = func(ctx context.Context, event copyEvent) error {
 			if event.Artifact == document && event.Step == copyStepDetach && event.Stage == copyStageWritten {
 				calls.signal(t, event.Tx)
 			}
@@ -1717,7 +1719,7 @@ func TestARepairDetachesDependentsOverTheByteCapInBatchesWithinIt(t *testing.T) 
 		pending = bytes
 		return nil
 	}
-	service.blockTextsCopy.duringCopyBatch, service.blockTextsCopy.duringOversizedCopy = measure, measure
+	service.blockTextsCopy.hooks.duringCopyBatch, service.blockTextsCopy.hooks.duringOversizedCopy = measure, measure
 	(&copyLoop{service: service}).untilCopied(t, database, document.ID)
 	written := int64(0)
 	for _, bytes := range detaches {
@@ -1749,7 +1751,7 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 		const newer = "alpha, which an earlier build rewrote before the delete"
 		service, _ := copyService(t, database)
 		var once sync.Once
-		service.blockTextsCopy.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringOwedEntry = func(_ context.Context, event copyEvent) error {
 			if event.Artifact == document.ID && event.Stage == copyStageChecked {
 				once.Do(func() { legacyWrite(t, database, document.ID, 1, []string{"a"}, []string{newer}) })
 			}
@@ -1851,9 +1853,9 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 				return nil
 			}
 			if verify {
-				service.blockTextsCopy.duringVerifyRange = hook
+				service.blockTextsCopy.hooks.duringVerifyRange = hook
 			} else {
-				service.blockTextsCopy.duringCopyBatch = hook
+				service.blockTextsCopy.hooks.duringCopyBatch = hook
 			}
 			if row.missFirst {
 				var copied BlockTextsCopied
@@ -1886,7 +1888,7 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 			if ended != copyStageCommitted && (ended != copyStageRolledBack || capped >= row.full) {
 				t.Errorf("the %s the write waited behind ended %q with the document's cap at %d, want it committed, or rolled back with the cap of %d halved", row.name, ended, capped, row.full)
 			}
-			service.blockTextsCopy.duringCopyBatch, service.blockTextsCopy.duringVerifyRange = nil, nil
+			service.blockTextsCopy.hooks.duringCopyBatch, service.blockTextsCopy.hooks.duringVerifyRange = nil, nil
 			loop.toTheEnd(t, database)
 			requireConsistent(t, database)
 		})
@@ -1990,7 +1992,7 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			var paused error
 			ended := ""
 			capBefore := 0
-			service.blockTextsCopy.duringCopyBatch = func(batchCtx context.Context, event copyEvent) error {
+			service.blockTextsCopy.hooks.duringCopyBatch = func(batchCtx context.Context, event copyEvent) error {
 				switch {
 				case event.Artifact != document.ID:
 				case batch == 0 && event.Stage == copyStageLocked:
@@ -2052,7 +2054,7 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			}
 
 			var locked, committed uint32
-			service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+			service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 				switch {
 				case event.Artifact != document.ID || committed != 0:
 				case event.Stage == copyStageLocked:
@@ -2115,7 +2117,7 @@ func TestACopyBatchThatWaitsOnTheOwnerRowReleasesItsLockWithinTheBound(t *testin
 			var mu sync.Mutex
 			var ended copyEvent
 			var endedAt time.Time
-			service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+			service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 				if event.Artifact == document.ID && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack) {
 					mu.Lock()
 					defer mu.Unlock()
@@ -2254,7 +2256,7 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		service, _ := copyService(t, database)
 		write := earlierBuildsWrite(t, database, document.ID, "c", rewritten)
 		p, hook := pauseAt(database, document.ID, copyStepOwedEntry, copyStageWritten, write)
-		service.blockTextsCopy.duringOwedEntry = hook
+		service.blockTextsCopy.hooks.duringOwedEntry = hook
 		loop := &copyLoop{service: service}
 		for range copyTicksBound {
 			if loop.tick(t); p.paused {
@@ -2296,7 +2298,7 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		mismatches := copyCount(t, database, `select mismatches from document_block_spans_copy`)
 		write := earlierBuildsWrite(t, database, document.ID, "c", rewritten)
 		p, hook := pauseAt(database, document.ID, copyStepVerify, copyStageMarked, write)
-		service.blockTextsCopy.duringVerifyRange = hook
+		service.blockTextsCopy.hooks.duringVerifyRange = hook
 		for range copyTicksBound {
 			if loop.tick(t); p.paused {
 				break
@@ -2315,7 +2317,7 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		}
 		// Hold this interrupted sweep while its owed repair retries. Do not reset its cursor:
 		// once the repair ends, the same sweep must revisit the range whose mark rolled back.
-		service.blockTextsCopy.duringVerifyRange = func(ctx context.Context, event copyEvent) error {
+		service.blockTextsCopy.hooks.duringVerifyRange = func(ctx context.Context, event copyEvent) error {
 			if event.Step == copyStepVerify && event.Stage == copyStageLocked && owedOf(t, database, document.ID) {
 				return errors.New("the test holds the interrupted verification until its owed repair ends")
 			}
@@ -2350,7 +2352,7 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		calls := newBoundedCalls(t, database, document.ID, items)
 		thisBuild := &pausedWrite{name: "this build's write of the next version, read back in both tables", conn: calls.writeConn, write: calls.write}
 		p, hook := pauseAt(database, document.ID, copyStepOwedDelete, copyStageWritten, legacy, thisBuild)
-		service.blockTextsCopy.duringOwedEntry = hook
+		service.blockTextsCopy.hooks.duringOwedEntry = hook
 		loop := &copyLoop{service: service}
 		for range copyTicksBound {
 			if loop.tick(t); p.paused {
@@ -2514,13 +2516,13 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 		}
 		return nil
 	}
-	c.duringCopyBatch, c.duringVerifyRange, c.duringOwedEntry = record, record, record
+	c.hooks.duringCopyBatch, c.hooks.duringVerifyRange, c.hooks.duringOwedEntry = record, record, record
 	type planRead struct {
 		step string
 		err  error
 	}
 	var plans []planRead
-	c.duringCopyPlan = func(ctx context.Context, event copyEvent) {
+	c.hooks.duringCopyPlan = func(ctx context.Context, event copyEvent) {
 		if event.Artifact == document.ID {
 			plans = append(plans, planRead{event.Step, takeOwnerLock(ctx, database, document.ID)})
 		}
@@ -2619,11 +2621,11 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"the sweep's owed entry", func(t *testing.T) {
-			c.stopCopy = func(event copyEvent) bool { return event.Step == copyStepOwedEntry && event.Artifact == document.ID }
+			c.hooks.stopCopy = func(event copyEvent) bool { return event.Step == copyStepOwedEntry && event.Artifact == document.ID }
 			// The sweep retries an insert that rolled back before stopping at its commit.
 			mark := len(txs)
 			untilWritten(t, mark, copyStepOwedEntry)
-			c.stopCopy = nil
+			c.hooks.stopCopy = nil
 			entries := requireStep(t, copyStepOwedEntry, 1)
 			retried := slices.ContainsFunc(txs[mark:], func(tx boundedTx) bool { return tx.step == copyStepOwedEntry && tx.ended == copyStageRolledBack })
 			switch {
@@ -2641,9 +2643,9 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 			}
 		}},
 		{"the plan of an oversized version", func(t *testing.T) {
-			c.stopCopy = func(event copyEvent) bool { return event.Step == copyStepSubBatch && event.Stage == copyStagePlanned }
+			c.hooks.stopCopy = func(event copyEvent) bool { return event.Step == copyStepSubBatch && event.Stage == copyStagePlanned }
 			loop.tick(t)
-			c.stopCopy = nil
+			c.hooks.stopCopy = nil
 			requirePlans(t, copyStepSubBatch)
 		}},
 		{"a copy sub-batch", func(t *testing.T) {
@@ -2864,7 +2866,7 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 				}
 			}()
 			legacyWrite(t, database, document.ID, 2, []string{"list"}, []string{"# A heading an earlier build added\n" + markdown})
-			c.stopCopy = func(event copyEvent) bool { return event.Step == copyStepReplace && event.Artifact == document.ID }
+			c.hooks.stopCopy = func(event copyEvent) bool { return event.Step == copyStepReplace && event.Artifact == document.ID }
 			// Once all dependents detached, a missed replacement is retried as a repair.
 			// Re-arm this step's fixture so its own count and index are still exercised.
 			replaced := false
@@ -2898,7 +2900,7 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 			if !replaced {
 				t.Fatalf("no holder replacement committed in %d ticks: %s", copyTicksBound, copyState(t, database))
 			}
-			c.stopCopy = nil
+			c.hooks.stopCopy = nil
 			detached := 0
 			for _, tx := range requireStep(t, copyStepDetach, copyBatchRows) {
 				detached += boolCount(tx.rows > 0)
@@ -3137,7 +3139,7 @@ func oversizedCopyPastTheBatchDeadline(t *testing.T, r *oversizedRow) {
 	c := &r.service.blockTextsCopy
 	c.limits.oversizedBytesPerSecond = oversizedTestRate
 	if *oversizedFixedDeadline {
-		c.oversizedGoDeadline = func(time.Duration) time.Duration { return copyBatchDeadline }
+		c.hooks.oversizedGoDeadline = func(time.Duration) time.Duration { return copyBatchDeadline }
 	}
 	r.large.during = func(ctx context.Context, event copyEvent) error {
 		if event.Step == copyStepSubBatch && event.Stage == copyStageWritten {
@@ -3251,7 +3253,7 @@ func oversizedLargeDependentOfARepairedHolder(t *testing.T, r *oversizedRow) {
 	dependent := largeText(17, oversizedChildBytes)
 	r.legacyWrite(t, []string{"dependent", "holder"}, []string{dependent, holder})
 	var ordinary []copyEvent
-	r.service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+	r.service.blockTextsCopy.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 		if event.Artifact == r.document.ID && event.Step == copyStepDetach && event.Stage == copyStageCommitted && event.Rows > 0 {
 			ordinary = append(ordinary, event)
 		}
@@ -3368,7 +3370,7 @@ func oversizedSubstringAfterTheWrite(t *testing.T, r *oversizedRow) {
 		return nil
 	}
 	decisionEnded := ""
-	c.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+	c.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 		if event.Artifact == r.document.ID && event.Step == copyStepRehold &&
 			(event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack) {
 			decisionEnded = event.Stage
@@ -3402,7 +3404,7 @@ func oversizedSubstringAfterTheWrite(t *testing.T, r *oversizedRow) {
 		t.Fatal("no fresh storage decision named the version in rehold or rolled back on its deadline")
 	}
 	var atDelete *spanAs
-	c.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+	c.hooks.duringOwedEntry = func(_ context.Context, event copyEvent) error {
 		if event.Artifact == r.document.ID && event.Stage == copyStageChecked {
 			atDelete = new(readSpan(t, r.database, r.document.ID, "b", 1))
 		}
@@ -3500,7 +3502,7 @@ func oversizedLegacyRewriteBetweenTransactions(t *testing.T, r *oversizedRow) {
 	c := &r.service.blockTextsCopy
 	checked, ended := false, ""
 	deleted := -1
-	c.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+	c.hooks.duringOwedEntry = func(_ context.Context, event copyEvent) error {
 		switch {
 		case event.Artifact != r.document.ID:
 		case event.Stage == copyStageChecked:
@@ -3535,7 +3537,7 @@ func oversizedLegacyRewriteBetweenTransactions(t *testing.T, r *oversizedRow) {
 			r.legacyWrite(t, []string{"big"}, []string{newer})
 		}
 	}
-	c.duringOwedEntry = nil
+	c.hooks.duringOwedEntry = nil
 	if !r.large.committed(copyStepCheck, "big") {
 		t.Fatal("the tick compared the large key in no transaction of its own before the delete")
 	}
@@ -3567,7 +3569,7 @@ func newOversizedRow(t *testing.T) *oversizedRow {
 	document := newCopyDocument(t, database, "oversized")
 	service, logs := copyService(t, database)
 	large := &largeKeyTxs{t: t, database: database, document: document.ID}
-	service.blockTextsCopy.duringOversizedCopy = large.hook
+	service.blockTextsCopy.hooks.duringOversizedCopy = large.hook
 	return &oversizedRow{database: database, document: document, service: service, logs: logs, loop: &copyLoop{service: service}, large: large}
 }
 
@@ -3603,7 +3605,7 @@ func (r *oversizedRow) keepOverCap(texts ...string) {
 func (r *oversizedRow) finish(t *testing.T) largeKeyTx {
 	t.Helper()
 	c := &r.service.blockTextsCopy
-	r.large.during, c.duringCopyBatch, c.duringOwedEntry = nil, nil, nil
+	r.large.during, c.hooks.duringCopyBatch, c.hooks.duringOwedEntry = nil, nil, nil
 	r.loop.toTheEnd(t, r.database)
 	requireConsistent(t, r.database)
 	want := textsOf(t, r.database, oldTextsQuery)
@@ -3961,7 +3963,7 @@ func TestOneComparisonAtTheByteCapFitsTheLockedDeadline(t *testing.T) {
 		committed, rolledBack, most int
 	}
 	ends := map[string]*ended{}
-	c.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+	c.hooks.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 		if event.Artifact == document.ID && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack) {
 			step := ends[event.Step]
 			if step == nil {
@@ -3976,7 +3978,7 @@ func TestOneComparisonAtTheByteCapFitsTheLockedDeadline(t *testing.T) {
 		}
 		return nil
 	}
-	c.duringVerifyRange = c.duringCopyBatch
+	c.hooks.duringVerifyRange = c.hooks.duringCopyBatch
 	loop := &copyLoop{service: service}
 	tickUntil := func(what string, done func() bool) {
 		t.Helper()
@@ -4000,7 +4002,7 @@ func TestOneComparisonAtTheByteCapFitsTheLockedDeadline(t *testing.T) {
 
 	var lockedAt time.Time
 	var took time.Duration
-	c.duringCopyBatch, c.duringVerifyRange = nil, func(_ context.Context, event copyEvent) error {
+	c.hooks.duringCopyBatch, c.hooks.duringVerifyRange = nil, func(_ context.Context, event copyEvent) error {
 		switch event.Stage {
 		case copyStageLocked:
 			lockedAt = time.Now()

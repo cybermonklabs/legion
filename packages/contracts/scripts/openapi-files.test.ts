@@ -41,7 +41,7 @@ test("assembly ignores a stale aggregate and preserves the emitter's field order
   }
 });
 
-test("a failed postinstall removes both aggregates as well as their TypeScript modules", () => {
+test("a failed postinstall removes all three aggregates and their TypeScript modules", () => {
   const root = mkdtempSync(join(tmpdir(), "openapi-install-failure-"));
   const postinstall = JSON.parse(
     readFileSync(resolve(import.meta.dir, "../../../package.json"), "utf8")
@@ -49,8 +49,10 @@ test("a failed postinstall removes both aggregates as well as their TypeScript m
   const outputs = [
     "packages/contracts/schemas/dispatch-openapi.json",
     "packages/contracts/schemas/dispatch-openapi-v2.json",
+    "packages/contracts/schemas/dispatch-openapi-test-hooks.json",
     "packages/contracts/src/dispatch-api.generated.ts",
     "packages/contracts/src/dispatch-api-v2.generated.ts",
+    "packages/contracts/src/dispatch-api-test-hooks.generated.ts",
   ];
   try {
     mkdirSync(join(root, "packages/contracts/scripts"), { recursive: true });

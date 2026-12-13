@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,16 +14,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -91,36 +86,6 @@ func TestAnAnswerThatLeftItsAttemptStandsWithNoSecondAttempt(t *testing.T) {
 	}
 }
 
-func TestANewAttemptWaitsAtMostTenMilliseconds(t *testing.T) {
-	t.Parallel()
-	for _, delay := range []time.Duration{0, 7 * time.Millisecond, 10 * time.Millisecond, time.Second} {
-		t.Run(delay.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s := server{writeAttemptDelay: func() time.Duration { return delay }}
-				var firstReturned time.Time
-				runs := 0
-				handler := testAttempt(&s, func(w http.ResponseWriter, r *http.Request) {
-					runs++
-					if runs == 1 {
-						defer func() { firstReturned = time.Now() }()
-						s.writeHandlerError(w, r, serializationFailure(r))
-						return
-					}
-					if got, want := time.Since(firstReturned), min(delay, 10*time.Millisecond); got != want {
-						t.Errorf("wait from return to retry = %v, want %v", got, want)
-					}
-					w.WriteHeader(204)
-				})
-				response := httptest.NewRecorder()
-				handler(response, httptest.NewRequest(http.MethodPost, "/writes", nil))
-				if runs != 2 || response.Code != 204 {
-					t.Fatalf("ran %d times and answered %d", runs, response.Code)
-				}
-			})
-		})
-	}
-}
-
 func TestTheWriteAttemptMetricsCountByRoute(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -163,71 +128,11 @@ func TestTheWriteAttemptMetricsCountByRoute(t *testing.T) {
 	check(3, 1)
 }
 
-func TestTheConflictHooksAreTestHooks(t *testing.T) {
-	t.Parallel()
-	hooks := []string{
-		"POST /api/v1/writes/_test/conflicts",
-		"DELETE /api/v1/writes/_test/conflicts/{id}",
-		"GET /api/v1/writes/_test/attempts",
-		"POST /api/v1/artifacts/_test/recovery-holds",
-	}
-	for _, enabled := range []bool{false, true} {
-		mux := http.NewServeMux()
-		lifetime, cancel := context.WithCancel(t.Context())
-		s := register(mux, lifetime, Deps{TestHooksEnabled: enabled, Identity: identity.HeaderIdentity{People: unrecordedPeople{}}})
-		testcleanup.Add(t, func() { cancel(); s.waitBackground() })
-		for _, version := range []apiVersion{apiV1, apiV2} {
-			index := versionPrefix(version)
-			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, index, nil))
-			if response.Code != http.StatusOK {
-				t.Fatalf("index %s: %d %s", index, response.Code, response.Body.String())
-			}
-			var body struct {
-				Routes []routeIndexEntry `json:"routes"`
-				Items  []routeIndexEntry `json:"items"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			entries := body.Routes
-			if version == apiV2 {
-				entries = body.Items
-			}
-			listed := make(map[string]bool, len(entries))
-			for _, entry := range entries {
-				listed[entry.Method+" "+entry.Path] = true
-			}
-			for _, name := range hooks {
-				method, path, _ := strings.Cut(name, " ")
-				if version == apiV2 {
-					path = testHookV2Pattern(path)
-				}
-				if listed[method+" "+path] != enabled {
-					t.Errorf("index %s lists %s %s=%t with hooks enabled=%t",
-						index, method, path, listed[method+" "+path], enabled)
-				}
-				requestPath := strings.ReplaceAll(path, "{id}", "example")
-				refused := httptest.NewRecorder()
-				mux.ServeHTTP(refused, httptest.NewRequest(method, requestPath, nil))
-				want := http.StatusNotFound
-				if enabled {
-					want = http.StatusUnauthorized
-				}
-				if refused.Code != want {
-					t.Errorf("%s %s with hooks enabled=%t: %d %s, want %d",
-						method, requestPath, enabled, refused.Code, refused.Body.String(), want)
-				}
-			}
-		}
-	}
-}
-
 func TestEveryV2WriteRouteDeclaresWriteConflict(t *testing.T) {
 	t.Parallel()
 	_, document := readOpenAPI(t, apiV2)
 	var writes, infra979 int
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		if route.Version != apiV2 || !writeMethod(route.Method) {
 			continue
 		}
@@ -401,54 +306,4 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 			}
 		})
 	}
-}
-
-func checkCanceledAttempt(t *testing.T) {
-	t.Helper()
-	var s server
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	runs := 0
-	h := testAttempt(&s, func(w http.ResponseWriter, r *http.Request) {
-		runs++
-		store.AttemptFrom(r.Context()).AddWait(func(ctx context.Context) error {
-			cancel()
-			return ctx.Err()
-		})
-		s.writeHandlerError(w, r, serializationFailure(r))
-	})
-	response := httptest.NewRecorder()
-	h(response, httptest.NewRequest(http.MethodPost, "/writes", nil).WithContext(ctx))
-	requireWriteConflict(t, response, "")
-	if runs != 1 || response.Flushed || !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatalf("canceled attempt ran %d times (want 1), flushed=%t (want false), context error=%v (want canceled)", runs, response.Flushed, ctx.Err())
-	}
-}
-
-func checkRetryBudget(t *testing.T) {
-	t.Helper()
-	synctest.Test(t, func(t *testing.T) {
-		const budget = 10 * time.Second
-		s := server{requestKeyRunLimit: budget}
-		start := time.Now()
-		runs := 0
-		h := testAttempt(&s, func(w http.ResponseWriter, r *http.Request) {
-			runs++
-			time.Sleep(7 * time.Second)
-			store.AttemptFrom(r.Context()).AddWait(func(ctx context.Context) error {
-				<-ctx.Done()
-				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					t.Errorf("room recovery ended with %v, want the deadline", ctx.Err())
-				}
-				return ctx.Err()
-			})
-			s.writeHandlerError(w, r, serializationFailure(r))
-		})
-		w := httptest.NewRecorder()
-		h(w, httptest.NewRequest(http.MethodPost, "/writes", nil))
-		requireWriteConflict(t, w, "")
-		if elapsed := time.Since(start); elapsed != budget || runs != 1 {
-			t.Fatalf("waited %v over %d attempts, want %v with no second attempt", elapsed, runs, budget)
-		}
-	})
 }

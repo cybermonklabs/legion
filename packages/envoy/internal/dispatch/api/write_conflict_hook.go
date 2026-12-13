@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -93,7 +95,7 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := writeConflictCase{id: uuid.NewString(), route: input.Method + " " + input.Path, attempt: number, fault: fault}
-	h := s.conflictHook
+	h := s.hooks.conflictHook
 	h.mu.Lock()
 	h.cases = append(h.cases, c)
 	h.mu.Unlock()
@@ -105,7 +107,7 @@ func (s *server) clearWriteConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	h := s.conflictHook
+	h := s.hooks.conflictHook
 	h.mu.Lock()
 	h.cases = slices.DeleteFunc(h.cases, func(c writeConflictCase) bool { return c.id == id })
 	h.mu.Unlock()
@@ -122,7 +124,7 @@ func (s *server) readWriteAttempts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "method and exact path are required")
 		return
 	}
-	h := s.conflictHook
+	h := s.hooks.conflictHook
 	h.mu.Lock()
 	attempts := append([]writeAttemptTrace{}, h.attempts[method+" "+path]...)
 	h.mu.Unlock()
@@ -158,6 +160,72 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// armConflictFaults gives a server with Deps.TestHooks.Enabled its write-conflict hook
+// (serverHooks.conflictHook), which register arms once the routes are mounted. A server without
+// the hooks has none, so its writes are never traced or faulted.
+func (s *server) armConflictFaults() {
+	if s.deps.TestHooks.Enabled {
+		s.hooks.conflictHook = &writeConflictHook{attempts: make(map[string][]writeAttemptTrace)}
+	}
+}
+
+// writeAttemptRequestID is the id writeAttempts gives one write request's attempts in their
+// traces: a new one on a server with the write-conflict hook, and none on a server without.
+func (s *server) writeAttemptRequestID() string {
+	if s.hooks.conflictHook == nil {
+		return ""
+	}
+	return uuid.NewString()
+}
+
+// writeAttemptTraced is one attempt's trace, begun before its handler runs (traceWriteAttempt) and
+// recorded once it has answered (recordWriteAttempt). Its zero value, on a server without the
+// write-conflict hook, traces nothing.
+type writeAttemptTraced struct {
+	hook  *writeConflictHook
+	trace writeAttemptTrace
+}
+
+// traceWriteAttempt begins the trace of attempt number of a write request, arming the fault a
+// case of the hook holds for that attempt.
+func (s *server) traceWriteAttempt(r *http.Request, requestID string, number int, attempt *store.Attempt) writeAttemptTraced {
+	h := s.hooks.conflictHook
+	if h == nil {
+		return writeAttemptTraced{}
+	}
+	return writeAttemptTraced{hook: h, trace: h.start(r, requestID, number, s.clock().Now(), attempt)}
+}
+
+// recordWriteAttempt records the attempt's trace with the status it answered, and answers what
+// adds the attempt's room recoveries once the runner has waited for them (writeConflictHook.record),
+// nil where there is nothing to add.
+func (s *server) recordWriteAttempt(r *http.Request, traced writeAttemptTraced, status int, attempt *store.Attempt) func() {
+	if traced.hook == nil {
+		return nil
+	}
+	traced.trace.EndedAt = s.clock().Now()
+	return traced.hook.record(r, traced.trace, status, attempt)
+}
+
+// beforeWriteAttempt is TestHooks.BeforeWriteAttempt's answer for attempt number of r, nil on a
+// server without the hooks or without that function.
+func (s *server) beforeWriteAttempt(r *http.Request, number int) error {
+	before := s.deps.TestHooks.BeforeWriteAttempt
+	if !s.deps.TestHooks.Enabled || before == nil {
+		return nil
+	}
+	return before(r, number)
+}
+
+// testWriteAttemptWait is the wait a test set before a write's next attempt
+// (serverHooks.writeAttemptDelay), and whether one is set.
+func (s *server) testWriteAttemptWait() (time.Duration, bool) {
+	if s.hooks.writeAttemptDelay == nil {
+		return 0, false
+	}
+	return s.hooks.writeAttemptDelay(), true
 }
 
 func (h *writeConflictHook) start(r *http.Request, id string, number int, started time.Time, attempt *store.Attempt) writeAttemptTrace {

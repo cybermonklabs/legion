@@ -2,6 +2,7 @@ package schemanodes
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -14,6 +15,16 @@ import (
 )
 
 const futureAttributeKey = "future_attribute_key"
+
+// decodeSchema reads body, a block schema's JSON, failing the test when it does not decode.
+func decodeSchema(t *testing.T, body []byte) pmdoc.BlockSchema {
+	t.Helper()
+	var value pmdoc.BlockSchema
+	if err := json.Unmarshal(body, &value); err != nil {
+		t.Fatalf("decode a block schema: %v", err)
+	}
+	return value
+}
 
 func TestEverySupertagHasATypedStruct(t *testing.T) {
 	ctx := context.Background()

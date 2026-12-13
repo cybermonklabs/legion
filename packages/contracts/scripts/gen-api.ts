@@ -5,14 +5,18 @@ import openapiTS, { astToString, type OpenAPI3 } from "openapi-typescript";
 import { assembleOpenAPI } from "./openapi-files";
 
 // The Go route table emits one committed file per path and component under
-// schemas/dispatch-openapi/ and dispatch-openapi-v2/. This script assembles both
-// uncommitted JSON documents before rendering their uncommitted TypeScript modules.
-// A default developer root install runs this script as its postinstall; CI installs
-// pass --ignore-scripts and run explicit producers before readers. Every consuming
-// package's typecheck runs it too. No Go toolchain is needed: the Go drift check holds
-// the entries to the route table. Direct tsc/editor runs read the last render, so run
-// bun run gen:api here after a pull or branch switch. On a failed developer postinstall
-// the root recipe removes both TypeScript modules; a failed explicit producer stops
+// schemas/dispatch-openapi/, dispatch-openapi-v2/ and dispatch-openapi-test-hooks/.
+// The public documents have no test hooks; only the testhooks build emits the third.
+// This script assembles all three ignored JSON documents before rendering their
+// ignored TypeScript modules. A default developer root install runs this script as
+// its postinstall; CI installs pass --ignore-scripts and run explicit producers
+// before readers. Every consuming package's typecheck runs it too. No Go toolchain
+// is needed: the Go drift checks hold the entries to the route table
+// (`go run -tags testhooks ./cmd/dispatch openapi --check` checks all three).
+// Direct tsc/editor runs read the last render, so run bun run gen:api here after a
+// pull or branch switch. Only type checks read the modules: each barrel uses
+// `export type *`, which Bun erases. On a failed developer postinstall the root
+// recipe removes all three aggregates and modules; a failed explicit producer stops
 // its reader rather than letting it consume types from an earlier successful render.
 
 // A schema name reaches the file as an exported alias, so it has to be spellable as one.
@@ -51,13 +55,14 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
   Suggestion: true,
 };
 
-// The two documents `envoy-dispatch openapi` writes, one per version of the API, and the module
-// each renders into. Each is a module of its own because the two documents share schema names
-// (`Issue`, `Actor`, ...): `/api/v1`'s is re-exported by the `dispatch-api.ts` barrel with the
-// hand-written split, and `/api/v2`'s by `dispatch-api-v2.ts`, under the subpath export
-// `@legion/contracts/dispatch-api-v2`, so no `export type *` of one name meets another (TS2308).
-// Only `/api/v1`'s module has a split beside it, so only it leaves the split's names out and
-// renders `SplitOwnedSchemaName`.
+// The documents `envoy-dispatch openapi` writes, one per version of the API and the test hooks'
+// own, and the module each renders into. Each is a module of its own because the documents share
+// schema names (`Issue`, `Actor`, `ErrorBody`, ...): `/api/v1`'s is re-exported by the
+// `dispatch-api.ts` barrel with the hand-written split, `/api/v2`'s by `dispatch-api-v2.ts`, under
+// the subpath export `@legion/contracts/dispatch-api-v2`, and the test hooks' by
+// `dispatch-api-test-hooks.ts`, under `@legion/contracts/dispatch-api-test-hooks`, so no
+// `export type *` of one name meets another (TS2308). Only `/api/v1`'s module has a split beside
+// it, so only it leaves the split's names out and renders `SplitOwnedSchemaName`.
 const MODULES = [
   {
     document: "schemas/dispatch-openapi.json",
@@ -67,6 +72,11 @@ const MODULES = [
   {
     document: "schemas/dispatch-openapi-v2.json",
     output: "src/dispatch-api-v2.generated.ts",
+    split: false,
+  },
+  {
+    document: "schemas/dispatch-openapi-test-hooks.json",
+    output: "src/dispatch-api-test-hooks.generated.ts",
     split: false,
   },
 ] as const;

@@ -75,13 +75,14 @@ func Require(t testing.TB, dir string) {
 // and can still hold one build's files to the rule. It selects those files as the configured
 // planner's tag filter (configurations.TaggedFilter in tools/bazelci) does, so that it reads
 // exactly the files whose tests that tag's CI unit runs: each _test.go file directly in dir whose
-// `//go:build` line, in the comments before the package clause, reads the tag alone, whitespace
+// `//go:build` line, in the comments before the package clause, reads the tag alone, or the tag
+// joined with the module's base tag (`<tag> && testhooks` or `testhooks && <tag>`), whitespace
 // aside, whatever the file's name. It fails t, naming the file, for each file whose constraint
-// names the tag in any other shape (a conjunction, a disjunction, a negation, a parenthesised form,
-// which parses to the bare tag but is not its text), since that filter refuses such a file; it
-// reads none of that file's tests. A file with no constraint, or one whose constraint does not name
-// the tag, it passes over. Over the files it selects it reports as Require does, and it fails t
-// when they hold no test.
+// names the tag in any other shape (any other conjunction, a disjunction, a negation, a
+// parenthesised form, which parses to the bare tag but is not its text), since that filter refuses
+// such a file; it reads none of that file's tests. A file with no constraint, or one whose
+// constraint does not name the tag, it passes over. Over the files it selects it reports as Require
+// does, and it fails t when they hold no test.
 func RequireTag(t testing.TB, dir, tag string) {
 	t.Helper()
 	if abs, err := filepath.Abs(dir); err == nil {
@@ -98,12 +99,12 @@ func RequireTag(t testing.TB, dir, tag string) {
 		return
 	}
 	if len(misshapen) > 0 {
-		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s` alone:\n\t%s\n"+
-			"the configured planner's tag filter (configurations.TaggedFilter in tools/bazelci) refuses such a file, which fails CI's planning before any test of the tag runs: put the tag's tests in a file constrained by `//go:build %s` alone",
-			dir, tag, tag, strings.Join(misshapen, "\n\t"), tag)
+		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s`, `//go:build %s && %s` or `//go:build %s && %s`:\n\t%s\n"+
+			"the configured planner's tag filter (configurations.TaggedFilter in tools/bazelci) refuses such a file, which fails CI's planning before any test of the tag runs: put the tag's tests in a file constrained by one of those (%s is the module's base tag, which every go test of the module passes beside its own)",
+			dir, tag, tag, tag, baseTag, baseTag, tag, strings.Join(misshapen, "\n\t"), baseTag)
 	}
 	read, broken, marked, err := serialTestsIn(selected)
-	report(t, "the `//go:build "+tag+"` files of "+dir, read, broken, marked, err)
+	report(t, "the files of build tag "+tag+" in "+dir, read, broken, marked, err)
 }
 
 // report is the verdict of Require and RequireTag on the tests read in where, which serialTests
@@ -164,9 +165,10 @@ func testFiles(dir string) ([]string, error) {
 
 // filesOfTag answers which of the test files at paths the CI unit of tag runs the tests of, by
 // the configured planner's tag filter's reading. selected are those whose `//go:build` line reads
-// the tag alone, whitespace aside. misshapen are the names of those whose constraint names the tag
-// in any other shape, each with its `//go:build` line. It parses each file's package clause and
-// the comments before it alone, since a constraint binds only there.
+// the tag alone, or the tag joined with baseTag in either order, whitespace aside (tagOf).
+// misshapen are the names of those whose constraint names the tag in any other shape, each with
+// its `//go:build` line. It parses each file's package clause and the comments before it alone,
+// since a constraint binds only there.
 func filesOfTag(paths []string, tag string) (selected, misshapen []string, err error) {
 	fset := token.NewFileSet()
 	for _, path := range paths {
@@ -178,7 +180,7 @@ func filesOfTag(paths []string, tag string) (selected, misshapen []string, err e
 		if line == "" {
 			continue
 		}
-		if strings.TrimSpace(strings.TrimPrefix(line, "//go:build")) == tag {
+		if tagOf(strings.TrimSpace(strings.TrimPrefix(line, "//go:build"))) == tag {
 			selected = append(selected, path)
 			continue
 		}
@@ -198,6 +200,27 @@ func filesOfTag(paths []string, tag string) (selected, misshapen []string, err e
 		}
 	}
 	return selected, misshapen, nil
+}
+
+// baseTag is the envoy module's base build tag: every go test of the module passes it beside a
+// tag of its own (`-tags memory,testhooks`), so a file of a tag that names a symbol only the test
+// hooks' build declares carries `//go:build <tag> && testhooks`, which the tag's CI step selects
+// (configurations.TaggedFilter in tools/bazelci).
+const baseTag = "testhooks"
+
+// joinedWithBase reads a constraint that joins one build tag with baseTag, in either order,
+// whitespace around the `&&` aside: the first group or the second holds the other tag.
+var joinedWithBase = regexp.MustCompile(`^(?:([[:alnum:]_.]+)[[:space:]]*&&[[:space:]]*` + baseTag +
+	`|` + baseTag + `[[:space:]]*&&[[:space:]]*([[:alnum:]_.]+))$`)
+
+// tagOf is the tag a constraint's text stands for in a run that passes baseTag, as
+// configurations.TaggedFilter reads it: the other tag of `<tag> && testhooks` or
+// `testhooks && <tag>`, and otherwise the text itself.
+func tagOf(text string) string {
+	if match := joinedWithBase.FindStringSubmatch(text); match != nil {
+		return match[1] + match[2]
+	}
+	return text
 }
 
 // goBuildLine is file's first `//go:build` line among the comments before its package clause, the
