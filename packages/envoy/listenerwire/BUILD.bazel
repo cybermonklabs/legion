@@ -10,6 +10,8 @@ go_library(
         "expects_reply.go",
         "legion_project_token_generated.go",
         "listenerwire.go",
+        "role_claim.go",
+        "role_claim_generated.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -31,10 +33,12 @@ go_test(
         "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
+        "role_claim_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/contracts:fixtures/envelope-blank-fields.json",  # keep
+        "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
     ],
@@ -60,6 +64,7 @@ filegroup(
         "catchup_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
+        "role_claim_generated.go",
     ] + glob(["testdata/catchup/*.json"]),
     visibility = ["//packages/contracts:__pkg__"],
 )

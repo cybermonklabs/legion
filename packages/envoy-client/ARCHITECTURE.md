@@ -17,8 +17,9 @@ It has no release of its own: the plugins inline it in their bundles.
 
 - `src/native.ts`: the native session API, whose implementation in `src/native/` connects directly to NATS in the session account.
   `session.ts` drives frame acceptance, catch-up, host delivery and position writes; `frame-acceptance.ts` decides which frames the context may read, and `activation.ts` binds activation to its registration.
-  `positions.ts` confirms reads at the stream's leader before using them and writes receipts by compare-and-set; `receipts.ts` sends held-role receipts through the role service.
+  `positions.ts` confirms reads at the stream's leader before using them and writes receipts by compare-and-set; role reads use the declared NATS wire, and `receipts.ts` sends held-role receipts through the role service.
   `inbox.ts` and `catchup-client.ts` keep attempts on the context's permitted reply subjects.
+  Canonical granted role claims bind the holder to the session and process, with each project's handled position separate from its traversal position and expiry floor.
   `publish.ts`, `session-end.ts` and `scope.ts` implement sends, session retirement and context changes.
   Native periods and clocks are injected, and wire forms come only from `@legion/contracts`.
 

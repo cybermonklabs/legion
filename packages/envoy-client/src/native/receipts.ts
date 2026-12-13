@@ -129,6 +129,9 @@ export interface RoleReceiptsOptions {
   readonly transport: RoleServiceTransport;
   readonly clock: NativeClock;
   readonly periods: NativePeriods;
+  /** A success answer's committed position for the receipt's mailbox, which the role adapter
+   *  takes as committed progress. */
+  readonly onCommitted: (hold: RoleHold, position: bigint) => void;
 }
 
 interface Receipt {
@@ -153,6 +156,7 @@ export class RoleReceipts {
   private readonly transport: RoleServiceTransport;
   private readonly clock: NativeClock;
   private readonly periods: NativePeriods;
+  private readonly onCommitted: (hold: RoleHold, position: bigint) => void;
   private readonly queues = new Map<string, Queue>();
   private readonly counts: Record<RoleReceiptCounter, number>;
   private closed = false;
@@ -162,6 +166,7 @@ export class RoleReceipts {
     this.transport = options.transport;
     this.clock = options.clock;
     this.periods = options.periods;
+    this.onCommitted = options.onCommitted;
     this.counts = zeroCounts(ROLE_RECEIPT_COUNTERS);
   }
 
@@ -285,6 +290,7 @@ export class RoleReceipts {
       case "success":
         this.counts.completed += 1;
         queue.receipts.shift();
+        this.onCommitted(queue.hold, answer.position);
         this.send(queue);
         return;
       case "retry":

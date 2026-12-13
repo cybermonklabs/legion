@@ -30,7 +30,7 @@ import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/nati
 import type { PositionEvent } from "../../src/native/positions";
 import type { NativePresenceMetadata } from "../../src/native/presence";
 import type { SenderBudget } from "../../src/native/publish";
-import type { NativeRoleReads } from "../../src/native/roles";
+import type { HeldRole } from "../../src/native/roles";
 import {
   type AgentStreamControl,
   type NativeSession,
@@ -386,19 +386,13 @@ export interface SessionStart {
   readonly dialPlan?: NatsDialPlan;
   /** The token answer the session presents: TOKEN unless given. */
   readonly token?: TokenAnswer;
-  /** The role reads the session calls for a role it holds: none answered unless given. */
-  readonly roleReads?: NativeRoleReads;
+  readonly roles?: readonly HeldRole[];
   /** Whether the deployment sets a sender rate: `unrated` unless given. */
   readonly senderBudget?: SenderBudget;
   /** The session's random source: the platform's cryptographic one unless given. */
   readonly random?: RandomBytes;
 }
 
-/** Role reads that answer nothing, for a session that holds no role. */
-export const UNANSWERED_ROLE_READS: NativeRoleReads = {
-  catchup: async () => ({ type: "lost" }),
-  committedPosition: async () => ({ type: "lost" }),
-};
 
 /** The options `startSession` starts `user`'s session with: the cluster, the driven clock and
  *  `start.token`, TOKEN unless given. The connection options are the ones a host gives: the
@@ -428,7 +422,7 @@ export function sessionOptions(start: SessionStart): NativeSessionOptions {
     onAgentStreamControl: (control) => {
       start.controls?.push(control);
     },
-    roleReads: start.roleReads ?? UNANSWERED_ROLE_READS,
+    ...(start.roles === undefined ? {} : { roles: start.roles }),
     senderBudget: start.senderBudget ?? "unrated",
   };
 }

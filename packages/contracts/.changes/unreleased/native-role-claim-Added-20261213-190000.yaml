@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Canonical role claim request and granted-answer schemas, with matching TypeScript and Go readers
+  and shared vectors. Granted answers name the holder's session and process, its generation and
+  epoch, and each project's handled position and expiry floor. Integral JSON decimal and exponent
+  spellings decode by value in both languages.
+time: 2026-12-13T19:00:00Z
+custom:
+  Issue: pr9105

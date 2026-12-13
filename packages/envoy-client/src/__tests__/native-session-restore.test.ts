@@ -34,7 +34,6 @@ import {
   copyHeaders,
   positionWhen,
   readPosition,
-  requestsAnswered,
   SOURCE_STREAM,
   START_MS,
   type StoredCopy,
@@ -53,9 +52,9 @@ import type { NativeSession } from "../native/session";
 // cluster with a host whose durable record is a file outside NATS and its restores: a rolled-back,
 // lost or restored position re-reads what the host handled and the host's record answers it
 // already-applied; the host's outages and crashes lose no message; the record keeps an entry
-// 72 hours plus the clock margin; a replay moves no position. A read's accounted writes follow the
-// copies it hands over, so a row that asserts a copy's own write reads it from a watch of the
-// position key (`watchPosition`). Run it alone:
+// 72 hours plus the clock margin from its handling, not its store; a replay moves no position. A
+// read's accounted writes follow the copies it hands over, so a row that asserts a copy's own
+// write reads it from a watch of the position key (`watchPosition`). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-restore.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -70,6 +69,7 @@ const CRASH_BETWEEN = sessionUser("sess-restore-crash-between");
 const CRASH_AFTER = sessionUser("sess-restore-crash-after");
 const RETAIN_AHEAD = sessionUser("sess-restore-retain-ahead");
 const RETAIN_BEHIND = sessionUser("sess-restore-retain-behind");
+const LATE_HANDLED = sessionUser("sess-restore-late-handled");
 const REPLAY = sessionUser("sess-restore-replay");
 const PROFILE = sessionUser("sess-restore-profile");
 const RESTORED = sessionUser("sess-restore-restored");
@@ -81,6 +81,7 @@ const RESTORED_SECOND: NativeSessionUser = {
 };
 
 const HOUR_MS = 60 * 60 * 1000;
+const CLOCK_MARGIN_MS = 5 * 60 * 1000;
 
 describe.skipIf(!nativeClusterEnabled)("the native session's restore and return cases", () => {
   const cluster = nativeCluster(clusterDirectory, {
@@ -94,6 +95,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       CRASH_AFTER,
       RETAIN_AHEAD,
       RETAIN_BEHIND,
+      LATE_HANDLED,
       REPLAY,
       PROFILE,
       RESTORED,
@@ -302,43 +304,102 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     }
   });
 
-  test("the host record answers already-applied for a retry 72 hours plus the clock margin after handling, by a host clock ahead of NATS's or behind it, and keeps its first entry past any count", async () => {
-    // No heartbeat or presence within the hours the clock moves.
-    const slow = nativePeriods({ heartbeatMs: 100 * HOUR_MS, presenceMs: 100 * HOUR_MS });
-    for (const [user, skewMs] of [
-      [RETAIN_AHEAD, 5 * 60 * 1000],
-      [RETAIN_BEHIND, -5 * 60 * 1000],
-    ] as const) {
+  test("a copy stored at hour 0 and handled at hour 70 stays recorded when a rolled-back read and a newly stored retry reach the host at hour 80", async () => {
+    const directory = hostDirectory();
+    const clock = drivenClock(START_MS);
+    const publicationId = randomId128();
+    const copy = await storeCopy(cluster, harness, LATE_HANDLED, {
+      label: "late",
+      publicationId,
+    });
+    clock.advance(70 * HOUR_MS);
+    const handling = hostStandIn({ directory, now: () => clock.now() });
+    const first = await begin(LATE_HANDLED, handling, { clock });
+    const handled = await positionAt(LATE_HANDLED, copy.seq);
+    await first.session.close();
+    clock.advance(10 * HOUR_MS);
+    await (await bucket()).put(
+      envoyNativePositionKey(LATE_HANDLED.sid, LATE_HANDLED.ctx),
+      encodeEnvoyNativePosition({
+        ...handled,
+        mailbox_seq: copy.previous,
+        read_seq: copy.previous,
+      })
+    );
+    const retry = await storeCopy(cluster, harness, LATE_HANDLED, {
+      label: "late",
+      publicationId,
+      nonce: randomId128(),
+    });
+    const host = hostStandIn({ directory, now: () => clock.now() });
+    const watch = await watchPosition(harness, LATE_HANDLED);
+    try {
+      await begin(LATE_HANDLED, host, { clock });
+      for (const seq of [copy.seq, retry.seq]) {
+        const position = await until(`the hour-80 write at ${seq}`, () =>
+          watch.writes.find((write) => write.mailbox_seq === seq)
+        );
+        expect(position.outcome).toBe("repeat");
+      }
+    } finally {
+      watch.stop();
+    }
+    expect(answered(host, LATE_HANDLED.sid, copy.digest)).toEqual([
+      "applied",
+      "already-applied",
+      "already-applied",
+    ]);
+    expect(shown(host, LATE_HANDLED.sid)).toEqual([copy.digest]);
+  });
+
+  for (const [user, sign, skewMs] of [
+    [RETAIN_AHEAD, "ahead of", CLOCK_MARGIN_MS],
+    [RETAIN_BEHIND, "behind", -CLOCK_MARGIN_MS],
+  ] as const) {
+    test(`a retry 72 hours after handling is answered already-applied by a host restarted on a clock the declared margin ${sign} the clock the handling was recorded on, and the entry outlasts 40 newer ones`, async () => {
+      const directory = hostDirectory();
       const clock = drivenClock(START_MS);
-      const host = hostStandIn({
-        directory: hostDirectory(),
-        now: () => clock.now() + skewMs,
-        clockMarginMs: Math.abs(skewMs),
-      });
       const publicationId = randomId128();
-      const first = await storeCopy(cluster, harness, user, { label: "first", publicationId });
+      const copy = await storeCopy(cluster, harness, user, { label: "first", publicationId });
       const many = [];
       for (let i = 0; i < 40; i += 1)
         many.push(await storeCopy(cluster, harness, user, { label: `count ${i}` }));
-      await begin(user, host, { clock, periods: slow });
+      const handling = hostStandIn({
+        directory,
+        now: () => clock.now(),
+        clockMarginMs: CLOCK_MARGIN_MS,
+      });
+      const first = await begin(user, handling, { clock });
       await positionAt(user, many[many.length - 1]?.seq ?? 0);
-      // A request still out when the clock jumps would count as lost, and its retry would wait on
-      // a timer this row never reaches.
-      await requestsAnswered(clock, slow);
-      // The oldest age at which the record must still hold the entry.
-      clock.advance(host.retentionMs);
+      await first.session.close();
+      clock.advance(72 * HOUR_MS);
+      // A skew the stamping clock shares cancels out of an entry's age, so the record is read
+      // again by a host whose clock is off the one that stamped it: ahead, the entry reads
+      // 72 hours and the margin old; behind, 72 hours less the margin.
+      const host = hostStandIn({
+        directory,
+        now: () => clock.now() + skewMs,
+        clockMarginMs: CLOCK_MARGIN_MS,
+      });
       const retry = await storeCopy(cluster, harness, user, {
         label: "retry",
         publicationId,
         nonce: randomId128(),
       });
-      const position = await positionAt(user, retry.seq);
-      expect(position.outcome).toBe("repeat");
-      expect(answered(host, user.sid, first.digest)).toEqual(["applied", "already-applied"]);
-      expect(shown(host, user.sid).filter((key) => key === first.digest)).toHaveLength(1);
-      expect(host.retentionMs).toBe(72 * HOUR_MS + Math.abs(skewMs));
-    }
-  });
+      const watch = await watchPosition(harness, user);
+      try {
+        await begin(user, host, { clock });
+        const position = await until("the retry's write", () =>
+          watch.writes.find((write) => write.mailbox_seq === retry.seq)
+        );
+        expect(position.outcome).toBe("repeat");
+      } finally {
+        watch.stop();
+      }
+      expect(answered(host, user.sid, copy.digest)).toEqual(["applied", "already-applied"]);
+      expect(shown(host, user.sid).filter((key) => key === copy.digest)).toHaveLength(1);
+    });
+  }
 
   test("a replay frame reaches the host as a replay and moves no position", async () => {
     const stand = hostStandIn({ directory: hostDirectory() });
@@ -375,13 +436,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     expect(shown(stand, REPLAY.sid)).toEqual([copy.digest, replayed.digest, later.digest]);
   });
 
-  test("the session exposes the admission profile its token answer decodes to, as data", async () => {
-    const decoded = decodeTokenAnswer(encodeTokenAnswer(TOKEN));
+  test("the session exposes the admission profile and version its token answer decodes to, a pair other than the default, as data", async () => {
+    const decoded = decodeTokenAnswer(
+      encodeTokenAnswer({
+        ...TOKEN,
+        admission_profile: "restore-test-profile",
+        admission_profile_version: "23",
+      })
+    );
     if (decoded === undefined) throw new Error("the token answer did not decode");
     const { session } = await begin(PROFILE, hostStandIn({ directory: hostDirectory() }), {
       token: decoded,
     });
-    expect(session.admissionProfile).toEqual({ profile: "native", version: "1" });
+    expect(session.admissionProfile).toEqual({ profile: "restore-test-profile", version: "23" });
     expect(session.context).toBe(PROFILE.ctx);
     expect(session.context).toBe(
       contextId(PROFILE.sid, decoded.scope, decoded.read_only, decoded.projects)

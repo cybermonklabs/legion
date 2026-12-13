@@ -489,9 +489,13 @@ registration, through catch-up's session verbs (`CatchupClient`), decides each l
 acceptance (`FrameAcceptance`), reads through catch-up from the durable cursor whenever the
 stream's tail passed what the context accounted for, hands each accepted copy and gap to its host
 in delivery order, writes the context's position and presence keys (`PositionKeeper`,
-`putPresence`), and checks the tail on each heartbeat. A role the context holds (`holdRole`) has
-its frames released by the role's committed position, and each copy's receipt sent to the role
-service (`RoleReceipts`).
+`putPresence`), and checks the tail on each heartbeat. Held roles come from canonical granted
+claims (`HeldRole`): the requested role name accompanies the `RoleClaimAnswer`, whose holder must
+match this session and its presence's client instance. The initial `roles` option and live
+`holdRole(role, rawClaimAnswer)` use the same snapshot; `releaseRole(role)` ends it. Each project's
+handled position, traversal position and expiry floor stay separate. The ordered role read uses
+the declared role catch-up endpoint on NATS; each copy's receipt goes to the role service
+(`RoleReceipts`).
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
 (`agent_input_refused`), and a copy whose body holds no envelope (`envelope_refused`): one the
 contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's
@@ -530,13 +534,13 @@ real period, and every wire fact it uses comes from `@legion/contracts`.
 
 A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
 through the host's durable record and answers `applied`, `already-applied` or `wait`;
-`reportGap(gap)` does the same for a gap, which names what the host reads again from Dispatch
-(`reload`); `waitsForNewerReader(copy)` is told of a copy that waits for a newer reader; and
+`reportGap(gap)` does the same for a gap; its `reload` field does not make lost agent mail readable
+from Dispatch. `waitsForNewerReader(copy)` is told of a copy that waits for a newer reader, and
 `follows()` names the topics the context's first registration takes as its follow set. The rest of
 `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
 bound, the presence metadata, the handler of agent-stream control messages
-(`onAgentStreamControl`), the role reads (`NativeRoleReads`) and whether the deployment sets a
+(`onAgentStreamControl`), the granted role snapshots (`roles`) and whether the deployment sets a
 sender rate (`senderBudget`). `counters()` counts every message the context dropped and every
 refusal it made.
 

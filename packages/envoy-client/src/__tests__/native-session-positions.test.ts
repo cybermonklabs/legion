@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
+  buildFanoutMarkerHeader,
   contextId,
   decodeEnvoyNativePosition,
+  decodeFrame,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITION_PROTOCOL,
   ENVOY_POSITIONS_BUCKET,
@@ -11,29 +13,46 @@ import {
   envoyLegacyPositionKey,
   envoyNativePositionKey,
   formatNatsTimeStamp,
+  NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
+  NATS_SEQUENCE_HEADER,
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
   registrationStream,
+  SOURCE_SEQ_HEADER,
+  SOURCE_STREAM_ID_HEADER,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { jetstreamManager } from "@nats-io/jetstream";
+import { JetStreamApiCodes, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
-import { type NatsConnection, PermissionViolationError } from "@nats-io/nats-core";
+import {
+  type Msg,
+  type NatsConnection,
+  type Payload,
+  PermissionViolationError,
+  type PublishOptions,
+  type SubscriptionOptions,
+} from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   kvDirectGetSubject,
+  kvStream,
   msgHeaders,
   type NativeSessionUser,
   nativeCluster,
   nativeClusterEnabled,
+  publishFanout,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
-import { REGISTRATION_STREAM, republished } from "../../test/native/frame-builders";
+import {
+  REGISTRATION_STREAM,
+  REGISTRATION_STREAM_ID,
+  republished,
+} from "../../test/native/frame-builders";
 import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
   clusterHooks,
@@ -63,7 +82,8 @@ import { headerEntries, type NativeSession } from "../native/session";
 
 // The native position record on the three-server cluster: the session account's grant of its
 // position key (its write and its direct get, and no other key), the compare-and-set write, the
-// confirmation of the position read at the start, and the record's rules as the session writes
+// confirmation of the position read at the start (with a direct get answered before the newest
+// write), a write whose acknowledgement is lost, and the record's rules as the session writes
 // it, from the registration's write on: a context that has handled no copy yet names no source
 // (`source_stream_id` "" with `source_seq` 0), a stored record with either invalid source pair is
 // refused at the read and never written, and a write that handles nothing is the write's outcome
@@ -91,6 +111,112 @@ const PAIRS = sessionUser("sess-positions-pairs");
 const INCARNATION = sessionUser("sess-positions-incarnation");
 const HEAD_PAIR = sessionUser("sess-positions-head-pair");
 const OTHER_PAIR = sessionUser("sess-positions-other-pair");
+const OWN_FIRST = sessionUser("sess-positions-own-first");
+const HEADERLESS = sessionUser("sess-positions-headerless");
+const LAGGING = sessionUser("sess-positions-lagging");
+const LOST_LANDED = sessionUser("sess-positions-lost-landed");
+const LOST_UNLANDED = sessionUser("sess-positions-lost-unlanded");
+const LOST_FRESH = sessionUser("sess-positions-lost-fresh");
+
+/** One request the keeper's context inbox sent for its position: a direct get or a write, the
+ *  revision a write rests on (its `Nats-Expected-Last-Subject-Sequence`), its body, and the
+ *  server's answer, whether or not the inbox still waited for it. */
+interface PositionExchange {
+  readonly kind: "read" | "write";
+  readonly value: string;
+  readonly expected: string | undefined;
+  answer?: Msg;
+}
+
+/** Whether `exchange` is a write the stream refused for the revision it rested on. */
+function isConflict(exchange: PositionExchange | undefined): boolean {
+  const code = exchange?.answer?.json<{ error?: { err_code?: number } }>().error?.err_code;
+  return (
+    code === JetStreamApiCodes.StreamWrongLastSequence ||
+    code === JetStreamApiCodes.StreamWrongLastSequenceUnknown
+  );
+}
+
+/**
+ * `connection` as `user`'s context inbox uses it. It records each position request and the
+ * server's answer. A row can hold the next write before it reaches the server, then send it after
+ * the inbox's wait has ended or never send it; and hold the server's answer to the next direct get,
+ * so a later write can land before the keeper sees that older answer.
+ */
+function positionWire(connection: NatsConnection, user: NativeSessionUser) {
+  const writeSubject = nativePositionKeySubject(user.sid, user.ctx);
+  const readSubject = nativePositionDirectGetSubject(user.sid, user.ctx);
+  const exchanges: PositionExchange[] = [];
+  const pending = new Map<string, PositionExchange>();
+  let holdWrite = false;
+  let heldWrite: { readonly send: () => void } | undefined;
+  let holdRead = false;
+  let heldRead: { readonly message: Msg; readonly release: () => void } | undefined;
+  const wrapped = new Proxy(connection, {
+    get(target, key) {
+      if (key === "publish") {
+        return (subject: string, payload?: Payload, options?: PublishOptions) => {
+          const kind =
+            subject === writeSubject ? "write" : subject === readSubject ? "read" : undefined;
+          if (kind !== undefined && options?.reply !== undefined) {
+            const exchange: PositionExchange = {
+              kind,
+              value: typeof payload === "string" ? payload : new TextDecoder().decode(payload),
+              expected:
+                options.headers?.get(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER) || undefined,
+            };
+            exchanges.push(exchange);
+            pending.set(options.reply, exchange);
+            if (kind === "write" && holdWrite) {
+              holdWrite = false;
+              heldWrite = { send: () => target.publish(subject, payload, options) };
+              return;
+            }
+          }
+          target.publish(subject, payload, options);
+        };
+      }
+      if (key === "subscribe") {
+        return (subject: string, options?: SubscriptionOptions) => {
+          const callback = options?.callback;
+          if (callback === undefined) return target.subscribe(subject, options);
+          return target.subscribe(subject, {
+            ...options,
+            callback(error, message) {
+              const exchange = pending.get(message.subject);
+              if (exchange !== undefined) {
+                exchange.answer = message;
+                pending.delete(message.subject);
+              }
+              if (error === null && exchange?.kind === "read" && holdRead) {
+                holdRead = false;
+                heldRead = { message, release: () => callback(error, message) };
+                return;
+              }
+              callback(error, message);
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return {
+    connection: wrapped,
+    exchanges,
+    holdNextWrite() {
+      heldWrite = undefined;
+      holdWrite = true;
+    },
+    heldWrite: () => heldWrite,
+    holdNextRead() {
+      heldRead = undefined;
+      holdRead = true;
+    },
+    heldRead: () => heldRead,
+  };
+}
 
 describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
@@ -111,6 +237,12 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       INCARNATION,
       HEAD_PAIR,
       OTHER_PAIR,
+      OWN_FIRST,
+      HEADERLESS,
+      LAGGING,
+      LOST_LANDED,
+      LOST_UNLANDED,
+      LOST_FRESH,
     ],
   });
   const periods = nativePeriods();
@@ -209,6 +341,192 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       outcome: "handled",
       repeats: 4,
     };
+  }
+
+  async function controlledKeeper(user: NativeSessionUser) {
+    const connection = await cluster.connectSession(user.sid, user.ctx, {
+      servers: [cluster.urls[0] as string],
+      noRandomize: true,
+    });
+    open.push(connection);
+    const wire = positionWire(connection, user);
+    const clock = drivenClock(START_MS);
+    const inbox = new ContextInbox({
+      connection: wire.connection,
+      session: user.sid,
+      context: user.ctx,
+      clock,
+      random: cryptoRandomBytes,
+    });
+    await connection.flush();
+    inboxes.push(inbox);
+    const keeper = new PositionKeeper({
+      store: natsPositionStore(inbox, user.sid, user.ctx, periods),
+      mailboxSubject: sessionMailboxSubject(user.sid, user.ctx),
+      clock,
+      periods,
+    });
+    return { keeper, wire, clock };
+  }
+
+  async function leaderPosition(user: NativeSessionUser) {
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const message = await jsm.streams.getMessage(kvStream(ENVOY_POSITIONS_BUCKET), {
+      last_by_subj: nativePositionKeySubject(user.sid, user.ctx),
+    });
+    if (message === null) throw new Error("the leader holds no position");
+    return {
+      revision: message.seq,
+      position: decodeEnvoyNativePosition(new TextDecoder().decode(message.data)),
+    };
+  }
+
+  /** Waits until a direct get sent on each server returns `revision` of `user`'s position. */
+  async function directGetsHold(user: NativeSessionUser, revision: number) {
+    for (const url of cluster.urls) {
+      const connection = await cluster.connectStore("harness", {
+        servers: [url],
+        noRandomize: true,
+      });
+      try {
+        const kv = await new Kvm(connection).open(ENVOY_POSITIONS_BUCKET);
+        await until(`a direct get on ${url} returning revision ${revision}`, async () => {
+          const entry = await kv.get(envoyNativePositionKey(user.sid, user.ctx));
+          return entry?.revision === revision;
+        });
+      } finally {
+        await connection.close();
+      }
+    }
+  }
+
+  test("a direct get answered before the newest write is not used before the leader confirms it, including a registration again that reset read_seq", async () => {
+    const older = await recordOf(LAGGING);
+    const newer: EnvoyNativePosition = {
+      ...older,
+      registration_seq: older.registration_seq + 1,
+      read_seq: 0,
+      outcome: "registered",
+      accounted_seq: 7,
+      accounted_at: formatNatsTimeStamp(BigInt(START_MS) * 1_000_000n),
+    };
+    const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
+    const firstRevision = await kv.put(
+      envoyNativePositionKey(LAGGING.sid, LAGGING.ctx),
+      encodeEnvoyNativePosition(older)
+    );
+    await directGetsHold(LAGGING, firstRevision);
+    const { keeper, wire } = await controlledKeeper(LAGGING);
+    wire.holdNextRead();
+    const loading = keeper.load();
+    const stale = await until("the direct get answered before the newest write", wire.heldRead);
+    expect(stale.message.headers?.get(NATS_SEQUENCE_HEADER)).toBe(String(firstRevision));
+    expect(decodeEnvoyNativePosition(stale.message.string())).toEqual(older);
+    expect(keeper.current()).toEqual(EMPTY_POSITION);
+    const newestRevision = await kv.put(
+      envoyNativePositionKey(LAGGING.sid, LAGGING.ctx),
+      encodeEnvoyNativePosition(newer)
+    );
+    await directGetsHold(LAGGING, newestRevision);
+    stale.release();
+    const loaded = await settled("the leader-confirmed position", loading);
+    expect(loaded).toEqual(positionDraft(newer));
+    expect(keeper.current()).toEqual(positionDraft(newer));
+    expect(wire.exchanges.map((exchange) => exchange.kind)).toEqual([
+      "read",
+      "write",
+      "read",
+      "write",
+    ]);
+    const [, refused, , confirmed] = wire.exchanges;
+    expect(refused?.expected).toBe(String(firstRevision));
+    expect(isConflict(refused)).toBe(true);
+    expect(confirmed?.expected).toBe(String(newestRevision));
+    expect(await leaderPosition(LAGGING)).toEqual({
+      position: newer,
+      revision: newestRevision + 1,
+    });
+    await settled("the next conditional write", keeper.commit({ type: "duplicate" }));
+    expect(await leaderPosition(LAGGING)).toEqual({
+      position: { ...newer, repeats: newer.repeats + 1 },
+      revision: newestRevision + 2,
+    });
+  });
+
+  for (const scenario of [
+    { user: LOST_LANDED, landed: true, freshRead: false, name: "landed after an older read" },
+    { user: LOST_UNLANDED, landed: false, freshRead: false, name: "did not land" },
+    {
+      user: LOST_FRESH,
+      landed: true,
+      freshRead: true,
+      name: "landed and the direct get returns its new revision",
+    },
+  ]) {
+    test(`a real NATS position write whose acknowledgement is lost: ${scenario.name}; the resend rests on the first attempt's revision and only one new revision stands`, async () => {
+      const { user, landed, freshRead } = scenario;
+      const older = await recordOf(user);
+      const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
+      const stored = await kv.put(
+        envoyNativePositionKey(user.sid, user.ctx),
+        encodeEnvoyNativePosition(older)
+      );
+      await directGetsHold(user, stored);
+      const { keeper, wire, clock } = await controlledKeeper(user);
+      await settled("the separate start confirmation", keeper.load());
+      const base = (await leaderPosition(user)).revision;
+      await directGetsHold(user, base);
+      const expected = { ...older, repeats: older.repeats + 1 };
+      const from = wire.exchanges.length;
+      wire.holdNextWrite();
+      const writing = keeper.commit({ type: "duplicate" });
+      const write = await until("the first write held before the server", wire.heldWrite);
+      clock.advance(periods.requestTimeoutMs);
+      await until("the retry armed on the driven clock", () =>
+        clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)
+      );
+      const land = async () => {
+        write.send();
+        await until("the write landed after its wait ended", async () => {
+          return (await leaderPosition(user)).revision === base + 1;
+        });
+        await until("its acknowledgement reaching no pending request", () => {
+          return wire.exchanges[from]?.answer;
+        });
+        await directGetsHold(user, base + 1);
+      };
+      if (landed && freshRead) await land();
+      wire.holdNextRead();
+      clock.advance(periods.unavailableRetryMs);
+      const read = await until("the post-loss direct get answered", wire.heldRead);
+      expect(read.message.headers?.get(NATS_SEQUENCE_HEADER)).toBe(
+        String(freshRead ? base + 1 : base)
+      );
+      expect(decodeEnvoyNativePosition(read.message.string())).toEqual(
+        freshRead ? expected : older
+      );
+      if (landed && !freshRead) await land();
+      read.release();
+      await settled("the lost write settled", writing);
+      expect(await leaderPosition(user)).toEqual({ position: expected, revision: base + 1 });
+      const exchanges = wire.exchanges.slice(from);
+      expect(exchanges.slice(0, 3).map((exchange) => exchange.kind)).toEqual([
+        "write",
+        "read",
+        "write",
+      ]);
+      const attempts = exchanges.filter((exchange) => exchange.kind === "write");
+      for (const attempt of attempts) {
+        expect(attempt.expected).toBe(String(base));
+        expect(decodeEnvoyNativePosition(attempt.value)).toEqual(expected);
+      }
+      expect(isConflict(attempts[1])).toBe(landed);
+      await settled("the next write after the loss", keeper.commit({ type: "duplicate" }));
+      expect(await leaderPosition(user)).toEqual({
+        position: { ...expected, repeats: expected.repeats + 1 },
+        revision: base + 2,
+      });
+    });
   }
 
   test("the position read at the start is confirmed at the leader: the record read is written again, the same value, on the revision read, before the keeper starts from it", async () => {
@@ -707,6 +1025,146 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     );
     expect(activated.read_seq).toBe(copy.seq);
     expect(shown(host, INCARNATION.sid)).toEqual([copy.digest]);
+  });
+
+  test("after restart the own registration marker precedes a newer foreign marker with the same source sequence: activation at the own identity already moves the mailbox position between them", async () => {
+    catchup.leaveUnmarked(OWN_FIRST.sid, OWN_FIRST.ctx);
+    catchup.hold("tail", 2);
+    const first = await begin(OWN_FIRST);
+    const answer = await until(
+      "the first registration",
+      () => catchup.registered(OWN_FIRST.sid, OWN_FIRST.ctx)[0]
+    );
+    await until(
+      "the first session's tail request",
+      () => catchup.requestsOf("tail", OWN_FIRST).length === 1
+    );
+    await first.session.close();
+    const pair = {
+      registration_seq: answer.commit.registration_seq,
+      registration_stream: answer.commit.registration_stream,
+    };
+    catchup.answerFromHead(OWN_FIRST.sid, OWN_FIRST.ctx, pair);
+    const own = await catchup.storeRegistrationMarker(OWN_FIRST.sid, OWN_FIRST.ctx);
+    const mailbox = sessionMailboxSubject(OWN_FIRST.sid, OWN_FIRST.ctx);
+    const between = await storeFanoutMarker(harness, {
+      kind: "rebuild_complete",
+      mailboxSubject: mailbox,
+      recoveryId: `recovery-${randomId128()}`,
+    });
+    const foreign = await storeFanoutMarker(harness, {
+      kind: "registration",
+      mailboxSubject: mailbox,
+      sourceStreamId: "newer-foreign-notifications",
+      sourceSeq: BigInt(pair.registration_seq),
+    });
+    expect(own).toBeLessThan(between);
+    expect(between).toBeLessThan(foreign);
+    const watch = await watchPosition(harness, OWN_FIRST);
+    try {
+      const { session } = await begin(OWN_FIRST);
+      await until(
+        "the restarted registration",
+        () => catchup.registered(OWN_FIRST.sid, OWN_FIRST.ctx)[1]
+      );
+      let released = 0;
+      await until("both sessions' held tail answers released", () => {
+        released += catchup.release("tail");
+        return released === 2;
+      });
+      const passed = await until("the foreign marker passed", () =>
+        watch.writes.find((position) => position.read_seq === foreign)
+      );
+      expect(passed).toMatchObject({ ...pair, mailbox_seq: foreign });
+      expect(session.counters().positionWriteFailures).toBe(0);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("after restart a registration marker without its source headers is refused by the decoder and activates nothing before the own identity's marker arrives", async () => {
+    catchup.leaveUnmarked(HEADERLESS.sid, HEADERLESS.ctx);
+    catchup.hold("tail", 2);
+    const first = await begin(HEADERLESS);
+    const answer = await until(
+      "the first registration",
+      () => catchup.registered(HEADERLESS.sid, HEADERLESS.ctx)[0]
+    );
+    await until(
+      "the first session's tail request",
+      () => catchup.requestsOf("tail", HEADERLESS).length === 1
+    );
+    await first.session.close();
+    catchup.answerFromHead(HEADERLESS.sid, HEADERLESS.ctx, answer.commit);
+    const { session, host } = await begin(HEADERLESS);
+    await until(
+      "the restarted registration",
+      () => catchup.registered(HEADERLESS.sid, HEADERLESS.ctx)[1]
+    );
+    const mailbox = sessionMailboxSubject(HEADERLESS.sid, HEADERLESS.ctx);
+    const stored = buildFanoutMarkerHeader({
+      kind: "registration",
+      mailboxSubject: mailbox,
+      mailboxStreamId: await cluster.mailboxStreamId(),
+      sourceStreamId: REGISTRATION_STREAM_ID,
+      sourceSeq: BigInt(answer.commit.registration_seq),
+      fencePartition: 0n,
+      fenceSeq: 0n,
+      nonce: randomId128(),
+    }).filter(([name]) => name !== SOURCE_SEQ_HEADER && name !== SOURCE_STREAM_ID_HEADER);
+    const malformed = await publishFanout(harness, mailbox, new Uint8Array(), stored);
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const message = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq: malformed.seq });
+    if (message === null) throw new Error("the headerless marker was not stored");
+    const decoded = decodeFrame(
+      republished(headerEntries(message.header), BigInt(message.seq), 0n, { mailbox })
+    );
+    expect(decoded).toMatchObject({ ok: false, refusal: { reason: "missing_header" } });
+    await until(
+      "the headerless live marker refused",
+      () => session.counters().frames.missing_header > 0
+    );
+    const checkpoint = await storeFanoutMarker(harness, {
+      kind: "rebuild_complete",
+      mailboxSubject: mailbox,
+      recoveryId: `recovery-${randomId128()}`,
+    });
+    expect((await readPosition(harness, HEADERLESS))?.position).toMatchObject({
+      mailbox_seq: 0,
+      read_seq: 0,
+    });
+    expect(shown(host, HEADERLESS.sid)).toEqual([]);
+    // The stand-in builds only valid catch-up frames; the malformed stored item is removed after
+    // the real republish has exercised the library's decoder and before its merged read starts.
+    await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, malformed.seq);
+    let released = 0;
+    await until("both sessions' held tail answers released", () => {
+      released += catchup.release("tail");
+      return released === 2;
+    });
+    await until(
+      "the later live marker refused before activation",
+      () => session.counters().frames.before_activation > 0
+    );
+    const merged = await positionWhen(
+      harness,
+      HEADERLESS,
+      "the merged read passing the non-activating marker",
+      (position) => position.read_seq === checkpoint
+    );
+    expect(merged.mailbox_seq).toBe(0);
+    await catchup.storeRegistrationMarker(HEADERLESS.sid, HEADERLESS.ctx);
+    const after = await storeFanoutMarker(harness, {
+      kind: "rebuild_complete",
+      mailboxSubject: mailbox,
+      recoveryId: `recovery-${randomId128()}`,
+    });
+    await positionWhen(
+      harness,
+      HEADERLESS,
+      "the valid own marker activating the context",
+      (position) => position.mailbox_seq === after
+    );
   });
 
   test("a registration again after retired writes `registered` with its answer's registration_seq and watermark and read_seq 0, keeping mailbox_seq and the source; the next handled copy moves read_seq with mailbox_seq", async () => {

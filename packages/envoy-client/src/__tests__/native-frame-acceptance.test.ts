@@ -437,21 +437,26 @@ describe("a held role's frames", () => {
     ]);
   });
 
-  test("of an ordered role read are taken by the same rule: the contracts' decoder, the held role's mailbox and the held identity", () => {
+  test("of an ordered role read cross the live decoder and identity gate before the role adapter checks their request and chain", () => {
     const held = new Set([ROLE_MAILBOX]);
     const m = holding({ heldRole: (mailbox) => held.has(mailbox) });
-    const frame = roleFrame(roleCopyHeaders(10n), 11n);
-    expect(m.acceptReadFrame(ROLE_MAILBOX, frame, envelope(11n))?.frame.sequence).toBe(11n);
-    expect(m.acceptReadFrame(OWN_MAILBOX, frame, envelope(11n))).toBeUndefined();
-    const other = roleFrame(roleCopyHeaders(10n, { identity: IDENTITY_N }), 11n, {
-      identity: IDENTITY_N,
+    const frame = catchupFrame(roleCopyHeaders(10n), 11n, 10n, {
+      mailbox: ROLE_MAILBOX,
+      requestId: REQUEST_A,
     });
-    expect(m.acceptReadFrame(ROLE_MAILBOX, other, envelope(11n))).toBeUndefined();
-    const unheaded = frame.filter(([name]) => name !== NATS_LAST_SEQUENCE_HEADER);
-    expect(m.acceptReadFrame(ROLE_MAILBOX, unheaded, envelope(11n))).toBeUndefined();
+    expect(said(m.receive(live(frame)))).toEqual(["role catchup 11"]);
+    const other = catchupFrame(roleCopyHeaders(10n, { identity: IDENTITY_N }), 11n, 10n, {
+      mailbox: ROLE_MAILBOX,
+      identity: IDENTITY_N,
+      requestId: REQUEST_A,
+    });
+    expect(said(m.receive(live(other)))).toEqual(["buffer", "start_tail_read"]);
+    m.tailSent(TAIL_1);
+    m.tailAnswered(TAIL_1, tail(IDENTITY_I));
+    m.receive(live(frame.filter(([name]) => name !== NATS_LAST_SEQUENCE_HEADER)));
     held.clear();
-    expect(m.acceptReadFrame(ROLE_MAILBOX, frame, envelope(11n))).toBeUndefined();
-    expect(counted(m)).toEqual({ unreadable_mailbox: 2, other_identity: 1, missing_header: 1 });
+    m.receive(live(frame));
+    expect(counted(m)).toEqual({ unreadable_mailbox: 1, other_identity: 1, missing_header: 1 });
   });
 });
 

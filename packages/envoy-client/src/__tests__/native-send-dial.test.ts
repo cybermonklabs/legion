@@ -38,7 +38,6 @@ import {
   sessionUser,
   startSession,
   TOKEN,
-  UNANSWERED_ROLE_READS,
 } from "../../test/native/session-harness";
 import { natsFailureReason } from "../errors";
 import { type NativePeriods, nativePeriods } from "../native/clock";
@@ -619,7 +618,6 @@ describe("the bounded dial at a native session's start", () => {
       liveBuffer: { frames: 64, bytes: 1 << 20 },
       presence: PRESENCE,
       onAgentStreamControl: () => {},
-      roleReads: UNANSWERED_ROLE_READS,
       senderBudget: "unrated",
     });
   }

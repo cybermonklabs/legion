@@ -19,7 +19,11 @@ import {
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { gapKey, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
-import { rolePlaceholderReads } from "../../test/native/role-placeholder-reads";
+import {
+  grantedRoleClaim,
+  type RoleReadStandIn,
+  roleReadStandIn,
+} from "../../test/native/role-read-stand-in";
 import {
   type RoleStandIn,
   roleStandIn,
@@ -28,11 +32,12 @@ import {
 import {
   clusterHooks,
   copyEnvelope,
+  PRESENCE,
   PROJECT,
   readPosition,
   START_MS,
+  sessionOptions,
   sessionUser,
-  startSession,
   storeCopy,
 } from "../../test/native/session-harness";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
@@ -40,19 +45,11 @@ import { nativePeriods } from "../native/clock";
 import type { HandleOutcome, NativeHost, RoleGapKind } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { RoleEpochPair } from "../native/roles";
-import type { NativeSession } from "../native/session";
+import { type NativeSession, startNativeSession } from "../native/session";
 
-// The native session's role mailboxes on the three-server cluster: a gap of a role message,
-// decided or owed across a reconnect, reaches the host once before the copy after it; a receipt is
-// sent again after a retry, a lost answer or a reconnect, and a refusal for an old epoch pair ends
-// its queue; a retention descriptor reaches the host as one range gap; and a restored stream takes
-// the stream_replaced path first. It runs with the catch-up stand-in, a role-service stand-in built
-// on the contracts' frame builder that also serves the lease read, and a host whose durable record
-// keeps handled messages and reported gaps apart. Each case names its committed role position by
-// the copies its role stand-in stores: "10" is the copy stored first, which the project's position
-// names, and so on. The role catch-up read and the committed-position read go through the rig's
-// placeholder (role-placeholder-reads.ts). Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-roles-retention.test.ts`.
+// The nine role-retention families use real NATS for the declared ordered read, its catch-up
+// frames, lease reads and receipts. The durable host records keep handled copies apart from gap
+// identities. Labels such as 10 and 30 name stored copies, not literal stream sequences.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-roles-host");
@@ -74,6 +71,7 @@ const SEVEN = sessionUser("sess-roles-seven");
 const EIGHT = sessionUser("sess-roles-eight");
 const EIGHT_RECONNECT = sessionUser("sess-roles-eight-reconnect");
 const NINE = sessionUser("sess-roles-nine");
+const CLAIMS = sessionUser("sess-roles-claims");
 /** A mailbox no session reads, whose copies only move the stream's sequence. */
 const FILLER = sessionUser("sess-roles-filler");
 
@@ -144,11 +142,13 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       EIGHT,
       EIGHT_RECONNECT,
       NINE,
+      CLAIMS,
     ],
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
   const standIns: RoleStandIn[] = [];
+  const readStandIns: RoleReadStandIn[] = [];
   const proxies: StallProxy[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
@@ -156,6 +156,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
 
   async function closeCase(): Promise<void> {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
+    await Promise.all(readStandIns.splice(0).map((standIn) => standIn.close()));
     await Promise.all(standIns.splice(0).map((standIn) => standIn.close()));
     await Promise.all(proxies.splice(0).map((proxy) => proxy.close()));
   }
@@ -211,13 +212,13 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     return { ...stored, digest };
   }
 
-  /** Starts `user`'s session with the placeholder reads of `standIn`, through a proxy to server 0
-   *  whose close is a reconnect when `reconnects`, and waits for its first read. */
+  /** Starts a holder on the declared role wire, optionally through a reconnecting proxy. */
   async function begin(
     user: NativeSessionUser,
     standIn: RoleStandIn,
-    options: { readonly reconnects?: boolean } = {}
+    options: { readonly reconnects?: boolean; readonly initialRole?: boolean } = {}
   ) {
+    readStandIns.push(await roleReadStandIn({ connection: roles, standIns: [standIn] }));
     const clock = drivenClock(START_MS);
     const record = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
     const shown = recording(record);
@@ -229,14 +230,25 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       proxies.push(proxy);
       servers = [proxy.url, second];
     }
-    const session = await startSession({
-      cluster,
-      user,
-      clock,
-      host: shown.host,
-      periods,
-      roleReads: rolePlaceholderReads(user.sid, [standIn]),
-      ...(servers === undefined ? {} : { servers }),
+    const session = await startNativeSession({
+      ...sessionOptions({
+        cluster,
+        user,
+        clock,
+        host: shown.host,
+        periods,
+        ...(servers === undefined ? {} : { servers }),
+      }),
+      ...(options.initialRole === true
+        ? {
+            roles: [
+              {
+                role: standIn.role,
+                claim: grantedRoleClaim(standIn, user.sid, PRESENCE.clientInstanceId ?? ""),
+              },
+            ],
+          }
+        : {}),
     });
     sessions.push(session);
     await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
@@ -249,7 +261,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
   }
 
   function hold(session: NativeSession, standIn: RoleStandIn, pair: RoleEpochPair = PAIR): void {
-    session.holdRole({ project: PROJECT, role: standIn.role, pair });
+    session.holdRole(
+      standIn.role,
+      JSON.stringify(
+        grantedRoleClaim(standIn, session.session, PRESENCE.clientInstanceId ?? "", pair)
+      )
+    );
   }
 
   function queued(session: NativeSession, standIn: RoleStandIn, seq: bigint): boolean {
@@ -327,6 +344,53 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     await until("receipts 30 and 40 completed", () => session.counters().receipts.completed === 2);
     return c40;
   }
+
+  test("canonical initial and refreshed claims bind the process and an empty project set reads no mailbox", async () => {
+    const standIn = await standInFor(CLAIMS, "claims");
+    const c10 = await roleCopy(standIn, "10");
+    const c20 = await roleCopy(standIn, "20");
+    const c30 = await roleCopy(standIn, "30");
+    standIn.setPosition(c10.sequence);
+    const run = await begin(CLAIMS, standIn, { initialRole: true });
+    const claim = grantedRoleClaim(standIn, CLAIMS.sid, PRESENCE.clientInstanceId ?? "");
+    for (const holder of [
+      { session: "another-session", client_instance_id: PRESENCE.clientInstanceId },
+      { session: CLAIMS.sid, client_instance_id: "another-process" },
+    ]) {
+      expect(() =>
+        run.session.holdRole(standIn.role, JSON.stringify({ ...claim, holder }))
+      ).toThrow(TypeError);
+    }
+    expect(() => run.session.holdRole(standIn.role, new Uint8Array([0xff]))).toThrow(TypeError);
+    expect(() =>
+      run.session.holdRole(standIn.role, JSON.stringify({ error: "refused" }))
+    ).toThrow();
+    await standIn.sendFrame(c20.sequence);
+    await until(
+      "the initial claim's receipt",
+      () => run.session.counters().receipts.completed === 1
+    );
+    run.session.holdRole(standIn.role, JSON.stringify({ ...claim, projects: {} }));
+    expect(run.session.roleReceiptQueue(PROJECT, standIn.role)).toBeUndefined();
+    const dropped = run.session.counters().frames.unreadable_mailbox;
+    await standIn.sendFrame(c30.sequence);
+    await until(
+      "the empty claim refuses the mailbox",
+      () => run.session.counters().frames.unreadable_mailbox > dropped
+    );
+    expect(
+      run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
+    ).toEqual([c20.digest]);
+    hold(run.session, standIn);
+    await standIn.sendFrame(c30.sequence);
+    await until(
+      "the refreshed claim's receipt",
+      () => run.session.counters().receipts.completed === 2
+    );
+    expect(
+      run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
+    ).toEqual([c20.digest, c30.digest]);
+  });
 
   test("(1) copy 30, whose predecessor 20 expired, waits while role catch-up answers an expired gap for 20; the gap reaches the host before 30, and receipt 30 is sent again after its retry, before receipt 40", async () => {
     const standIn = await standInFor(ONE, "case-one");
@@ -573,7 +637,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     standIn.setPosition(c10.sequence);
     const run = await begin(SIX, standIn, { reconnects: true });
     hold(run.session, standIn);
-    await until("the hold's position read", () => standIn.positionReads.length === 1);
     // The connection drops; meanwhile an expiry decision moves the position past 20, whose gap
     // the host was never shown.
     const tails = catchup.requestsOf("tail", SIX).length;
@@ -583,7 +646,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     await until("the reconnect's tail check", () => catchup.requestsOf("tail", SIX).length > tails);
     // The holder claims again on its new connection: its committed position is 20.
     hold(run.session, standIn);
-    await until("the position read after the reconnect", () => standIn.positionReads.length === 2);
     await standIn.sendGapFrame({
       sequence: c20.sequence,
       predecessor: c10.sequence,
@@ -750,14 +812,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     });
     await until("the descriptor (10, 35] recorded", () => run.log.length === 1);
     const before = await cluster.mailboxStreamId();
-    // The restore: a new identity, the stream back to tail 30, a lost marker 31 for the coverage
-    // above it and a new copy 32 after the marker.
+    // The restore: a new identity, the stream back to tail 30, which ends in the retention
+    // descriptor (10, 30] the restore recovered, a lost marker 31 for the coverage above it and a
+    // new copy 32 after the marker.
     const tail = c30.sequence;
     const identity = await cluster.replaceMailboxes();
     standIn.streamReplaced();
-    while (BigInt((await storeCopy(cluster, harness, FILLER, { label: "restored" })).seq) < tail) {
+    while (
+      BigInt((await storeCopy(cluster, harness, FILLER, { label: "restored" })).seq) <
+      tail - 1n
+    ) {
       // Each filler moves the restored stream's sequence alone.
     }
+    const recovered = await standIn.storeGapMarker({
+      kind: "retention",
+      from: c10.sequence,
+      through: tail,
+    });
+    expect(recovered.sequence).toBe(tail);
     standIn.setPosition(tail);
     const lost = await standIn.storeGapMarker({ kind: "lost" });
     const c32 = await roleCopy(standIn, "32");
@@ -770,13 +842,17 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     await standIn.sendFrame(lost.sequence);
     await standIn.sendFrame(c32.sequence);
     await until("receipt 32 completed", () => run.session.counters().receipts.completed === 1);
-    expect(run.log.map((handed) => `${handed.item} ${handed.key} ${handed.answer}`)).toEqual([
+    const displayed = run.log.filter((handed) => handed.answer === "applied");
+    // Marker 31 waits on its predecessor 30, so the read under the new identity reports the
+    // recovered descriptor under that identity's digest before it.
+    expect(displayed.map((handed) => `${handed.item} ${handed.key} ${handed.answer}`)).toEqual([
       `gap ${gapRangeDigest(standIn.mailbox, before, c10.sequence, c35.sequence)} applied`,
       `gap stream ${sessionMailboxSubject(NINE.sid, NINE.ctx)} ${identity} stream_replaced applied`,
+      `gap ${gapRangeDigest(standIn.mailbox, identity, c10.sequence, tail)} applied`,
       `gap ${gapDigest(standIn.mailbox, identity, lost.sequence)} applied`,
       `copy ${c32.digest} applied`,
     ]);
-    expect(run.log[2]?.kind).toBe("lost");
+    expect(displayed[3]?.kind).toBe("lost");
     expect(receiptLog(standIn)).toEqual([
       { seq: c32.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c32.sequence },
     ]);

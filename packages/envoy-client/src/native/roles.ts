@@ -1,7 +1,12 @@
 import {
+  type FrameGap,
   gapDigest,
   gapRangeDigest,
-  type NativeHeaders,
+  NO_PROJECT,
+  type RoleCatchupAnswer,
+  type RoleCatchupRequest,
+  type RoleClaimAnswer,
+  RoleClaimAnswerSchema,
   type RoleLeasePair,
   roleMailboxSubject,
 } from "@legion/contracts";
@@ -16,47 +21,58 @@ import {
 } from "./frame-acceptance";
 import { frameGapReport, type NativeGapReport, type RoleGapKind } from "./host";
 import { checkSequence } from "./sequence";
+import { wireText } from "./wire-text";
 
 /**
- * The role adapter of one context: the role mailboxes it holds, each decided in stored order by
- * the committed role position. A state machine with no I/O and no clock: the session hands it each
- * role frame that passed frame acceptance, each answer to a read it asked for and each hold, and
- * acts on the decisions it returns, in their order.
+ * The role adapter of one context: the role mailboxes its granted claims name, each decided in
+ * stored order. A state machine with no I/O and no clock: the session hands it each granted claim,
+ * each role frame that passed frame acceptance, each answer of an ordered role read it asked for and
+ * each successful receipt, and acts on the decisions it returns, in their order.
  *
- * A hold names the role's project, the role and the lease's epoch pair. The adapter decides no
- * frame of the mailbox until the session has read that pair's committed position
- * (`read_position`); a hold at a newer pair and a replaced stream read it again, and the mailbox's
- * release position starts there, so a later pair inherits nothing of an earlier one.
+ * A claim answer (`RoleClaimAnswerSchema`) names the holder, the epoch pair and, for each project
+ * of the claimant's scope, the handled position and the expiry floor; each project is one role
+ * mailbox. The adapter keeps three positions for each mailbox:
+ * - committed: the role service's handled position, from the claim, raised only by a later claim at
+ *   the same pair and by a successful receipt's position;
+ * - head: how far the mailbox's stored order is passed, at or above committed, moved by each copy
+ *   handed to the host and each gap reported, and through a retention descriptor's interval;
+ * - floor: the claim's expiry floor. A data copy above head and at or below the floor has expired,
+ *   so it is never handed over: it waits for the gap evidence an ordered read brings for it.
+ * A claim at a newer pair (generation, then epoch) starts each mailbox again from its handled
+ * position and inherits no frame or read; one at the same pair raises the positions and changes
+ * which projects are held; one at an older pair changes nothing.
  *
- * A role data copy with sequence s and stored predecessor p (`Envoy-Role-Predecessor`) is handed to
- * the host when p is at or below the release position and s above it, and the position moves to s;
- * it is dropped as a repeat when s is at or below the position; when p is above it, it waits, and
- * the adapter asks one ordered role catch-up read of the mailbox from its position (`read`), so no
- * copy reaches the host before an earlier stored copy of its mailbox. The position filter decides
- * data copies only.
+ * A data copy at s with stored predecessor p goes to the host when p is at or below head and s
+ * above it, and head moves to s; it is a repeat at or below head; otherwise it waits, and the
+ * adapter asks one ordered role read of the mailbox from head (`read`). Gap evidence (a role gap
+ * frame, a stored gap marker, a gap a read's answer names) is never dropped by position: a scalar
+ * gap is reported once its predecessor or the message it covers is passed, a retention descriptor
+ * once its predecessor or its `from` is, and head then passes it. A gap makes no handled record and
+ * no receipt. A live role frame naming another holder or pair than the held claim is dropped.
  *
- * Gap evidence (a role gap frame, a stored gap marker, or a gap a read's answer names) is never
- * dropped by position, since an expiry decision can move a position the host never saw a gap for:
- * it is reported (`gap`) under the contracts' gap identity once its predecessor is passed, a
- * retention descriptor (`from`, `through`] once `from` is, and it then counts as passed: the
- * position moves past it, and past a descriptor's whole interval. The session hands each report to
- * the host before anything decided after it, so the next item whose predecessor names the gap
- * reaches the host only once the host has recorded the gap. A gap makes no handled-message record
- * and no receipt.
- *
- * A read's answer is ordered: its frames and gaps are decided in the order it gives them, each of
- * its gaps after the item before it (the read's start for the first). An answer that leaves an
- * item waiting at the position it read from is read again after the retry interval
- * (`delayed`). Waiting live frames are held within the live buffer's bound; a full buffer
- * discards them, each counted, and reads each mailbox that held one again from its position. A
- * replaced stream voids every position, and with it every interval a recorded descriptor passed,
- * and discards the frames of the old identity.
+ * An ordered read is the contracts' role catch-up request, under a fresh request id each attempt.
+ * Its frames are catch-up frames of that request on the context's live subject, taken only in the
+ * chain their `Nats-Last-Sequence` keeps from the request's position, and decided as they arrive.
+ * Its answer completes the read only when it names the chain's last frame; its gaps then go among
+ * the read's frames in stored order. A broken chain, an answer missing its last frame and no answer
+ * each end the read, and the mailbox is read again; a read from where the last one started waits the
+ * retry interval first (`delayed`). Waiting frames are held within the live buffer's bound; a full
+ * buffer discards them, each counted, and reads each mailbox that held one again. While the context
+ * holds no stream identity no read is asked, and each read under way ends. A replaced stream
+ * discards the old identity's frames and starts each traversal again at its committed position.
  */
+
+/** A held role: the role its claim request named, since the answer names none, and the granted
+ *  claim's answer. */
+export interface HeldRole {
+  readonly role: string;
+  readonly claim: RoleClaimAnswer;
+}
 
 /** A role lease's epoch pair, as the contracts' lease read and role receipt request name it. */
 export type RoleEpochPair = Pick<RoleLeasePair, "holder_generation" | "holder_epoch">;
 
-/** A role the context holds: `project`'s mailbox of `role`, under the lease's epoch pair. */
+/** One role mailbox the context holds: `project`'s mailbox of `role`, under the claim's pair. */
 export interface RoleHold {
   readonly project: string;
   readonly role: string;
@@ -68,79 +84,38 @@ export function samePair(a: RoleEpochPair, b: RoleEpochPair): boolean {
   return a.holder_generation === b.holder_generation && a.holder_epoch === b.holder_epoch;
 }
 
-/** One ordered role catch-up read: the stored history of `project`'s mailbox of `role` above
- *  `after`. */
-export interface RoleCatchupRequest {
-  readonly project: string;
-  readonly role: string;
-  readonly after: bigint;
+/** The held role a granted claim's answer gives: strict UTF-8 JSON that `RoleClaimAnswerSchema`
+ *  takes. It throws for any other body. */
+export function decodeHeldRole(role: string, claimAnswer: string | Uint8Array): HeldRole {
+  const text = typeof claimAnswer === "string" ? claimAnswer : wireText(claimAnswer);
+  return { role, claim: RoleClaimAnswerSchema.parse(JSON.parse(text)) };
 }
-
-/** A gap a role catch-up answer names in its stored order: one message's (its current-history
- *  sequence and the gap's kind), or a retention descriptor's interval (`from`, `through`]. */
-export type RoleCatchupGap =
-  | { readonly form: "scalar"; readonly kind: RoleGapKind; readonly coveredSeq: bigint }
-  | {
-      readonly form: "range";
-      readonly kind: "retention";
-      readonly from: bigint;
-      readonly through: bigint;
-    };
-
-/** One item of a role catch-up answer: a role frame as the role service builds one, which the
- *  library decodes through the contracts' frame decoder, or a gap. */
-export type RoleCatchupItem =
-  | { readonly type: "frame"; readonly headers: NativeHeaders; readonly payload: Uint8Array }
-  | { readonly type: "gap"; readonly gap: RoleCatchupGap };
-
-/** What became of one role catch-up read: its answer, naming the stream identity it read and its
- *  items in stored order, or none. */
-export type RoleCatchupOutcome =
-  | {
-      readonly type: "answer";
-      readonly mailboxStreamId: string;
-      readonly items: readonly RoleCatchupItem[];
-    }
-  | { readonly type: "lost" };
-
-/** What became of one read of a hold's committed position: the project's committed position on
- *  the role mailbox under the hold's epoch pair, or none. */
-export type RolePositionOutcome =
-  | { readonly type: "position"; readonly position: bigint }
-  | { readonly type: "lost" };
-
-/**
- * The two reads of the role service the library takes from its caller, because neither has a
- * declared wire: the ordered role catch-up read, and the read of an epoch pair's committed role
- * position (a claim answer's, since a lease read names none). The library calls each and puts no
- * byte of either on NATS itself; each waits on its own bound and answers `lost` when it gets no
- * answer.
- */
-export interface NativeRoleReads {
-  catchup(request: RoleCatchupRequest): Promise<RoleCatchupOutcome>;
-  committedPosition(hold: RoleHold): Promise<RolePositionOutcome>;
-}
-
-declare const tokenBrand: unique symbol;
-
-/** Names one read the adapter asked for; an answer under any other token is stale. */
-export type RoleReadToken = number & { readonly [tokenBrand]: true };
 
 /** A role gap's report for the host. */
 export type RoleGapReport = Extract<NativeGapReport, { readonly mailbox: "role" }>;
 
-/** Why a role frame was dropped. Each has a counter. */
+/** Why a role frame or claim was dropped. Each has a counter. */
 export const ROLE_DROP_REASONS = [
-  // A data copy at or below its mailbox's release position.
+  // A data copy at or below its mailbox's head.
   "repeat",
   // A waiting frame the full buffer discarded.
   "buffer_full",
   // A waiting frame of the identity a replaced stream left.
   "stream_replaced",
-  // A waiting frame of a role the context let go.
+  // A waiting frame of a mailbox the context let go or a claim no longer names.
   "released",
+  // A waiting frame of the pair a newer claim replaced.
+  "new_pair",
   // A frame of a mailbox the context does not hold.
   "not_held",
+  // A live role frame naming another holder or pair than the held claim.
+  "other_pair",
+  // A claim answer at an older pair than the role's held one.
+  "older_claim",
+  // A catch-up frame of no ordered role read under way.
+  "stale_read",
+  // The catch-up frame whose predecessor broke its ordered role read's chain.
+  "broken_chain",
 ] as const;
 export type RoleDropReason = (typeof ROLE_DROP_REASONS)[number];
 
@@ -152,69 +127,49 @@ export type RoleDecision =
   /** Report the gap to the host after everything decided before it. */
   | { readonly type: "gap"; readonly report: RoleGapReport }
   | { readonly type: "drop"; readonly reason: RoleDropReason }
-  /** Read the mailbox through role catch-up, now or after the retry interval, and hand the
-   *  outcome back under `token`. */
-  | {
-      readonly type: "read";
-      readonly token: RoleReadToken;
-      readonly request: RoleCatchupRequest;
-      readonly delayed: boolean;
-    }
-  /** Read the hold's committed position, now or after the retry interval, and hand the outcome
-   *  back under `token`. */
-  | {
-      readonly type: "read_position";
-      readonly token: RoleReadToken;
-      readonly hold: RoleHold;
-      readonly delayed: boolean;
-    };
-
-/** A role catch-up answer as the session took it: each of its frames accepted by
- *  `FrameAcceptance.acceptReadFrame`, in the answer's order. */
-export interface RoleReadAnswer {
-  readonly mailboxStreamId: string;
-  readonly items: readonly (
-    | { readonly type: "frame"; readonly frame: AcceptedFrame }
-    | { readonly type: "gap"; readonly gap: RoleCatchupGap }
-  )[];
-}
+  /** Send the ordered role read `request`, now or after the retry interval, while `reading` holds
+   *  of its request id. */
+  | { readonly type: "read"; readonly request: RoleCatchupRequest; readonly delayed: boolean };
 
 export interface RoleMailboxesInput {
-  /** The receiving session, whom each gap report names. */
+  /** The receiving session, whom each claim's holder and each gap report name. */
   readonly session: string;
+  /** The client instance each claim's holder names: the presence's, or "" for none. */
+  readonly clientInstanceId: string;
   /** The most waiting frames, and header and payload bytes, the adapter holds. */
   readonly bound: LiveBufferBound;
+  /** A new request id: 128 random bits, one read attempt's. */
+  readonly newRequestId: () => string;
 }
 
-interface Waiting {
-  readonly frame: AcceptedFrame;
+interface FrameItem {
+  readonly type: "frame";
+  readonly accepted: AcceptedFrame;
   readonly bytes: number;
 }
 
-/** A gap of a read's answer, with the item before it in the answer and the sequence its traversal
- *  passes once it is reported: the covered message's, or the descriptor's `through`. */
+/** A gap of a read's answer, with the sequence the traversal passes once it is reported: the
+ *  covered message's, or the descriptor's `through`. */
 interface AnswerGap {
   readonly type: "gap";
   readonly report: RoleGapReport;
-  readonly predecessor: bigint;
   readonly passes: bigint;
-  readonly from?: bigint;
 }
-
-type AnswerItem = { readonly type: "frame"; readonly frame: AcceptedFrame } | AnswerGap;
 
 interface Mailbox {
   hold: RoleHold;
   readonly subject: string;
-  /** The release position, once the hold's committed position is read. */
-  position: bigint | undefined;
-  positionToken: RoleReadToken | undefined;
+  committed: bigint;
+  head: bigint;
+  floor: bigint;
   /** Live frames that wait on their predecessor, in arrival order. */
-  waiting: Waiting[];
-  /** The last answer's items not decided yet, in its order. */
-  answer: AnswerItem[];
-  read: { readonly token: RoleReadToken; readonly after: bigint } | undefined;
-  /** Where the last read that came back started: a read from there again waits its interval. */
+  waiting: FrameItem[];
+  /** The ordered read's frames not decided yet, with its answer's gaps among them, in stored
+   *  order. */
+  chain: (FrameItem | AnswerGap)[];
+  /** The ordered read under way, and the last frame its chain took. */
+  read: { readonly request: RoleCatchupRequest; head: bigint } | undefined;
+  /** Where the last read that ended started: a read from there again waits its interval. */
   answeredFrom: bigint | undefined;
   /** The buffer discarded frames of this mailbox, which a read must bring again. */
   owed: boolean;
@@ -226,16 +181,23 @@ function maxOf(a: bigint, b: bigint): bigint {
 
 export class RoleMailboxes {
   private readonly session: string;
+  private readonly clientInstanceId: string;
   private readonly bound: LiveBufferBound;
+  private readonly newRequestId: () => string;
+  /** The pair of each held role's claim, whether it names a project or not. */
+  private readonly pairs = new Map<string, RoleEpochPair>();
   private readonly mailboxes = new Map<string, Mailbox>();
   private frames = 0;
   private bytes = 0;
-  private tokens = 0;
+  /** The context holds no stream identity: no read is asked. */
+  private paused = false;
   private readonly drops: Record<RoleDropReason, number>;
 
   constructor(input: RoleMailboxesInput) {
     this.session = input.session;
+    this.clientInstanceId = input.clientInstanceId;
     this.bound = liveBufferBound(input.bound);
+    this.newRequestId = input.newRequestId;
     this.drops = zeroCounts(ROLE_DROP_REASONS);
   }
 
@@ -244,166 +206,256 @@ export class RoleMailboxes {
     return { ...this.drops };
   }
 
-  /** Whether the context holds the role whose mailbox is `mailbox`. */
+  /** Whether the context holds the role mailbox `mailbox`. */
   holds(mailbox: string): boolean {
     return this.mailboxes.has(mailbox);
   }
 
-  /** The context holds `hold`'s role under its pair, from the pair's committed position, which
-   *  the session reads; a hold of a role held already moves it to `hold`'s pair. */
-  hold(hold: RoleHold): RoleDecision[] {
-    const subject = roleMailboxSubject(hold.project, hold.role);
-    checkSequence(hold.pair.holder_generation, "the holder generation");
-    checkSequence(hold.pair.holder_epoch, "the holder epoch");
-    let mailbox = this.mailboxes.get(subject);
-    if (mailbox === undefined) {
-      mailbox = {
-        hold,
-        subject,
-        position: undefined,
-        positionToken: undefined,
-        waiting: [],
-        answer: [],
-        read: undefined,
-        answeredFrom: undefined,
-        owed: false,
-      };
-      this.mailboxes.set(subject, mailbox);
-    } else {
-      mailbox.hold = hold;
-      this.restart(mailbox);
+  /** The mailboxes the context holds of `role`, or of every role. */
+  holdsOf(role?: string): RoleHold[] {
+    return [...this.mailboxes.values()]
+      .filter((mailbox) => role === undefined || mailbox.hold.role === role)
+      .map((mailbox) => mailbox.hold);
+  }
+
+  /**
+   * The context holds `held.role` as its claim granted it. It throws for a claim whose holder is not
+   * this session at its client instance, and for a role or project that names no role mailbox.
+   */
+  hold(held: HeldRole): RoleDecision[] {
+    const { role } = held;
+    const claim = RoleClaimAnswerSchema.parse(held.claim);
+    const { holder } = claim;
+    if (holder.session !== this.session || holder.client_instance_id !== this.clientInstanceId) {
+      throw new TypeError(
+        `role ${JSON.stringify(role)} is held by session ${JSON.stringify(holder.session)} at client instance ${JSON.stringify(holder.client_instance_id)}, not this one`
+      );
     }
-    return [this.askPosition(mailbox, false)];
+    const pair: RoleEpochPair = {
+      holder_generation: BigInt(claim.holder_generation),
+      holder_epoch: BigInt(claim.holder_epoch),
+    };
+    checkSequence(pair.holder_generation, "the holder generation");
+    checkSequence(pair.holder_epoch, "the holder epoch");
+    // A claim of no project still names its role, which must be one subject token.
+    roleMailboxSubject(NO_PROJECT, role);
+    const named = Object.entries(claim.projects)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([project, state]) => {
+        const committed = BigInt(state.handled_position);
+        const floor = BigInt(state.expiry_floor);
+        checkSequence(committed, "the handled position");
+        checkSequence(floor, "the expiry floor");
+        return { project, subject: roleMailboxSubject(project, role), committed, floor };
+      });
+    const prior = this.pairs.get(role);
+    const older =
+      prior !== undefined &&
+      (pair.holder_generation < prior.holder_generation ||
+        (pair.holder_generation === prior.holder_generation &&
+          pair.holder_epoch < prior.holder_epoch));
+    if (older) return [this.drop("older_claim")];
+    const same = prior !== undefined && samePair(prior, pair);
+    this.pairs.set(role, pair);
+    const out: RoleDecision[] = [];
+    const subjects = new Set(named.map((project) => project.subject));
+    for (const mailbox of [...this.mailboxes.values()]) {
+      if (mailbox.hold.role === role && !subjects.has(mailbox.subject)) this.letGo(mailbox, out);
+    }
+    for (const { project, subject, committed, floor } of named) {
+      const hold: RoleHold = { project, role, pair };
+      let mailbox = this.mailboxes.get(subject);
+      if (mailbox === undefined) {
+        mailbox = {
+          hold,
+          subject,
+          committed,
+          head: committed,
+          floor,
+          waiting: [],
+          chain: [],
+          read: undefined,
+          answeredFrom: undefined,
+          owed: false,
+        };
+        this.mailboxes.set(subject, mailbox);
+      } else if (same) {
+        mailbox.committed = maxOf(mailbox.committed, committed);
+        mailbox.head = maxOf(mailbox.head, mailbox.committed);
+        mailbox.floor = maxOf(mailbox.floor, floor);
+      } else {
+        this.discard(mailbox, "new_pair", out);
+        mailbox.hold = hold;
+        mailbox.committed = committed;
+        mailbox.head = committed;
+        mailbox.floor = floor;
+        mailbox.read = undefined;
+        mailbox.answeredFrom = undefined;
+        mailbox.owed = false;
+      }
+      this.drain(mailbox, out);
+    }
+    return out;
   }
 
-  /** The context no longer holds the role: its waiting frames are dropped. */
-  release(project: string, role: string): RoleDecision[] {
-    const subject = roleMailboxSubject(project, role);
-    const mailbox = this.mailboxes.get(subject);
-    if (mailbox === undefined) return [];
-    this.mailboxes.delete(subject);
-    return this.discard(mailbox, "released");
+  /** The context no longer holds `role`: each of its mailboxes' frames is dropped. */
+  release(role: string): RoleDecision[] {
+    this.pairs.delete(role);
+    const out: RoleDecision[] = [];
+    for (const mailbox of [...this.mailboxes.values()]) {
+      if (mailbox.hold.role === role) this.letGo(mailbox, out);
+    }
+    return out;
   }
 
-  /** One role frame that passed frame acceptance, with the bytes it holds while it waits. */
-  receive(frame: AcceptedFrame, bytes: number): RoleDecision[] {
-    const mailbox = this.mailboxes.get(frame.frame.subject);
-    if (mailbox === undefined || frame.frame.mailbox !== "role") return [this.drop("not_held")];
-    mailbox.waiting.push({ frame, bytes });
+  /** A receipt of `hold`'s mailbox succeeded with the role service's committed `position`: the
+   *  mailbox's committed position and head rise to it. A mailbox no longer held at `hold`'s pair
+   *  takes nothing. */
+  committed(hold: RoleHold, position: bigint): RoleDecision[] {
+    const mailbox = this.mailboxes.get(roleMailboxSubject(hold.project, hold.role));
+    if (mailbox === undefined || !samePair(mailbox.hold.pair, hold.pair)) return [];
+    checkSequence(position, "the committed position");
+    mailbox.committed = maxOf(mailbox.committed, position);
+    mailbox.head = maxOf(mailbox.head, mailbox.committed);
+    const out: RoleDecision[] = [];
+    this.drain(mailbox, out);
+    return out;
+  }
+
+  /** Whether the ordered read under `request` is still wanted, so the session sends it. */
+  reading(request: string): boolean {
+    return !this.paused && this.byRequest(request) !== undefined;
+  }
+
+  /** One role frame that passed frame acceptance, with the bytes it holds while it waits: a live
+   *  role frame, or a catch-up frame of an ordered read. */
+  receive(accepted: AcceptedFrame, bytes: number): RoleDecision[] {
+    const { frame } = accepted;
+    const mailbox = this.mailboxes.get(frame.subject);
+    if (mailbox === undefined || frame.mailbox !== "role") return [this.drop("not_held")];
+    const item: FrameItem = { type: "frame", accepted, bytes };
+    const out: RoleDecision[] = [];
+    if (frame.kind === "catchup") {
+      const read = mailbox.read;
+      if (read === undefined || frame.catchup_request_id !== read.request.request) {
+        return [this.drop("stale_read")];
+      }
+      if (frame.last_sequence !== read.head) {
+        out.push(this.drop("broken_chain"));
+        this.endRead(mailbox);
+        this.drain(mailbox, out);
+        return out;
+      }
+      read.head = frame.sequence;
+      mailbox.chain.push(item);
+    } else {
+      const request = frame.role_request;
+      if (
+        request !== undefined &&
+        (request.holder !== this.session || !samePair(request, mailbox.hold.pair))
+      ) {
+        return [this.drop("other_pair")];
+      }
+      mailbox.waiting.push(item);
+    }
     this.frames += 1;
     this.bytes += bytes;
-    const out: RoleDecision[] = [];
     this.drain(mailbox, out);
     if (this.frames > this.bound.frames || this.bytes > this.bound.bytes) this.overflow(out);
     return out;
   }
 
-  /** The read under `token` found the hold's committed position. */
-  positionRead(token: RoleReadToken, position: bigint): RoleDecision[] {
-    const mailbox = this.byPositionToken(token);
-    if (mailbox === undefined) return [];
-    checkSequence(position, "the committed position");
-    mailbox.positionToken = undefined;
-    mailbox.position = position;
-    const out: RoleDecision[] = [];
-    this.drain(mailbox, out);
-    return out;
-  }
-
-  /** The read under `token` got no position: it is read again after the retry interval. */
-  positionLost(token: RoleReadToken): RoleDecision[] {
-    const mailbox = this.byPositionToken(token);
-    return mailbox === undefined ? [] : [this.askPosition(mailbox, true)];
-  }
-
-  /** The role catch-up read under `token` was answered. Its gaps are checked before anything
-   *  changes, so an answer the contracts' digests refuse leaves the read outstanding. */
-  catchupAnswered(token: RoleReadToken, answer: RoleReadAnswer): RoleDecision[] {
-    const mailbox = this.byReadToken(token);
+  /** The answer of an ordered read, decoded against its request. An answer of no read under way
+   *  changes nothing. */
+  catchupAnswered(answer: RoleCatchupAnswer): RoleDecision[] {
+    const mailbox = this.byRequest(answer.request);
     const read = mailbox?.read;
     if (mailbox === undefined || read === undefined) return [];
-    let previous = read.after;
-    const items: AnswerItem[] = answer.items.map((item) => {
-      if (item.type === "frame") {
-        previous = maxOf(previous, item.frame.frame.sequence);
-        return item;
+    this.endRead(mailbox);
+    if (answer.last_seq === read.head) {
+      for (const gap of answer.gaps) {
+        // A scalar gap goes before the first frame at or above the message it covers, a retention
+        // descriptor before the first frame above its `from`.
+        const above =
+          gap.form === "range" ? (gap.from as bigint) : (gap.covered_seq as bigint) - 1n;
+        const at = mailbox.chain.findIndex(
+          (item) => item.type === "frame" && item.accepted.frame.sequence > above
+        );
+        const place = at < 0 ? mailbox.chain.length : at;
+        mailbox.chain.splice(place, 0, this.answerGap(mailbox, answer.mailbox_stream_id, gap));
       }
-      const gap = this.answerGap(mailbox.subject, answer.mailboxStreamId, item.gap, previous);
-      previous = maxOf(previous, gap.passes);
-      return gap;
-    });
-    mailbox.read = undefined;
-    mailbox.answeredFrom = read.after;
-    mailbox.answer = items;
-    mailbox.owed = false;
+      mailbox.owed = false;
+    }
     const out: RoleDecision[] = [];
     this.drain(mailbox, out);
     return out;
   }
 
-  /** The role catch-up read under `token` got no answer. */
-  catchupLost(token: RoleReadToken): RoleDecision[] {
-    const mailbox = this.byReadToken(token);
-    const read = mailbox?.read;
-    if (mailbox === undefined || read === undefined) return [];
-    mailbox.read = undefined;
-    mailbox.answeredFrom = read.after;
+  /** The ordered read under `request` got no answer. */
+  catchupLost(request: string): RoleDecision[] {
+    const mailbox = this.byRequest(request);
+    if (mailbox === undefined) return [];
+    this.endRead(mailbox);
     const out: RoleDecision[] = [];
     this.drain(mailbox, out);
     return out;
   }
 
-  /** The mailbox stream was replaced: every position, and every interval a recorded descriptor
-   *  passed, is void; each hold's committed position is read again under the new identity. */
+  /** The context holds no stream identity: every read under way ends, and none is asked. */
+  pause(): void {
+    this.paused = true;
+    for (const mailbox of this.mailboxes.values()) {
+      if (mailbox.read !== undefined || mailbox.chain.length > 0) mailbox.owed = true;
+      this.forgetChain(mailbox);
+      mailbox.read = undefined;
+      mailbox.answeredFrom = undefined;
+    }
+  }
+
+  /** The context holds a stream identity again: each mailbox that waits is read. */
+  resume(): RoleDecision[] {
+    if (!this.paused) return [];
+    this.paused = false;
+    const out: RoleDecision[] = [];
+    for (const mailbox of this.mailboxes.values()) this.drain(mailbox, out);
+    return out;
+  }
+
+  /** The mailbox stream was replaced: every traversal starts again at its committed position, and
+   *  the old identity's frames, reads and recorded descriptors go. */
   streamReplaced(): RoleDecision[] {
     const out: RoleDecision[] = [];
     for (const mailbox of this.mailboxes.values()) {
-      out.push(...this.discard(mailbox, "stream_replaced"));
-      this.restart(mailbox);
-      out.push(this.askPosition(mailbox, false));
+      this.discard(mailbox, "stream_replaced", out);
+      mailbox.head = mailbox.committed;
+      mailbox.read = undefined;
+      mailbox.answeredFrom = undefined;
+      mailbox.owed = false;
     }
     return out;
   }
 
-  /** Forgets the mailbox's position and every read of it; its waiting frames stay. */
-  private restart(mailbox: Mailbox): void {
-    mailbox.position = undefined;
-    mailbox.answer = [];
+  private byRequest(request: string): Mailbox | undefined {
+    for (const mailbox of this.mailboxes.values()) {
+      if (mailbox.read?.request.request === request) return mailbox;
+    }
+    return undefined;
+  }
+
+  /** Ends the read under way; the frames its chain took stay, in stored order. */
+  private endRead(mailbox: Mailbox): void {
+    mailbox.answeredFrom = mailbox.read?.request.position;
     mailbox.read = undefined;
-    mailbox.answeredFrom = undefined;
-    mailbox.owed = false;
   }
 
-  private token(): RoleReadToken {
-    this.tokens += 1;
-    return this.tokens as RoleReadToken;
-  }
-
-  private byPositionToken(token: RoleReadToken): Mailbox | undefined {
-    for (const mailbox of this.mailboxes.values()) {
-      if (mailbox.positionToken === token) return mailbox;
-    }
-    return undefined;
-  }
-
-  private byReadToken(token: RoleReadToken): Mailbox | undefined {
-    for (const mailbox of this.mailboxes.values()) {
-      if (mailbox.read?.token === token) return mailbox;
-    }
-    return undefined;
-  }
-
-  private askPosition(mailbox: Mailbox, delayed: boolean): RoleDecision {
-    const token = this.token();
-    mailbox.positionToken = token;
-    return { type: "read_position", token, hold: mailbox.hold, delayed };
-  }
-
-  private askRead(mailbox: Mailbox, after: bigint, delayed: boolean): RoleDecision {
-    const token = this.token();
-    mailbox.read = { token, after };
+  /** A new read of `mailbox` from its head, which brings again every frame of the last read's
+   *  chain not decided yet. */
+  private askRead(mailbox: Mailbox, delayed: boolean): RoleDecision {
+    this.forgetChain(mailbox);
     const { project, role } = mailbox.hold;
-    return { type: "read", token, request: { project, role, after }, delayed };
+    const request = { request: this.newRequestId(), project, role, position: mailbox.head };
+    mailbox.read = { request, head: request.position };
+    return { type: "read", request, delayed };
   }
 
   private drop(reason: RoleDropReason): RoleDecision {
@@ -411,116 +463,129 @@ export class RoleMailboxes {
     return { type: "drop", reason };
   }
 
-  /** Drops every waiting frame of `mailbox` for `reason`. */
-  private discard(mailbox: Mailbox, reason: RoleDropReason): RoleDecision[] {
-    const out = mailbox.waiting.map((waiting) => {
-      this.frames -= 1;
-      this.bytes -= waiting.bytes;
-      return this.drop(reason);
-    });
-    mailbox.waiting = [];
-    return out;
+  private forget(item: FrameItem): void {
+    this.frames -= 1;
+    this.bytes -= item.bytes;
   }
 
-  /** The buffer is full: every waiting frame is discarded, and each mailbox that held one is read
-   *  again from its position, in place of any read outstanding. */
+  private forgetChain(mailbox: Mailbox): void {
+    for (const item of mailbox.chain) if (item.type === "frame") this.forget(item);
+    mailbox.chain = [];
+  }
+
+  /** Drops every frame `mailbox` holds for `reason`. */
+  private discard(mailbox: Mailbox, reason: RoleDropReason, out: RoleDecision[]): void {
+    for (const item of [...mailbox.waiting, ...mailbox.chain]) {
+      if (item.type !== "frame") continue;
+      this.forget(item);
+      out.push(this.drop(reason));
+    }
+    mailbox.waiting = [];
+    mailbox.chain = [];
+  }
+
+  private letGo(mailbox: Mailbox, out: RoleDecision[]): void {
+    this.mailboxes.delete(mailbox.subject);
+    this.discard(mailbox, "released", out);
+  }
+
+  /** The buffer is full: every frame is discarded, and each mailbox that held one is read again
+   *  from its head, in place of any read under way. */
   private overflow(out: RoleDecision[]): void {
     for (const mailbox of this.mailboxes.values()) {
-      if (mailbox.waiting.length === 0) continue;
-      out.push(...this.discard(mailbox, "buffer_full"));
+      if (mailbox.waiting.length === 0 && mailbox.chain.length === 0) continue;
+      this.discard(mailbox, "buffer_full", out);
       mailbox.owed = true;
       mailbox.read = undefined;
       mailbox.answeredFrom = undefined;
-      if (mailbox.position !== undefined) out.push(this.askRead(mailbox, mailbox.position, false));
+      if (!this.paused) out.push(this.askRead(mailbox, false));
     }
   }
 
-  /** The answer's gap `gap`, after the answer's item at `predecessor`, under the contracts' gap
-   *  identity of the mailbox and the identity the answer read. */
-  private answerGap(
-    subject: string,
-    mailboxStreamId: string,
-    gap: RoleCatchupGap,
-    predecessor: bigint
-  ): AnswerGap {
+  /** The answer's gap `gap` under the contracts' gap identity of the mailbox and the identity the
+   *  answer read. */
+  private answerGap(mailbox: Mailbox, mailboxStreamId: string, gap: FrameGap): AnswerGap {
+    const { subject } = mailbox;
     const place = {
       session: this.session,
       mailbox: "role" as const,
       subject,
       mailboxStreamId,
-      kind: gap.kind,
+      kind: gap.kind as RoleGapKind,
       reload: "role_mail" as const,
     };
-    if (gap.form === "scalar") {
-      const { coveredSeq } = gap;
-      const digest = gapDigest(subject, mailboxStreamId, coveredSeq);
+    if (gap.form === "range") {
+      const from = gap.from as bigint;
+      const through = gap.through as bigint;
+      const digest = gapRangeDigest(subject, mailboxStreamId, from, through);
       return {
         type: "gap",
-        report: { ...place, identity: { form: "scalar", digest, coveredSeq } },
-        predecessor,
-        passes: coveredSeq,
+        report: { ...place, identity: { form: "range", digest, from, through } },
+        passes: through,
       };
     }
-    const { from, through } = gap;
-    const digest = gapRangeDigest(subject, mailboxStreamId, from, through);
+    const coveredSeq = gap.covered_seq as bigint;
+    const digest = gapDigest(subject, mailboxStreamId, coveredSeq);
     return {
       type: "gap",
-      report: { ...place, identity: { form: "range", digest, from, through } },
-      predecessor,
-      passes: through,
-      from,
+      report: { ...place, identity: { form: "scalar", digest, coveredSeq } },
+      passes: coveredSeq,
     };
   }
 
-  /** Decides every item of `mailbox` it can, the answer's in its order and the waiting frames in
+  /** Decides every item of `mailbox` it can, the read's in stored order and the live frames in
    *  any, again while a decision lets another go; then asks a read when an item still waits. */
   private drain(mailbox: Mailbox, out: RoleDecision[]): void {
-    if (mailbox.position === undefined) return;
+    if (this.paused) return;
     for (let progressed = true; progressed; ) {
       progressed = false;
-      for (let item = mailbox.answer[0]; item !== undefined; item = mailbox.answer[0]) {
-        const taken =
-          item.type === "frame"
-            ? this.stepFrame(mailbox, item.frame, out)
-            : this.stepGap(mailbox, item, out);
-        if (!taken) break;
-        mailbox.answer.shift();
+      for (let item = mailbox.chain[0]; item !== undefined; item = mailbox.chain[0]) {
+        if (item.type === "gap") {
+          mailbox.head = maxOf(mailbox.head, item.passes);
+          out.push({ type: "gap", report: item.report });
+        } else if (this.step(mailbox, item.accepted, out)) {
+          this.forget(item);
+        } else {
+          break;
+        }
+        mailbox.chain.shift();
         progressed = true;
       }
-      const kept: Waiting[] = [];
-      for (const waiting of mailbox.waiting) {
-        if (this.stepFrame(mailbox, waiting.frame, out)) {
-          this.frames -= 1;
-          this.bytes -= waiting.bytes;
+      const kept: FrameItem[] = [];
+      for (const item of mailbox.waiting) {
+        if (this.step(mailbox, item.accepted, out)) {
+          this.forget(item);
           progressed = true;
         } else {
-          kept.push(waiting);
+          kept.push(item);
         }
       }
       mailbox.waiting = kept;
     }
-    const waits = mailbox.waiting.length > 0 || mailbox.answer.length > 0 || mailbox.owed;
-    if (waits && mailbox.read === undefined) {
-      const after = mailbox.position;
-      out.push(this.askRead(mailbox, after, mailbox.answeredFrom === after));
+    const waits = mailbox.waiting.length > 0 || mailbox.chain.length > 0 || mailbox.owed;
+    if (waits && mailbox.read === undefined && !this.paused) {
+      out.push(this.askRead(mailbox, mailbox.answeredFrom === mailbox.head));
     }
   }
 
-  /** Decides one role frame by the release position: true when it was handed on or dropped,
-   *  false when it waits. */
-  private stepFrame(mailbox: Mailbox, accepted: AcceptedFrame, out: RoleDecision[]): boolean {
-    const position = mailbox.position as bigint;
+  /** Decides one role frame by the mailbox's head and floor: true when it was handed on or
+   *  dropped, false when it waits. */
+  private step(mailbox: Mailbox, accepted: AcceptedFrame, out: RoleDecision[]): boolean {
     const { frame } = accepted;
+    const { head } = mailbox;
     // The contracts' decoder takes no role mailbox item without its stored predecessor.
     const predecessor = frame.role_predecessor as bigint;
     if (isAcceptedGap(accepted)) {
       const { gap } = accepted.frame.item;
       const range = gap.form === "range";
-      if (predecessor > position && !(range && (gap.from as bigint) <= position)) return false;
+      const evidencePassed = range
+        ? (gap.from as bigint) <= head
+        : (gap.covered_seq as bigint) <= head;
+      if (predecessor > head && !evidencePassed) return false;
       // A recorded descriptor passes its whole interval, and with it a predecessor inside it.
-      let next = range ? maxOf(position, gap.through as bigint) : position;
+      let next = range ? maxOf(head, gap.through as bigint) : head;
       if (predecessor <= next) next = maxOf(next, frame.sequence);
-      mailbox.position = next;
+      mailbox.head = next;
       const report = frameGapReport(accepted);
       if (report.mailbox !== "role") throw new TypeError("a role frame's gap is a role gap");
       out.push({ type: "gap", report });
@@ -529,24 +594,13 @@ export class RoleMailboxes {
     if (!isAcceptedCopy(accepted)) {
       throw new TypeError("a role mailbox item is a copy or a gap marker");
     }
-    if (frame.sequence <= position) {
+    if (frame.sequence <= head) {
       out.push(this.drop("repeat"));
       return true;
     }
-    if (predecessor > position) return false;
-    mailbox.position = frame.sequence;
+    if (predecessor > head || frame.sequence <= mailbox.floor) return false;
+    mailbox.head = frame.sequence;
     out.push({ type: "deliver", copy: accepted, hold: mailbox.hold });
-    return true;
-  }
-
-  /** Decides one gap of a read's answer, after the answer's item before it. */
-  private stepGap(mailbox: Mailbox, gap: AnswerGap, out: RoleDecision[]): boolean {
-    const position = mailbox.position as bigint;
-    if (gap.predecessor > position && !(gap.from !== undefined && gap.from <= position)) {
-      return false;
-    }
-    mailbox.position = maxOf(position, gap.passes);
-    out.push({ type: "gap", report: gap.report });
     return true;
   }
 }

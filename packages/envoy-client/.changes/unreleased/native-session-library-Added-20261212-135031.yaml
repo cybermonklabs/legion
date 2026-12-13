@@ -2,8 +2,10 @@ kind: Added
 body: |-
   `@legion/envoy-client/native`, the native session library: one session context on NATS, on a
   connection in the session account. `startNativeSession` accepts the context's live frames,
-  reads through catch-up, writes its position and presence, sends role receipts for the roles it
-  holds, and hands each copy and gap to the host's `NativeHost`; a copy the host must never see,
+  reads through catch-up, writes its position and presence, and sends role receipts for the roles
+  it holds. Held roles use canonical claim snapshots bound to the session and process; their
+  ordered catch-up reads use the declared NATS wire rather than caller-supplied read callbacks.
+  Each copy and gap reaches the host's `NativeHost`; a copy the host must never see,
   an agent-input copy the origin rule refuses (`agent_input_refused`) or one whose body holds no
   envelope (`envelope_refused`: the format-first `decodeEnvelope` refuses it, or Go's
   `Envelope.Validate` reads one of its text fields as blank), is dead-lettered before its position

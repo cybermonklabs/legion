@@ -153,9 +153,11 @@ filegroup(
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-native/context-records.json",
         "fixtures/envoy-native/position.json",
+        "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
@@ -300,6 +302,14 @@ exports_files(
 exports_files(
     ["fixtures/approval-readers/daemon-approval-reads.json"],
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
+)
+
+# The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
+# TestRoleClaimVectorsDecodeAsInTypeScript both decode.
+# keep
+exports_files(
+    ["fixtures/role-claim.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # The captured events replayed by the daemon and edge frame reader and compared with real routes.

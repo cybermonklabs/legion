@@ -46,12 +46,13 @@ import { checkSequence } from "./sequence";
  * identity other than the one the positions count in is a replaced stream: `stream_replaced` comes
  * first, and every release position starts again from 0, before any sequence is used.
  *
- * A role mailbox's frame of the held identity goes to the role adapter (`role`) in the order it
- * arrived, which decides it by the role's committed position (roles.ts); nothing here reads its
- * sequence. A session mailbox's frames of the held identity are released in each mailbox's stored
- * order. A catch-up frame is taken only for the pending attempt and only in its
- * `Nats-Last-Sequence` chain; a break, or an answer naming another last frame than the chain
- * reached, ends the attempt. A republished frame is taken when its predecessor p is at or below
+ * A role mailbox's frame of the held identity goes to the role adapter (`role`) in arrival order.
+ * Its ordered-read requests have chains of their own, independent of the context's merged read,
+ * so the role adapter checks their request ids and predecessors. A session mailbox's frames of
+ * the held identity are released in each mailbox's stored order. Its catch-up frame is taken only
+ * for the pending attempt and only in its `Nats-Last-Sequence` chain; a break, or an answer naming
+ * another last frame than the chain reached, ends the attempt. A republished frame is taken when
+ * its predecessor p is at or below
  * its mailbox's release position and its sequence s above it, and dropped as a repeat when s is at
  * or below it; when p is above it, it waits while the session reads the gap. A replay frame is
  * given as a replay and moves no position. A full buffer discards every frame it holds, each
@@ -437,34 +438,6 @@ export class FrameAcceptance {
     return out;
   }
 
-  /**
-   * A frame of an ordered role catch-up read of `mailbox`, which the read's answer carries rather
-   * than the live subject: taken when `decodeFrame` takes it, it is an item of `mailbox` while the
-   * role is held, and it names the held identity. Otherwise it is dropped and counted, and the
-   * result is undefined.
-   */
-  acceptReadFrame(
-    mailbox: string,
-    headers: NativeHeaders,
-    payload: Uint8Array
-  ): AcceptedFrame | undefined {
-    const decoded = decodeFrame(headers);
-    if (!decoded.ok) {
-      this.dropRefused(decoded.refusal);
-      return undefined;
-    }
-    const frame = decoded.value;
-    if (frame.mailbox !== "role" || frame.subject !== mailbox || !this.heldRole(mailbox)) {
-      this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER);
-      return undefined;
-    }
-    if (this.held === undefined || frame.mailbox_stream_id !== this.held) {
-      this.drop("other_identity");
-      return undefined;
-    }
-    return this.accepted({ frame, payload, replay: false });
-  }
-
   /** The predecessor mailboxes the catch-up answer listed, in place of any listed before. */
   setPredecessorMailboxes(mailboxes: readonly PredecessorMailbox[]): FrameDecision[] {
     this.predecessors = new Set(mailboxes.map((m) => sessionMailboxSubject(m.session, m.context)));
@@ -487,7 +460,12 @@ export class FrameAcceptance {
     if (!this.readable(frame, replay)) {
       return [this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER)];
     }
-    if (frame.kind === "catchup" && !replay && frame.catchup_request_id !== this.attempt?.id) {
+    if (
+      frame.mailbox !== "role" &&
+      frame.kind === "catchup" &&
+      !replay &&
+      frame.catchup_request_id !== this.attempt?.id
+    ) {
       return [this.drop("stale_catchup", FRAME_REQUEST_HEADER)];
     }
     const buffered: Buffered = {
@@ -560,7 +538,9 @@ export class FrameAcceptance {
   }
 
   private isAttemptFrame(buffered: Buffered): boolean {
-    return buffered.frame.kind === "catchup" && !buffered.replay;
+    return (
+      buffered.frame.mailbox !== "role" && buffered.frame.kind === "catchup" && !buffered.replay
+    );
   }
 
   /** Decides every buffered frame it can, again while a decision lets another go, then asks for
@@ -638,12 +618,6 @@ export class FrameAcceptance {
       return true;
     }
     attempt.last = frame.sequence;
-    // A role mailbox's item keeps the chain and goes to the role adapter, which reads its stored
-    // predecessor, not its place in the chain.
-    if (frame.mailbox === "role") {
-      out.push(this.toRole(buffered));
-      return true;
-    }
     const position = this.released.get(frame.subject);
     if (frame.subject === this.ownMailbox) {
       if (this.merged && isActivationPoint(frame, this.registration, this.restore)) {

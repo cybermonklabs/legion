@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { agentSubject, gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts";
+import { gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts";
 import {
   activatedMachine,
   IDENTITY_I,
@@ -10,25 +10,14 @@ import {
   roleFrame,
   roleGapHeaders,
   SID,
-  sessionCopyHeaders,
   sessionGapHeaders,
 } from "../../test/native/frame-builders";
 import {
   type AcceptedFrame,
   type FrameAcceptance,
-  isAcceptedCopy,
   isAcceptedGap,
 } from "../native/frame-acceptance";
-import {
-  frameGapReport,
-  HANDLE_OUTCOMES,
-  type HandleOutcome,
-  type NativeCopy,
-  type NativeGapReport,
-  type NativeHost,
-  type RoleGapIdentity,
-} from "../native/host";
-import { copyOrigin } from "../native/origin";
+import { frameGapReport, type NativeGapReport, type RoleGapIdentity } from "../native/host";
 
 /** The one frame `headers` delivers, or hands the role adapter. */
 function accepted(m: FrameAcceptance, headers: NativeHeaders): AcceptedFrame {
@@ -51,10 +40,6 @@ function roleIdentity(report: NativeGapReport): RoleGapIdentity {
     throw new Error(`a ${report.mailbox} gap has no role gap identity`);
   return report.identity;
 }
-
-test("the host answers one of three outcomes", () => {
-  expect([...HANDLE_OUTCOMES]).toEqual(["applied", "already-applied", "wait"]);
-});
 
 test("a role gap reaches the host under its scalar gap digest, the same for one message under two kinds", () => {
   const m = activatedMachine();
@@ -116,43 +101,4 @@ test("a session mailbox's gap marker reaches the host from its own sequence, and
     firstSeq: 11n,
     reload: "session_mail",
   });
-});
-
-test("a host keyed by session and digest takes an accepted copy with its verified origin", async () => {
-  const handled = new Map<string, NativeCopy>();
-  const host: NativeHost = {
-    handle: async (copy): Promise<HandleOutcome> => {
-      const key = `${copy.session} ${copy.publicationDigest}`;
-      if (handled.has(key)) return "already-applied";
-      handled.set(key, copy);
-      return "applied";
-    },
-    reportGap: async () => "applied",
-    follows: async () => ["notifications.issue.INFRA.INFRA-1"],
-    waitsForNewerReader: () => {},
-  };
-  const m = activatedMachine();
-  const frame = accepted(m, republished(sessionCopyHeaders(11n), 11n, 10n));
-  if (!isAcceptedCopy(frame)) throw new Error("the frame delivered no copy");
-  const origin = copyOrigin(frame);
-  if (!("origin" in origin)) throw new Error("the copy was refused");
-  const copy: NativeCopy = {
-    session: frame.session,
-    publicationDigest: frame.frame.item.copy.publication_digest,
-    origin: origin.origin,
-    envelope: frame.payload,
-    mailbox: {
-      subject: frame.frame.subject,
-      sequence: frame.frame.sequence,
-      mailboxStreamId: frame.frame.mailbox_stream_id,
-    },
-    replay: frame.replay,
-  };
-  expect(await host.handle(copy)).toBe("applied");
-  expect(await host.handle(copy)).toBe("already-applied");
-  expect(copy.origin).toEqual({
-    subject: agentSubject("INFRA", SID),
-    project: "INFRA",
-  });
-  expect(await host.follows()).toEqual(["notifications.issue.INFRA.INFRA-1"]);
 });

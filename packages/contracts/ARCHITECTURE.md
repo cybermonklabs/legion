@@ -7,7 +7,7 @@ At run time it depends on `zod` and `uuid`, and it imports no other workspace pa
 
 ## Where each contract's source is
 
-- The Envoy envelope and subjects, the limits both languages enforce, the Dispatch specs the `dispatch` command is built from and the typed-block schema (`schemas/block-schema.schema.json`) are written here.
+- The Envoy envelope and subjects, a role claim's request and answer (`src/role-claim.ts`), the limits both languages enforce, the Dispatch specs the `dispatch` command is built from and the typed-block schema (`schemas/block-schema.schema.json`) are written here.
   `scripts/gen-go.ts` writes the envelope's TypeScript schema and format-first decoder from `schemas/envelope.schema.json`, and its independent Go types and decoders into `packages/envoy/listenerwire` and `listenerwire/native`.
   It also writes shared Go contracts into `packages/envoy/internal/contracts` and `packages/envoy/internal/dispatch/pmdoc`, and the constants of Dispatch's keyed-write layer into `packages/daemon/internal/dispatch/keyed_generated.go`.
 
