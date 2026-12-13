@@ -50,7 +50,7 @@ func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
 			return nil
 		},
 	}
-	s := launchSpecs(config.Config{}, &p, quietLogger(), true, nil, nil)
+	s := launchSpecs(config.Config{}, &p, quietLogger(), true, nil, nil, nil)
 	s.stateDir = t.TempDir()
 	env, err := s.reviewerEnvironment(t.Context(), supervise.Claim{}, runtime.SpawnSpec{
 		ReviewHead: "0123456789abcdef0123456789abcdef01234567",
@@ -82,7 +82,9 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "release/v7.1"}, nil
 		},
-		identity:       func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) { return bot, nil },
+		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
+			return bot, nil
+		},
 		hostWorkspaces: true,
 		ensureWorkspace: func(_ context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)

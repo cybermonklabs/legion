@@ -79,6 +79,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/news_holders.go", fn: "StepRowOfClaim"}: {calls: 1, tests: []string{
 		"TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask", "TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry",
 		"TestPhaseHoldsAnswersFromTheIssuesCurrentPhase", "TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardOwedAt"}: {calls: 1, tests: []string{
+		"TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone", "TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
