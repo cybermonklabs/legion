@@ -16,6 +16,8 @@ body: |-
   every change of `legion.8` and adds the per-peer join and leave hooks the editor count reads.
   Code-block marks stay over their live text when later lines from the code language are written
   before that text.
+  Source ranges retain their original byte positions when a display read removes a leading byte
+  order mark, and rendered references for a leading content mark retain that character's range.
 time: 2026-12-05T18:39:04Z
 custom:
   Issue: pr7345
