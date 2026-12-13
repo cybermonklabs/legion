@@ -386,9 +386,11 @@ an exceptional enqueue. The expected queue rate follows rare moves and deletions
 issue, comment or message write rate. Enqueue triggers take no owner-row locks and write no vectors.
 The maintenance pass records when it first sees each committed entry. It repairs that owner only
 after earlier transactions of the Dispatch login in this database end and no prepared transactions
-remain. Repair takes source embedding locks without waiting and
-leaves a busy owner queued. It takes no owner-row locks, warns rather than repairing if transaction
-activity is hidden, and logs the blocking transaction when an entry has waited ten minutes.
+remain. Repair takes source embedding locks without waiting and leaves a busy owner queued. It
+takes no owner-row locks and warns rather than repairing if transaction activity is hidden. When
+an observed entry has waited ten minutes, it logs a prepared transaction blocking repairs, or an
+older transaction blocking the drain when no entry is eligible. A busy source lock alone does not
+produce this warning.
 This relies on the convention that the Dispatch login writes vectors; an operator's manual vector
 write under another login is not waited for.
 
