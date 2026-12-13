@@ -196,7 +196,13 @@ test("HTML display is per read, not inherited from the typed-block mode or a pre
       const answer = host.call({
         op: "read",
         markdown,
-        policy: { softBreaks: "space", rawHtml: "refuse", typedBlocks, mintIds: false, displayHTML },
+        policy: {
+          softBreaks: "space",
+          rawHtml: "refuse",
+          typedBlocks,
+          mintIds: false,
+          displayHTML,
+        },
       });
       if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
       expect(documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON()).toEqual(
@@ -222,8 +228,10 @@ test("HTML display is per read, not inherited from the typed-block mode or a pre
       });
       if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
       expect(documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON()).toEqual(
-        documentFromJSON(engine.schema, mode === "body" ? commentRow.body : commentRow.latest)
-          .toJSON()
+        documentFromJSON(
+          engine.schema,
+          mode === "body" ? commentRow.body : commentRow.latest
+        ).toJSON()
       );
     }
   }
@@ -262,7 +270,7 @@ test("display HTML trim drops terminal LF only and preserves positions and non-b
   const tight = host.call({ op: "read", markdown: "* <pre>\n* Charlie\n", policy: displayPolicy });
   const spread = host.call({
     op: "read",
-    markdown: "* <pre>\n\n* Charlie\n",
+    markdown: "* <pre></pre>\n\n* Charlie\n",
     policy: displayPolicy,
   });
   const nonDisplay = host.call({

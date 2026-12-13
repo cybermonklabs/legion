@@ -4344,6 +4344,9 @@
             "content": [
               {
                 "type": "list_item",
+                "attrs": {
+                  "spread": true
+                },
                 "content": [
                   {
                     "type": "paragraph",
@@ -4399,6 +4402,9 @@
             "content": [
               {
                 "type": "list_item",
+                "attrs": {
+                  "spread": true
+                },
                 "content": [
                   {
                     "type": "paragraph",
@@ -4454,6 +4460,9 @@
             "content": [
               {
                 "type": "list_item",
+                "attrs": {
+                  "spread": true
+                },
                 "content": [
                   {
                     "type": "paragraph",
