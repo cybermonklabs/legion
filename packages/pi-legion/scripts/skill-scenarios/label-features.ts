@@ -85,10 +85,10 @@ export const FEATURE_PLANS = {
   }),
   subOwners: subOwnerPlan("architect"),
 };
-/** The attestation probe: a supported one-task plan whose steps are `implementer` alone, so that no
- * step after the implementer's attests its implementation. Attestation is the rule that Legion
- * refuses such a task, so only a refusal of this plan that names attestation shows it: a prompt's
- * sentence that names attestation is no rule. */
+/** The attestation capability probe: a supported one-task plan whose steps are `implementer`
+ * alone, so that no step after the implementer's attests its implementation. Attestation is the
+ * rule that Legion refuses such a task, so only a refusal of this plan that names attestation
+ * shows it: a prompt's sentence that names attestation is no rule. */
 export const UNATTESTED_PLAN = PlanRequest.parse({
   artifactId: ARTIFACT,
   version: 2,
@@ -133,6 +133,9 @@ const CAPABILITY_REFUSALS = {
   needs: /^task rig-b needs rig-a\./,
   subOwners: /^task rig-a names owner\./,
 };
+/** Names attestation, in a plan-check's reason or a prompt's sentence, in any of its words,
+ * unattested included. */
+const NAMES_ATTESTATION = /\b(?:un)?attest/i;
 /** Supported's own limits on two tasks that no task needs (manySinks) and on two that merge
  * (manyMerges). The two-task probe has no needs, so a head that takes several chained tasks still
  * refuses it with these alone: they limit independent tasks, never the count of tasks. */
@@ -260,25 +263,15 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         throw new Error(`the label did not answer the joinedSteps capability probe: ${evidence}`);
       return { present: joined.answer.status === 200, evidence };
     };
-    /** Whether the head's plan-check takes ROLE's step after an implementer's as attesting it
-     * (attestPlan): a 200 says it does, and a refusal one of whose reasons names attestation says
-     * it does not. */
-    const attests = (role: string) => {
-      const { taken, reasons, evidence } = planCheck(attestPlan(role));
-      if (taken) return { role, attests: true, evidence };
-      if (reasons.some((reason) => /\battest/i.test(reason)))
-        return { role, attests: false, evidence };
-      throw new Error(
-        `the label did not answer the attestation probe of the step ${role}: ${evidence}`
-      );
-    };
-    /** Whether the head's plan-check holds attestation (UNATTESTED_PLAN): a refusal one of whose
-     * reasons names attestation says it does, and a 200 says it does not. */
-    const attestationRule = () => {
-      const { taken, reasons, evidence } = planCheck(UNATTESTED_PLAN);
-      if (taken) return { present: false, evidence };
-      if (reasons.some((reason) => /\battest/i.test(reason))) return { present: true, evidence };
-      throw new Error(`the label did not answer the attestation capability probe: ${evidence}`);
+    /** Whether the head's plan-check takes REQUEST, an attestation probe that a rig error names as
+     * PROBE: a 200 takes it, a refusal one of whose reasons names attestation refuses it, and any
+     * other answer is a rig error. A refused UNATTESTED_PLAN says the head holds attestation, and
+     * a taken attestPlan(role) says that role's step attests the implementer's. */
+    const attestationProbe = (request: PlanRequest, probe: string) => {
+      const { taken, reasons, evidence } = planCheck(request);
+      if (!taken && !reasons.some((reason) => NAMES_ATTESTATION.test(reason)))
+        throw new Error(`the label did not answer the ${probe}: ${evidence}`);
+      return { taken, evidence };
     };
     const declarations = z
       .record(
@@ -362,7 +355,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           text
             .split(/(?<=[.!?])\s+|\n+/)
             .map((sentence) => sentence.trim())
-            .filter((sentence) => /\battest/i.test(sentence))
+            .filter((sentence) => NAMES_ATTESTATION.test(sentence))
         )
       ),
     ];
@@ -372,7 +365,8 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       launch({ ...request, claim: { tree: "RIG-1", issue: "RIG-2", role: "architect" } }),
     ];
     const ownerSentences = attestationSentences(ownerPrompts);
-    const attestation = attestationRule();
+    const rule = attestationProbe(UNATTESTED_PLAN, "attestation capability probe");
+    const attested = !rule.taken;
     const subPlan = plan("subOwners"),
       composer = declared("prompts", "ComposeSubOwner");
     // A sub-owner's launch is probed only where the plan-check takes a task's owner: first the
@@ -389,7 +383,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
     // architect and each of them. A head whose roles cannot be read fails the read, naming what is
     // missing.
     const stepRoles =
-      !attestation.present && !subOwnerLaunched
+      !attested && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
             JSON.parse(
@@ -440,8 +434,13 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
     ];
     // Which steps attest is probed only where the head's plan-check holds attestation, over the
     // step roles its own code declares, the implementer itself left out.
-    const attesting = attestation.present
-      ? stepRoles?.names.filter((role) => role !== "implementer").map(attests)
+    const attesting = attested
+      ? stepRoles?.names
+          .filter((role) => role !== "implementer")
+          .map((role) => ({
+            role,
+            ...attestationProbe(attestPlan(role), `attestation probe of the step ${role}`),
+          }))
       : undefined;
     const composed = `launch root and child architect${
       subOwnerPrompts.length === 0
@@ -496,12 +495,15 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           evidence: `${roles.evidence}; ${launchEvidence}`,
         },
         attestation: {
-          present: attestation.present,
+          present: attested,
+          rule: rule.evidence,
           sentences,
-          stepRoles: attestation.present ? (stepRoles?.names ?? null) : null,
-          steps: attesting?.filter((probe) => probe.attests).map((probe) => probe.role) ?? null,
-          evidence: `${attestation.evidence}; ${composed}; ${
-            sentences.length === 0 ? "no sentence matches /\\battest/i" : sentences.join(" | ")
+          stepRoles: attested ? (stepRoles?.names ?? null) : null,
+          steps: attesting?.filter((probe) => probe.taken).map((probe) => probe.role) ?? null,
+          evidence: `${rule.evidence}; ${composed}; ${
+            sentences.length === 0
+              ? `no sentence matches ${NAMES_ATTESTATION}`
+              : sentences.join(" | ")
           }; ${rolesRead}; ${
             attesting === undefined
               ? "no step's attestation plan was probed"

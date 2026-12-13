@@ -49,6 +49,7 @@ export const LABEL_FEATURES_FIXTURE = {
     roles: { present: false, launchable: false, evidence: "planted daemon: no deployment roles" },
     attestation: {
       present: false,
+      rule: "planted plan-check: 200 implementer alone",
       sentences: [],
       stepRoles: null,
       steps: null,
@@ -144,6 +145,7 @@ export const SPLIT_FEATURES_FIXTURE = {
     },
     attestation: {
       present: true,
+      rule: "planted plan-check: 409 implementer alone, naming attestation",
       sentences: ["Give each implementation task a step that attests it."],
       stepRoles: ["planner", "implementer", "tester", "reviewer", "acceptance"],
       steps: ["tester", "reviewer"],

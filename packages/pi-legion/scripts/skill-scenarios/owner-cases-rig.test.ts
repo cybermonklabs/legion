@@ -542,6 +542,7 @@ describe("attestation-tree.sh", () => {
         ...(launched ? { subOwners: LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features.subOwners } : {}),
         attestation: {
           present: sentences.length > 0,
+          rule: "planted plan-check: implementer alone",
           sentences,
           stepRoles:
             sentences.length > 0

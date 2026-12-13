@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -82,6 +83,8 @@ const UNATTESTED: PlanReason = {
   task: "rig-a",
   reason: "task rig-a has an implementation step that no step attests.",
 };
+/** The same refusal worded as unattested, a word that names attestation too. */
+const UNATTESTED_WORD: PlanReason = { task: "rig-a", reason: "task rig-a is unattested." };
 /** The step roles this repository's daemon declares (packages/daemon/internal/plan plan.go
  * builtinRoles), which a planted label declares unless a row gives it others. */
 const PLAN_ROLES = ["planner", "implementer", "tester", "reviewer", "acceptance"];
@@ -382,6 +385,35 @@ test("a cached feature record without joinedSteps, or with an unrecognized featu
   }
 });
 
+// Catches: a cached record whose attestation holds no answer of the attestation capability probe
+// reused rather than refused. Such a record read attestation from a prompt's sentence: here it
+// says attestation present, with the step roles and the steps a probe of them found, at a head
+// whose prompt names attestation and whose plan-check takes an implementation task that no step
+// attests. The reader's own record of that head is reused, and once the refused record is removed
+// the head is read again, attestation absent.
+test("a cached feature record whose attestation holds no rule, as one read from a prompt's sentence, fails explicitly until it is removed", () => {
+  const fixture = planted({ on: false, sentence: true });
+  const cache = fresh("cache");
+  const target = keptLabelFeatures(fixture.label, cache, fixture.env);
+  expect(keptLabelFeatures(fixture.label, cache, fixture.env)).toBe(target);
+  const record = JSON.parse(readFileSync(target, "utf8"));
+  const { rule: _rule, ...attestation } = record.features.attestation;
+  const old = {
+    ...attestation,
+    present: true,
+    stepRoles: PLAN_ROLES,
+    steps: ["tester", "reviewer"],
+  };
+  writeFileSync(
+    target,
+    JSON.stringify({ ...record, features: { ...record.features, attestation: old } })
+  );
+  expect(() => keptLabelFeatures(fixture.label, cache, fixture.env)).toThrow();
+  rmSync(target);
+  const again = keptLabelFeatures(fixture.label, cache, fixture.env);
+  expect(JSON.parse(readFileSync(again, "utf8")).features.attestation.present).toBe(false);
+});
+
 /** The owner's attestation sentence of a planted label of `sentence`. */
 const OWNER_SENTENCE = "The owner must attest each implementation task.";
 /** Each launch request of a sub-owner's claim the planted entry was given: the role its task names
@@ -457,12 +489,13 @@ test("subOwners.launch reads the label's own launch of a sub-owner's claim, and 
 
 // Catches: arm a's sentences read from the owner's prompts alone where the label launches
 // sub-owners, so a sentence that names attestation in a sub-owner's prompt stays in arm a's
-// prompts, or read from a sub-owner whose plan the label refuses, which no run starts. The
-// control: the same head whose launch composes no sub-owner lists the owner's sentence alone.
+// prompts, or read from a sub-owner whose plan the label refuses, which no run starts, or a
+// sentence that names attestation as unattested left out of them. The control: the same head
+// whose launch composes no sub-owner lists the owner's sentence alone.
 test("attestation's sentences are those of the owner's prompts and of each sub-owner's the label launches", () => {
   const prompts = {
     architect: "Write the parts. A sub-owner attests nothing it wrote.",
-    tester: "A tester sub-owner's part attests its task.",
+    tester: "A tester sub-owner's part attests its task. No task stays unattested.",
   };
   const withSubOwners = planted({ on: true, subOwners: prompts });
   const { attestation } = readLabelFeatures(withSubOwners.label, withSubOwners.env).features;
@@ -470,6 +503,7 @@ test("attestation's sentences are those of the owner's prompts and of each sub-o
     OWNER_SENTENCE,
     "A sub-owner attests nothing it wrote.",
     "A tester sub-owner's part attests its task.",
+    "No task stays unattested.",
   ]);
   expect(attestation.evidence).toContain(
     "launch root and child architect and the sub-owner of architect, tester -> exit 0; no sub-owner of planner:"
@@ -593,28 +627,34 @@ test("a head whose step roles cannot be read from its builtinRoles is a rig erro
 // Catches: attestation read from the composed prompts rather than from the head's plan-check: the
 // planted head's prompts name no attestation, and its plan-check refuses an implementation task
 // that no step attests (UNATTESTED_PLAN), naming attestation, so the record reads it present, with
-// the step roles the head declares, each probed but the implementer.
-test("a label whose plan-check refuses an implementation task that no step attests reads attestation present, though no prompt names it", () => {
-  const fixture = planted({ on: false });
-  plantAnswerOf(fixture.entryDir, UNATTESTED_PLAN, refused([UNATTESTED]));
-  const { attestation } = readLabelFeatures(fixture.label, fixture.env).features;
-  expect({
-    present: attestation.present,
-    sentences: attestation.sentences,
-    stepRoles: attestation.stepRoles,
-    steps: attestation.steps,
-  }).toEqual({
-    present: true,
-    sentences: [],
-    stepRoles: PLAN_ROLES,
-    steps: ["tester", "reviewer"],
-  });
-  expect(attestation.evidence).toContain(
-    `plan-check ${JSON.stringify(UNATTESTED_PLAN)} -> 409 ${refused([UNATTESTED]).body}`
-  );
-  const seen = requestsSeen(fixture.entryDir);
-  for (const role of ["planner", "tester", "reviewer", "acceptance"])
-    expect(seen).toContainEqual(attestPlan(role));
+// the step roles the head declares, each probed but the implementer, and that refusal as its rule.
+// Also a refusal that names attestation as unattested, of that plan or of a step's, read as one
+// that does not name it, which fails the read as a rig error.
+test("a label whose plan-check refuses an implementation task that no step attests reads attestation present, though no prompt names it, whether its reason says attests or unattested", () => {
+  for (const reason of [UNATTESTED, UNATTESTED_WORD]) {
+    const fixture = planted({ on: false });
+    plantAnswerOf(fixture.entryDir, UNATTESTED_PLAN, refused([reason]));
+    for (const role of ["planner", "acceptance"])
+      plantAnswerOf(fixture.entryDir, attestPlan(role), refused([reason]));
+    const { attestation } = readLabelFeatures(fixture.label, fixture.env).features;
+    expect({
+      present: attestation.present,
+      sentences: attestation.sentences,
+      stepRoles: attestation.stepRoles,
+      steps: attestation.steps,
+    }).toEqual({
+      present: true,
+      sentences: [],
+      stepRoles: PLAN_ROLES,
+      steps: ["tester", "reviewer"],
+    });
+    const answer = `plan-check ${JSON.stringify(UNATTESTED_PLAN)} -> 409 ${refused([reason]).body}`;
+    expect(attestation.rule).toBe(answer);
+    expect(attestation.evidence).toContain(answer);
+    const seen = requestsSeen(fixture.entryDir);
+    for (const role of ["planner", "tester", "reviewer", "acceptance"])
+      expect(seen).toContainEqual(attestPlan(role));
+  }
 });
 
 // Catches: attestation read from a prompt's sentence that names it, at a head whose plan-check
@@ -941,6 +981,11 @@ test("absent roles and attestation add no required B3 or split cell", () => {
   }
 });
 
+// Catches: split read as not required, or as run, where attestation is present but several tasks,
+// or needs, cannot run. The plan-check of each planted head refuses an implementation task that no
+// step attests, naming attestation, and the head of the pass whose plan-check refuses several tasks
+// composes no prompt that names attestation: a reader that took attestation from the prompts'
+// sentences, not from that refusal, reads it absent there, and that pass fails.
 test("attestation keeps split required when either several tasks or needs cannot run", () => {
   for (const manyTasks of [true, false]) {
     const fixture = planted({ on: manyTasks });

@@ -1660,6 +1660,7 @@ test("feature records are strict and required in saved owner cases and scored ro
   const attested = {
     ...features.attestation,
     present: true,
+    rule: "planted plan-check: 409 implementer alone, naming attestation",
     sentences: ["Attest it."],
     stepRoles: ["planner", "implementer", "tester", "reviewer", "acceptance"],
     steps: ["tester"],
@@ -1676,11 +1677,13 @@ test("feature records are strict and required in saved owner cases and scored ro
     { ...features, roles: without(features.roles, "launchable") },
     { ...features, subOwners: without(features.subOwners, "composer") },
     { ...features, attestation: without(features.attestation, "sentences") },
-    // A record saved before attestation's step roles and steps; step roles or steps that do not
-    // follow its presence; and steps that the record's own step roles do not hold, or the
-    // implementer, which no step after it is.
+    // A record saved before attestation's step roles and steps, or one with no answer of the
+    // attestation capability probe (rule), which read attestation from a prompt's sentence; step
+    // roles or steps that do not follow its presence; and steps that the record's own step roles do
+    // not hold, or the implementer, which no step after it is.
     { ...features, attestation: without(features.attestation, "stepRoles") },
     { ...features, attestation: without(features.attestation, "steps") },
+    { ...features, attestation: without(attested, "rule") },
     { ...features, attestation: { ...features.attestation, steps: [] } },
     { ...features, attestation: { ...attested, stepRoles: null } },
     { ...features, attestation: { ...attested, steps: null } },
