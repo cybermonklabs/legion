@@ -123,9 +123,9 @@ const containerDirective: Handle = (node, parent, state, info) => {
 /** The largest number a list item's marker holds: CommonMark reads at most nine digits. */
 const LARGEST_ORDERED = 999_999_999;
 
-/** Older server readers take a bare marker after a table as another table row and refuse it, so
- *  keep two nested empty list markers on one line. This applies to one empty sublist only:
- *  three bullet markers on one line could become a `* * *` thematic break. */
+/** A marker-only line after a table can become a refused body row in older readers, so keep two
+ *  nested empty list markers on one line. This applies to one empty sublist only: three bullet
+ *  markers on one line could become a `- - -` thematic break. */
 function sublistOnMarkerLineAfterTable(
   node: Parameters<typeof defaultHandlers.list>[0]
 ): Parameters<typeof defaultHandlers.list>[0] {
@@ -149,20 +149,14 @@ function sublistOnMarkerLineAfterTable(
   };
 }
 
-/** Whether `list`, written in a tight list item on the line right after a table, writes its first
- *  item as a lone `-`: a bullet list whose first item, not a task, holds only an empty paragraph,
- *  after a table that no paragraph of words stands right before (`beforeTable`). A lone `-` ends a
- *  standalone table in older readers, where `*` and `+` become refused body rows; after a
- *  paragraph of words `-` would underline it instead. */
-function hyphenEndsTable(
-  list: Block & { readonly children?: readonly (Block & { readonly checked?: unknown })[] },
-  beforeTable: Block | undefined
-): boolean {
+/** A lone `-` ends a standalone table in older readers, where `*` and `+` become refused body
+ *  rows; after a paragraph of words `-` would underline it instead. An empty task writes no box,
+ *  so the boundary depends on the blocks written, not the item's checked state. */
+function hyphenEndsTable(list: Block, beforeTable: Block | undefined): boolean {
   const first = list.children?.[0];
   return (
     list.ordered !== true &&
     first !== undefined &&
-    typeof first.checked !== "boolean" &&
     holdsOnlyAnEmptyParagraph(first) &&
     (beforeTable?.type !== "paragraph" || !beforeTable.children?.length)
   );
@@ -203,10 +197,15 @@ const list: Handle = (node, parent, state, info) => {
     siblings[index] === node &&
     siblings[index - 1]?.type === "table";
   const shaped = spreadTableItems(afterTable ? sublistOnMarkerLineAfterTable(node) : node);
-  const hyphen = afterTable && hyphenEndsTable(shaped, siblings[index - 2]);
+  const first = shaped.children[0];
+  const needsAsterisk =
+    afterTable &&
+    first !== undefined &&
+    holdsOnlyAnEmptyParagraph(first) &&
+    !hyphenEndsTable(shaped, siblings[index - 2]);
   const bullet = state.options.bullet;
   const increment = state.options.incrementListMarker;
-  if (hyphen) state.options.bullet = "-";
+  state.options.bullet = needsAsterisk ? "*" : "-";
   try {
     if (shaped.ordered !== true) return defaultHandlers.list(shaped, parent, state, info);
     const order = shaped.start;

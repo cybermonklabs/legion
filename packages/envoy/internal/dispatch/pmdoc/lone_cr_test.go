@@ -690,7 +690,7 @@ func TestCRLFOffsetsCountTheStoredBytes(t *testing.T) {
 func TestStoredCarriageReturnEntitiesKeepBlockRanges(t *testing.T) {
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	const stored = "- a&#13;b\n\n> c&#13;d\n"
-	const written = "* a&#xD;b\n\n> c&#xD;d\n"
+	const written = "- a&#xD;b\n\n> c&#xD;d\n"
 	SetBlockIDGenerator(counterBlockIDs())
 	tree, starts, err := ParseWithSourceStarts(stored)
 	if err != nil {

@@ -891,47 +891,47 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 		// the rendering reads back (readCodeAndSpread).
 		lists, items []bool
 	}{
-		{name: "a bullet list", markdown: "- a\n\n- b\n\n- c\n", want: "* a\n\n* b\n\n* c\n",
+		{name: "a bullet list", markdown: "- a\n\n- b\n\n- c\n", want: "- a\n\n- b\n\n- c\n",
 			lists: []bool{true}, items: []bool{false, false, false}},
-		{name: "a bullet list spread by one blank line", markdown: "- a\n- b\n\n- c\n", want: "* a\n\n* b\n\n* c\n",
+		{name: "a bullet list spread by one blank line", markdown: "- a\n- b\n\n- c\n", want: "- a\n\n- b\n\n- c\n",
 			lists: []bool{true}, items: []bool{false, false, false}},
 		{name: "an ordered list", markdown: "1. a\n\n2. b\n", want: "1. a\n\n2. b\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		{name: "a list nested in an item", markdown: "- x\n  - a\n\n  - b\n", want: "* x\n  * a\n\n  * b\n",
+		{name: "a list nested in an item", markdown: "- x\n  - a\n\n  - b\n", want: "- x\n  - a\n\n  - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
-		{name: "a list in a typed block", markdown: callout + "\n- a\n\n- b\n:::\n", want: callout + "\n* a\n\n* b\n:::\n",
+		{name: "a list in a typed block", markdown: callout + "\n- a\n\n- b\n:::\n", want: callout + "\n- a\n\n- b\n:::\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		{name: "a list in a quote", markdown: "> - a\n>\n> - b\n", want: "> * a\n>\n> * b\n",
+		{name: "a list in a quote", markdown: "> - a\n>\n> - b\n", want: "> - a\n>\n> - b\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		{name: "a list in a typed block in a quote", markdown: "> " + callout + "\n> - a\n>\n> - b\n> :::\n", want: "> " + callout + "\n> * a\n>\n> * b\n> :::\n",
+		{name: "a list in a typed block in a quote", markdown: "> " + callout + "\n> - a\n>\n> - b\n> :::\n", want: "> " + callout + "\n> - a\n>\n> - b\n> :::\n",
 			lists: []bool{true}, items: []bool{false, false}},
 		// In a footnote definition the blank line spreads the item before it, and the list stays
 		// tight, as the browser editor reads it.
-		{name: "a list in a footnote definition", markdown: "Text[^f].\n\n[^f]: - a\n\n    - b\n", want: "Text[^f].\n\n[^f]: * a\n\n    * b\n",
+		{name: "a list in a footnote definition", markdown: "Text[^f].\n\n[^f]: - a\n\n    - b\n", want: "Text[^f].\n\n[^f]: - a\n\n    - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
-		{name: "a list in a footnote definition in a quote", markdown: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: * a\n>\n>     * b\n",
+		{name: "a list in a footnote definition in a quote", markdown: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
 		// In a quote the blank lines after an item ending in a list are that list's, and the
 		// browser editor's parser reads it spread only after two.
-		{name: "in a quote, after an item ending in a list two blank lines spread", markdown: "> - a\n>   - n\n>\n>\n> - b\n", want: "> * a\n>   * n\n>\n>\n> * b\n",
+		{name: "in a quote, after an item ending in a list two blank lines spread", markdown: "> - a\n>   - n\n>\n>\n> - b\n", want: "> - a\n>   - n\n>\n>\n> - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
-		{name: "in a quote and a footnote definition, after an item ending in a list two blank lines spread", markdown: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: * a\n>       * n\n>\n>\n>     * b\n",
+		{name: "in a quote and a footnote definition, after an item ending in a list two blank lines spread", markdown: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
 		// A list its own blank line spreads needs none after the item it ends.
-		{name: "in a quote, after an item ending in a list its own lines spread", markdown: "> - a\n>   - b\n>\n>   - c\n> - z\n", want: "> * a\n>   * b\n>\n>   * c\n> * z\n",
+		{name: "in a quote, after an item ending in a list its own lines spread", markdown: "> - a\n>   - b\n>\n>   - c\n> - z\n", want: "> - a\n>   - b\n>\n>   - c\n> - z\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false}},
 		// In a quote the blank lines after an item ending in a footnote definition are the
 		// definition's: two spread an item none of its own lines spreads, and one spreads nothing
 		// and is not written.
-		{name: "in a quote, after an item holding only a footnote definition that two blank lines spread", markdown: "> - [^d]: d\n>\n>\n> - b\n", want: "> * [^d]: d\n>\n>\n> * b\n",
+		{name: "in a quote, after an item holding only a footnote definition that two blank lines spread", markdown: "> - [^d]: d\n>\n>\n> - b\n", want: "> - [^d]: d\n>\n>\n> - b\n",
 			lists: []bool{false}, items: []bool{true, false}},
-		{name: "in a quote, after an item ending in a footnote definition that one blank line does not spread", markdown: "> - a\n>   [^d]: d\n>\n> - b\n", want: "> * a\n>   [^d]: d\n> * b\n",
+		{name: "in a quote, after an item ending in a footnote definition that one blank line does not spread", markdown: "> - a\n>   [^d]: d\n>\n> - b\n", want: "> - a\n>   [^d]: d\n> - b\n",
 			lists: []bool{false}, items: []bool{false, false}},
 		// An empty item in a loose list is written as its marker alone on its line, with a blank
 		// line after it as after each other item.
-		{name: "after an empty item in a nested list", markdown: "- x\n  - a\n\n  - \n  - b\n\n  - c\n", want: "* x\n  * a\n\n  *\n\n  * b\n\n  * c\n",
+		{name: "after an empty item in a nested list", markdown: "- x\n  - a\n\n  - \n  - b\n\n  - c\n", want: "- x\n  - a\n\n  -\n\n  - b\n\n  - c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
-		{name: "after an empty item in a nested list in a quote", markdown: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n", want: "> * x\n>   * a\n>\n>   *\n>\n>   * b\n>\n>   * c\n",
+		{name: "after an empty item in a nested list in a quote", markdown: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n", want: "> - x\n>   - a\n>\n>   -\n>\n>   - b\n>\n>   - c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
 	}
 	// An empty item is written as its marker alone, whose space ends the line.
@@ -1078,8 +1078,8 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "*\n* [x] b\n" {
-		t.Fatalf("Render() = %q, want %q", markdown, "*\n* [x] b\n")
+	if markdown != "-\n- [x] b\n" {
+		t.Fatalf("Render() = %q, want %q", markdown, "-\n- [x] b\n")
 	}
 	back, err := Parse(markdown)
 	if err != nil {
@@ -1119,11 +1119,11 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		blocks func() []*Node
 		want   string
 	}{
-		{"a sublist", func() []*Node { return []*Node{sublist()} }, "* * [x] C\n  * [ ] D\n* [ ] S\n"},
-		{"a code block", func() []*Node { return []*Node{code()} }, "* ```\n  x = 1\n  ```\n* [ ] S\n"},
-		{"a quote", func() []*Node { return []*Node{quote()} }, "* > Q\n* [ ] S\n"},
-		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "* more\n* [ ] S\n"},
-		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "* more\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
+		{"a sublist", func() []*Node { return []*Node{sublist()} }, "- - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a code block", func() []*Node { return []*Node{code()} }, "- ```\n  x = 1\n  ```\n- [ ] S\n"},
+		{"a quote", func() []*Node { return []*Node{quote()} }, "- > Q\n- [ ] S\n"},
+		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "- more\n- [ ] S\n"},
+		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "- more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
 	} {
 		for _, checked := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, checked %v", test.name, checked), func(t *testing.T) {
@@ -1154,20 +1154,20 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		doc  *Node
 		want string
 	}{
-		{"a task with words over a sublist", list(false, "P", []*Node{sublist()}, false), "* [ ] P\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
-		{"a checked task with words over a sublist", list(true, "P", []*Node{sublist()}, false), "* [x] P\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
-		{"a task with words over a code block", list(false, "P", []*Node{code()}, false), "* [ ] P\n  ```\n  x = 1\n  ```\n* [ ] S\n"},
-		{"a checked task with words over a quote", list(true, "P", []*Node{quote()}, false), "* [x] P\n  > Q\n* [ ] S\n"},
-		{"a task with words over a paragraph", list(false, "P", []*Node{paragraph("more")}, false), "* [ ] P\n\n  more\n* [ ] S\n"},
-		{"a checked task with words over two blocks", list(true, "P", []*Node{paragraph("more"), sublist()}, false), "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
-		{"an empty task with no block after it", list(false, "", nil, false), "*\n* [ ] S\n"},
-		{"an empty checked task with no block after it", list(true, "", nil, false), "*\n* [ ] S\n"},
-		{"a plain list over a sublist", list(nil, "", []*Node{sublist()}, nil), "* * [x] C\n  * [ ] D\n* S\n"},
-		{"a plain list over a code block", list(nil, "", []*Node{code()}, nil), "* ```\n  x = 1\n  ```\n* S\n"},
-		{"a plain list over a quote", list(nil, "", []*Node{quote()}, nil), "* > Q\n* S\n"},
-		{"a plain list over two blocks", list(nil, "", []*Node{paragraph("more"), sublist()}, nil), "* more\n  * [x] C\n  * [ ] D\n* S\n"},
-		{"a mixed list over a sublist", list(nil, "", []*Node{sublist()}, false), "* * [x] C\n  * [ ] D\n* [ ] S\n"},
-		{"a mixed list over a paragraph", list(nil, "", []*Node{paragraph("more")}, false), "* more\n* [ ] S\n"},
+		{"a task with words over a sublist", list(false, "P", []*Node{sublist()}, false), "- [ ] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a checked task with words over a sublist", list(true, "P", []*Node{sublist()}, false), "- [x] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a task with words over a code block", list(false, "P", []*Node{code()}, false), "- [ ] P\n  ```\n  x = 1\n  ```\n- [ ] S\n"},
+		{"a checked task with words over a quote", list(true, "P", []*Node{quote()}, false), "- [x] P\n  > Q\n- [ ] S\n"},
+		{"a task with words over a paragraph", list(false, "P", []*Node{paragraph("more")}, false), "- [ ] P\n\n  more\n- [ ] S\n"},
+		{"a checked task with words over two blocks", list(true, "P", []*Node{paragraph("more"), sublist()}, false), "- [x] P\n\n  more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"an empty task with no block after it", list(false, "", nil, false), "-\n- [ ] S\n"},
+		{"an empty checked task with no block after it", list(true, "", nil, false), "-\n- [ ] S\n"},
+		{"a plain list over a sublist", list(nil, "", []*Node{sublist()}, nil), "- - [x] C\n  - [ ] D\n- S\n"},
+		{"a plain list over a code block", list(nil, "", []*Node{code()}, nil), "- ```\n  x = 1\n  ```\n- S\n"},
+		{"a plain list over a quote", list(nil, "", []*Node{quote()}, nil), "- > Q\n- S\n"},
+		{"a plain list over two blocks", list(nil, "", []*Node{paragraph("more"), sublist()}, nil), "- more\n  - [x] C\n  - [ ] D\n- S\n"},
+		{"a mixed list over a sublist", list(nil, "", []*Node{sublist()}, false), "- - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a mixed list over a paragraph", list(nil, "", []*Node{paragraph("more")}, false), "- more\n- [ ] S\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -1192,7 +1192,7 @@ func TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag(t *testing.T) {
 		{
 			name:     "a list item",
 			markdown: "- An item with `code\n  </b>\n  across` lines.\n",
-			want:     "* An item with `code\n  </b>\n  across` lines.\n",
+			want:     "- An item with `code\n  </b>\n  across` lines.\n",
 		},
 		{
 			name:     "text beside the tag needs no prefix",

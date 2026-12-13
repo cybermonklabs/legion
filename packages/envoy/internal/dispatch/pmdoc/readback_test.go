@@ -212,7 +212,7 @@ func TestRenderKeepsAFusedRunThatReadsBack(t *testing.T) {
 		{"*x**b***\n", "*x**b***\n"},
 		{"_p x**b**_ q\n", "*p x**b*** q\n"},
 		{"> *x**b***\n", "> *x**b***\n"},
-		{"- *x**b***\n", "* *x**b***\n"},
+		{"- *x**b***\n", "- *x**b***\n"},
 		{"*a **b** c*\n", "*a **b** c*\n"},
 		{"*a **b** c **d** e*\n", "*a **b** c **d** e*\n"},
 		{"| *a **b** c* |\n| --- |\n", "| *a **b** c* |\n| ----------- |\n"},
@@ -225,7 +225,7 @@ func TestRenderKeepsAFusedRunThatReadsBack(t *testing.T) {
 func TestRenderRespellsAFusedRunPlainlyBeforeKeepingMarksOpen(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
-		{"- ****1**a__1***\n", "* \\*\\*\\**1**a\\_\\_1***\n"},
+		{"- ****1**a__1***\n", "- \\*\\*\\**1**a\\_\\_1***\n"},
 		{"****b.**(c)***(c)\n", "\\*\\*\\**b.**(c)***(c)\n"},
 		{"# ****a___(c)**(c)*** *\n", "# \\*\\*\\**a\\_\\_\\_(c)**(c)*** \\*\n"},
 		{"> ****1**x's***b.*b.**\n", "> \\*\\**1**x's***&#x62;.*b.*\n"},

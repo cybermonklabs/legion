@@ -32,7 +32,7 @@ afterEach(restoreParseWorker);
 const OUTLINE = "# Why\n\n- Every machine runs the daemon\n- Nothing waits on the old build";
 /** `OUTLINE` as the editor writes it back: its own bullet, and a closing newline. */
 const OUTLINE_READ_BACK =
-  "# Why\n\n* Every machine runs the daemon\n* Nothing waits on the old build\n";
+  "# Why\n\n- Every machine runs the daemon\n- Nothing waits on the old build\n";
 
 const unmounts: (() => void)[] = [];
 afterEach(() => {
@@ -215,7 +215,7 @@ test("an edit is written as markdown once the typing rests, once, with no Save b
   });
   expect(onSave.mock.calls).toEqual([
     [
-      "# Why\n\n* Every machine runs the daemon\n* Nothing waits on the old build and is **gone**\n",
+      "# Why\n\n- Every machine runs the daemon\n- Nothing waits on the old build and is **gone**\n",
       OUTLINE,
     ],
   ]);
@@ -518,7 +518,7 @@ test("the server's text in the editor's own reading of the text the edit started
   act(() => handle.view.dom.blur());
   expect(onSave.mock.calls).toEqual([
     [
-      "# Why\n\n* Every machine runs the daemon\n* Nothing waits on the old build Mine.\n",
+      "# Why\n\n- Every machine runs the daemon\n- Nothing waits on the old build Mine.\n",
       OUTLINE_READ_BACK,
     ],
   ]);
@@ -542,10 +542,9 @@ const NOT_MARKDOWN =
 /** A description of a heading, a list and stars, which the server's parser takes whole. */
 const PLAN = "# Why\n\n- first host\n- second host\n\nShip **every** host, *then* check.";
 
-/** `PLAN` with one word written at its end, as the editor writes it back from its markdown: its
- *  own bullet, a closing newline, and not one character escaped. */
+/** `PLAN` with one word written at its end and the writer's closing newline. */
 const PLAN_WRITTEN =
-  "# Why\n\n* first host\n* second host\n\nShip **every** host, *then* check. Done.\n";
+  "# Why\n\n- first host\n- second host\n\nShip **every** host, *then* check. Done.\n";
 
 /** `markdown` as a reading of the server's that fell back draws it (pmdoc's `literalDocument`): a
  *  paragraph of its own characters for each part between blank lines, a hard break between its

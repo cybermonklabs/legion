@@ -1151,23 +1151,22 @@ var compatSpellings = []compatSpelling{
 	{"backslash escape", "See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n", "See [**RFC** [7231]](https://x.test) for details.", "See [**RFC** \\[7231\\]](https://x.test) for details."},
 	{"reference to escape", "Plain &#126;a&#126;&#126; text.\n", "Plain \\~a\\~\\~ text.\n", "Plain &#126;a&#126;&#126; text.", "Plain \\~a\\~\\~ text."},
 	{"table cell padding", "| header |\n| --- |\n| cell |\n", "| header |\n| ------ |\n| cell   |\n", "cell", "cell"},
-	{"bullet marker", "- a\n- b\n", "* a\n* b\n", "- b", "* b"},
 	{"rule", "first\n\n---\n", "first\n\n***\n", "first", "first"},
 	{"whitespace-only code line", "x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n", "x", "x"},
 	{"email autolink", "Write to [a@b.test](mailto:a@b.test).\n", "Write to <a@b.test>.\n", "Write to [a@b.test](mailto:a@b.test).", "Write to <a@b.test>."},
 	{"URL autolink", "see https://example.com/docs\n", "see <https://example.com/docs>\n", "see https://example.com/docs", "see <https://example.com/docs>"},
 	{"blank quote line", "> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n", "a", "a"},
-	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n", "more", "more"},
+	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "- [x] P\n\n  more\n\n  - [x] C\n  - [ ] D\n- [ ] S\n", "more", "more"},
 	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
 	{"www explicit link", "see www.x.test b\n", "see [www.x.test](http://www.x.test) b\n", "see www.x.test b", "see [www.x.test](http://www.x.test) b"},
 	{"empty heading without trailing space", "Intro.\n\n# \n\nAfter.\n", "Intro.\n\n#\n\nAfter.\n", "Intro.", "Intro."},
-	{"empty item without trailing space", "- \n- b\n", "*\n* b\n", "b", "b"},
+	{"empty item without trailing space", "- \n- b\n", "-\n- b\n", "b", "b"},
 	{"decimal to hex reference", "Moved.\n\n**Sami said&#32;**.\n", "Moved.\n\n**Sami said&#x20;**.\n", "Moved.", "Moved."},
 	{"unnecessary backslash", "## 4\\. Design\n", "## 4. Design\n", "Design", "Design"},
 	{"nested or merged mark delimiters", "Intro *Sami&#32;****X****&#32;bold* end.\n", "Intro *Sami **X** bold* end.\n", "Intro", "Intro"},
 	{"destination colon escape", "Mail [*a@b.test*](mailto:a@b.test) end\n", "Mail [*a@b.test*](mailto\\:a@b.test) end\n", "Mail", "Mail"},
 	{"trailing line feed", "*(***&#120;*y***", "*(***&#x78;*y***\n", "y", "y"},
-	{"loose list blank lines", "- first\n- second\n\n- third\n", "* first\n\n* second\n\n* third\n", "second", "second"},
+	{"loose list blank lines", "- first\n- second\n\n- third\n", "- first\n\n- second\n\n- third\n", "second", "second"},
 	{"typed block fence length", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n:::\n\nAfter.\n", "Intro.\n\n::::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n::::\n\nAfter.\n", "Intro.", "Intro."},
 }
 
@@ -1245,16 +1244,12 @@ func TestHistorical398bStoredCompatSpellingClassCallers(t *testing.T) {
 					const replacement = "Selected passage was replaced."
 					before := compatRead(t, pair.writer, doc.id)
 					compatEdit(t, pair.writer, doc.id, before.Token, pair.quote, replacement)
-					expectedReplacement, restore := replacement, pair.quote
-					if row.name == "bullet marker" {
-						expectedReplacement, restore = pair.quote[:2]+replacement, "b"
-					}
-					want := strings.Replace(pair.source.Markdown, pair.quote, expectedReplacement, 1)
+					want := strings.Replace(pair.source.Markdown, pair.quote, replacement, 1)
 					for _, reader := range []*dispatchProcess{previous, current} {
 						got := compatRead(t, reader, doc.id)
 						compatSameJSON(t, row.name+" selected range after replacement on "+builds.buildName(reader), got.Tree, pmdoc.DisplayJSON(want, pmdoc.DisplayLatest))
 					}
-					compatEdit(t, pair.writer, doc.id, "", replacement, restore)
+					compatEdit(t, pair.writer, doc.id, "", replacement, pair.quote)
 					compatSameJSON(t, row.name+" quote restore", compatRead(t, current, doc.id).Tree, doc.read.Tree)
 				})
 			}
@@ -1325,7 +1320,7 @@ func TestHistorical398bStoredCompatSublistLedgerThroughBaselineRoutes(t *testing
 	appendParagraph(t, previous, uploaded.ID, "A server-side edit outside the list.")
 	waitForSettled(t, builds, uploaded.ID)
 	record("server-side insert outside the list", uploaded.ID)
-	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions count only under bullet marker", reproduced)
+	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions mean no blank-line difference on these routes", reproduced)
 }
 
 func TestHistorical398bStoredCompatTrailingLineFeedDecisionKeepsFootnoteSeparate(t *testing.T) {

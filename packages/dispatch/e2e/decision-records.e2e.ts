@@ -174,8 +174,7 @@ test("a decision written as a list keeps its link and its key, and anchors its C
     },
     { as: "agent" }
   );
-  // The writer stores each item under `*`, the bullet marker it writes every list with.
-  const listBlock = await blockId(spec.id, list.replaceAll(/^- /gm, "* "));
+  const listBlock = await blockId(spec.id, list);
 
   await page.goto(`/issues/${issue.key}/decisions`);
   const card = page

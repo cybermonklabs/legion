@@ -202,8 +202,8 @@ func TestMarkdownRoundTripNamesWhatTheStoreChanges(t *testing.T) {
 		want     string
 	}{
 		{"a rendered document is unchanged", "# Design\n\nThe first paragraph.\n", "# Design\n\nThe first paragraph.\n"},
-		{"a dash list is stored with stars", "- one\n- two\n", "* one\n* two\n"},
-		{"a canonical star list is unchanged", "* one\n* two\n", "* one\n* two\n"},
+		{"a canonical dash list is unchanged", "- one\n- two\n", "- one\n- two\n"},
+		{"a star list is stored with dashes", "* one\n* two\n", "- one\n- two\n"},
 		{"an ordered list is renumbered", "1. one\n1. two\n", "1. one\n2. two\n"},
 		{"a carriage return joins the lines it ends", "one\r\ntwo\n", "one two\n"},
 		{"a last line with no line feed takes one", "one", "one\n"},

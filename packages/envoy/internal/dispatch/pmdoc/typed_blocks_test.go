@@ -533,9 +533,8 @@ func TestAskDirectiveRoundTripsOpenAndAnsweredState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render open ask: %v", err)
 	}
-	// The writer writes the options as `*` items.
-	if want := strings.ReplaceAll(open, "\n- ", "\n* "); rendered != want {
-		t.Fatalf("open ask round-trip = %q, want %q", rendered, want)
+	if rendered != open {
+		t.Fatalf("open ask round-trip = %q, want %q", rendered, open)
 	}
 
 	const answered = ":::ask{#ask-1 urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship REST first.\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
@@ -547,8 +546,8 @@ func TestAskDirectiveRoundTripsOpenAndAnsweredState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render answered ask: %v", err)
 	}
-	if want := strings.ReplaceAll(answered, "\n- ", "\n* "); rendered != want {
-		t.Fatalf("answered ask round-trip = %q, want %q", rendered, want)
+	if rendered != answered {
+		t.Fatalf("answered ask round-trip = %q, want %q", rendered, answered)
 	}
 }
 

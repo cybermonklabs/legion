@@ -135,7 +135,7 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 					next = "Q"
 				}
 				written := sublistLayout{ordered: ordered, bullet: "-", subBullet: "-", spread: spread}
-				proof := sublistLayout{ordered: ordered, bullet: "*", subBullet: "*", spread: spread}
+				proof := sublistLayout{ordered: ordered, bullet: "-", subBullet: "-", spread: spread}
 				if block.proofBullet != "" {
 					proof.subBullet = block.proofBullet
 				}
