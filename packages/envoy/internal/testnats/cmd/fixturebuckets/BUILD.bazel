@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "fixturebuckets_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/fixturebuckets",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "fixturebuckets",
+    embed = [":fixturebuckets_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "fixturebuckets_test",
+    srcs = ["main_test.go"],
+    embed = [":fixturebuckets_lib"],
+    deps = [
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
