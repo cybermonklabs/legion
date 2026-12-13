@@ -22,7 +22,7 @@ import {
   type StatementAnchor,
   sameStatement,
 } from "../conversation/send-request";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -314,7 +314,7 @@ export function OutlineWriterProvider({
   const [statement, setStatement] = useState<StatementTarget | undefined>(
     () => store.get(sendKey)?.request.statement
   );
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const drawer = useMarginDrawer();
   // The tree and history own these reads. Observe their cached answers without starting a
   // second legacy tree beside the canonical page, including while its first read is out.

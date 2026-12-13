@@ -83,8 +83,8 @@ function WholeTaskText(node: OutlineNode): ReactNode {
 }
 
 function TaskAttribution({ row }: { readonly row: PlanChartRow }): ReactNode {
-  const names = useAgentText();
   const author = criterionNodeAuthor(row.node);
+  const names = useAgentText(author?.kind, author?.id);
   return (
     <>
       {row.foreign ? (

@@ -60,7 +60,7 @@ function Attribution({
   readonly author: Actor | undefined;
   readonly time: string | null;
 }): ReactNode {
-  const names = useAgentText();
+  const names = useAgentText(author?.kind, author?.id);
   const glyph =
     author === undefined
       ? "author-unknown"

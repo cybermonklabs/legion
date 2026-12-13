@@ -70,7 +70,7 @@ export function CanonicalSpecBody({
     );
     return readings.filter((reading) => !decisions.has(reading.parentId ?? ""));
   }, [model, readings]);
-  const names = useAgentText();
+  const names = useAgentText(source);
   const tree = useRef<HTMLDivElement>(null);
   const landed = useRef<string | undefined>(undefined);
   const [focused, setFocused] = useState<string | undefined>(undefined);

@@ -72,7 +72,8 @@ function EligibleWriteCriterionBox({
   transport,
 }: WriteCriterionBoxProps & { readonly transport: CriterionCreationTransport }): ReactNode {
   const [state, dispatch] = useReducer(criterionWriteReducer, INITIAL_CRITERION_WRITE_STATE);
-  const names = useAgentText();
+  const author = criterionNodeAuthor(target);
+  const names = useAgentText(author?.kind, author?.id);
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -84,7 +85,6 @@ function EligibleWriteCriterionBox({
     state.phase === "criterion/write-pending" ||
     state.phase === "criterion/write-refused";
   const pending = state.phase === "criterion/write-pending";
-  const author = criterionNodeAuthor(target);
   const authorName = author === undefined ? "Author unknown" : names.author(author);
 
   useEffect(() => {

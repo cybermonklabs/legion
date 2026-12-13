@@ -67,7 +67,7 @@ export function DecisionsRow({
   threadRead?: ThreadMark;
 }): ReactNode {
   const node = entry.node;
-  const agentText = useAgentText();
+  const agentText = useAgentText(entry);
   const standing = entryStanding(entry, agentText.author);
   const row = useRef<HTMLDivElement | null>(null);
   const press = useRowOnScreen(row, focused);
