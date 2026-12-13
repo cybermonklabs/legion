@@ -248,7 +248,9 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
     }),
   });
   // The citing comment's excerpt is the head of its body, which the renderer draws, so the
-  // reference in it reads its issue's summary for the document's name.
+  // reference in it reads its issue's summary for the document's name. The summary leaves the
+  // document out, so the reference asks the names read whether a delete marked it, which answers
+  // it gone.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -256,6 +258,11 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
     status: "in_progress",
     title: "Fix the thing",
   });
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
+    async (refs) => ({
+      targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+    })
+  );
 
   try {
     const view = renderDetails(artifact);
@@ -270,6 +277,7 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
     view.unmount();
   } finally {
     getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
     getReferences.mockRestore();
   }
 });
