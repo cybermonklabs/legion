@@ -12,23 +12,27 @@
  * paragraph. The engine opens one on a raw tag such as `<script>`, on `<!--`, `<?`, `<!` and a
  * letter, `<![CDATA[`, and on a tag of a block-level name such as `<div>`. There the HTML goes
  * four spaces past the paragraph's content, where no block opens, so the line stays the
- * paragraph's and the spaces are not its text. HTML on which no block opens, such as `<i>`, a
- * `meta` tag or a self-closing tag of a raw name such as `<script/>` (type 7, which interrupts no
- * paragraph), stands at the start of its line. A list item or a quote puts its own prefix before
- * the line, as before any line it holds.
+ * paragraph's and the spaces are not its text. The server builds before the one engine opened one
+ * in two places more, on a `meta` tag and on a self-closing tag of a raw name such as `<script/>`
+ * (`olderBuildOpensBlock`), and refused the paragraph: the HTML goes four spaces in there too, so a
+ * build of a rollout or a rollback reads what this writer saved. HTML on which no block opens, such
+ * as `<i>`, stands at the start of its line. A list item or a quote puts its own prefix before the
+ * line, as before any line it holds.
  *
  * Inline HTML holding a line feed on the line a hard break node opens, whatever text or marks
  * stand before it there, has each later line judged after the line above it as written: without
- * its leading whitespace, it stays where it changes nothing, and goes four columns past the
- * paragraph's content, four in all, where it would change the paragraph. The engine keeps one of
- * those spaces inside the HTML value, which the next write counts toward the four, so repeated
- * saves keep the bytes. A line no text keeps in the paragraph is written as the value holds it.
- * Where the HTML's second line is a table's delimiter row whose cells match the line above as
- * written, the `|` of each text on that line is escaped instead, where that leaves the line one
- * the delimiter row matches no longer, so the row stands bare and reads back as the value holds it
- * (`escapeHeadRowPipes`). Which HTML stands on such a line is read from the tree's nodes as the
- * writing starts (`rootHandler`). Any other inline HTML is written as the default handler writes
- * it.
+ * its leading whitespace, it stays where it changes nothing. Where it would change the paragraph,
+ * a line in a list item or a quote is written lazily, without the containers' prefix, where the
+ * engine reads it so as the paragraph's next line, and it reads back as the value holds it. Any
+ * other such line goes four columns past the paragraph's content, four in all; the engine keeps
+ * one of those spaces inside the HTML value, which the next write counts toward the four, so
+ * repeated saves keep the bytes. A line no text keeps in the paragraph is written as the value
+ * holds it. Where the HTML's second line is a table's delimiter row whose cells match the line
+ * above as written, the `|` of each text on that line is escaped instead, where that leaves the
+ * line one the delimiter row matches no longer, so the row stands bare and reads back as the value
+ * holds it (`escapeHeadRowPipes`). Which HTML stands on such a line is read from the tree's nodes
+ * as the writing starts (`rootHandler`). Any other inline HTML is written as the default handler
+ * writes it.
  *
  * A heading of level 1 or 2 that holds a break is written setext, its lines as a paragraph's, so
  * the rules above hold in it as in a paragraph. In a heading of level 3 to 6 and in a table cell,
@@ -77,6 +81,52 @@ const NAMED_BLOCK_START = new RegExp(
 export function interruptsParagraph(html: string): boolean {
   return (
     UNNAMED_BLOCK_START.test(html) || RAW_BLOCK_START.test(html) || NAMED_BLOCK_START.test(html)
+  );
+}
+
+// The server builds before the one engine read stored Markdown with goldmark, whose block parser
+// (parser/html_block.go of github.com/yuin/goldmark v1.8.6) opens a block of HTML in two places
+// micromark does not. A rollout or a rollback runs such a build on the documents this writer saves,
+// which refuses a block of HTML in a paragraph, so the writer keeps HTML off the start of its line
+// there too. No reader of this package reads with these conditions.
+/** goldmark's type 1 on a raw name ended by `/>` (htmlBlockType1OpenRegexp), which micromark
+ *  reads as a complete tag. goldmark's raw names are micromark's. */
+const SELF_CLOSING_RAW_TAG = new RegExp(`^<(?:${htmlRawNames.join("|")})/>`, "i");
+/** goldmark's type 6 on `meta`, which its list of block-level names holds and micromark's does not
+ *  (htmlBlockType6Regexp): an opening or closing tag, the name ended by a space, `>`, `/>`, a line
+ *  ending or the end. */
+const META_BLOCK_START = /^<\/?meta(?:[\n\r >]|\/>|$)/i;
+/** goldmark's attributePattern (parser/raw_html.go). */
+const GOLDMARK_ATTRIBUTE = `(?:[\\r\\n \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r\\n \\t]*=[\\r\\n \\t]*(?:[^"'=<>\`\\x00-\\x20]+|'[^']*'|"[^"]*"))?)`;
+/** goldmark's type 7 on an opening `meta` tag, which becomes type 6 there because the name is on
+ *  goldmark's list (htmlBlockType7Regexp): its attributes, then ` *` and `>` or `/>`, then nothing
+ *  but spaces to the line's end. It decides only where a tab ends the name, which type 6 does not
+ *  take; then the tab opens the first attribute, so the tag holds one at least. */
+const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?> *$`, "i");
+
+/** Whether a server build before the one engine opens a block of HTML on `html` at the start of a
+ *  paragraph's later line where the engine opens none: a `meta` tag or a self-closing raw tag.
+ *  `alone` is whether nothing follows its first line on that line, which only goldmark's type 7
+ *  asks. */
+function olderBuildOpensBlock(html: string, alone: boolean): boolean {
+  return (
+    SELF_CLOSING_RAW_TAG.test(html) ||
+    META_BLOCK_START.test(html) ||
+    (alone && META_COMPLETE_TAG.test(html.split("\n", 1)[0] ?? ""))
+  );
+}
+
+/** Whether nothing follows the first line of `value`, inline HTML that `parent` holds before
+ *  `next`, on that line: the value holds a line feed, or it is the last child of a paragraph or a
+ *  heading, or a text after it opens with a line feed. Milkdown's commonmark preset writes a soft
+ *  line break as the text "\n". The last child of a mark has that mark's closing after it on its
+ *  line, and a hard break after it writes its backslash there. */
+function firstLineEnds(value: string, parent: Parent, next: Phrasing | undefined): boolean {
+  return (
+    value.includes("\n") ||
+    (next === undefined
+      ? parent.type === "paragraph" || parent.type === "heading"
+      : next.type === "text" && next.value.startsWith("\n"))
   );
 }
 
@@ -257,16 +307,66 @@ function rootHandler(node: Root, parent: Parent | undefined, state: State, info:
   breakLineHtml.set(state, htmlOnBreakLines(node));
   const escaping = { texts: new Set<Phrasing>(), judged: new Set<Phrasing>() };
   escapedPipes.set(state, escaping);
+  const lazy: LazyLines = { root: node, mark: undefined };
+  lazyLines.set(state, lazy);
   const text = state.handlers.text;
   state.handlers.text = (child, childParent, childState, childInfo) => {
     const written = text(child, childParent, childState, childInfo);
     return escaping.texts.has(child) ? escapePipes(written) : written;
   };
   try {
-    return defaultHandlers.root(node, parent, state, info);
+    const written = defaultHandlers.root(node, parent, state, info);
+    return lazy.mark === undefined
+      ? written
+      : written.replace(new RegExp(`^[ >]*${lazy.mark}`, "gm"), "");
   } finally {
     state.handlers.text = text;
   }
+}
+
+/** The lines of HTML values a writing writes lazily (`htmlAfterBreakHandler`): each such line opens
+ *  with `mark`, a character no string of `root` holds, so the root handler takes it off with the
+ *  prefix its containers put before it. */
+interface LazyLines {
+  readonly root: Root;
+  mark: string | undefined;
+}
+
+const lazyLines = new WeakMap<State, LazyLines>();
+
+/** The mark of a lazy line in this writing (`LazyLines`), chosen at its first lazy line: the first
+ *  character of the Private Use Area that no string of the tree holds, so no other line of the
+ *  writing opens with it. */
+function lazyMark(lazy: LazyLines): string {
+  if (lazy.mark !== undefined) return lazy.mark;
+  const used = new Set<number>();
+  const seen = new Set<object>();
+  const visit = (value: unknown): void => {
+    if (typeof value === "string") {
+      for (let index = 0; index < value.length; index++) {
+        const code = value.charCodeAt(index);
+        if (code >= 0xe000 && code <= 0xf8ff) used.add(code);
+      }
+    } else if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+    } else if (
+      typeof value === "object" &&
+      value !== null &&
+      Object.getPrototypeOf(value) === Object.prototype &&
+      !seen.has(value)
+    ) {
+      seen.add(value);
+      for (const item of Object.values(value)) visit(item);
+    }
+  };
+  visit(lazy.root);
+  for (let code = 0xe000; code <= 0xf8ff; code++) {
+    if (!used.has(code)) {
+      lazy.mark = String.fromCharCode(code);
+      return lazy.mark;
+    }
+  }
+  throw new Error("the document holds every character of the Private Use Area");
 }
 
 /** Whether `node`, a child of `parent`, writes a line ending: a hard break the default writes with
@@ -307,7 +407,11 @@ function lineBefore(
     if (child !== undefined && writesLineEnding(child, parent, state, info)) {
       const siblings = { ...parent, children: parent.children.slice(start, index) } as Parent;
       const written = state.containerPhrasing(siblings, { ...info, before: "\n", after });
-      return written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1);
+      const line = written.slice(
+        Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1
+      );
+      const mark = lazyLines.get(state)?.mark;
+      return mark !== undefined && line.startsWith(mark) ? line.slice(mark.length) : line;
     }
   }
   return undefined;
@@ -332,10 +436,24 @@ function engineKeepsLine(readSyntax: ReadSyntax, above: string, line: string): b
   return rest.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3;
 }
 
+/** Whether `readSyntax` reads `line`, written lazily after `above` (with no prefix of the
+ *  containers `above` stands in), as one more line of the paragraph `above` continues: a quote
+ *  stands for any container, since a lazy line continues a paragraph by the same rule in each. A
+ *  delimiter row makes no table there. */
+function engineKeepsLazyLine(readSyntax: ReadSyntax, above: string, line: string): boolean {
+  const [quote, ...rest] = readSyntax(`> |\n> ${above}\n${line}`).children;
+  if (rest.length > 0 || quote?.type !== "blockquote") return false;
+  const [paragraph, ...others] = quote.children;
+  return (
+    others.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3
+  );
+}
+
 /** Whether `line`, a later line of an HTML value without its leading whitespace, behind its
  *  containers' prefix with no indentation, changes the paragraph after the line above it as
  *  written (`above`): the engine ends the paragraph there or makes a heading or a table of the
- *  lines above (`readSyntax`, through `engineKeepsLine`), or, where a quote's marker opens the
+ *  lines above (`readSyntax`, through `engineKeepsLine`), a server build before the one engine
+ *  opens a block of HTML there (`olderBuildOpensBlock`), or, where a quote's marker opens the
  *  line, the strict read refuses it as a directive written unindented (`refusedAsDirective`).
  *  `above` is undefined where the handler is not shown all of that line (`lineBefore`): a line
  *  the engine reads as a table's delimiter row under a head row of its own cells, which a
@@ -347,6 +465,7 @@ function changesParagraph(
   quoted: boolean
 ): boolean {
   return (
+    olderBuildOpensBlock(line, true) ||
     (quoted && refusedAsDirective(line)) ||
     !engineKeepsLine(readSyntax, above ?? "|", line) ||
     (above === undefined &&
@@ -362,18 +481,22 @@ type ReadSyntax = (markdown: string) => Root;
 
 /** remark-stringify `html` handler, asking `readSyntax`. After a hard break that left its line
  *  ending to it (`breaksLineBeforeHtml`), it writes the line ending first, and four spaces before
- *  a value that would open a block of HTML there (`interruptsParagraph`). A value holding a line
- *  feed on the line a hard break opens (`breakLineHtml`) has each later line judged after the line
- *  above it as written: the line the HTML starts on (`lineBefore`), then each later line. A line
- *  of whitespace alone, a line the strict read refuses at every indentation (a typed block's
- *  opening, and where no quote's marker opens the line, a directive: `refusedAsDirective`) and
- *  every line after either are written as the value holds them: no text keeps such a value in the
- *  paragraph. A line led by spaces is written three columns further in, which the reader takes
- *  off, so its own spaces read back. Any other line loses its leading whitespace, and goes four
- *  columns past the paragraph's content where it would change the paragraph (`changesParagraph`):
- *  the one space the engine keeps of those four is the class a person decides. Each container puts
- *  its prefix before the line, as before any line it holds. Every other value is written as the
- *  default writes it. */
+ *  a value that would open a block of HTML there in the engine (`interruptsParagraph`) or in a
+ *  server build before it (`olderBuildOpensBlock`), a choice that can turn on what follows its
+ *  first line (`firstLineEnds`). A value holding a line feed on the line a hard break opens
+ *  (`breakLineHtml`) has each later line judged after the line above it as written: the line the
+ *  HTML starts on (`lineBefore`), then each later line. A line of whitespace alone, a line the
+ *  strict read refuses at every indentation (a typed block's opening, and where no quote's marker
+ *  opens the line, a directive: `refusedAsDirective`) and every line after either are written as
+ *  the value holds them: no text keeps such a value in the paragraph. A line led by spaces is
+ *  written three columns further in, which the reader takes off, so its own spaces read back. Any
+ *  other line loses its leading whitespace and stands behind its containers' prefix where it
+ *  changes nothing (`changesParagraph`). Where it would change the paragraph there, a line in a
+ *  list item or a quote is written lazily, with no prefix and no indentation, where the engine
+ *  reads it so as one more line of the paragraph (`engineKeepsLazyLine`) and no reader opens a
+ *  block on it, so it reads back as the value holds it; any other such line goes four columns
+ *  past the paragraph's content, of which the engine keeps one space in the value. Every other
+ *  value is written as the default writes it. */
 function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
   const handler = (node: Html, parent: Parent | undefined, state: State, info: Info): string => {
     const cached = htmlWritten.get(state)?.get(node);
@@ -382,11 +505,22 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
     if (parent === undefined) return value;
     const index = indexIn(parent, node, state);
     const afterBreak = breaksLineBeforeHtml(parent, index - 1, state, info);
-    const indent = afterBreak && interruptsParagraph(value) ? PAST_ANY_BLOCK : "";
+    const indent =
+      afterBreak &&
+      (interruptsParagraph(value) ||
+        olderBuildOpensBlock(value, firstLineEnds(value, parent, parent.children[index + 1])))
+        ? PAST_ANY_BLOCK
+        : "";
     const [first = "", ...later] = value.split("\n");
     let html = value;
     if (later.length > 0 && breakLineHtml.get(state)?.has(node) === true) {
       const quoted = state.stack.includes("blockquote");
+      const lazy =
+        (quoted || state.stack.includes("listItem")) &&
+        !state.stack.includes("containerDirective") &&
+        !state.stack.includes("footnoteDefinition")
+          ? lazyLines.get(state)
+          : undefined;
       const lines = [first];
       const before = afterBreak ? indent : lineBefore(parent, index, state, info, value.charAt(0));
       let above = before === undefined ? undefined : before + first;
@@ -397,13 +531,21 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
         // A line led by spaces alone keeps them read back where three more stand before it: the
         // reader takes three columns off a paragraph's later line, and four opens no block.
         const ownSpaces = bare !== line && /^ +$/.test(line.slice(0, line.length - bare.length));
-        const written = held
-          ? line
-          : ownSpaces
-            ? READ_OFF + line
-            : changesParagraph(readSyntax, bare, above, quoted)
-              ? PAST_ANY_BLOCK + bare
-              : bare;
+        let written: string;
+        if (held) written = line;
+        else if (ownSpaces) written = READ_OFF + line;
+        else if (!changesParagraph(readSyntax, bare, above, quoted)) written = bare;
+        else if (
+          lazy !== undefined &&
+          above !== undefined &&
+          !olderBuildOpensBlock(bare, true) &&
+          !refusedAsDirective(bare) &&
+          engineKeepsLazyLine(readSyntax, above, bare)
+        ) {
+          lines.push(lazyMark(lazy) + bare);
+          above = bare;
+          continue;
+        } else written = PAST_ANY_BLOCK + bare;
         lines.push(written);
         above = written;
       }
