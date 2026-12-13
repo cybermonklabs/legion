@@ -98,6 +98,57 @@ func TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped(t *testing.
 	})
 }
 
+// A link reference definition of the box after a task leaves the box a task's: Go's display read
+// keeps the task's checked state and the empty comment that is all its first paragraph holds, holds
+// no link, and the reading takes that comment as the form's. Each row logs Go's reading, which the
+// drawing record sets beside the browser parser's reading of the same text.
+func TestADefinitionOfTheBoxAfterATaskReadsAsNoLink(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		markdown string
+		checked  bool
+	}{
+		{"- [x] <!-- -->\n  # KEEP\n\n[x]: /url\n", true},
+		{"- [ ] <!-- -->\n  # KEEP\n\n[ ]: /url\n", false},
+	} {
+		t.Run(row.markdown[:5], func(t *testing.T) {
+			t.Parallel()
+			shown := ReadForDisplay(row.markdown, DisplayLatest)
+			links := 0
+			walk(shown, func(node *Node, _ []int, _, _ int) bool {
+				if node.Type == "link" {
+					links++
+				}
+				for _, mark := range node.Marks {
+					if mark.Type == "link" {
+						links++
+					}
+				}
+				return true
+			})
+			if len(shown.Children) == 0 || len(shown.Children[0].Children) == 0 {
+				t.Fatalf("the display read holds no list item: %s", BlockNames(shown.Children))
+			}
+			item := shown.Children[0].Children[0]
+			checked, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get()
+			var first []string
+			if len(item.Children) > 0 {
+				for _, child := range item.Children[0].Children {
+					first = append(first, child.Type+" "+attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()+child.Text)
+				}
+			}
+			reading := ReadTaskFormComments(row.markdown)
+			t.Logf("observed: Go reads %q as a task %t, checked %t, first paragraph %q, %d links, form comments %+v", row.markdown, task, checked, first, links, reading.Comments)
+			if !task || checked != row.checked || !slices.Equal(first, []string{"html " + TaskFormComment}) || links != 0 {
+				t.Errorf("the display read is a task %t, checked %t, first paragraph %q, %d links; want a task checked %t, its first paragraph the empty comment alone, no link", task, checked, first, links, row.checked)
+			}
+			if len(reading.Comments) != 1 || !reading.Comments[0].Form {
+				t.Errorf("ReadTaskFormComments = %+v, want the one comment as the form's", reading.Comments)
+			}
+		})
+	}
+}
+
 // shorten is an encoded tree cut to its first 300 bytes, for a failure to show.
 func shorten(encoded []byte) string {
 	if len(encoded) > 300 {

@@ -189,8 +189,9 @@ The complete result also includes the writer-comparison report, the progress-upg
 records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
 not claim those checks ran.
 
-For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
-must pass at the head to prove the change.
+For a spec you add or change, the browser CI checks that run it must pass at the head to prove
+the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
+`lane:dispatch_browser` label and in the merge queue.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -671,11 +672,15 @@ A record names the commits it ran from.
 The first, `witness-summary.md`, has a table for each class and topology (one process, two processes, two processes on two builds) with a row for each record: its case, its order, its verdict (`loss`, `no loss`, `not producible` or `error`), and a link to the document that holds the record, beside the record's heading there.
 The link is `--link-base`, such as `dispatch://LINUX-3300/artifact/`, followed by the slug Dispatch gives the document's file name (`ArtifactSlug`, `packages/envoy/internal/dispatch/model/model.go`).
 The row also names each word, mark and box state of the class's fixture that the record lost, and each text it duplicated, as its judgement names them, with the surfaces that lost or duplicated it, or `every surface`; a schema result gives its explanation, and an error its errors.
+After those it names what the record observed beside its verdict, which counts no block.
+Each block of the fixture that a surface lacks is named by its type, the words it held and its place, with the surfaces that lack it, the merged tree before any cleanup among them (`e2e/witness/blocks.ts`).
+A block whose words a step deleted on purpose says so, and a block whose kept words the surface holds in a block of another type names that block, such as a body row a repair promoted into the header.
+An agent's inserted paragraph names where each of its words landed in the stored tree, and a step that left a table with no header row names the promotion table repair made on its writer's view.
 Then `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's records on each process count, and `witness-cross-build.md` holds the runs whose two processes served two commits or two dashboard builds.
 Named placements add `-<topology>` to those document names, the record names and the summary groups.
 Their headings and test titles include `@<topology>`; default names and headings stay unchanged.
 Every document opens with the source, harness and serving commits, the Job, the command and the `--whole-records` text, which names where the whole records are kept: the Jobs' `results.tgz`.
-A record document then has a table of each case, topology and order with its verdict and what it lost or duplicated, and then each record as one line of compact JSON under its heading, with every field but `logs.frames`, every frame of every page's wire, which is replaced by its count, `logs.frameCount`.
+A record document then has a table of each case, topology and order with its verdict and what its summary row names, and then each record as one line of compact JSON under its heading, with every field but `logs.frames`, every frame of every page's wire, which is replaced by its count, `logs.frameCount`.
 A record document holds its records by case, then topology, then order.
 One past 1 MiB, its final newline counted, is packed into numbered parts, `-1`, `-2` and on, each holding as many whole records as fit after the part before it, so the records take as few documents as hold them in that order; a record whose document of its own would pass 1 MiB is refused, naming its case, order and topology, and no document is written.
 A name whose slug an earlier document's slug is, as two class names read from disk can make it, takes a numeric suffix before its document is made, so each document's title is its final name and no link reaches another document.

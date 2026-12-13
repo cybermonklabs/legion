@@ -447,6 +447,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 
 	t.Run("every excerpt", func(t *testing.T) {
 		excerpts, texts, logged := read(t, createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(every, " and ")))
+		t.Logf("observed: the Referenced by read of %d excerpts sent %d statements of whole texts", len(excerpts), texts)
 		if texts != 1 {
 			t.Errorf("the read sent %d statements of whole texts, want one for every excerpt that needs a whole text", texts)
 		}
@@ -458,6 +459,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 			}
 			requireExcerptDrawing(t, excerpt, row.excerpt, row.hidden, row.blocks)
 			events := excerptEventsOf(logged, node)
+			t.Logf("observed: %s logged %d excerpt events and the misses %v", row.name, events.excerpts, events.misses)
 			if events.excerpts != 1 || len(events.misses) != len(row.misses) {
 				t.Fatalf("%s: the read logged %+v, want one excerpt event and the misses %v", row.name, events, row.misses)
 			}
@@ -471,6 +473,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 	})
 	t.Run("excerpts decided on their cuts and asks' heads", func(t *testing.T) {
 		excerpts, texts, logged := read(t, createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(onCut, " and ")))
+		t.Logf("observed: the Referenced by read of %d excerpts sent %d statements of whole texts", len(excerpts), texts)
 		if texts != 0 {
 			t.Errorf("the read sent %d statements of whole texts, want none", texts)
 		}

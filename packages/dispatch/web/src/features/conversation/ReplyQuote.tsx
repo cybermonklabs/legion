@@ -119,6 +119,8 @@ export function ReplyQuote({
         This passage was removed.
       </span>
     ) : author === undefined || quotedText !== "" ? (
+      // A passage is a block cut from inside the parent's body, a piece; the parent's body quoted
+      // whole is a whole stored text (`MarkdownPreview`'s `wholeText`).
       <MarkdownPreview
         // api/display_trees.go newReplyBlockRead carries a passage excerpt; the parent body is whole.
         taskComments={passage ? EMPTY_CUT : WHOLE_TEXT}
@@ -129,6 +131,7 @@ export function ReplyQuote({
         source={source}
         surface="reply-quote"
         tree={quotedTree}
+        wholeText={!passage}
       />
     ) : null;
   // A quote that names its author from the cache, or draws in the new page's palette, is drawn

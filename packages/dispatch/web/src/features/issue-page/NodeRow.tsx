@@ -935,6 +935,7 @@ export function NodeOptions({
                   surface="ask-option-text"
                   tree={option.labelTree}
                   variant="inline"
+                  wholeText
                 />
               </span>
               {body && option.description !== undefined ? (
@@ -948,6 +949,7 @@ export function NodeOptions({
                       surface="ask-option-text"
                       tree={option.descriptionTree}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </span>
@@ -1204,6 +1206,7 @@ function AnswerChoices({
             surface="answers-chosen-options"
             tree={answer.selectedTrees?.[index]}
             variant="inline"
+            wholeText
           />
         </li>
       ))}

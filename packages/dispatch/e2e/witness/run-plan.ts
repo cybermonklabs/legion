@@ -4,7 +4,7 @@ import { type DispatchProcess, harnessProcessCount } from "../harness-processes"
 import type { Page } from "../test";
 import type { OrderId, WitnessCase, WitnessStep, Writer } from "./cases";
 import type { RowExpectation } from "./expectations";
-import type { ProducerTrial } from "./record";
+import type { ProducerTrial, RepairPromotion } from "./record";
 /** How each order makes its sequence, as "Two-process orders" says it. */
 export const orderHow: Readonly<Record<OrderId, string>> = {
   "a-first": "release A's held frames, wait for A's process's append, then release B's",
@@ -28,6 +28,12 @@ export interface StepPlace {
   readonly page?: Page;
 }
 
+/** What a producer observed of its step beyond the writer's tree: the table repair's promotion,
+ *  where the step left a table with no header row. */
+export interface StepMade {
+  readonly promotion?: RepairPromotion;
+}
+
 /** One writer's step as a row prepared it: the producer `gestures.ts` chose for the case's step,
  *  whether it is a fallback and whether it is programmatic, the candidates it tried, and how to
  *  run it. */
@@ -39,8 +45,9 @@ export interface PreparedStep {
   /** Each producer candidate tried for the step, which the record keeps with its producer. */
   readonly trials?: readonly ProducerTrial[];
   /** Makes the step: on the writer's page for a page's step, through the API for the API's. An
-   *  API step that Dispatch refuses throws, which makes the case unexercised. */
-  run(place: StepPlace): Promise<void>;
+   *  API step that Dispatch refuses throws, which makes the case unexercised. Answers what its
+   *  producer observed of the step, where it observed anything. */
+  run(place: StepPlace): Promise<StepMade | undefined>;
   /** Why `tree`, the writer's own tree once the step is made, does not show the step, or
    *  undefined where it does. Without it the step's deletions and additions are read; a step
    *  that deletes and adds no word (an Enter, a Tab) must say how its tree shows it. */

@@ -250,10 +250,12 @@ export async function expectQuestionTrees(
   });
 }
 
-/** One search-origin source a row seeded: its case's name and the id of its hit. */
+/** One search-origin source a row seeded: its case's name and the id of its hit, and for an ask
+ *  answered with a fixture's Markdown rather than an origin case's, that fixture. */
 export interface SeededOrigin {
   readonly name: string;
   readonly id: string;
+  readonly answer?: DrawingFixture;
 }
 
 /** The documents of the search-origin cases `names`, each an issue document holding its source's
@@ -270,12 +272,25 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
   return documents;
 }
 
-/** The asks of the search-origin cases `names`, written as the capture wrote them: asked and
- *  answered by alice. */
-export async function seedOriginAsks(names: readonly string[]): Promise<SeededOrigin[]> {
+/** One ask for each fixture of `answers`, whose question holds the origin query and whose answer
+ *  is the fixture's Markdown, so its hit's answer holds a task form whose task holds the fixture's
+ *  block; then the asks of the search-origin cases `names`, written as the capture wrote them:
+ *  asked and answered by alice. A row reads them in that order. */
+export async function seedOriginAsks(
+  names: readonly string[],
+  answers: readonly DrawingFixture[] = []
+): Promise<SeededOrigin[]> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const owner = await createIssue({ force: true, project: PROJECT, title: "Search asks" });
   const asks: SeededOrigin[] = [];
+  for (const answer of answers) {
+    const ask = await createAsk(owner.key, {
+      options: [{ label: "Keep" }, { label: "Drop" }],
+      question: `Which answer keeps its task's block? ${ORIGIN_QUERY}`,
+    });
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: answer.markdown });
+    asks.push({ answer, id: ask.id, name: `answer:${answer.name}` });
+  }
   for (const name of names) {
     const source = askSource(originCase(name).source);
     const ask = await createAsk(owner.key, {

@@ -93,20 +93,24 @@ type taskFormWant struct {
 	nested     bool
 }
 
+// taskFormBlocks is each block other than a paragraph that a list item may hold after its first
+// paragraph, as the fixtures write it: the file-name suffix, the node type and its words.
+var taskFormBlocks = []struct{ name, typ, words string }{
+	{"heading", "heading", "Heading CHARLIE"},
+	{"bullet-list", "bullet_list", "nested CHARLIE"},
+	{"ordered-list", "ordered_list", "nested CHARLIE"},
+	{"quote", "blockquote", "quoted CHARLIE"},
+	{"table", "table", "abCHARLIEd"},
+	{"code", "code_block", "code CHARLIE"},
+	{"rule", "hr", ""},
+	{"footnote-definition", "footnote_definition", "note CHARLIE"},
+	{"callout", "callout", "CHARLIE"},
+}
+
 func taskFormWants() map[string]taskFormWant {
 	wants := make(map[string]taskFormWant)
 	for _, state := range []string{"checked", "unchecked", "upper"} {
-		for _, block := range []struct{ name, typ, words string }{
-			{"heading", "heading", "Heading CHARLIE"},
-			{"bullet-list", "bullet_list", "nested CHARLIE"},
-			{"ordered-list", "ordered_list", "nested CHARLIE"},
-			{"quote", "blockquote", "quoted CHARLIE"},
-			{"table", "table", "abCHARLIEd"},
-			{"code", "code_block", "code CHARLIE"},
-			{"rule", "hr", ""},
-			{"footnote-definition", "footnote_definition", "note CHARLIE"},
-			{"callout", "callout", "CHARLIE"},
-		} {
+		for _, block := range taskFormBlocks {
 			want := taskFormWant{path: []int{0, 0}, checked: state != "unchecked", blocks: []string{block.typ}, words: []string{block.words}}
 			if block.typ == "ordered_list" {
 				want.order = 1
@@ -156,6 +160,61 @@ func taskFormWants() map[string]taskFormWant {
 		wants["task-form-typed-"+typ] = taskFormWant{path: []int{0, 0}, checked: true, blocks: []string{typ}, words: []string{"CHARLIE"}}
 	}
 	return wants
+}
+
+// taskLiteralWants states, independently of the browser JSON, the reading of a literal box before
+// each block, as Go writes it (`- [x]` then the block) and as the browser writers escape it
+// (`* \[x]`): no task, but a plain item whose paragraph holds the box as text, then the block.
+// Its checked field names the box the text holds.
+func taskLiteralWants() map[string]taskFormWant {
+	wants := map[string]taskFormWant{
+		"task-literal-box-go":      {path: []int{0, 0}, checked: true, blocks: []string{"heading"}, words: []string{"Heading CHARLIE"}},
+		"task-literal-box-browser": {path: []int{0, 0}, checked: true, blocks: []string{"heading"}, words: []string{"Heading CHARLIE"}},
+	}
+	for _, state := range []string{"checked", "unchecked"} {
+		for _, block := range taskFormBlocks {
+			if state == "checked" && block.name == "heading" {
+				continue // task-literal-box-go
+			}
+			wants["task-literal-box-"+state+"-"+block.name] = taskFormWant{
+				path: []int{0, 0}, checked: state == "checked", blocks: []string{block.typ}, words: []string{block.words},
+			}
+		}
+	}
+	return wants
+}
+
+func expectLiteralReading(t *testing.T, doc *Node, want taskFormWant) {
+	t.Helper()
+	item := doc
+	for _, index := range want.path {
+		if index >= len(item.Children) {
+			t.Fatalf("item path %v stops at %s with %d children", want.path, item.Type, len(item.Children))
+		}
+		item = item.Children[index]
+	}
+	if _, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); item.Type != "list_item" || task {
+		t.Errorf("item at %v = %s, task %t; want a plain item", want.path, item.Type, task)
+	}
+	if len(item.Children) != len(want.blocks)+1 || item.Children[0].Type != "paragraph" {
+		t.Fatalf("item children = %s, want its paragraph then %v", BlockNames(item.Children), want.blocks)
+	}
+	box := "[ ]"
+	if want.checked {
+		box = "[x]"
+	}
+	if got := TextContent(item.Children[0]); got != box {
+		t.Errorf("first paragraph = %q, want the literal box %q", got, box)
+	}
+	for index, typ := range want.blocks {
+		block := item.Children[index+1]
+		if block.Type != typ || TextContent(block) != want.words[index] {
+			t.Errorf("following block %d = %s %q, want %s %q", index, block.Type, TextContent(block), typ, want.words[index])
+		}
+	}
+	if got := CountTasks(doc); got != (TaskProgress{}) {
+		t.Errorf("CountTasks = %+v, want no task", got)
+	}
 }
 
 func expectFormReading(t *testing.T, doc *Node, want taskFormWant, body bool) {
@@ -358,6 +417,30 @@ func TestTaskFormInventory(t *testing.T) {
 		expectTaskFormTree(t, doc, oracle)
 		expectFormReading(t, doc, want, false)
 	}
+	// A literal box before each block reads as it does today: a plain item, checked and unchecked.
+	literals := taskLiteralWants()
+	checkLiterals := func(t *testing.T, suffix, typ string) {
+		t.Helper()
+		for _, state := range []string{"checked", "unchecked"} {
+			name := "task-literal-box-" + state + "-" + suffix
+			if name == "task-literal-box-checked-heading" {
+				name = "task-literal-box-go"
+			}
+			fx := fixtureOf(t, name)
+			want, covered := literals[fx.Name]
+			if !covered || len(want.blocks) != 1 || want.blocks[0] != typ {
+				t.Fatalf("%s needs an independent reading of a literal box before %s", fx.Name, typ)
+			}
+			oracle := taskFormOracle(t, fx)
+			expectLiteralReading(t, oracle, want)
+			doc, err := Parse(fx.Markdown)
+			if err != nil {
+				t.Fatalf("Parse of %s: %v", fx.Name, err)
+			}
+			expectTaskFormTree(t, doc, oracle)
+			expectLiteralReading(t, doc, want)
+		}
+	}
 	for _, typ := range core {
 		t.Run(typ, func(t *testing.T) {
 			if reason, excluded := excluded[typ]; excluded {
@@ -369,6 +452,7 @@ func TestTaskFormInventory(t *testing.T) {
 				t.Fatalf("schema block %q needs a named task-form fixture", typ)
 			}
 			check(t, fixtureOf(t, "task-form-checked-"+suffix), typ)
+			checkLiterals(t, suffix, typ)
 		})
 	}
 	for _, typ := range schema.Types {
@@ -378,6 +462,7 @@ func TestTaskFormInventory(t *testing.T) {
 		t.Run("typed/"+typ.Name, func(t *testing.T) {
 			if typ.Name == "callout" {
 				check(t, fixtureOf(t, "task-form-checked-callout"), typ.Name)
+				checkLiterals(t, "callout", typ.Name)
 				return
 			}
 			if typ.Name == "plan_role" {
@@ -415,6 +500,7 @@ func TestTaskFormInventory(t *testing.T) {
 func TestTaskFormReadings(t *testing.T) {
 	t.Parallel()
 	wants := taskFormWants()
+	literals := taskLiteralWants()
 	sets := []struct {
 		name     string
 		fixtures []fixture
@@ -425,14 +511,15 @@ func TestTaskFormReadings(t *testing.T) {
 	}
 	for _, set := range sets {
 		for _, fx := range set.fixtures {
-			if !set.near && !strings.HasPrefix(fx.Name, "task-form-") {
+			if !set.near && !strings.HasPrefix(fx.Name, "task-form-") && !strings.HasPrefix(fx.Name, "task-literal-box-") {
 				continue
 			}
 			t.Run(set.name+"/"+fx.Name, func(t *testing.T) {
 				oracle := taskFormOracle(t, fx)
 				want, form := wants[fx.Name]
-				if !set.near && !form && !strings.HasPrefix(fx.Name, "task-form-noblank-") {
-					t.Fatalf("form fixture %q has no independent expected reading", fx.Name)
+				literalWant, literal := literals[fx.Name]
+				if !set.near && !form && !literal && !strings.HasPrefix(fx.Name, "task-form-noblank-") {
+					t.Fatalf("fixture %q has no independent expected reading", fx.Name)
 				}
 				refused := set.near && taskFormNearRefusesHTML(fx.Name)
 				for _, spelling := range []struct{ name, markdown string }{
@@ -469,6 +556,9 @@ func TestTaskFormReadings(t *testing.T) {
 									t.Errorf("CountTasks = %+v, want %+v", got, progress)
 								}
 							}
+							if literal {
+								expectLiteralReading(t, doc, literalWant)
+							}
 						})
 						t.Run("ParseWritten", func(t *testing.T) {
 							var live *Node
@@ -498,6 +588,10 @@ func TestTaskFormReadings(t *testing.T) {
 								expectFormReading(t, doc, want, false)
 								expectFormReading(t, readback.Tree, want, false)
 							}
+							if literal {
+								expectLiteralReading(t, doc, literalWant)
+								expectLiteralReading(t, readback.Tree, literalWant)
+							}
 						})
 						for _, mode := range []struct {
 							name string
@@ -526,6 +620,9 @@ func TestTaskFormReadings(t *testing.T) {
 								expectTaskFormControl(t, doc, fx.Name, mode.mode == DisplayBody)
 								if form {
 									expectFormReading(t, doc, want, mode.mode == DisplayBody)
+								}
+								if literal {
+									expectLiteralReading(t, doc, literalWant)
 								}
 							})
 						}
@@ -821,7 +918,25 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						}
 					}
 					if task && text == "" {
-						for _, quote := range []string{prefix + "[x] <!-- -->", prefix + "[x]", prefix + "[x] ", prefix + "[x] Heading CHARLIE"} {
+						// A refused quote names text the tree holds where the task's words would
+						// stand, in the task's own state: its paragraph's source (the empty comment)
+						// and the words of the block after it. Only reading that text as the task's
+						// could select it.
+						box := "[ ]"
+						if checked {
+							box = "[x]"
+						}
+						own, err := Render(&Node{Type: "doc", Children: []*Node{first}})
+						if err != nil {
+							t.Fatalf("render first paragraph for a quote: %v", err)
+						}
+						quotes := []string{prefix + box, prefix + box + " "}
+						for _, words := range []string{strings.TrimSpace(own), textAfter(doc, pos+1+Size(first))} {
+							if words != "" {
+								quotes = append(quotes, prefix+box+" "+words)
+							}
+						}
+						for _, quote := range quotes {
 							if itemSelectedByQuote(t, finder, quote, paragraph) {
 								t.Errorf("textless task %v selected by %q", path, quote)
 							}
@@ -848,4 +963,16 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 			})
 		}
 	}
+}
+
+// textAfter is the words of the first textblock at or after position from, in document order.
+func textAfter(doc *Node, from int) string {
+	var words string
+	walk(doc, func(node *Node, _ []int, pos, _ int) bool {
+		if pos >= from && isTextblock(node.Type) {
+			words = TextContent(node)
+		}
+		return words == ""
+	})
+	return words
 }

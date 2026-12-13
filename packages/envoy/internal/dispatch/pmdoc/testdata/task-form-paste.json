@@ -1123,6 +1123,58 @@
       ]
     },
     {
+      "name": "task-literal-box-checked-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-checked-callout",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-checked-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "task-literal-box-checked-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-checked-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-literal-box-checked-quote",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-checked-rule",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-checked-table",
+      "differences": []
+    },
+    {
       "name": "task-literal-box-go",
       "differences": [
         {
@@ -1132,6 +1184,69 @@
           "after": "heading-charlie"
         }
       ]
+    },
+    {
+      "name": "task-literal-box-unchecked-bullet-list",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-unchecked-callout",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-unchecked-code",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.language",
+          "before": null,
+          "after": ""
+        }
+      ]
+    },
+    {
+      "name": "task-literal-box-unchecked-footnote-definition",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-unchecked-heading",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "task-literal-box-unchecked-ordered-list",
+      "differences": [
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.label",
+          "before": "•",
+          "after": "1."
+        },
+        {
+          "transform": "Slice.maxOpen, replaceSelection",
+          "path": "content.0.content.0.content.1.content.0.attrs.listType",
+          "before": "bullet",
+          "after": "ordered"
+        }
+      ]
+    },
+    {
+      "name": "task-literal-box-unchecked-quote",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-unchecked-rule",
+      "differences": []
+    },
+    {
+      "name": "task-literal-box-unchecked-table",
+      "differences": []
     },
     {
       "name": "task-markers",

@@ -144,7 +144,7 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 	var origins *searchOrigins
 	var eligible []int
 	ordinal := 0
-	back := offsetsBack(cut.Markdown)
+	back, mark := offsetsBack(cut.Markdown)
 	pieces := cut.sourcePieces()
 	Walk(tree, func(node *Node) bool {
 		if node.Type != "html" || attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value() != TaskFormComment {
@@ -158,6 +158,8 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 		}
 		if back != nil {
 			span.start, span.stop = back[span.start], back[span.stop]
+		} else {
+			span.start, span.stop = span.start+mark, span.stop+mark
 		}
 		at, ok := contiguousSource(pieces, span.start, span.stop)
 		if !ok {
@@ -300,15 +302,15 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 			if err != nil {
 				return false, err
 			}
-			back := offsetsBack(text)
+			back, mark := offsetsBack(text)
 			for _, span := range placed {
 				if span.form && span.start >= 0 {
 					if piece.forms == nil {
 						piece.forms = make(map[int]bool)
 					}
-					position := span.start
+					position := span.start + mark
 					if back != nil {
-						position = back[position]
+						position = back[span.start]
 					}
 					piece.forms[position] = true
 				}

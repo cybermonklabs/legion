@@ -8,17 +8,19 @@
  *  `witness-summary.md` holds a table for each class and topology (one process, two processes,
  *  two processes on two builds) with a row for each record: its case, its order, its verdict, each
  *  word, mark and box state of the class's fixture it lost and each text it duplicated, as its
- *  judgement names them, with the surfaces that did, and a link to the document that holds the
- *  record, `--link-base` followed by the slug Dispatch gives that document's file name, beside the
- *  record's heading there. Then `witness-<class>-one-process.md` and
- *  `witness-<class>-two-processes.md` hold each class's records on each process count, and
- *  `witness-cross-build.md` every run whose two processes served two commits or two dashboard
- *  builds. Every document opens with the source commit, the harness commit, each process's serving
- *  commit, the Job, the command, and where the whole records are (`--whole-records`). A record
- *  document then has a table of each case, topology and order with its verdict and what it lost or
- *  duplicated, then each record as compact JSON under its heading, every field kept but
- *  `logs.frames`, every frame of every page's wire and most of a record's bytes, which reads as
- *  its count, `logs.frameCount`; the records on disk stay whole.
+ *  judgement names them, with the surfaces that did, then what it observed beside the verdict:
+ *  each block of the fixture a surface lacks, with the surfaces that do, where an agent's inserted
+ *  words landed in the stored tree, and the table repair's promotion a writer's view showed; and
+ *  a link to the document that holds the record, `--link-base` followed by the slug Dispatch
+ *  gives that document's file name, beside the record's heading there. Then
+ *  `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's
+ *  records on each process count, and `witness-cross-build.md` every run whose two processes
+ *  served two commits or two dashboard builds. Every document opens with the source commit, the
+ *  harness commit, each process's serving commit, the Job, the command, and where the whole
+ *  records are (`--whole-records`). A record document then has a table of each case, topology and
+ *  order with its verdict and what its summary row names, then each record as compact JSON under
+ *  its heading, every field kept but `logs.frames`, every frame of every page's wire and most of a
+ *  record's bytes, which reads as its count, `logs.frameCount`; the records on disk stay whole.
  *
  *  A record document holds its records by case, then topology, then order, then start. One that
  *  would pass 1 MiB is packed into numbered parts `-1`, `-2` and on, each holding as many whole
@@ -110,10 +112,67 @@ function cell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
 
+/** Each of `named`'s findings once, with the surfaces it was found on, `every surface` where each
+ *  of `read` was one. */
+function onSurfaces(
+  named: readonly (readonly [string, string])[],
+  read: readonly string[]
+): string[] {
+  const found = new Map<string, Set<string>>();
+  for (const [what, surface] of named) {
+    found.set(what, (found.get(what) ?? new Set<string>()).add(surface));
+  }
+  return [...found].map(([what, on]) => {
+    const every = read.length > 0 && read.every((surface) => on.has(surface));
+    return `${what} (${every ? "every surface" : [...on].join(", ")})`;
+  });
+}
+
+/** What a record observed beside its verdict: each fixture block a surface lacks (`blocks.ts`),
+ *  `every surface` where each surface whose tree it read lacks it, the merged tree before any
+ *  cleanup among them; where each word an agent's insert added landed in the stored tree; and the
+ *  table repair's promotion a writer's view showed. */
+function observedDetails(record: WitnessRecord): string[] {
+  const gone = record.blocks.flatMap(({ missing, surface }) =>
+    missing.map((block) => {
+      const words = block.words.length > 0 ? block.words.join(" ") : "(no word)";
+      const deleted = block.deleted ? ", deleted by a step" : "";
+      const held =
+        block.heldIn === undefined
+          ? ""
+          : `, its kept words in the ${block.heldIn.block} at ${block.heldIn.at}`;
+      return [`gone ${block.block} ${words} at ${block.at}${deleted}${held}`, surface] as const;
+    })
+  );
+  const read = record.blocks
+    .filter((surface) => surface.refused === undefined)
+    .map(({ surface }) => surface);
+  const producers = Object.entries(record.producer);
+  const landed = producers.flatMap(([writer, producer]) =>
+    (producer?.landed ?? []).map((place) => {
+      if (place.at === null) return `${writer}'s ${place.word} stands in no stored block`;
+      const where =
+        place.within.length === 0 ? "at the top level" : `inside ${place.within.join(" > ")}`;
+      const after =
+        place.after === null ? "" : `, after the ${place.after.block} at ${place.after.at}`;
+      return `${writer}'s ${place.word} landed in the ${place.block} at ${place.at} ${where}${after}`;
+    })
+  );
+  const promoted = producers.flatMap(([writer, producer]) => {
+    const promotion = producer?.promotion;
+    if (promotion === undefined) return [];
+    return [
+      `${writer}'s transaction left a ${promotion.transactionFirstRow} first and table repair made it a ${promotion.viewFirstRow} reading ${promotion.viewFirstRowText}`,
+    ];
+  });
+  return [...onSurfaces(gone, read), ...landed, ...promoted];
+}
+
 /** What a record found, as its table rows read: its harness errors; a schema result's
  *  explanation; else each word, mark and box state it lost and each text it duplicated, named as
  *  its judgement names them, once, with the surfaces that lost or duplicated it, `every surface`
- *  where each surface the judgement read did. */
+ *  where each surface the judgement read did, then what it observed beside the verdict
+ *  (`observedDetails`). */
 function resultDetails(record: WitnessRecord): string {
   if (record.errors.length > 0) return record.errors.map(cell).join("; ");
   const judgement = record.judgement;
@@ -126,19 +185,7 @@ function resultDetails(record: WitnessRecord): string {
       return [`duplicated ${duplicate.kind} ${duplicate.text}${of}`, duplicate.surface] as const;
     }),
   ];
-  const found = new Map<string, Set<string>>();
-  for (const [what, surface] of named) {
-    found.set(what, (found.get(what) ?? new Set<string>()).add(surface));
-  }
-  const read = judgement.surfaces;
-  return cell(
-    [...found]
-      .map(([what, on]) => {
-        const every = read.length > 0 && read.every((surface) => on.has(surface));
-        return `${what} (${every ? "every surface" : [...on].join(", ")})`;
-      })
-      .join("; ")
-  );
+  return cell([...onSurfaces(named, judgement.surfaces), ...observedDetails(record)].join("; "));
 }
 
 /** A record's topology as its table cell and its refusal read it: how many processes, and each
@@ -251,7 +298,7 @@ function documentOf(name: string, held: readonly Entry[], header: ReportHeader):
       held.map(({ record }) => record),
       header
     ),
-    "| Case | Topology | Order | Verdict | Lost, duplicated or schema result |",
+    "| Case | Topology | Order | Verdict | Lost, duplicated, blocks gone, landed, promoted or schema result |",
     "| --- | --- | --- | --- | --- |",
     ...held.map(({ row }) => row),
     "",
@@ -353,7 +400,7 @@ function numberedParts(
 }
 
 const SUMMARY_COLUMNS = [
-  "| Case | Order | Verdict | Lost, duplicated, schema result or error | Document |",
+  "| Case | Order | Verdict | Lost, duplicated, blocks gone, landed, promoted, schema result or error | Document |",
   "| --- | --- | --- | --- | --- |",
 ];
 

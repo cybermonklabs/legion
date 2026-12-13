@@ -19,8 +19,8 @@ import {
   expectNoCommentWords,
   foundExcerpts,
   type GraphReadOf,
-  loggedEvents,
   openedExcerpt,
+  owedExcerptLog,
   pickerParts,
   referencedByPanel,
 } from "./excerpts";
@@ -80,7 +80,7 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
       evidence.add({
         excerpt: excerpt.name,
         input: { mode: "graph excerpt text_tree, empty cut", text: found[0].text },
-        log: loggedEvents(excerpt, found),
+        owed_log: owedExcerptLog(excerpt, found),
         tree: found[0].tree,
       });
     }
@@ -121,8 +121,8 @@ export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Prom
         evidence.add({
           excerpt: excerpt.name,
           input: { mode: "graph excerpt text_tree (part_of), empty cut", text: found[0].text },
-          log: loggedEvents(excerpt, found),
           mount: "[[ reference picker block row, RefRowLabel through PlainText",
+          owed_log: owedExcerptLog(excerpt, found),
           projected: { label, row },
           source: excerpt.source,
           tree: found[0].tree,
@@ -180,7 +180,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
       });
       evidence.add({
         excerpt: excerpt.name,
-        log: loggedEvents(excerpt, found),
+        owed_log: owedExcerptLog(excerpt, found),
         tree: found[0].tree,
       });
     }
@@ -210,7 +210,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     listedTrees.push({ label: mention.name, tree: mentionReads[0].tree });
     evidence.add({
       excerpt: mention.name,
-      log: loggedEvents(mention, mentionReads),
+      owed_log: owedExcerptLog(mention, mentionReads),
       render: mentioned.render,
       shown: mentioned.text,
       tree: mentionReads[0].tree,
@@ -246,8 +246,8 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
       pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
       evidence.add({
         excerpt: excerpt.name,
-        log: loggedEvents(excerpt, found),
         mount: "[[ reference picker block row, RefRowLabel through PlainText",
+        owed_log: owedExcerptLog(excerpt, found),
         projected: label,
       });
     }

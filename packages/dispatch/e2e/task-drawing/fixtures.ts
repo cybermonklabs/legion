@@ -148,6 +148,13 @@ export function answerHeadCutFixture(): DrawingFixture {
   return corpus("inline-drawing-after-checked-at-the-answer-head-cut");
 }
 
+/** The corpus file of a checked task form whose task holds a heading on its next line, which the
+ *  search-ask row answers an ask with: the start of that hit's answer must keep the task's state
+ *  and that heading, which its tree names. */
+export function answerFormFixture(): DrawingFixture {
+  return corpus("task-form-checked-heading");
+}
+
 const originDirectory = new URL(
   "../../../envoy/internal/dispatch/api/testdata/search_task_origins/",
   import.meta.url

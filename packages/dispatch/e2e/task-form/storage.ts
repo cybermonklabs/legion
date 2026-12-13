@@ -144,16 +144,37 @@ export async function awaitAskReconciliation(
   expectFormReading(durable.tree, entry);
 }
 
-/** A quote edit is real: either one new version changes just its selected first paragraph,
- *  or a refusal leaves both the version rows and the live reading unchanged. */
-export async function taskBoxReading(id: string, entry: Entry, record: RowRecord): Promise<void> {
-  const before = await getArtifactText(id, trees);
-  const rows = await storedRows(id);
-  const beforeVersion = await getArtifactVersion(id, rows.number, trees);
-  const beforeDurable = await durableReading(id);
-  const tree = before.markdown_tree as Node;
-  expectFormReading(tree, entry);
+interface TaskBoxQuote {
+  /** The list item the quote names, whose first block is a paragraph. */
+  chosen?: { node: Node; path: number[]; prefix: string };
+  /** The words of the chosen item's first paragraph. */
+  first: string;
+  positive: boolean;
+  quote: string;
+  selected: boolean;
+  word: string;
+  withText: string;
+}
+
+/** The words and inline atoms of a node as its source writes them: the empty comment of a
+ *  textless task is its paragraph's whole source, though it holds no words (`text`). */
+function source(node: Node): string {
+  if (node.type === "html") return String(node.attrs?.value ?? "");
+  if (node.type !== "text" && node.type !== "hardbreak")
+    return (node.content ?? []).map(source).join("");
+  return text(node);
+}
+
+/** A row's task-box quote. A quote that must select names a task by its words, or a plain item by
+ *  its literal box. A quote that must be refused names, after a box, the text the tree holds where
+ *  the chosen item's own text stands, so that only a reading of that text as the item's task
+ *  could select it: the item's own words, else its source (a textless task's empty comment), else
+ *  the source of the first block after it that holds any, whose literal box, if any, becomes the
+ *  quote's box. With no list item, the quote names the document's first such source. */
+export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   const candidates: { node: Node; path: number[]; prefix: string }[] = [];
+  // Every node in document order, with the source of each that holds inline content.
+  const order: { path: string; source?: string }[] = [];
   walk(entry.pm_json, (node, path) => {
     if (node.type === "list_item" && node.content?.[0]?.type === "paragraph") {
       candidates.push({
@@ -162,6 +183,8 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
         prefix: at(entry.pm_json, path.slice(0, -1)).type === "ordered_list" ? "1. " : "- ",
       });
     }
+    const inline = node.content?.some(({ type }) => type === "text" || type === "html") ?? false;
+    order.push({ path: path.join("."), source: inline ? source(node) : undefined });
   });
   const recordedMiss =
     entry.name.includes("noblank-ordered") ||
@@ -186,14 +209,37 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
   const prefix = chosen?.prefix ?? "- ";
   const first = chosen === undefined ? "" : text(at(chosen.node, [0]));
   const isTask = typeof chosen?.node.attrs?.checked === "boolean";
-  const box = chosen?.node.attrs?.checked === false ? "[ ]" : "[x]";
+  let box = chosen?.node.attrs?.checked === false ? "[ ]" : "[x]";
+  let own = first || (chosen === undefined ? "" : source(at(chosen.node, [0])));
+  if (own === "") {
+    const opening =
+      chosen === undefined
+        ? -1
+        : order.findIndex(({ path }) => path === [...chosen.path, 0].join("."));
+    own = order.slice(opening + 1).find((node) => (node.source ?? "") !== "")?.source ?? "";
+    if (/^\[[ xX]\]/.test(own)) {
+      box = own.slice(0, 3);
+      own = own.slice(3).trim();
+    }
+  }
   const word = `TASKFORM_${entry.name.replaceAll(/[^A-Za-z0-9]/g, "_")}`;
-  let quote = `${prefix}${box} <!-- -->`;
-  if (nearNames.has(entry.name)) quote = `${prefix}${box} ${word}`;
-  if (positive !== undefined || recordedMiss) quote = `${prefix}${box} ${first}`;
+  let quote = own === "" ? `${prefix}${box}` : `${prefix}${box} ${own}`;
   if (positive === undefined && literal !== undefined) quote = `${prefix}${first.slice(0, 3)}`;
   const selected = positive !== undefined || literal !== undefined;
   const withText = selected ? `${prefix}${isTask ? `${box} ` : ""}${word}` : word;
+  return { chosen, first, positive: positive !== undefined, quote, selected, word, withText };
+}
+
+/** A quote edit is real: either one new version changes just its selected first paragraph,
+ *  or a refusal leaves both the version rows and the live reading unchanged. */
+export async function taskBoxReading(id: string, entry: Entry, record: RowRecord): Promise<void> {
+  const before = await getArtifactText(id, trees);
+  const rows = await storedRows(id);
+  const beforeVersion = await getArtifactVersion(id, rows.number, trees);
+  const beforeDurable = await durableReading(id);
+  const tree = before.markdown_tree as Node;
+  expectFormReading(tree, entry);
+  const { chosen, first, positive, quote, selected, word, withText } = taskBoxQuote(entry);
   const answer = await answered(
     () =>
       editArtifact(id, {
@@ -247,12 +293,11 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
       const children = item.content as Node[];
       children[0] = {
         ...paragraph,
-        content:
-          positive !== undefined
-            ? [{ text: word, type: "text" }]
-            : paragraph.content?.map((child, index) =>
-                index === 0 ? { ...child, text: word + (child.text ?? "").slice(3) } : child
-              ),
+        content: positive
+          ? [{ text: word, type: "text" }]
+          : paragraph.content?.map((child, index) =>
+              index === 0 ? { ...child, text: word + (child.text ?? "").slice(3) } : child
+            ),
       };
       return expected;
     };
@@ -279,42 +324,53 @@ export function isRefusal(answer: unknown): answer is Refusal {
   return answer !== null && typeof answer === "object" && "refused" in answer;
 }
 
-const POINTER = /dispatch:\/\/(([A-Z][A-Z0-9]*)-(\d+))\/artifact\/([a-z0-9-]+)-md#b-([A-Za-z0-9-]+)/g;
+const POINTER =
+  /dispatch:\/\/(([A-Z][A-Z0-9]*)-(\d+))\/artifact\/([a-z0-9-]+)-md#b-([A-Za-z0-9-]+)/g;
 
-/** Makes, in the row's own database, each document a block pointer of `markdown` names
- *  (`serves`, `needs`): its issue, and in it the document `<name>.md` holding a requirement block
- *  of each id the pointers name. A published write refuses a pointer whose target no document
- *  holds, so without the targets it never reaches the form. Returns the pointers it made. */
-async function makePointerTargets(markdown: string): Promise<string[]> {
+/** Makes, in the row's own database, what a block pointer of `markdown` names (`serves`, `needs`):
+ *  its issue, and in it the document `<name>.md` holding a requirement block of each id the
+ *  pointers name. A published write refuses a pointer whose target no document holds, or whose
+ *  target sits outside the writing issue and the issues above it, so each issue the row writes
+ *  under is made a child of the one issue returned here. Returns no issue for no pointer. */
+export async function makePointerTargets(
+  markdown: string
+): Promise<{ issue?: string; pointers: string[] }> {
   const ids = new Map<string, Set<string>>();
   for (const [, key, , , name, id] of markdown.matchAll(POINTER)) {
     const address = `${key}/${name}`;
     ids.set(address, (ids.get(address) ?? new Set<string>()).add(id));
   }
-  const projects = new Set<string>();
-  for (const [address, blocks] of ids) {
-    const [key, name] = address.split("/");
-    const [project, number] = key.split("-");
-    if (!projects.has(project)) await createProject({ key: project, name: project });
-    projects.add(project);
-    for (let made = 0; made < Number(number); made++) {
-      const issue = await createIssue({ force: true, project, title: `Pointer target ${key}` });
-      if (issue.key === key) break;
-    }
-    const content = [...blocks].map((id) => `:::requirement{#${id}}\nA block a pointer names.\n:::\n`);
-    await createIssueArtifact(key, { content: content.join("\n"), name: `${name}.md` });
+  const keys = new Set([...ids.keys()].map((address) => address.split("/")[0]));
+  if (keys.size > 1) throw new Error(`pointers name blocks of ${keys.size} issues, not one`);
+  const [key] = keys;
+  if (key === undefined) return { pointers: [] };
+  const [project, number] = key.split("-");
+  await createProject({ key: project, name: project });
+  for (let made = 0; made < Number(number); made++) {
+    const issue = await createIssue({ force: true, project, title: `Pointer target ${key}` });
+    if (issue.key === key) break;
   }
-  return [...markdown.matchAll(POINTER)].map((match) => match[0]);
+  for (const [address, blocks] of ids) {
+    const content = [...blocks].map(
+      (id) => `:::requirement{#${id}}\nA block a pointer names.\n:::\n`
+    );
+    await createIssueArtifact(key, {
+      content: content.join("\n"),
+      name: `${address.split("/")[1]}.md`,
+    });
+  }
+  return { issue: key, pointers: [...markdown.matchAll(POINTER)].map((match) => match[0]) };
 }
 
+/** The five published writes of `entry`, under `issueKey`; `parent` is the issue the fixture's
+ *  block pointers name, which the issue-spec write's new issue is made under. */
 export async function publishedWrites(
   entry: Entry,
   issueKey: string,
   record: RowRecord,
-  stagedTypes: readonly string[]
+  stagedTypes: readonly string[],
+  parent: string | undefined
 ): Promise<void> {
-  const targets = await makePointerTargets(entry.markdown);
-  if (targets.length > 0) record.reads.pointer_targets = targets;
   const accept = async <T>(
     name: string,
     send: () => Promise<T>,
@@ -349,6 +405,7 @@ export async function publishedWrites(
     () =>
       createIssue({
         force: true,
+        parent,
         project: "FORM",
         spec: entry.markdown,
         title: `Published ${entry.name}`,

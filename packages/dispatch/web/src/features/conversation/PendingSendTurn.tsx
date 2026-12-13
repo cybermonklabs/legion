@@ -44,6 +44,7 @@ export function PendingSendTurn({
           markdown={held.draft.draft.body}
           surface="agent-held-send"
           taskComments={WHOLE_TEXT}
+          wholeText
         />
       </div>
       <PendingSendStatus held={held} sends={sends} />

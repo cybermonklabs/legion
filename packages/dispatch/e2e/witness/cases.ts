@@ -90,6 +90,11 @@ export type StepEdit =
   | { readonly kind: "list-removed"; readonly text: string }
   /** The table row holding the cell that reads `text` gone, the table keeping its other rows. */
   | { readonly kind: "row-removed"; readonly text: string }
+  /** The header row holding the cell that reads `text` deleted by a transaction that promotes no
+   *  row, which leaves the table with no header row until table repair promotes its first body row
+   *  (`tableRepairPlugin`, proof-editor's table-repair.ts): the table one row shorter, its first
+   *  row a header row holding what was its first body row's text. */
+  | { readonly kind: "header-row-left-to-repair"; readonly text: string }
   /** The whole table holding the cell reading `text` gone. */
   | { readonly kind: "table-removed"; readonly text: string }
   /** `text` typed directly `edge` the text `quote`, in its block, and nothing else changed. */
@@ -227,6 +232,11 @@ export const producers = {
   "node-selection-delete": { by: "page", makes: ["paragraph-removed"], programmatic: false },
   "outliner-drag": { by: "page", makes: ["item-moved"], programmatic: false },
   "programmatic-delete": { by: "page", makes: ["paragraph-removed"], programmatic: true },
+  "programmatic-header-row-delete": {
+    by: "page",
+    makes: ["header-row-left-to-repair"],
+    programmatic: true,
+  },
   "programmatic-list-order": { by: "page", makes: ["list-retyped"], programmatic: true },
   "programmatic-paste-saved": { by: "page", makes: ["saved-node-inserted"], programmatic: true },
   "programmatic-save-node": { by: "page", makes: ["node-saved"], programmatic: true },
@@ -631,6 +641,21 @@ const tableCases: WitnessCase[] = [
     [apiDeleteHeaderRow, typeKeptInFirstBodyCell],
     true,
     promotedHeader(keptA1)
+  ),
+  tableCase(
+    "T-repair-promote-type",
+    [
+      {
+        adds: [],
+        deletes: headerRow,
+        does: "deletes the header row with a programmatic transaction that promotes no row, so table repair (tableRepairPlugin, proof-editor's table-repair.ts) promotes the first body row; no page action leaves a table with no header row: the table menu's Delete row promotes a body row itself (promotedHeader, table-commands.ts) and a cell selection's Backspace empties the header cells and keeps the row",
+        edit: { kind: "header-row-left-to-repair", text: "H1" },
+        producers: ["programmatic-header-row-delete"],
+        writer: "A",
+      },
+      typeKeptInFirstBodyCell,
+    ],
+    false
   ),
 ];
 

@@ -60,7 +60,14 @@ import {
   pendingSourceRow,
   sourceBytesRow,
 } from "./task-drawing/drawing-source-rows";
-import { formFixtures, negativeFixtures, originCase, slicedFixture } from "./task-drawing/fixtures";
+import { expectAnswerStart } from "./task-drawing/excerpts";
+import {
+  answerFormFixture,
+  formFixtures,
+  negativeFixtures,
+  originCase,
+  slicedFixture,
+} from "./task-drawing/fixtures";
 import {
   askCardQuestion,
   expectCompleted,
@@ -102,7 +109,7 @@ import {
   seedOriginDocuments,
   seedReferencedDocuments,
 } from "./task-drawing/rows";
-import { latestText, seedDocument, storedVersion } from "./task-drawing/seed";
+import { latestText, seedDocument, storedVersion, storeVersion } from "./task-drawing/seed";
 import {
   attachRowEvidence,
   type EditorState,
@@ -117,6 +124,7 @@ import {
 } from "./task-drawing/surfaces";
 import {
   blockIdsOf,
+  COMMENT,
   comparableDifferences,
   htmlOccurrences,
   treeDifferences,
@@ -359,6 +367,82 @@ test("task drawing/version-browser-parse: a version drawn from its own Markdown 
           fixture,
           `${fixture.name} parsed by setMarkdown`
         )),
+      });
+      await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+  await evidence.attach();
+});
+
+/** A link reference definition of the box after a task: the two texts the every-offset Go test
+ *  cuts, which `TestADefinitionOfTheBoxAfterATaskReadsAsNoLink` reads in Go. */
+const DEFINITIONS = [
+  { checked: true, markdown: "- [x] <!-- -->\n  # KEEP\n\n[x]: /url\n" },
+  { checked: false, markdown: "- [ ] <!-- -->\n  # KEEP\n\n[ ]: /url\n" },
+] as const;
+
+/** How a parse read a definition text's first item: whether it is a task and in what state, what
+ *  its first paragraph holds, and how many links the whole tree holds. */
+function definitionReading(doc: DocumentJSON): Record<string, unknown> {
+  let links = 0;
+  const visit = (node: DocumentJSON): void => {
+    if (node.type === "link") links++;
+    links += (node.marks ?? []).filter((mark) => mark.type === "link").length;
+    for (const child of node.content ?? []) visit(child);
+  };
+  visit(doc);
+  const item = doc.content?.[0]?.content?.[0];
+  return {
+    checked: item?.attrs?.checked ?? null,
+    first: (item?.content?.[0]?.content ?? []).map((node) =>
+      node.type === "html"
+        ? { type: "html", value: node.attrs?.value }
+        : { text: node.text, type: node.type }
+    ),
+    item: item?.type ?? null,
+    links,
+  };
+}
+
+// SLOW(>=2s): two versions stored and each opened for the editor's own parse of its Markdown.
+test("task drawing/definition-browser-parse: the editor's parse of a definition of [x] or [ ] after a task reads the box as the task's, with no link", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await createProject({ key: PROJECT, name: "Drawing" });
+  const evidence = new RowEvidence(testInfo, "task drawing/definition-browser-parse");
+  const alice = await asUser(browser, "alice");
+  try {
+    await countParses(alice);
+    await serveWithoutDisplayTrees(alice);
+    for (const { checked, markdown } of DEFINITIONS) {
+      const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn definition" });
+      const stored = await storeVersion(issue.primary_artifact_id, markdown);
+      const page = await alice.newPage();
+      const { state } = await openVersion(page, issue.key, stored.version.number);
+      const counts = await readParseCounts(page);
+      expect(
+        counts.editor,
+        "the version view parsed its Markdown with setMarkdown"
+      ).toBeGreaterThan(0);
+      const observed = definitionReading(state.doc);
+      evidence.add({
+        input: {
+          markdown,
+          mode: "VersionView setMarkdown, trees stripped (serveWithoutDisplayTrees)",
+          parses: counts,
+        },
+        mount: "/issues/<key>/artifacts/spec?v=<n>",
+        observed,
+        parser: "the browser editor's parse (setMarkdown)",
+      });
+      expect(observed, `the editor's parse of ${JSON.stringify(markdown)}`).toEqual({
+        checked,
+        first: [{ type: "html", value: COMMENT }],
+        item: "list_item",
+        links: 0,
       });
       await page.close();
     }
@@ -701,39 +785,66 @@ const ASK_CASES = [
   "ask-task-split-pieces",
 ];
 
-// SLOW(>=2s): ten asks written and answered, one search, and each hit's option read in the palette.
-test("task drawing/search-ask: each ask hit draws its question-derived snippet tree with exactly the producer's eligible comments hidden", async ({
+// SLOW(>=2s): eleven asks written and answered, one search, and each hit's option read in the
+// palette.
+test("task drawing/search-ask: each ask hit draws its question-derived snippet tree with exactly the producer's eligible comments hidden, and an answer's start its task form's comment hidden", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(180_000);
-  const asks = await seedOriginAsks(ASK_CASES);
+  // `ask-answer-text`'s task holds no block, so an answer written with a task form over a
+  // heading holds the start to the state and the block in its task. That answer holds no origin
+  // query, so the probe also keeps a drawing that holds its heading's words.
+  const answer = answerFormFixture();
+  const asks = await seedOriginAsks(ASK_CASES, [answer]);
   const evidence = new RowEvidence(testInfo, "task drawing/search-ask");
-  const alice = await probedContext(browser, [ORIGIN_QUERY]);
+  const heading = formOf(answer).block?.text;
+  if (heading === undefined) throw new Error(`${answer.name}'s task holds no block`);
+  const alice = await probedContext(browser, [ORIGIN_QUERY, heading]);
   try {
     const page = await alice.newPage();
     const answers = watchAnswers(page, (path) => searchPath(new URL(path, "http://x/")));
     const dialog = await openSearch(page, ORIGIN_QUERY);
     const carried: Carried[] = [];
-    const snippets: Carried[] = [];
+    const drawn: Carried[] = [];
     const owed = new Map<string, readonly number[]>();
-    for (const { id, name } of asks) {
+    for (const { answer, id, name } of asks) {
       const { option, preview } = await searchOption(dialog, "ask", id);
       const hit = await searchHit(answers, "ask", id);
-      const read = await expectSearchHit(name, hit, option, preview);
-      snippets.push(read.carried);
+      if (answer === undefined) {
+        const read = await expectSearchHit(name, hit, option, preview);
+        drawn.push(read.carried);
+        carried.push(read.carried);
+        owed.set(read.carried.label, read.eligible);
+        evidence.add(read.evidence);
+      } else {
+        // Its question names no origin case and holds no task form: its snippet is only carried.
+        const snippet = hit.snippet_tree;
+        if (snippet === null || typeof snippet !== "object") {
+          throw new Error(`${name}: the hit carries no snippet tree`);
+        }
+        carried.push({ label: name, tree: snippet as DocumentJSON });
+      }
       // The hit's answer draws under the excerpt too (`AskHitStatus`), from its own tree.
-      carried.push(read.carried, ...answerTrees(name, hit));
-      owed.set(name, read.eligible);
-      evidence.add(read.evidence);
+      carried.push(...answerTrees(name, hit));
+      const wanted = answer === undefined ? undefined : formOf(answer);
+      const start = await expectAnswerStart(name, hit, option, wanted);
+      if (answer !== undefined) {
+        expect(start, `${name}: the answer's start holds its task form`).toBeDefined();
+      }
+      if (start !== undefined) {
+        carried.push(start.carried);
+        drawn.push(start.carried);
+        owed.set(start.carried.label, start.eligible);
+        evidence.add(start.evidence);
+      }
     }
-    const scopes = expectConsumed(
-      await paintInputs(page),
-      "paintInlineMarkdown",
-      carried,
-      snippets
-    );
-    for (const [name, eligible] of owed) {
-      expect(scopes.get(name), `${name} was drawn under its cut's scope`).toContainEqual({
+    expect(
+      drawn.length - asks.length,
+      "an ask's answer holds a task form's comment, whose start the row asserts"
+    ).toBeGreaterThan(0);
+    const scopes = expectConsumed(await paintInputs(page), "paintInlineMarkdown", carried, drawn);
+    for (const [label, eligible] of owed) {
+      expect(scopes.get(label), `${label} was drawn under its cut's scope`).toContainEqual({
         eligible: [...eligible],
         kind: "cut",
       });

@@ -21,6 +21,7 @@ import { dirname } from "node:path";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import type { DispatchProcess } from "../harness-processes";
+import type { SurfaceBlocks, WordPlace } from "./blocks";
 import type { OrderId, StepEdit, WitnessCase, Writer } from "./cases";
 import type { WireAdmission, WireClose, WireFrame, WireNavigation } from "./doc-wire";
 import type { RowExpectation } from "./expectations";
@@ -93,6 +94,17 @@ export interface ProducerTrial {
   readonly why: string | null;
 }
 
+/** The table repair's promotion of a first row, as the writer's own view showed it when its step
+ *  left a table with no header row: the first row the step's transaction left, a body row, and
+ *  the first row once the view had applied that transaction and its plugins' appended ones, the
+ *  header row table repair (`tableRepairPlugin`) made of the body row, with both rows' text. */
+export interface RepairPromotion {
+  readonly transactionFirstRow: string;
+  readonly viewFirstRow: string;
+  readonly bodyRowText: string;
+  readonly viewFirstRowText: string;
+}
+
 /** The producer selected for one writer's step, with each candidate tried where the step names
  *  more than one. A not-producible result attempts none of the selected steps. */
 export interface ProducerRecord {
@@ -106,6 +118,12 @@ export interface ProducerRecord {
    *  drag's. `writeWitnessRecord` reads it from `admitted`. It is no part of the judgement, which
    *  counts words, marks and box states, never cells. */
   readonly tableShape?: TableShapeChange | null;
+  /** For a step that leaves a table with no header row, the repair's promotion its writer's view
+   *  showed. */
+  readonly promotion?: RepairPromotion;
+  /** For an agent's insert of a paragraph, where each word it added stands in the final stored
+   *  tree (`placeOf`, blocks.ts). */
+  readonly landed?: readonly WordPlace[];
 }
 
 /** One writer's admission: its process, each connection's granted scope, and its own tree once
@@ -219,6 +237,10 @@ export interface WitnessRecord {
     sockets: readonly unknown[];
   };
   judgement: Judgement | null;
+  /** Each block of the fixture that each surface lacks (`missingBlocks`, blocks.ts): the merged
+   *  tree before any cleanup and every surface the judgement read. It names what changed beside
+   *  the verdict and is no part of it, which counts words, marks and box states, never blocks. */
+  blocks: readonly SurfaceBlocks[];
   readonly errors: string[];
 }
 
@@ -255,6 +277,7 @@ export function emptyRecord(
   return {
     admitted: {},
     afterMerge: [],
+    blocks: [],
     case: {
       block: witnessCase.block ?? null,
       className: witnessCase.className,
