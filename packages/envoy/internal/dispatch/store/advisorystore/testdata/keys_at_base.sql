@@ -306,12 +306,6 @@ select pg_try_advisory_xact_lock(0x44414E4E4F554E43) \g /dev/null
 select 'build-announce', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/store/repo_rename_pass.go:64,196
-begin;
-select pg_advisory_xact_lock(0x524E414D, 0) \g /dev/null
-select 'repo-rename', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/store/store.go:314,347
 select pg_try_advisory_lock(8150001) \g /dev/null
 select 'migration', 'tried', 'session', '', * from fixture_advisory_locks;

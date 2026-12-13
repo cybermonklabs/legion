@@ -223,8 +223,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockProcessRegistry()
 	case &BuildAnnounce:
 		return TryBuildAnnounce()
-	case &RepoRename:
-		return LockRepoRename()
 	case &Migration:
 		return LockMigration()
 	case &DeliveryChangeLog:

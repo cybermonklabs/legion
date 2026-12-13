@@ -124,7 +124,6 @@ const (
 	ConditionalEditQueueNamespace  int32 = 0x51554555
 	ProjectCopiesNamespace         int32 = 0x434F5059
 	LeaseNamespace                 int32 = 0x4C4F4F50
-	RepoRenameNamespace            int32 = 0x524E414D
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	DecisionStepKey                int64 = 0x4444454349534E53
 	DecisionRestoreKey             int64 = 0x44524553544F5245
@@ -189,7 +188,6 @@ const (
 	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
 	processRegistrySQL       = `select pg_advisory_xact_lock($1)`
 	buildAnnounceSQL         = `select pg_try_advisory_xact_lock($1)`
-	repoRenameSQL            = `select pg_advisory_xact_lock($1, 0)`
 	migrationSQL             = "select pg_try_advisory_lock($1)"
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
@@ -423,12 +421,6 @@ var (
 		Why:        "Several processes can see the fleet agree on a build at once; only one inserts the announcement and only one publishes it.",
 		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}},
 	}
-	RepoRename = Row{
-		Name: "repo-rename", Key: pair(literal(int64(RepoRenameNamespace)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Application of a repository rename line at boot.",
-		Why:        "Booting processes take turns applying each line, so the second finds nothing left to write.",
-		Statements: []Statement{{Exclusive, Transaction, repoRenameSQL}},
-	}
 	// The store's runner sends Migration's try in exec mode: pgx sends the key as text with no type,
 	// and Postgres reads it as the bigint of the one form of pg_try_advisory_lock that takes one
 	// argument.
@@ -505,7 +497,7 @@ var Rows = []*Row{
 	&StoretestTemplateHold, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
-	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
+	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 }
 

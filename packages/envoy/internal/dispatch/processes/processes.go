@@ -86,6 +86,11 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
+// It is a single 64-bit key, the ASCII of "DPROCREG", which no other fixed key of the server is.
+// The server's other single-key advisory locks are each a fixed key of its own or a hash
+// of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
+// hashtextextended, which is 64 bits wide and could meet it only by a collision of its hash. The
+// two-key form other locks take is a key space of its own.
 const registryLock = advisorystore.ProcessRegistryKey
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per

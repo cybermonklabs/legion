@@ -308,8 +308,6 @@ func LockProcessRegistry() Take {
 
 func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "", BuildAnnounceKey) }
 
-func LockRepoRename() Take { return take(&RepoRename, Exclusive, Transaction, "", RepoRenameNamespace) }
-
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head

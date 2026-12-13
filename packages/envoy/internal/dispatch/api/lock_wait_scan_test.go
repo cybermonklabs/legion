@@ -493,8 +493,8 @@ func lockWaitStatements(file *ast.File, constants map[string]string, locals map[
 
 // builderFields maps, for each package-level value of file, each statement of a function literal
 // bound to a keyed field of a composite literal in it to that field's name: a builder its callers
-// call through the field (store's repoRenameLines, its hold and its lockRows), which the
-// inventory names value.field, apart from the value's other statements.
+// call through the field, which the inventory names value.field, apart from the value's other
+// statements.
 func builderFields(file *ast.File, constants map[string]string) map[string]map[string]string {
 	fields := map[string]map[string]string{}
 	eachLocatedNode(file, func(node ast.Node, function, value string) {

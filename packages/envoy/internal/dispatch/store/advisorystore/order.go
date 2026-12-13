@@ -517,7 +517,6 @@ var Order = []string{
 	DutyLease.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
-	RepoRename.Name,
 	PriorityMembers.Name,
 	Migration.Name,
 }

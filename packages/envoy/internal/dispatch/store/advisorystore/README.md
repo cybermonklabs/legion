@@ -101,7 +101,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `duty-lease`
 - `process-registry`
 - `build-announce`
-- `repo-rename`
 - `priority-members`
 - `migration`
 <!-- end of advisory lock order -->

@@ -1,30 +1,6 @@
 name: CI job dispatch-memory
 
-# The steps of ci.yaml's dispatch-memory and dispatch-lock-order callers, in one reusable file.
-# Each caller passes its own id as `job` and keeps `needs: changes` and the condition that
-# selects it. Here inputs.job picks the caller's jobs, and dispatch-memory's jobs also read
-# their own unit's presence in bazel_units to skip units Bazel reached no target of
-# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-# The callers share a file because ci.yaml already calls as many reusable workflows as
-# check-workflow-files.sh allows (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-#
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
-# On pull requests, a workflow edit requests its configured populations whole before measured
-# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
-# An edit of ci.yaml requests every eligible configured population before that placement.
-# Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
-#
-# dispatch-memory runs two real-process memory units beside each other: dispatch-memory, the
-# Dispatch server's memory tests on Postgres (unit dispatch-memory), and dispatch-memory-cistore,
-# the CI store's memory test (unit cistore).
-# dispatch-lock-order runs the concurrent write tests with the advisory-lock recorder on and
-# judges their recorded order (unit dispatch-lock-order). Pull requests need no lane label for it
-# (.github/ci-notes/ci.md#the-lock-order-job-records-what-the-concurrent-write-tests-take).
-#
-# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# why: .github/ci-notes/ci-job-dispatch-memory.md#two-callers-with-separate-units
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -93,8 +69,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -119,14 +94,12 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: dispatch-memory
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so
       # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
-      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the Dispatch server
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
@@ -169,13 +142,11 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: dispatch-memory
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so
       # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
-      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
         uses: ./.github/actions/bazel-test
         with:
@@ -199,7 +170,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
@@ -226,8 +197,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      # why: .github/ci-notes/ci-job-dispatch-memory.md#why-the-database-jobs-restore-go-envoy-test
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -252,9 +223,11 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: dispatch-lock-order
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # why: .github/ci-notes/ci.md#the-lock-order-job-records-what-the-concurrent-write-tests-take
+      # why: .github/ci-notes/ci-job-dispatch-memory.md#the-lock-order-job-records-what-the-concurrent-write-tests-take
       - name: The concurrent write tests, and the lock order they recorded
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
@@ -274,7 +247,6 @@ jobs:
           path: ${{ runner.temp }}/lock-order
           retention-days: 7
 
-      # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()

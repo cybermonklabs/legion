@@ -32,6 +32,7 @@ body: |-
   and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. The
   load test's report reads the timers from the server's own `/metrics`, and its commit-order
   lock probe, whose lock no build takes any more, is gone.
+  Lock-wait and trace readers use the registry's sent statement, including its timing select.
   A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
   names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the
   registry. The stack's standalone metrics port is gone too: `loadgen`

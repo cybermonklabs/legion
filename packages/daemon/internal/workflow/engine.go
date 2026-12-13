@@ -528,6 +528,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.WorkerBackgroundStalled:
 		return e.workerBackgroundStalled(ctx, tx, fact)
 	case intake.ControllerTick:
+		// The turn's todo readings are judged before the status repair, whose sweep retires the
+		// identities of next changes' todo writes the record has passed.
+		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
+			return intake.Result{}, err
+		}
 		return e.statusRepairTick(ctx, tx)
 	case intake.EntrySweep:
 		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
@@ -563,6 +568,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if issue == nil {
+		// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
+		// records no child (intake.DispatchIssue.OutdatedBy): it would record the issue as that older
+		// event showed it. Its cue above ran, as a recorded issue's older event's does before the
+		// record's own fence below.
+		if fact.OutdatedBy != 0 {
+			return intake.Result{}, nil
+		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
 	// The record's repository is Dispatch's fact, so an event resolving the issue to another moves
@@ -724,10 +736,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// An event carries the whole issue, so it writes a status only when its status differs from the
 	// one Dispatch showed at the event before it. One that does not is an edit — a rank, title or
 	// label change — made while a status the daemon queued has not reached Dispatch, whoever made it.
-	// A route's own write (intake.DispatchIssue.StatusMove) is a status Dispatch confirmed the daemon
-	// wrote, applied ahead of events the consumer has not delivered, so it is a move whatever the
-	// record last saw Dispatch show.
-	if fact.Status == issue.DispatchStatus && !fact.StatusMove {
+	// A status move (statusMoved) is no edit, though: a route's confirmed own write, applied ahead
+	// of undelivered events, or a listing's bounded history proof of a person's actual status
+	// change, each carrying the sequence of the change that proves it
+	// (intake.DispatchIssue.StatusMoveSeq). Either can follow intervening moves back to the status
+	// the record last saw Dispatch show, so equality alone does not make it an edit. A listing's
+	// ordinary edit or historical daemon echo carries no such proof, and a proof the record has
+	// already applied, which a listing prepared from an older record can carry, is spent however
+	// new the listing: replayed, it would land over what the record committed since.
+	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The event of a close_root's own done write, which reaches Dispatch before the close's fact,
@@ -736,6 +753,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// sequence fence, and the fact decides the close, taken or with the route writing the status
 	// back.
 	if closeRootWriteAhead(issue, fact) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
+	// The echo of a phase status the daemon wrote before a close it has recorded since, applied
+	// after that close (echoUnderClose), is no move of the issue's own: the observation is recorded
+	// with the committed done kept, so the record reads the close until Dispatch echoes it.
+	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
@@ -1009,26 +1032,27 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
-		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
+	// The owning architect's done on a child whose work merged is set back like any other session's
+	// write, and the child's close is judged, since its checks decide it (D16, door 7). That set-back
+	// is architectsDoneSetBack's to queue, once it knows what the done moved.
+	byChecks := false
+	if agent && fact.Status == record.DoneStatus {
+		if byChecks, err = e.closesByChecks(ctx, tx, issue); err != nil {
+			return false, err
+		}
+	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
+	if byChecks {
+		return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact)
+	}
+	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
+		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
 	}
 	if agent {
-		// The owning architect's done on a child whose work merged is set back like any other
-		// session's write, and the child's close is judged, since its checks decide it (D16, door 7).
-		if fact.Status == record.DoneStatus {
-			byChecks, err := e.closesByChecks(ctx, tx, issue)
-			if err != nil {
-				return false, err
-			}
-			if byChecks {
-				return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact.ActorSession)
-			}
-		}
 		return true, nil
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
@@ -1037,7 +1061,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
 // tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
-// not set back. Five conditions make it one:
+// not set back. Four conditions make it one:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
 //   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
 //     or close_root.
@@ -1045,10 +1069,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
 //     told why.
 //   - The session holds the architect claim of an issue of the tree, in any state
-//     (record.Store.ArchitectIssueOfSession).
-//   - That architect owns the issue by the rule of the API's operations on a child
-//     (record.OwnsUnder). The tree root's architect owns every issue of its tree, so its move is
-//     judged with no read of the tree. A sub-architect's move is judged over the tree's records.
+//     (record.Store.ArchitectIssueOfSession), whose architect owns the issue (architectOwns).
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -1065,18 +1086,28 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || !held {
 		return false, err
 	}
-	if !claim.IsTreeRoot(architect, issue.Tree) {
-		members, err := e.treeMembers(ctx, tx, issue)
-		if err != nil {
-			return false, err
-		}
-		if !record.OwnsUnder(members, issue.Tree, architect, issue) {
-			return false, nil
-		}
+	owns, err := e.architectOwns(ctx, tx, issue, architect)
+	if err != nil || !owns {
+		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
 		"session", fact.ActorSession, "architect", architect, "status", fact.Status)
 	return true, nil
+}
+
+// architectOwns says whether the architect of architect, an issue of issue's tree, owns issue by the
+// rule of the API's operations on a child (record.OwnsUnder). The tree root's architect owns every
+// issue of its tree, so it is answered with no read of the tree. A sub-architect is judged over the
+// tree's records.
+func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
+	if claim.IsTreeRoot(architect, issue.Tree) {
+		return true, nil
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,
@@ -1103,6 +1134,40 @@ func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	return e.WriteIssue(ctx, tx, observed)
+}
+
+// statusMoved says whether fact is a status move of recorded, which dispatchIssue takes even where
+// fact shows the status the record last saw Dispatch at: fact carries the sequence of the actual
+// status change that proves the move (intake.DispatchIssue.StatusMoveSeq), that change is no later
+// than the observation itself, and the record, read in this transaction, has not applied it
+// (record.Issue.Outdates, as of an event). A route's own write proves itself at its own sequence,
+// which the sequence fence has already found newer than the record. A listing's preparation reads
+// the event log after the record's sequence as it stood before the read (the daemon's
+// listedWrite), and the consumer can apply that change, and the record move on from it, before the
+// listed fact applies here: however new the listing, a change the record has applied proves no
+// move any more.
+func statusMoved(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	return fact.StatusMoveSeq > 0 && fact.StatusMoveSeq <= fact.Seq && !recorded.Outdates(record.EventSeq, fact.StatusMoveSeq)
+}
+
+// echoUnderClose says whether fact is the echo of a phase status the daemon wrote before a close
+// that the record holds committed: the daemon wrote it (intake.DispatchIssue.DaemonActor), it
+// carries no proof of a move (intake.DispatchIssue.StatusMoveSeq), which of the daemon's facts only
+// a route's confirmed own write carries, its status is one a phase writes (PhaseStatus), and the
+// record stands at done with the done status. Every write the daemon queues once an issue is done
+// is that done, and an issue the daemon reopens leaves done in the transaction that queues its
+// status. So such a status was queued before the close, and Dispatch shows the close's done after
+// it.
+func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || recorded == nil || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus || fact.Status == record.DoneStatus {
+		return false
+	}
+	for _, status := range phaseStatus {
+		if status != "" && status == fact.Status {
+			return true
+		}
+	}
+	return false
 }
 
 // askAncestorsReadOnShownChange asks each issue above issue in verifying to read its checks

@@ -514,10 +514,8 @@
 //     locks of store.RecordReachedProjects.
 //   - In delivery: a program's deploys, the session groups and the change log's lock. In
 //     prioritystore: the priority order's rank allocation.
-//   - In store: the repository rename pass's lock and its rows' locks, under the pass's own 5 s
-//     lock_timeout (lockRepoRenamePass, lockRepoRenameRows); the search items lock of the worker and
-//     the fill (lockSearchItems); and the lock that the priority_members and issue_resolved boot
-//     fills' batches take (lockPriorityMembers).
+//   - In store: the search items lock of the worker and the fill (lockSearchItems); and the lock
+//     that the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

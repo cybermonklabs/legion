@@ -117,10 +117,6 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	rig.runPreparedWrites(t, issueKey, nil)
 }
 
-// documentLockStatement is the statement that takes a document's advisory lock in a transaction
-// (docs' lockDocumentRoom), whose one argument is the document's id.
-const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
-
 // The answer to an ask block in a spec whose room is loaded writes the answer into the block
 // through the room, and takes the advisory lock of the block's document for that write once,
 // keyed by the document's id: the fork read takes it before it reads the head (docs'
@@ -140,9 +136,9 @@ func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
 		name: expertPressBlockAnswer, method: http.MethodPost, path: "/api/v1/asks/" + block.askID + "/answer", status: http.StatusOK,
 		body: map[string]any{"selected": []string{"Ship"}, "text": "Ship the sample first."},
 	})
-	locks := trace.sentAs(documentLockStatement)
+	locks := trace.sentAs(documentRoomLockStatement)
 	for index, lock := range locks {
-		t.Logf("document lock %d: %s with $1=%v", index+1, documentLockStatement, lock.args)
+		t.Logf("document lock %d: %s with $1=%v", index+1, documentRoomLockStatement, lock.args)
 	}
 	if len(locks) != 1 || len(locks[0].args) != 1 || fmt.Sprint(locks[0].args[0]) != block.artifactID {
 		t.Fatalf("the answer took the document's lock %d times, want once, keyed by the block's document %s", len(locks), block.artifactID)
