@@ -187,9 +187,12 @@ The retention row has a 120-second observation budget and calibration has a sepa
 450-second budget, with bounded cleanup outside those budgets.
 
 In the identical-build calibration and the one-pair probe, both pages must finish their
-conversation reads and leave the app's minimum refetch interval before common delivery: their
-pages open one after the other, so without the wait only the later-opened page's refresh is
-throttled. That setup tracks conversation requests from before navigation, waits until each
+conversation reads and leave the app's minimum refetch interval before common delivery. Their
+pages open one after the other, and the wait keeps that harness order from leaving the two
+refreshes in different refetch states. A calibration run before this wait painted the
+later-opened page's refresh up to two frames later; the cause given for that, a held refetch on
+that page, is an inference, since the run did not record the pages' first reads. That
+setup tracks conversation requests from before navigation, waits until each
 side's last observed request start is at least that interval old, and makes the pair unavailable
 when a read restarts during baseline capture. It changes no page clock, poll cadence or refresh
 policy. The candidate/base rows release on their own schedule with no such wait, so a refetch
