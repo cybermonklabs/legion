@@ -102,6 +102,13 @@ bash "$REMOTE" --ref <P> --namespace builds-linux --project linux \
 
 - Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
 
+Each HEAD is paired with a GET on the same stack.
+The HEAD body must be empty, and its status and advertised length must match the paired GET's status and body length.
+A builder may declare `HeadVolatileTimestamps` for JSON paths whose server-time values the request cannot fix.
+Each declared value must have a request-window timestamp binding and lie within the paired GET's operation window.
+For those paths only, the length oracle substitutes RFC3339Nano widths possible within the HEAD's own operation window, preserving the GET value's zone form.
+The oracle records `derived-head-content-length` with the declared paths and window; undeclared HEADs retain exact length equality.
+
 ## Synthetic evidence output format
 
 Public logs and manifests print only synthetic case/field identifiers, statuses, counts, timings, approved compatibility-list version (`w-to-b-compatibility-list-md@v1`), and SHA-256 digests.

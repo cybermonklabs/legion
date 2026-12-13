@@ -145,27 +145,28 @@ const (
 )
 
 type identifierBuiltRequest struct {
-	Method               string
-	Path                 string
-	Body                 string
-	Headers              http.Header
-	Credential           identifierCredentialKind
-	UserAgent            string
-	IdempotencyKey       string
-	SideTokens           []identifierSideTokenPair
-	StructuredExceptions []identifierStructuredException
-	ExtraTables          []string
-	ExpectWarning        bool
-	ExpectedWarningRoute string
-	ExpectedWarningField string
-	IDPaths              map[string]string
-	TimestampPaths       map[string]identifierTimestampBinding
-	R4Permissions        []identifierR4Permission
-	WToHCompatRules      []identifierCompatibilityRule
-	DeriveETag           func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
-	AfterWarningWrite    func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
-	AfterComparison      func(t *testing.T, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
-	AfterWToHComparison  func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
+	Method                 string
+	Path                   string
+	Body                   string
+	Headers                http.Header
+	Credential             identifierCredentialKind
+	UserAgent              string
+	IdempotencyKey         string
+	SideTokens             []identifierSideTokenPair
+	StructuredExceptions   []identifierStructuredException
+	ExtraTables            []string
+	ExpectWarning          bool
+	ExpectedWarningRoute   string
+	ExpectedWarningField   string
+	IDPaths                map[string]string
+	TimestampPaths         map[string]identifierTimestampBinding
+	HeadVolatileTimestamps []string
+	R4Permissions          []identifierR4Permission
+	WToHCompatRules        []identifierCompatibilityRule
+	DeriveETag             func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
+	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	AfterComparison        func(t *testing.T, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
+	AfterWToHComparison    func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
 }
 
 type identifierCaseEnv struct {
@@ -808,12 +809,6 @@ func (p *identifierExternalProbes) recordGitHubCall(c githubProxyCall) {
 	p.githubCalls = append(p.githubCalls, c)
 }
 
-type identifierEffectSnapshot struct {
-	Tables map[string]string `json:"tables"`
-	Counts map[string]int    `json:"counts"`
-	Probes map[string]int64  `json:"probes"`
-}
-
 var defaultSnapshotTables = []string{
 	"issues",
 	"near_copy_checks",
@@ -846,6 +841,7 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		Tables: map[string]string{},
 		Counts: map[string]int{},
 		Probes: map[string]int64{},
+		Rows:   map[string]identifierSnapshotTable{},
 	}
 
 	for _, tbl := range tables {
@@ -857,12 +853,37 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		if !exists {
 			continue
 		}
+		pkRows, err := pool.Query(ctx, `
+			SELECT a.attname
+			FROM pg_index i
+			JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+			WHERE i.indrelid = (quote_ident('public') || '.' || quote_ident($1))::regclass
+			  AND i.indisprimary
+			ORDER BY array_position(i.indkey, a.attnum)`, tbl)
+		if err != nil {
+			t.Fatalf("read primary key of %s: %v", tbl, err)
+		}
+		var pkCols []string
+		for pkRows.Next() {
+			var col string
+			if err := pkRows.Scan(&col); err != nil {
+				pkRows.Close()
+				t.Fatalf("scan primary key column of %s: %v", tbl, err)
+			}
+			pkCols = append(pkCols, col)
+		}
+		pkRows.Close()
+		if err := pkRows.Err(); err != nil {
+			t.Fatalf("iterate primary key columns of %s: %v", tbl, err)
+		}
+
 		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT row_to_json(r)::text FROM %s r ORDER BY 1`, tbl))
 		if err != nil {
 			t.Fatalf("snapshot table %s: %v", tbl, err)
 		}
 		h := sha256.New()
 		count := 0
+		rowMap := map[string]map[string]json.RawMessage{}
 		for rows.Next() {
 			var line string
 			if err := rows.Scan(&line); err != nil {
@@ -872,6 +893,17 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			_, _ = h.Write([]byte(line))
 			_, _ = h.Write([]byte{'\n'})
 			count++
+			var cols map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(line), &cols); err != nil {
+				rows.Close()
+				t.Fatalf("decode snapshot row of %s: %v", tbl, err)
+			}
+			rowKey, err := identifierSnapshotRowKey(pkCols, cols)
+			if err != nil {
+				rows.Close()
+				t.Fatalf("key snapshot row of %s: %v", tbl, err)
+			}
+			rowMap[rowKey] = cols
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -879,8 +911,8 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		}
 		snap.Tables[tbl] = hex.EncodeToString(h.Sum(nil))
 		snap.Counts[tbl] = count
+		snap.Rows[tbl] = identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap}
 	}
-
 	if probes != nil {
 		if probes.ListenerProxy != nil {
 			snap.Probes["listener_requests"] = probes.ListenerProxy.totalRequests.Load()
@@ -920,14 +952,7 @@ func isSafeSQLIdent(name string) bool {
 
 func assertEffectSnapshotEqual(t *testing.T, label string, before, after identifierEffectSnapshot) {
 	t.Helper()
-	var diffs []string
-	for tbl, beforeSHA := range before.Tables {
-		afterSHA, ok := after.Tables[tbl]
-		if !ok || beforeSHA != afterSHA {
-			diffs = append(diffs, fmt.Sprintf("table %s changed (before count=%d sha=%s; after count=%d sha=%s)",
-				tbl, before.Counts[tbl], beforeSHA[:12], after.Counts[tbl], afterSHA[:min(12, len(afterSHA))]))
-		}
-	}
+	diffs := identifierSnapshotTableDiffs(before, after, nil)
 	for k, bv := range before.Probes {
 		av := after.Probes[k]
 		if bv != av {
@@ -1546,28 +1571,25 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_fallback_copies')`).Scan(&hasFallbackCopies)
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'duty_holds')`).Scan(&hasDutyHolds)
 
-	// Snapshot the highest event id present before waiting so only pre-existing events are waited on.
-	var maxEventID int64
-	if err := s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM events`).Scan(&maxEventID); err != nil {
-		t.Fatalf("%s quiesce (%s) read max event id: %v", s.Role, label, err)
-	}
-
 	deadline := time.Now().Add(20 * time.Second)
 	var busy []string
 	for {
 		busy = busy[:0]
-		if !s.natsDisabled && maxEventID > 0 {
+		if !s.natsDisabled {
+			// The outbox (internal/dispatch/outbox/batch_read.go readBatchSQL) publishes every
+			// non-pending event that is fresh or due again, whatever its notify column. An event
+			// backing off until a later next_attempt_at is not in flight, and a case that makes
+			// one must not hang here; a retry inside a case window is reported by the snapshot diff.
 			var unpublished int
 			if err := s.Pool.QueryRow(ctx, `
 				SELECT COUNT(*) FROM events
-				WHERE id <= $1
-				  AND notify
-				  AND published_at IS NULL
-				  AND (payload ->> 'pending') IS DISTINCT FROM 'true'`, maxEventID).Scan(&unpublished); err != nil {
+				WHERE published_at IS NULL
+				  AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+				  AND (payload ->> 'pending') IS DISTINCT FROM 'true'`).Scan(&unpublished); err != nil {
 				t.Fatalf("%s quiesce (%s) check events: %v", s.Role, label, err)
 			}
 			if unpublished > 0 {
-				busy = append(busy, fmt.Sprintf("events(unpublished notify rows <= %d: %d)", maxEventID, unpublished))
+				busy = append(busy, fmt.Sprintf("events(unpublished due non-pending rows: %d)", unpublished))
 			}
 		}
 		if hasCommentDeliveries {
@@ -1685,10 +1707,7 @@ func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest
 	return ans, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
 }
 
-// sendPairedGET issues the exact same request as GET immediately after a HEAD on s, checks that
-// HEAD status == GET status, HEAD Content-Length == len(GET body), and the GET leaves database
-// tables unchanged, and returns the paired GET observation for cross-build comparison.
-func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer) *identifierObservedAnswer {
+func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow) *identifierObservedAnswer {
 	t.Helper()
 	if !strings.EqualFold(headReq.Method, http.MethodHead) {
 		return nil
@@ -1710,17 +1729,7 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 	if headAns.status != getAns.status {
 		t.Errorf("%s: HEAD status=%d does not equal paired GET status=%d", label, headAns.status, getAns.status)
 	}
-	clVals, clPresent := headerValuesCanonical(headAns.header, "Content-Length")
-	if clPresent {
-		if len(clVals) != 1 {
-			t.Errorf("%s: HEAD Content-Length has %d values, want 1", label, len(clVals))
-		} else if parsed, err := strconv.Atoi(strings.TrimSpace(clVals[0])); err != nil || parsed != len(getAns.body) {
-			t.Errorf("%s: HEAD Content-Length=%q does not equal paired GET body bytes=%d", label, clVals[0], len(getAns.body))
-		}
-	} else if len(getAns.body) > 0 {
-		t.Errorf("%s: HEAD absent Content-Length with paired GET body bytes=%d", label, len(getAns.body))
-	}
-	return &identifierObservedAnswer{
+	getObs := &identifierObservedAnswer{
 		Method:      http.MethodGet,
 		Status:      getAns.status,
 		Header:      getAns.header,
@@ -1728,20 +1737,32 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 		Window:      getWin,
 		BuildCommit: s.Health.Commit,
 	}
+	headObs := identifierObservedAnswer{Window: headWindow, HeadVolatileTimestamps: headReq.HeadVolatileTimestamps}
+	lengths, source, err := identifierHeadLengths(headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
+	if err != nil {
+		t.Errorf("%s: HEAD length oracle: %v", label, err)
+		return getObs
+	}
+	clVals, clPresent := headerValuesCanonical(headAns.header, "Content-Length")
+	if clPresent {
+		if len(clVals) != 1 {
+			t.Errorf("%s: HEAD Content-Length has %d values, want 1", label, len(clVals))
+		} else if parsed, err := strconv.Atoi(strings.TrimSpace(clVals[0])); err != nil || !slices.Contains(lengths, parsed) {
+			t.Errorf("%s: HEAD Content-Length=%q outside allowed lengths=%v (%s)", label, clVals[0], lengths, source)
+		} else if len(headReq.HeadVolatileTimestamps) > 0 {
+			t.Logf("%s: derived-head-content-length %s allowed=%v", label, source, lengths)
+		}
+	} else if len(getAns.body) > 0 {
+		t.Errorf("%s: HEAD absent Content-Length with paired GET body bytes=%d", label, len(getAns.body))
+	}
+	return getObs
 }
 
 // assertReadSnapshotUnchanged requires every database table and write-effect probe to remain
 // identical across a paired GET (read-only queries to listener/broker/GitHub are permitted).
 func assertReadSnapshotUnchanged(t *testing.T, label string, before, after identifierEffectSnapshot) {
 	t.Helper()
-	var diffs []string
-	for tbl, beforeSHA := range before.Tables {
-		afterSHA, ok := after.Tables[tbl]
-		if !ok || beforeSHA != afterSHA {
-			diffs = append(diffs, fmt.Sprintf("table %s changed (before count=%d sha=%s; after count=%d sha=%s)",
-				tbl, before.Counts[tbl], beforeSHA[:12], after.Counts[tbl], afterSHA[:min(12, len(afterSHA))]))
-		}
-	}
+	diffs := identifierSnapshotTableDiffs(before, after, nil)
 	for _, writeProbe := range []string{"listener_sends", "agent_stream_stops", "blob_writes", "nats_stream_head"} {
 		if bv, av := before.Probes[writeProbe], after.Probes[writeProbe]; bv != av {
 			diffs = append(diffs, fmt.Sprintf("probe %s changed: before=%d after=%d", writeProbe, bv, av))
@@ -2136,9 +2157,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						if err != nil {
 							t.Fatalf("parse W logs: %v", err)
 						}
-						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit}
+						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps}
 						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
-							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans)
+							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
 						}
 						h.recordWarningAnswer(id, form, wObs)
 
@@ -2197,7 +2218,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 							assertCompatEffectSnapshot(t, "W "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
 							if strings.EqualFold(req.Method, http.MethodHead) {
-								wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans)
+								wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
 								h.recordWarningAnswer(id, form, wObs)
 							}
 						case formClassOrdinary:
@@ -2298,7 +2319,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							case formClassControl, formClassAnsweredBy:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
-								ans, _, logLines := targetHead.sendBuilt(t, req)
+								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ans.status != spec.HeadStatus {
 									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
@@ -2334,7 +2355,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 								assertEffectSnapshotEqual(t, id+"/"+form, before, after)
 								if strings.EqualFold(req.Method, http.MethodHead) {
-									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans)
+									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans, headWindow)
 								}
 
 								// Every entry (including warningBuild absent/ignores) asserts B's warning-only acceptance + warning line.
@@ -2342,9 +2363,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
-									ansBase, _, baseLogsRaw := targetBase.sendBuilt(t, baseReq)
+									ansBase, baseWindow, baseLogsRaw := targetBase.sendBuilt(t, baseReq)
 									if strings.EqualFold(baseReq.Method, http.MethodHead) {
-										_ = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase)
+										_ = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow)
 									}
 									if ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
@@ -2395,7 +2416,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 								}
 								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
-								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead)
+								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead)
 								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
 									CaseID:               id + "/" + form,
 									Tokens:               req.SideTokens,
@@ -2409,7 +2430,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
-									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase)
+									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
 									if ansBase.status != spec.Compat.Status {
 										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
 									}
@@ -2425,8 +2446,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET},
-										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET},
+										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps},
+										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps},
 										identifierComparisonConfig{
 											Mode:           compareBToH,
 											IDBinder:       binder,
@@ -2453,14 +2474,14 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									t.Errorf("%s (%s) on %s: %s form emitted %d identifier warnings, want 0", id, form, targetHead.Role, form, len(headLogs.Warnings))
 								}
 
-								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead)
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET}
+								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead)
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps}
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
-									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase)
+									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
 									if spec.Class == formClassOrdinary && ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s (%s): status=%d, want %d", id, form, ansBase.status, spec.WarningStatus)
 									}
@@ -2477,7 +2498,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET},
+										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps},
 										headObs,
 										identifierComparisonConfig{
 											Mode:           compareBToH,
@@ -2722,17 +2743,7 @@ func assertCompatEffectSnapshot(t *testing.T, label string, before, after identi
 				label, before.Counts["request_keys"], after.Counts["request_keys"])
 		}
 	}
-	var diffs []string
-	for tbl, beforeSHA := range before.Tables {
-		if allowedTables[tbl] {
-			continue
-		}
-		afterSHA, ok := after.Tables[tbl]
-		if !ok || beforeSHA != afterSHA {
-			diffs = append(diffs, fmt.Sprintf("table %s changed (before count=%d sha=%s; after count=%d sha=%s)",
-				tbl, before.Counts[tbl], beforeSHA[:12], after.Counts[tbl], afterSHA[:min(12, len(afterSHA))]))
-		}
-	}
+	diffs := identifierSnapshotTableDiffs(before, after, allowedTables)
 	for k, bv := range before.Probes {
 		if allowedProbes[k] {
 			continue

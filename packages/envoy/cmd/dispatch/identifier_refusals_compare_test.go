@@ -111,16 +111,136 @@ type identifierBindingRecord struct {
 }
 
 type identifierObservedAnswer struct {
-	Method      string
-	Status      int
-	Header      http.Header
-	Body        []byte
-	Window      identifierTimeWindow
-	ServerTime  time.Time
-	BuildCommit string
-	PairedGET   *identifierObservedAnswer
-	Storage     map[string]string
-	Effects     map[string]int64
+	Method                 string
+	Status                 int
+	Header                 http.Header
+	Body                   []byte
+	Window                 identifierTimeWindow
+	ServerTime             time.Time
+	BuildCommit            string
+	PairedGET              *identifierObservedAnswer
+	HeadVolatileTimestamps []string
+	Storage                map[string]string
+	Effects                map[string]int64
+}
+
+type identifierEffectSnapshot struct {
+	Tables map[string]string                  `json:"tables"`
+	Counts map[string]int                     `json:"counts"`
+	Probes map[string]int64                   `json:"probes"`
+	Rows   map[string]identifierSnapshotTable `json:"-"`
+}
+
+type identifierSnapshotTable struct {
+	PrimaryKey []string
+	Rows       map[string]map[string]json.RawMessage
+}
+
+func identifierSnapshotTableDiffs(before, after identifierEffectSnapshot, allowed map[string]bool) []string {
+	tables := map[string]bool{}
+	for table := range before.Tables {
+		tables[table] = true
+	}
+	for table := range after.Tables {
+		tables[table] = true
+	}
+	var diffs []string
+	for table := range tables {
+		if allowed[table] {
+			continue
+		}
+		beforeSHA, beforeExists := before.Tables[table]
+		afterSHA, afterExists := after.Tables[table]
+		if beforeExists == afterExists && beforeSHA == afterSHA && before.Counts[table] == after.Counts[table] {
+			continue
+		}
+		diffs = append(diffs, fmt.Sprintf("table %s changed (before count=%d sha=%s; after count=%d sha=%s)",
+			table, before.Counts[table], beforeSHA, after.Counts[table], afterSHA))
+		left, right := before.Rows[table], after.Rows[table]
+		keys := left.PrimaryKey
+		if len(keys) == 0 {
+			keys = right.PrimaryKey
+		}
+		rowKeys := map[string]bool{}
+		for key := range left.Rows {
+			rowKeys[key] = true
+		}
+		for key := range right.Rows {
+			rowKeys[key] = true
+		}
+		for key := range rowKeys {
+			lRow, rRow := left.Rows[key], right.Rows[key]
+			keyRow := lRow
+			if keyRow == nil {
+				keyRow = rRow
+			}
+			var pk []string
+			for _, column := range keys {
+				pk = append(pk, column+"="+identifierSnapshotValue(keyRow[column]))
+			}
+			if len(pk) == 0 {
+				pk = append(pk, "no-primary-key row="+key)
+			}
+			columns := map[string]bool{}
+			for column := range lRow {
+				columns[column] = true
+			}
+			for column := range rRow {
+				columns[column] = true
+			}
+			for column := range columns {
+				lVal, rVal := lRow[column], rRow[column]
+				if bytes.Equal(lVal, rVal) {
+					continue
+				}
+				diffs = append(diffs, fmt.Sprintf("table %s pk={%s} column=%s before=%s after=%s",
+					table, strings.Join(pk, ","), column, identifierSnapshotValue(lVal), identifierSnapshotValue(rVal)))
+			}
+		}
+	}
+	slices.Sort(diffs)
+	return diffs
+}
+
+func identifierSnapshotRowKey(primaryKey []string, row map[string]json.RawMessage) (string, error) {
+	if len(primaryKey) == 0 {
+		encoded, err := json.Marshal(row)
+		if err != nil {
+			return "", err
+		}
+		return sha256HexString(string(encoded)), nil
+	}
+	key := make(map[string]json.RawMessage, len(primaryKey))
+	for _, column := range primaryKey {
+		raw, exists := row[column]
+		if !exists {
+			return "", fmt.Errorf("primary-key column %s missing from snapshot row", column)
+		}
+		key[column] = raw
+	}
+	encoded, err := json.Marshal(key)
+	return string(encoded), err
+}
+
+func identifierSnapshotValue(raw json.RawMessage) string {
+	if raw == nil {
+		return "<absent>"
+	}
+	value, err := decodeStrictJSON(raw)
+	if err == nil && len(raw) <= 128 {
+		switch v := value.(type) {
+		case nil, bool, json.Number:
+			return string(raw)
+		case string:
+			if _, err := time.Parse(time.RFC3339Nano, v); err == nil {
+				return strconv.Quote(v)
+			}
+		}
+	}
+	// Identifiers can contain either protected side token even after trimming; hash text as
+	// well as large/structured values so diagnostic failures cannot disclose those tokens.
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("sha256=%x bytes=%d", sum, len(raw))
 }
 
 // identifierCompatibilityRule models an approved positive W-to-B contract (WB-1..WB-8).
@@ -296,7 +416,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			if lPresent {
 				if !slices.Equal(lVals, rVals) {
 					if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
-						if !pairedGETEqual || left.PairedGET == nil || right.PairedGET == nil || len(left.PairedGET.Body) == len(right.PairedGET.Body) {
+						if !pairedGETEqual || left.PairedGET == nil || right.PairedGET == nil {
 							res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch on HEAD: left=%v right=%v", path, lVals, rVals))
 							continue
 						}
@@ -418,9 +538,8 @@ func compareIdentifierHeaderTokens(path string, left, right []string, binder *id
 	return records, len(records) > 0
 }
 
-// verifyPairedGETs validates each side's HEAD against its companion GET (status and exact
-// Content-Length == len(GET.Body)) and compares the two GET responses under the same bindings.
-// It reports true only when both paired GETs are present, match their HEADs, and compare clean.
+// A HEAD has no representation bytes to compare. Its paired GET supplies those bytes; only
+// declared, window-bound server timestamps may have different encoded widths within one side.
 func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) bool {
 	if left.PairedGET == nil && right.PairedGET == nil {
 		return false
@@ -434,6 +553,11 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 		if headObs.Status != getObs.Status {
 			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD status=%d does not equal paired GET status=%d", side, headObs.Status, getObs.Status))
 		}
+		lengths, source, err := identifierHeadLengths(headObs, *getObs, cfg)
+		if err != nil {
+			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD length oracle: %v", side, err))
+			return
+		}
 		vals, present := headerValuesCanonical(headObs.Header, "Content-Length")
 		if present {
 			if len(vals) != 1 {
@@ -441,8 +565,12 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 				return
 			}
 			parsed, err := strconv.Atoi(strings.TrimSpace(vals[0]))
-			if err != nil || parsed != len(getObs.Body) {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD Content-Length=%q does not equal paired GET body bytes=%d", side, vals[0], len(getObs.Body)))
+			if err != nil || !slices.Contains(lengths, parsed) {
+				res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD Content-Length=%q outside allowed lengths=%v (%s)", side, vals[0], lengths, source))
+			} else if len(headObs.HeadVolatileTimestamps) > 0 {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{
+					Path: "header:Content-Length", Kind: "derived-head-content-length", Source: side + " " + source,
+				})
 			}
 		} else if len(getObs.Body) > 0 {
 			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD absent Content-Length with paired GET body bytes=%d", side, len(getObs.Body)))
@@ -473,6 +601,138 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 		res.Bindings = append(res.Bindings, b)
 	}
 	return len(res.Differences) == before
+}
+
+func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierComparisonConfig) ([]int, string, error) {
+	if len(head.HeadVolatileTimestamps) == 0 {
+		return []int{len(get.Body)}, "exact-paired-get-bytes", nil
+	}
+	if head.Window.Start.IsZero() || head.Window.End.IsZero() || head.Window.End.Before(head.Window.Start) {
+		return nil, "", fmt.Errorf("declared volatile timestamps require a bounded HEAD window")
+	}
+	if get.Window.Start.IsZero() || get.Window.End.IsZero() || get.Window.End.Before(get.Window.Start) {
+		return nil, "", fmt.Errorf("declared volatile timestamps require a bounded paired GET window")
+	}
+	root, err := decodeStrictJSON(get.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("decode paired GET: %w", err)
+	}
+	lengths := []int{len(get.Body)}
+	seen := map[string]bool{}
+	for _, path := range head.HeadVolatileTimestamps {
+		if seen[path] {
+			return nil, "", fmt.Errorf("duplicate volatile timestamp path %s", path)
+		}
+		seen[path] = true
+		binding, bound := cfg.TimestampPaths[path]
+		if !bound || binding.Preexisting || binding.ImmutableReplay || cfg.ImmutablePaths[path] {
+			return nil, "", fmt.Errorf("%s must have a request-window timestamp binding", path)
+		}
+		value, found := identifierJSONPathValue(root, path)
+		raw, isString := value.(string)
+		if !found || !isString {
+			return nil, "", fmt.Errorf("%s must name a paired GET timestamp string", path)
+		}
+		stamp, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil || !get.Window.contains(stamp) {
+			return nil, "", fmt.Errorf("%s timestamp is outside the paired GET window or invalid", path)
+		}
+		widths, err := identifierTimestampWidths(raw, stamp, head.Window)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s: %w", path, err)
+		}
+		next := map[int]bool{}
+		for _, length := range lengths {
+			for _, width := range widths {
+				next[length-len(raw)+width] = true
+			}
+		}
+		lengths = lengths[:0]
+		for length := range next {
+			lengths = append(lengths, length)
+		}
+		slices.Sort(lengths)
+	}
+	source := fmt.Sprintf("paths=%v window=[%s,%s]", head.HeadVolatileTimestamps,
+		head.Window.Start.Format(time.RFC3339Nano), head.Window.End.Format(time.RFC3339Nano))
+	return lengths, source, nil
+}
+
+func identifierJSONPathValue(value any, path string) (any, bool) {
+	if !strings.HasPrefix(path, "$") {
+		return nil, false
+	}
+	for rest := path[1:]; rest != ""; {
+		switch rest[0] {
+		case '.':
+			rest = rest[1:]
+			end := strings.IndexAny(rest, ".[")
+			if end < 0 {
+				end = len(rest)
+			}
+			object, ok := value.(map[string]any)
+			if !ok || end == 0 {
+				return nil, false
+			}
+			value, ok = object[rest[:end]]
+			if !ok {
+				return nil, false
+			}
+			rest = rest[end:]
+		case '[':
+			end := strings.IndexByte(rest, ']')
+			if end < 0 {
+				return nil, false
+			}
+			index, err := strconv.Atoi(rest[1:end])
+			array, ok := value.([]any)
+			if err != nil || !ok || index < 0 || index >= len(array) {
+				return nil, false
+			}
+			value = array[index]
+			rest = rest[end+1:]
+		default:
+			return nil, false
+		}
+	}
+	return value, true
+}
+
+func identifierTimestampWidths(raw string, stamp time.Time, window identifierTimeWindow) ([]int, error) {
+	layout := time.RFC3339Nano
+	location := time.UTC
+	if !strings.HasSuffix(raw, "Z") {
+		layout = "2006-01-02T15:04:05.999999999-07:00"
+		_, offset := stamp.Zone()
+		location = time.FixedZone("", offset)
+	}
+	if stamp.In(location).Format(layout) != raw {
+		return nil, fmt.Errorf("timestamp must use canonical RFC3339Nano with its original zone form")
+	}
+	var widths []int
+	// Precision k exists only at a multiple of its step that is not a multiple of the next coarser step.
+	for precision, step := 0, time.Second; precision <= 9; precision, step = precision+1, step/10 {
+		candidate := window.Start.Truncate(step)
+		if candidate.Before(window.Start) {
+			candidate = candidate.Add(step)
+		}
+		if precision > 0 && candidate.Nanosecond()%int(step*10) == 0 {
+			candidate = candidate.Add(step)
+		}
+		if candidate.After(window.End) {
+			continue
+		}
+		year := candidate.In(location).Year()
+		if year < 0 || year > 9999 {
+			return nil, fmt.Errorf("HEAD timestamp window is outside RFC3339 years")
+		}
+		width := len(candidate.In(location).Format(layout))
+		if !slices.Contains(widths, width) {
+			widths = append(widths, width)
+		}
+	}
+	slices.Sort(widths)
+	return widths, nil
 }
 
 // computeBodyETag matches internal/dispatch/api/conditional_reads.go:339-340 (taggingWriter.finish).
@@ -1788,6 +2048,97 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		nonEmpty.Body = []byte("x")
 		if res := compareIdentifierAnswers(leftHead, nonEmpty, cfg); res.Equal {
 			t.Fatal("HEAD response carrying body bytes must fail")
+		}
+	})
+
+	t.Run("head-volatile-timestamp-length-is-window-bounded", func(t *testing.T) {
+		getTime := baseTime.Add(123450000 * time.Nanosecond)
+		body := fmt.Sprintf("{\"as_of\":%q,\"items\":[]}\n", getTime.Format(time.RFC3339Nano))
+		getObs := makeObs(body, getTime, nil)
+		getObs.Method = http.MethodGet
+		head := func(at time.Time, length int, declared bool) identifierObservedAnswer {
+			obs := getObs
+			obs.Method = http.MethodHead
+			obs.Body = nil
+			obs.Header = getObs.Header.Clone()
+			obs.Header.Set("Content-Length", strconv.Itoa(length))
+			obs.Window = identifierTimeWindow{Start: at, End: at}
+			obs.PairedGET = &getObs
+			if declared {
+				obs.HeadVolatileTimestamps = []string{"$.as_of"}
+			}
+			return obs
+		}
+		cfg := identifierComparisonConfig{
+			Mode: compareBToH,
+			TimestampPaths: map[string]identifierTimestampBinding{
+				"$.as_of": {SourceColumn: "request-time"},
+			},
+		}
+		left := head(baseTime.Add(123400000*time.Nanosecond), len(body)-1, true)
+		right := head(baseTime.Add(123456000*time.Nanosecond), len(body)+1, true)
+		result := compareIdentifierAnswers(left, right, cfg)
+		if !result.Equal {
+			t.Fatalf("declared trailing-zero width change inside HEAD windows must pass: %v", result.Differences)
+		}
+		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
+			return b.Kind == "derived-head-content-length" &&
+				strings.Contains(b.Source, "$.as_of") && strings.Contains(b.Source, "window=")
+		}) {
+			t.Fatal("volatile HEAD length audit must name the declared path and HEAD window")
+		}
+		bad := left
+		bad.Header = left.Header.Clone()
+		bad.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		if result := compareIdentifierAnswers(bad, right, cfg); result.Equal {
+			t.Fatal("off-by-one outside the window-derived length set must fail")
+		}
+		undeclared := left
+		undeclared.HeadVolatileTimestamps = nil
+		if result := compareIdentifierAnswers(undeclared, right, cfg); result.Equal {
+			t.Fatal("the same width difference without a declaration must fail")
+		}
+		if result := compareIdentifierAnswers(left, right, identifierComparisonConfig{Mode: compareBToH}); result.Equal {
+			t.Fatal("declared timestamp without an operation-window binding must fail")
+		}
+		preexisting := cfg
+		preexisting.TimestampPaths = map[string]identifierTimestampBinding{
+			"$.as_of": {SourceColumn: "request-time", Preexisting: true},
+		}
+		if result := compareIdentifierAnswers(left, right, preexisting); result.Equal {
+			t.Fatal("preexisting timestamp cannot authorize a volatile HEAD length")
+		}
+	})
+
+	t.Run("snapshot-diff-names-primary-key-and-changed-columns", func(t *testing.T) {
+		moment := `"2026-12-13T19:40:47.398Z"`
+		before := identifierEffectSnapshot{
+			Tables: map[string]string{"events": "before"}, Counts: map[string]int{"events": 1},
+			Rows: map[string]identifierSnapshotTable{
+				"events": {PrimaryKey: []string{"id"}, Rows: map[string]map[string]json.RawMessage{
+					`{"id":41}`: {"id": json.RawMessage(`41`), "published_at": json.RawMessage(`null`), "attempt_count": json.RawMessage(`0`)},
+				}},
+			},
+		}
+		after := identifierEffectSnapshot{
+			Tables: map[string]string{"events": "after"}, Counts: map[string]int{"events": 1},
+			Rows: map[string]identifierSnapshotTable{
+				"events": {PrimaryKey: []string{"id"}, Rows: map[string]map[string]json.RawMessage{
+					`{"id":41}`: {"id": json.RawMessage(`41`), "published_at": json.RawMessage(moment), "attempt_count": json.RawMessage(`1`)},
+				}},
+			},
+		}
+		diff := strings.Join(identifierSnapshotTableDiffs(before, after, nil), "\n")
+		for _, want := range []string{"table events", "pk={id=41}", "column=published_at", "before=null", "after=" + moment, "column=attempt_count", "before=0", "after=1"} {
+			if !strings.Contains(diff, want) {
+				t.Fatalf("snapshot diff missing %q: %s", want, diff)
+			}
+		}
+		before.Rows["events"].Rows[`{"id":41}`]["payload"] = json.RawMessage(`"` + strings.Repeat("PRIVATE", 30) + `"`)
+		after.Rows["events"].Rows[`{"id":41}`]["payload"] = json.RawMessage(`"changed"`)
+		diff = strings.Join(identifierSnapshotTableDiffs(before, after, nil), "\n")
+		if !strings.Contains(diff, "column=payload") || !strings.Contains(diff, "sha256=") || strings.Contains(diff, "PRIVATE") {
+			t.Fatalf("snapshot diff must identify changed payloads by digest: %s", diff)
 		}
 	})
 
