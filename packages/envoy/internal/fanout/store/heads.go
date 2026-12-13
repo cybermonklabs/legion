@@ -272,9 +272,11 @@ func (h *HeadRecords) scope(ctx context.Context, sid, cid string, parts uint64, 
 		}
 		return nil, nil
 	}
-	// The context id hashes no approve-only flag, so the parts hold none: a context's scope is never
-	// approve-only, as catch-up reads every record's scope too (internal/catchup's scopeOfRecord).
-	return &protocol.Scope{Scope: scope, ReadOnly: readOnly, Projects: projects}, nil
+	// The stored authority parts carry read_only but no approve-only flag, since the context id
+	// hashes none, and no Envoy verifier admits an approve-only token as a session's: a context's
+	// scope is never approve-only, as catch-up reads every record's scope too (internal/catchup's
+	// scopeOfRecord).
+	return &protocol.Scope{Scope: scope, ReadOnly: readOnly, ApproveOnly: false, Projects: projects}, nil
 }
 
 // topic is the text of sid's context cid's topic of digest, and false where the bucket holds none,

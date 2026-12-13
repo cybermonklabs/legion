@@ -96,10 +96,11 @@
 //
 // # Stops
 //
-// A state batch the stream does not commit, a fence write the owner cannot make, a refused
-// activation and a restore read after a writer hold each stop the owner: it makes no further
-// write, acknowledges nothing, ends the context its pulls run under, and answers a StopError from
-// then on. A replica that is to own the partition again acquires it at a new term.
+// A state batch the stream does not commit, a fence write the owner cannot make, a retirement
+// request refused by its copy fence, a refused activation and a restore read after a writer hold
+// each stop the owner: it makes no further write, acknowledges nothing, ends the context its pulls
+// run under, and answers a StopError from then on. A replica that is to own the partition again
+// acquires it at a new term.
 package store
 
 import (
@@ -132,6 +133,9 @@ var (
 	// not store, an older one it could not delete before storing, or the owner revision it could not
 	// confirm before the write or record after it.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
+	// ErrFenceRefused is the stop at a retirement request the stream refused because the owner's
+	// copy-fence sequence is no longer current.
+	ErrFenceRefused = errors.New("store: the copy fence refused a retirement request")
 	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
 	// the revision the contender wrote, or the contender has not installed both fences.
 	ErrActivationRefused = errors.New("store: the activation was refused")
@@ -147,8 +151,8 @@ var (
 var ErrSuperseded = errors.New("store: a higher term holds the partition")
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
-// ErrStateWriteRefused, ErrFenceWriteFailed, ErrActivationRefused or ErrRestored, and Err what
-// failed; errors.Is matches either.
+// ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused or ErrRestored,
+// and Err what failed; errors.Is matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64

@@ -1,0 +1,16 @@
+Control no-ack-bound of fanout-v-bench-fence: Hold acknowledges every delivery immediately,
+including a no-recipient source and a source a new follow made eligible above the accepted checkpoint.
+It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPausedOldHolderIsRefusedEveryWrite$' ./internal/fanout/fenceproof/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -234,7 +234,7 @@
+ 	if o.stopped != nil {
+ 		return o.stopped
+ 	}
+-	if seq <= o.accepted {
++	if true {
+ 		return ack()
+ 	}
+ 	o.held = append(o.held, heldSource{seq: seq, ack: ack})

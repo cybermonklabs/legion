@@ -223,12 +223,12 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 // Every kind of write fan-out makes, in its closed list (fanouttest.WriteKinds), has an admission
 // class, and a write of each kind, made through the code that writes it with both streams past the
 // owner's soft limits, is admitted as that class says: a session copy, each marker kind and the
-// authority writer's change and pass records are ordinary writes, refused with nothing stored;
-// each fence record is a settling write from its stream's reserve, stored; and a sender notice's
-// copy, the one session copy the protocol core marks settling, is stored. The retirement request,
-// an ordinary row, and the registration confirmation, a settling row on the reservation catch-up's
-// admission of the registration made, are rows whose writers wait for the shared builders of their
-// subject and key; each is skipped naming why.
+// authority writer's change and pass records and the retirement request are ordinary writes,
+// refused with nothing stored; each fence record is a settling write from its stream's reserve,
+// stored; and a sender notice's copy, the one session copy the protocol core marks settling, is
+// stored. The registration confirmation, a settling row on the reservation catch-up's admission
+// of the registration made, is a row whose writer waits for the shared builders of its key; it is
+// skipped naming why.
 func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -295,7 +295,6 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 		}
 	}
-	const retirementHeld = "its writer, which publishes the retirement request the core owes with the head key's revision the owner read, is not written yet"
 	const confirmationHeld = "its writer, which writes the head key again with the registration's position before the owner applies the registration, is not written yet"
 	rows := map[string]classRow{
 		"session copy": {
@@ -315,9 +314,18 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 		"mailbox-fence record":       fence(native.MailboxStream, native.MailboxFenceSubject(p), a.MailboxFence),
 		// P01's answer owes a change record, which comes first; P02's owes none, so its pass
 		// stores its pass record alone.
-		"authority change":          authority("P01"),
-		"pass record":               authority("P02"),
-		"retirement request":        {class: softlimit.Ordinary, heldBack: retirementHeld},
+		"authority change": authority("P01"),
+		"pass record":      authority("P02"),
+		"retirement request": {
+			class: softlimit.Ordinary,
+			write: func(t *testing.T) error {
+				_, err := a.RequestRetirement(testnats.Context(t), sid, ctxN(1), 1)
+				return err
+			},
+			held: func(t *testing.T) bool {
+				return len(w.messagesOn(t, bus.Stream, native.RetirePrefix+">")) > 0
+			},
+		},
 		"registration confirmation": {class: softlimit.Settling, heldBack: confirmationHeld},
 	}
 

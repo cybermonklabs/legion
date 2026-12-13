@@ -460,26 +460,18 @@ func union(a, b []string) []string {
 	return slices.Compact(out)
 }
 
-// write stores body on subject in ENVOY_NOTIFICATIONS, an ordinary write admitted through the
-// owner's admission of the stream, conditional on the owner's copy fence and with no Nats-Msg-Id,
-// and answers the sequence it is stored at. A write the admission or the stream refuses is its
-// error. A write whose answer does not come is read back (readBack): found, it is stored; not
-// found, it is stored again, maxAttempts times in all.
+// write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's
+// (controlAttempt), and answers the sequence it is stored at. A write the admission or the stream
+// refuses is its error. A write whose answer does not come is read back (readBack): found, it is
+// stored; not found, it is stored again, maxAttempts times in all.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
 	fence := a.owner.CopyFence()
-	size := softlimit.StoredSize(subject, nats.Header{
-		jetstream.ExpectedStreamHeader:          {fence.Stream},
-		jetstream.ExpectedLastSubjSeqHeader:     {strconv.FormatUint(fence.Seq, 10)},
-		jetstream.ExpectedLastSubjSeqSubjHeader: {fence.Subject},
-	}, body)
 	var lost error
 	for range maxAttempts {
-		admitted, err := a.owner.cfg.Notifications.Admit(softlimit.Ordinary, "", size)
-		if err != nil {
-			return 0, fmt.Errorf("admit the record on %s: %w", subject, err)
+		admitted, seq, err := a.owner.controlAttempt(ctx, fence, subject, body)
+		if admitted == nil {
+			return 0, err
 		}
-		seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
-		answer(admitted, err)
 		var refusal *jetstream.APIError
 		switch {
 		case err == nil:
@@ -501,6 +493,29 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 		lost = err
 	}
 	return 0, fmt.Errorf("the record on %s had no answer and was not stored, %d times: %w", subject, maxAttempts, lost)
+}
+
+// controlAttempt makes one attempt at a control record of the owner's on subject in
+// ENVOY_NOTIFICATIONS, an authority change or pass record or a retirement request: an ordinary
+// write admitted through the owner's admission of the stream by its stored size, conditional on
+// fence, the owner's copy fence, and carrying no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence),
+// whose answer goes back to the admission (answer). A record the admission refuses is not
+// published: controlAttempt answers no admitted write, and the refusal. Otherwise it answers the
+// admitted write, which the caller marks stored or not once a read-back decides a publication whose
+// answer did not come, the sequence the record is stored at, and the publication's error.
+func (o *Owner) controlAttempt(ctx context.Context, fence Fence, subject string, body []byte) (*softlimit.Write, uint64, error) {
+	size := softlimit.StoredSize(subject, nats.Header{
+		jetstream.ExpectedStreamHeader:          {fence.Stream},
+		jetstream.ExpectedLastSubjSeqHeader:     {strconv.FormatUint(fence.Seq, 10)},
+		jetstream.ExpectedLastSubjSeqSubjHeader: {fence.Subject},
+	}, body)
+	admitted, err := o.cfg.Notifications.Admit(softlimit.Ordinary, "", size)
+	if err != nil {
+		return nil, 0, fmt.Errorf("admit the record on %s: %w", subject, err)
+	}
+	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
+	answer(admitted, err)
+	return admitted, seq, err
 }
 
 // readBack reads the newest message on subject at ENVOY_NOTIFICATIONS' leader, after a write of

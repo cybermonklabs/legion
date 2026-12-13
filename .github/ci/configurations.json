@@ -1067,6 +1067,7 @@
             "//packages/envoy/presence:presence_test",
             "//packages/envoy/positions:positions_test",
             "//packages/envoy/internal/fanout/fanouttest:fanouttest_test",
+            "//packages/envoy/internal/fanout/fenceproof:fenceproof_test",
             "//packages/envoy/internal/fanout/protocol:protocol_test",
             "//packages/envoy/internal/fanout/scan:scan_test",
             "//packages/envoy/internal/fanout/store:store_test",

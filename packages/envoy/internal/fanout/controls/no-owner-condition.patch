@@ -1,0 +1,16 @@
+Control no-owner-condition of fanout-v-bench-fence: an atomic state batch omits the owner-key
+condition, so a paused holder's state batch commits after a higher term has taken over.
+It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPausedOldHolderIsRefusedEveryWrite$' ./internal/fanout/fenceproof/
+
+--- a/packages/envoy/internal/fanout/store/batch.go
++++ b/packages/envoy/internal/fanout/store/batch.go
+@@ -63,8 +63,6 @@
+ 		header.Set(batchIDHeader, batch)
+ 		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
+ 		header.Set(jetstream.ExpectedStreamHeader, stateStream)
+-		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
+-		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
+ 		commit := i == len(entries)-1
+ 		if entry.purgeTTL != 0 {
+ 			header.Set(kvOperationHeader, kvOperationPurge)

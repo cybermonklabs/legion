@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "fenceproof_test",
+    srcs = [
+        "fenceproof_live_test.go",
+        "rig_live_test.go",
+    ],
+    # Cluster runs three HubImage containers when CI sets ENVOY_FANOUT_TEST_CLUSTER=image.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/softlimit",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

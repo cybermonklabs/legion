@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The scan and read-once router arms share a three-server fence proof on the cluster selected by
+  `fanouttest.Cluster`: production-version containers in the natslive CI job and in-process
+  servers for local negative controls. It exercises paused holders, crashes at each acquisition
+  boundary, leader moves, copy-fence expiry, abandoned atomic batches and the one-second state
+  and checkpoint boundary. Four control patches remove the owner-key condition, the copy fence,
+  the mailbox fence or the acknowledgement bound separately.
+  `store.Owner.RequestRetirement` publishes a real retirement request naming the head revision
+  and owner's term, as an ordinary write under the copy fence with no message id. An uncertain
+  publication is read back at the stream leader; before a resend the owner renews its copy fence
+  and reads again, so a delayed original cannot add a second request. A copy-fence refusal stops
+  the stale retirement writer. The id and admission inventories exercise this writer.
+time: 2026-12-13T00:34:10Z
+custom:
+    Issue: INFRA-8633

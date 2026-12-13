@@ -45,6 +45,11 @@ type Owner struct {
 	// nonces are the partition's nonce keys, by the copy or marker id each re-stores (nonce.go):
 	// those its activation read, and those it recorded since.
 	nonces map[string]recordedNonce
+
+	// retirementMu serializes retirement requests and resolution of their uncertain publications.
+	// A caller whose context ended can resolve its pending request on its next call.
+	retirementMu sync.Mutex
+	retirements  map[retirementKey]pendingRetirement
 }
 
 // progress is the checkpoint and state the next batch writes.
