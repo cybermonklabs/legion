@@ -84,8 +84,8 @@ function newMarkerReading(
 
 /** A new marker with no words cannot keep lazy paragraph lines without their missing containers.
  *  A lazy line keeps its own quotes, and the marker line's containers past them go in after those
- *  (`sourceLead`); where its last quote has no blank, a space goes first, which that quote takes
- *  as its blank, so the containers after it keep their columns past its content. */
+ *  (`sourceLead`). A missing quote follows directly; before any other piece, a last quote with no
+ *  blank needs its own space so the following indent keeps its columns past the quote's content. */
 function shiftLaterLines(
   text: string,
   head: ListMarker,
@@ -109,9 +109,14 @@ function shiftLaterLines(
       } else {
         const marker = sourceLine(text, head.at);
         const own = marker.start + lineView(marker, view.quotes).prefixEnd;
-        const containers = sourceLead(marker, marker.start + head.prefixEnd, own);
+        const to = marker.start + head.prefixEnd;
+        const nextPiece = marker.pieces.find(
+          (piece) =>
+            piece.start >= own && piece.start < to && (piece.kind === "quote" || piece.columns > 0)
+        );
+        const containers = sourceLead(marker, to, own);
         const indent = " ".repeat(content + shift + (head.needsQuoteSpace ? 1 : 0));
-        const quoteSpace = view.needsQuoteSpace && !containers.startsWith(">") ? " " : "";
+        const quoteSpace = view.needsQuoteSpace && nextPiece?.kind !== "quote" ? " " : "";
         writeLine(line, -view.indent, lineTarget(line, depth), edits);
         edits.push({
           end: line.contentStart,
@@ -745,17 +750,16 @@ function putAt(edits: readonly SourceEdit[], at: number, put: string): SourceEdi
 }
 
 /** The newline key's `edit`, made of `edits` in order of `start` and apart, where it leaves or
- *  writes the empty marker `marker`, with the caret at `caret` before the key (plan v159). Where
+ *  writes the empty marker `marker`, with the caret at `caret` before the key. Where
  *  Dispatch's readers read that marker as the item the key means, at its place and in that item's
  *  holder, in the whole text the key writes (`readerBlocks`), the key writes `edit`. Where they do
  *  not, as where they read it as words after a paragraph or a definition, which they hold open
- *  across the containers its line opens (`lineOpensAfter`), a blank line inside the quotes the
+ *  across the containers its line opens, a blank line inside the quotes the
  *  line goes on with goes before the marker's line, where they then read the marker so and every
  *  block outside the split item reads as before the key (`keepsOtherBlocks`). Else, where the
  *  box's own reading of a chain of empty items under an item's words (`isEmptyItemChain`) holds
  *  the marker, on its own line or in the item it stands in, that reading decides (`boxBlocks`), as
- *  difference (2) of R7 lets it. Anywhere else the key changes nothing: where indented code is
- *  still open, as R7 asks, and in every other case, which the architect decides. */
+ *  difference (2) of R7 lets it. Indented code that remains open cannot become an empty item. */
 function emptyMarkerEdit(
   text: string,
   edits: readonly SourceEdit[],
@@ -766,17 +770,34 @@ function emptyMarkerEdit(
   const { at, found, token } = marker;
   const parent = found.parent?.position?.start.offset;
   const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;
-  if (intendedItem(written, readerBlocks(written), at, token, found, parent)) return edit;
+  // Raw and box readings may differ in ancestor depth, but must name the same source holder.
+  const raw = caretLineItem(
+    text,
+    lineStart(text, marker.split),
+    marker.split + 1,
+    readerBlocks(text)
+  );
+  const original =
+    raw?.head.at === marker.split && raw.found.parent?.position?.start.offset === parent
+      ? raw.found
+      : undefined;
+  const originalParent = original?.parent?.position?.start.offset;
+  if (
+    original !== undefined &&
+    intendedItem(written, readerBlocks(written), at, token, original, originalParent)
+  ) {
+    return edit;
+  }
   const line = lineStart(written, at);
   const view = lineView(sourceLine(written, line), marker.lineQuotes);
   const blank = quotedBlankLine(written, line, view);
   const after = (offset: number) => (offset < line ? offset : offset + blank.length);
   const spaced = putAt(edits, line, blank);
-  if (keepsOtherBlocks(text, spaced, marker.split)) {
+  if (original !== undefined && keepsOtherBlocks(text, spaced, marker.split)) {
     const joined = joinEdits(text, spaced[0].start, spaced[spaced.length - 1].end, spaced);
     const blanked = `${text.slice(0, joined.start)}${joined.replacement}${text.slice(joined.end)}`;
-    const moved = parent === undefined ? undefined : after(parent);
-    if (intendedItem(blanked, readerBlocks(blanked), after(at), token, found, moved)) {
+    const moved = originalParent === undefined ? undefined : after(originalParent);
+    if (intendedItem(blanked, readerBlocks(blanked), after(at), token, original, moved)) {
       return {
         caret: after(edit.caret),
         end: joined.end,
@@ -1066,6 +1087,7 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   // written so that its fence opens no fenced code there (`newItemCodeSpan`).
   const escapes: SourceEdit[] = [];
   let lineCaret: number;
+  let newEmptyMarkerAt: number | undefined;
   if (blankMarkerLine && box !== undefined) {
     // A task's box alone on its marker line before later content of its item (difference (3)):
     // the new unchecked task goes above it, its marker with one space as any new empty marker
@@ -1152,8 +1174,7 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
       edits.splice(leading, 0, { end: escapeAt, start: escapeAt, text: "\\" });
       closed += 1;
     }
-    // Before a task's later paragraph, its first paragraph stays empty with the kept box, while
-    // the item above it keeps an unchecked box rather than the writer's plain empty marker.
+    // An empty marker line splits where its words would start, before the later blocks.
     const { place: split, sublist } = blankMarkerLine
       ? { place: words, sublist: undefined }
       : newItemPlace(text, head, end, found.quotes, lineEnd);
@@ -1197,14 +1218,10 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
       // The caret ends right before the inner marker, at the start of the new item's words.
       lineCaret = split + closed + newMarker.length;
     } else {
-      const line = blankMarkerLine ? `${emptyBox}${newMarker}` : `${newMarker}${emptyBox}`;
+      const markerLineAt = (blankMarkerLine ? head.end : split) + closed;
+      const line = `${newMarker}${emptyBox}`;
       edits.push({ end: split, start: split, text: line });
-      // A blank marker line's box with no blank after it, `[ ]` or `[x]` at the line's end, gets a
-      // space after it on the new item's line, as Tab and Shift+Tab write one (`needsSpaceAt`): GFM
-      // reads words typed right after the box as more words, as in `[x]Zed`, and words after a
-      // space as the task's, as the editor holds them.
-      const spaced = blankMarkerLine && box !== undefined && needsSpaceAt(text, head, head.end);
-      if (spaced) edits.push({ end: head.end, start: head.end, text: " " });
+      if (box === undefined) newEmptyMarkerAt = markerLineAt + 1 + lead.length;
       // A task's new box keeps an empty first paragraph. Where its marker goes after the blank
       // lines, keep a blank line after the box too, so words typed there cannot join the later
       // paragraph. The caret stays on the box's line, before this added blank line.
@@ -1212,10 +1229,7 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
         const at = split + 1;
         edits.push({ end: at, start: at, text: quotedBlankLine(text, start, head) });
       }
-      // The caret ends at the end of the new marker line, after the box a blank marker line
-      // passes on and the space it gets.
-      lineCaret = (blankMarkerLine ? head.end : split) + closed + line.length;
-      if (spaced) lineCaret += 1;
+      lineCaret = markerLineAt + line.length;
       // Where the paragraph the key splits goes on past the split's line (`goesOn`), the line
       // after it opens the new item's content (`continuationEscape`): not after a task's new box,
       // which the paragraph goes on after, nor where a split mark opens again before its words.
@@ -1482,13 +1496,9 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   // words, at its place in the text the key writes.
   const empty = emptied
     ? { at: head.at, lineQuotes: found.lineQuotes, token: head.token.length }
-    : atEnd && box === undefined && joinedEnd === undefined
-      ? {
-          at: lineCaret - padding.length - token.length,
-          lineQuotes: found.quotes,
-          token: token.length,
-        }
-      : undefined;
+    : newEmptyMarkerAt === undefined
+      ? undefined
+      : { at: newEmptyMarkerAt, lineQuotes: found.quotes, token: token.length };
   if (empty === undefined) return finish(planned);
   return finish(emptyMarkerEdit(text, edits, planned, caret, { ...empty, found, split: head.at }));
 }

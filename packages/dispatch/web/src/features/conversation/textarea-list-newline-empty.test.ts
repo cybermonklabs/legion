@@ -33,6 +33,60 @@ function plainRuns(
   return items.map(([words, , , checked]) => [checked, words === "" ? [] : [[words, ""]]]);
 }
 
+for (const [name, before, at, after, caret, words] of [
+  [
+    "end",
+    "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    40,
+    "- Alpha\n  - \n    - Bravo\n      - Charlie\n      - ",
+    49,
+    ["Charlie", ""],
+  ],
+  [
+    "numbered",
+    "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
+    43,
+    "- Alpha\n  - \n    1. Bravo\n       1. Charlie\n       2. ",
+    54,
+    ["Charlie", ""],
+  ],
+  [
+    "quoted",
+    "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
+    48,
+    "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie\n>       - ",
+    59,
+    ["Charlie", ""],
+  ],
+  [
+    "after a blank",
+    "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
+    41,
+    "- Alpha\n  - \n    - Bravo\n\n      - Charlie\n      - ",
+    50,
+    ["Charlie", ""],
+  ],
+  [
+    "start",
+    "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    33,
+    "- Alpha\n  - \n    - Bravo\n\n      - \n      - Charlie",
+    43,
+    ["", "Charlie"],
+  ],
+] as const) {
+  test(`the newline key under a chain-held item preserves the raw sublist: ${name}`, () => {
+    const edited = pressNewline(before, at);
+    expect(edited).toEqual({ caret, text: after });
+    if (edited === undefined) throw new Error("The newline key refused the chain-held item");
+    expect(
+      gfmItems(edited.text)
+        .filter(([, parent]) => parent === "Bravo")
+        .map(([word]) => word)
+    ).toEqual([...words]);
+  });
+}
+
 // On an empty item of the first level, one that holds nothing beyond its marker line, the newline
 // key ends the list wherever the caret stands on the line, as the editor's Enter does: the item's
 // marker goes, a task's box with it, and a blank line goes between the emptied line and each line

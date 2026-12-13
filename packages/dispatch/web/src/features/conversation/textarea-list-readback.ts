@@ -12,6 +12,21 @@ import {
   sourceLine,
 } from "./textarea-list-source";
 
+/**
+ * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
+ * Shift+Tab over a caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection
+ * (`selectionTabEdit` in `textarea-list-tab.ts`), and the newline key on an empty item
+ * (`emptyItemEdit` in `textarea-list-newline.ts`). A new item whose marker line has no words
+ * checks only later blocks originally outside the split item (`keepsLaterBlocks`), whether the
+ * split ends the item or just its line. Its inside blocks can move into the new item. A blank line
+ * the newline key puts before an empty marker's line checks every block outside the split item
+ * (`keepsOtherBlocks`). Every newline edit is read again with words typed at the caret it leaves
+ * (`keepsTypedBlocks`). The guards read the box's text through `boxBlocks`. Where the newline key
+ * leaves or writes an empty marker, a reading of the text it writes, Dispatch's readers'
+ * (`readerBlocks`) or the box's, must hold that marker as the item the key means
+ * (`intendedItem`).
+ */
+
 /** How `blocks`, a reading of the whole of `written`, read the marker, `token` long, that starts at
  *  `at`, where they read it as the item the newline key means: in the holder of the item `found`
  *  reads, as deep, in as many quotes and in the item whose marker starts at `parent`, if any
@@ -32,18 +47,6 @@ export function intendedItem(
     ? read.found
     : undefined;
 }
-
-/**
- * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
- * Shift+Tab over a caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection
- * (`selectionTabEdit` in `textarea-list-tab.ts`), and the newline key on an empty item
- * (`emptyItemEdit` in `textarea-list-newline.ts`). A new item whose marker line has no words
- * checks only later blocks originally outside the split item (`keepsLaterBlocks`), whether the
- * split ends the item or just its line. Its inside blocks can move into the new item. A blank line
- * the newline key puts before an empty marker's line checks every block outside the split item
- * (`keepsOtherBlocks`). Every newline edit is read again with words typed at the caret it leaves
- * (`keepsTypedBlocks`). The guards read the box's text through `boxBlocks`.
- */
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
  *  `item` in the text before the key (`into`), an item that stood beside it there; where that

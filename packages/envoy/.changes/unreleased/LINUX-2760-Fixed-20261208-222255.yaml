@@ -176,13 +176,15 @@ body: |-
   A writing box's newline key leaves the text and caret unchanged where the item it would leave
   empty after indented code would instead read as a literal marker. It still splits after fenced
   code and where the empty item reads as an item.
-  The same rules apply where a quote begins on the item's marker line: a preceding paragraph or
-  reference definition gets the blank line needed to keep the empty item, and preceding indented
-  code cannot turn its marker into a word. Each quote keeps its boundary space when markers before
-  it become indentation; a blank line inside a quote cannot open another list item.
+  Paragraphs and reference definitions at the top level, in a quote or in an item get the blank
+  line needed to keep a new empty item. A quote that begins on the item's marker line keeps the
+  preceding block's context. Quote boundaries get spaces where needed when markers before them
+  become indentation; a blank line inside a quote cannot open another list item.
   A new task above a box-only line has one space after its marker. The kept box retains its
   padding and later lines. Empty marker chains under words are read in order, so a new empty
   child does not end an earlier empty parent.
+  Lists held under marker-only empty items continue without losing the new empty item. Outlines
+  with repeated empty sub-items are read in batches rather than reparsed once for each sub-item.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

@@ -140,36 +140,27 @@ export interface Located {
   readonly after: readonly Block[];
   readonly quotes: number;
   readonly depth: number;
-  /** The block right before the first quote or list that `item`'s line opens, in the blocks that
-   *  hold it, as `before` is `list`'s; undefined where the line first opens an item of a list that
-   *  an earlier line opened. Dispatch's readers hold a paragraph, a definition or indented code
-   *  there open across every container the line opens, so they read an empty item anywhere on the
-   *  line as words; a blank line before the line ends the first two, but not indented code
-   *  (`isIndentedCode`). */
-  readonly lineOpensAfter: Block | undefined;
   /** How many of the quotes around `item` its line goes on with from earlier lines rather than
    *  opens: those that a blank line before the line keeps (`quotedBlankLine`). */
   readonly lineQuotes: number;
 }
 
 /** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings.
- *  Where a quote around `nodes` opens on `line`, `quoteOpensAfter` is the block right before the
- *  outermost such quote, where a block stands there, and `lineQuotes` the quotes around it. */
+ *  Where a quote around `nodes` opens on `line`, `lineQuotes` is how many quotes stand around the
+ *  outermost such quote. */
 function locate(
   nodes: readonly Block[],
   line: number,
   parent?: Item,
   quotes = 0,
   depth = 0,
-  quoteOpensAfter?: Block,
   lineQuotes?: number
 ): Located | undefined {
   for (const node of nodes) {
     if (node.type === "blockquote") {
       const opensHere = node.position?.start.line === line;
-      const opens = quoteOpensAfter ?? (opensHere ? nodes[nodes.indexOf(node) - 1] : undefined);
       const outside = lineQuotes ?? (opensHere ? quotes : undefined);
-      const nested = locate(node.children, line, undefined, quotes + 1, depth + 1, opens, outside);
+      const nested = locate(node.children, line, undefined, quotes + 1, depth + 1, outside);
       if (nested !== undefined) return nested;
     }
     if (node.type !== "list") continue;
@@ -182,7 +173,6 @@ function locate(
           before,
           depth: depth + 2,
           item,
-          lineOpensAfter: quoteOpensAfter ?? (index === 0 ? before : undefined),
           lineQuotes: lineQuotes ?? quotes,
           list: node,
           parent,
@@ -252,7 +242,6 @@ export interface SourceLine {
 
 interface Reading {
   readonly blocks: readonly Block[];
-  readonly indentedCode: ReadonlySet<number> | undefined;
   readonly lines: ReadonlyMap<number, SourceLine>;
   /** The blocks as micromark reads them, before `blocks` takes in the box's own empty items. */
   readonly tree: readonly Block[];
@@ -365,7 +354,7 @@ function readLines(
   source = text,
   original: (offset: number) => number = (offset) => offset,
   inserted: (offset: number) => boolean = () => false
-): Pick<Reading, "lines" | "indentedCode"> {
+): Reading["lines"] {
   const { events, widths } = readEvents(source, BOX_READING.extensions);
   const starts = [0];
   for (let at = source.indexOf("\n"); at !== -1; at = source.indexOf("\n", at + 1)) {
@@ -390,16 +379,11 @@ function readLines(
     return made;
   };
   let prefix: Token | undefined;
-  let indentedCode: Set<number> | undefined;
   for (let index = 0; index < events.length; index++) {
     const [kind, token, context] = events[index];
     if (kind !== "enter") continue;
     const { type } = token;
     if (type === "listItemPrefix") prefix = token;
-    if (type === "codeIndented") {
-      indentedCode ??= new Set();
-      indentedCode.add(original(token.start.offset));
-    }
     if (type === "codeTextData") {
       const found = lineFacts(token.start.line);
       const contentStart = found?.pieces.at(-1)?.end ?? original(starts[token.start.line - 1]);
@@ -498,7 +482,7 @@ function readLines(
     if (next === -1) break;
     start = next + 1;
   }
-  return { indentedCode, lines };
+  return lines;
 }
 
 /** `text` as the box reads it (`boxBlocks`, `sourceLine`). A line right under an item's words
@@ -506,7 +490,9 @@ function readLines(
  *  (`emptyItemChain`), and that CommonMark reads as more of those words, as a setext underline or
  *  as an item whose words are the markers after its own, holds the chain of empty items the box
  *  reads there, and the items and blocks after it stand where that chain puts them: a blank line
- *  inside that line's quotes goes before it in the source read. Reading the line alone decides
+ *  inside that line's quotes goes before it in the source read. Each line is judged with the
+ *  chains of the lines above it in place, so a line of markers inside an earlier chain's empty
+ *  item is that item's content, not words to read as a chain again. Reading the line alone decides
  *  the chain's own bound (`emptyItemChain`); the reading of the whole text with those blank lines
  *  keeps each chain only where its first marker then stands in another item. The read-back reads
  *  through this same reading. Every line's pieces are read from that text and placed back in
@@ -515,40 +501,58 @@ function sourceReading(text: string): Reading {
   const kept = readings.get(text);
   if (kept !== undefined) return kept;
   const tree = fromMarkdown(text, BOX_READING).children;
-  let { indentedCode, lines } = readLines(text);
-  const candidates: { readonly at: number; readonly probe: Probe }[] = [];
-  // Each line is judged with the chains of the lines above it in place: a line of markers inside
-  // an earlier chain's empty item is that item's content, not words to read as a chain again.
-  let read: readonly Block[] = tree;
+  let lines = readLines(text);
+  const chainLines: { readonly at: number; readonly number: number; readonly probe: Probe }[] = [];
   let number = 0;
   for (const line of lines.values()) {
     number++;
     const at = line.pieces.find((piece) => piece.kind === "list")?.start ?? line.contentStart;
-    if (!emptyItemChain(text.slice(at, line.end)) || !underItemWords(read, number)) continue;
+    if (!emptyItemChain(text.slice(at, line.end))) continue;
     let quote = line.pieces.length - 1;
     while (quote >= 0 && (line.pieces[quote].kind !== "quote" || line.pieces[quote].end > at))
       quote--;
     const quotes = text.slice(line.start, line.pieces[quote]?.end ?? line.start);
-    candidates.push({ at, probe: { at: line.start, text: `${quotes}\n` } });
-    read = probedBlocks(
-      text,
-      candidates.map(({ probe }) => probe)
-    );
+    chainLines.push({ at, number, probe: { at: line.start, text: `${quotes}\n` } });
   }
+  // Independent chains share a whole-text read; another read is needed only where a line's
+  // judgement changes. A line's judgement depends
+  // only on the chains above it, so each read settles the first line it changes, after every line
+  // above it, and the reads end. A chain's own blank line ends the words it stood under, so a line
+  // that holds a chain is judged by what that blank line leaves (`afterItemWords`).
+  const held = chainLines.map((chain) => underItemWords(tree, chain.number));
+  let read: readonly Block[] = tree;
+  for (let settled = 0; ; ) {
+    const probes = chainLines.filter((_, index) => held[index]).map(({ probe }) => probe);
+    if (probes.length === 0) {
+      read = tree;
+      break;
+    }
+    read = probedBlocks(text, probes);
+    let changed = -1;
+    for (let index = settled; index < chainLines.length; index++) {
+      const line = chainLines[index].number;
+      const now = held[index] ? afterItemWords(read, line) : underItemWords(read, line);
+      if (now === held[index]) continue;
+      held[index] = now;
+      if (changed === -1) changed = index;
+    }
+    if (changed === -1) break;
+    settled = changed + 1;
+  }
+  const candidates = chainLines.filter((_, index) => held[index]);
   let blocks: readonly Block[] = tree;
   let chains: ReadonlySet<number> = new Set();
   if (candidates.length > 0) {
-    const probed = read;
-    const nested = nestedItems(probed);
+    const nested = nestedItems(read);
     const accepted = candidates.filter(({ at }) => nested.has(at)).map(({ probe }) => probe);
     if (accepted.length > 0) {
       chains = new Set(accepted.map(({ at }) => at));
-      blocks = accepted.length === candidates.length ? probed : probedBlocks(text, accepted);
+      blocks = accepted.length === candidates.length ? read : probedBlocks(text, accepted);
       const { inserted, original, source } = withProbes(text, accepted);
-      ({ indentedCode, lines } = readLines(text, source, original, inserted));
+      lines = readLines(text, source, original, inserted);
     }
   }
-  const reading = { blocks, chains, indentedCode, lines, tree };
+  const reading = { blocks, chains, lines, tree };
   for (const old of readings.keys()) {
     if (readings.size < KEPT_READINGS) break;
     readings.delete(old);
@@ -563,14 +567,6 @@ export function sourceLine(text: string, offset: number): SourceLine {
   const line = sourceReading(text).lines.get(lineStart(text, offset));
   if (line === undefined) throw new Error("The box's reading holds no line at the offset");
   return line;
-}
-
-/** A language-less fence and indented code share mdast's `code` kind, but only the parser's
- *  `codeIndented` token identifies code that can hide a following empty item. */
-export function isIndentedCode(text: string, block: Block): boolean {
-  if (block.type !== "code") return false;
-  const at = block.position?.start.offset;
-  return at !== undefined && sourceReading(text).indentedCode?.has(at) === true;
 }
 
 /** The first `quotes` quotes of `line`, each with the blank it takes: where they end in the line
@@ -1162,6 +1158,31 @@ function underItemWords(tree: readonly Block[], line: number): boolean {
   );
 }
 
+/** Whether a paragraph of a list item in `tree` ends on the line right before `line`, and the item
+ *  goes on with `line` as its next block, a list or code: how CommonMark reads a line of markers
+ *  that stood right under the item's words (`underItemWords`) once the blank line of the chain of
+ *  empty items it holds goes before it (`sourceReading`), as the item's sublist or, four or more
+ *  columns past the item's content, as its code. */
+function afterItemWords(tree: readonly Block[], line: number): boolean {
+  for (const node of tree) {
+    const span = node.position;
+    // Blocks side by side share no line: only the one that spans both lines can hold them.
+    if (span === undefined || span.start.line >= line || span.end.line < line) continue;
+    if (node.type === "blockquote" || node.type === "list") {
+      return afterItemWords(node.children, line);
+    }
+    if (node.type !== "listItem") return false;
+    const blocks: readonly Block[] = node.children;
+    const next = blocks.findIndex((child) => child.position?.start.line === line);
+    const words = blocks[next - 1];
+    if (words?.type === "paragraph" && words.position?.end.line === line - 1) {
+      return blocks[next].type === "list" || blocks[next].type === "code";
+    }
+    return afterItemWords(blocks, line);
+  }
+  return false;
+}
+
 /** The list item whose words the line that starts at `start` goes on with after their first
  *  line, a line that looks like a marker included, and the block of those words that holds it
  *  (`continuedItem`, in `tree`, `text`'s own as the box reads it, `boxBlocks`), and where
@@ -1285,7 +1306,6 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
         before: undefined,
         depth: item.depth + quotes - item.quotes + 2,
         item: inner,
-        lineOpensAfter: item.lineOpensAfter,
         lineQuotes: item.lineQuotes,
         list,
         parent: undefined,
@@ -1305,7 +1325,6 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
       before: undefined,
       depth: item.depth + 2,
       item: inner,
-      lineOpensAfter: item.lineOpensAfter,
       lineQuotes: item.lineQuotes,
       list: first,
       parent: item.item,
