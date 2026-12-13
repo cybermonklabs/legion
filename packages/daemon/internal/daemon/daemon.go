@@ -271,6 +271,11 @@ type overrides struct {
 	// owedPasses is a test's read of the workflow runtime's owed-pass timer, called once after
 	// openWorkflow creates it and before the runtime runs. nil, in production, reads nothing.
 	owedPasses func(*owedPassTimer)
+	// workflowOpened is handed the workflow runtime openWorkflow built, before the boot connects
+	// its consumers or runs anything over it, so a whole-daemon test can put a handler beside the
+	// daemon's own and stand in for the filter updates the runtime sends. nil, in production, is
+	// nothing.
+	workflowOpened func(*workflowRuntime)
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
@@ -737,6 +742,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
+		if o.workflowOpened != nil {
+			o.workflowOpened(workflow)
+		}
 		// The boot openWorkflow recorded is named on the hold's session, so a second daemon of the
 		// project is refused naming it.
 		hold.nameBoot(ctx, workflow.bootRecord)
