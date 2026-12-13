@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/url"
@@ -60,7 +61,9 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 			}
 			t.Run(name, func(t *testing.T) {
 				closeOne := closer.start(t)
-				stop := make(chan struct{})
+				ctx, cancel := context.WithCancel(Context(t))
+				end := boundOf(t)
+				progress := make(chan error, 4)
 				var starting sync.WaitGroup
 				var started atomic.Int64
 				if children {
@@ -70,23 +73,41 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 							defer starting.Done()
 							for {
 								select {
-								case <-stop:
+								case <-ctx.Done():
 									return
 								default:
 								}
-								if exec.Command("true").Run() == nil {
+								child := exec.CommandContext(ctx, "true")
+								err := child.Start()
+								if err == nil {
 									started.Add(1)
+									select {
+									case progress <- nil:
+									default:
+									}
+									err = child.Wait()
+								}
+								if err != nil {
+									if ctx.Err() == nil {
+										t.Errorf("start and reap a child beside the closes: %v", err)
+									}
+									select {
+									case progress <- err:
+									case <-ctx.Done():
+									}
+									return
 								}
 							}
 						}()
 					}
 				}
 				defer func() {
-					close(stop)
+					cancel()
 					starting.Wait()
 				}()
 				answered := 0
 				for round := range closer.rounds {
+					before := started.Load()
 					address, reopen := closeOne()
 					// The dial waits for the kernel's answer, to the end of the test's waits
 					// (Context): a refusal, a connection or a reset. A loopback address answers
@@ -105,6 +126,12 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 						time.Sleep(100 * time.Millisecond)
 					case !errors.Is(err, syscall.ECONNREFUSED):
 						t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", round, address, err)
+					}
+					// Without child progress between rounds, every probe can finish before the first fork.
+					for children && started.Load() == before {
+						if err := receive(t, end, "a child to start beside the closes", progress); err != nil {
+							t.Fatalf("round %d: start a child beside the closes: %v", round, err)
+						}
 					}
 					reopen()
 				}

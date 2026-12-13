@@ -3,6 +3,7 @@ package native
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 )
 
 // The body a role holder sends the role service for one receipt, on
@@ -134,15 +135,20 @@ func DecodeRoleReceiptRequest(data []byte) (RoleReceiptRequest, error) {
 	return req, nil
 }
 
+// refusalReasonPattern is a refusal receipt's reason: one lowercase ASCII word, the rule of a dead
+// letter's reason, which the TypeScript twin's REFUSAL_REASON restates. Its bound is
+// RoleReceiptRefusalReasonMaxBytes, not a catch-up verb's.
+var refusalReasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+
 // readRefusal reads the refusal of r's request, refusing one that is no object, a field outside
-// reason and detail, a reason that is no lowercase word (the rule of a catch-up verb and of a dead
-// letter's reason, catchupVerbPattern) or is past RoleReceiptRefusalReasonMaxBytes, and a detail
-// that is empty, holds a control character or is past RoleReceiptRefusalDetailMaxBytes.
+// reason and detail, a reason that is no lowercase word (refusalReasonPattern) or is past
+// RoleReceiptRefusalReasonMaxBytes, and a detail that is empty, holds a control character or is
+// past RoleReceiptRefusalDetailMaxBytes.
 func readRefusal(r *recordReader) *RoleReceiptRefusal {
 	f := r.object("refusal", r.fields["refusal"])
 	f.keys([]string{"reason"}, "detail")
 	refusal := &RoleReceiptRefusal{Reason: f.matching("reason", func(reason string) bool {
-		return len(reason) <= RoleReceiptRefusalReasonMaxBytes && catchupVerbPattern.MatchString(reason)
+		return len(reason) <= RoleReceiptRefusalReasonMaxBytes && refusalReasonPattern.MatchString(reason)
 	}, "one lowercase word")}
 	if f.has("detail") {
 		refusal.Detail = f.text("detail", RoleReceiptRefusalDetailMaxBytes, true)

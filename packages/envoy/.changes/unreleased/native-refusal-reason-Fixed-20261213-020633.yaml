@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Native role-refusal receipts validate their reason independently of catch-up verbs, keeping
+  the 64-byte reason bound and accepting `agent_input_refused` and `envelope_refused` instead of
+  rejecting them at the shorter verb bound.
+time: 2026-12-13T02:06:33Z
+custom:
+  Issue: pr9105
