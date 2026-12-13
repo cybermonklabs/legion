@@ -152,7 +152,11 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if _, take := barrierCalls[callee]; take && !strings.HasPrefix(callee, "treelock.") {
 					return true
 				}
-				if !lifecycleTakes[callee] && !strings.HasPrefix(callee, "treelock.") {
+				// Only a take is refused in a plain transaction's closure: a treelock call that takes no
+				// lock and marks no record (a read's guard, treelock.ProjectRead, or a scope's constructor)
+				// may sit there, as internal/record's fence test puts a read's guard on the context the
+				// read runs under.
+				if _, take := barrierCalls[callee]; !take && !lifecycleTakes[callee] {
 					return true
 				}
 				if opener := plainOpener(stack); opener != "" {
@@ -292,11 +296,13 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 }
 
 // The walk's own control: a planted tree with one site through the runner, one wrapper that opens a
-// plain transaction around a treelifecycle call, one mark of a held record as the runner's outside
-// the runner, one production *Tx helper that calls treelock.HoldExclusiveForTests (which panics in
-// a production binary), and one production file that imports testpg (whose TakeExclusive and Held
-// mark the record) answers the first as a site and the other four as problems, and an empty tree
-// answers an error, not an empty list.
+// plain transaction around a treelifecycle call, one around a treelock take, one mark of a held
+// record as the runner's outside the runner, one production *Tx helper that calls
+// treelock.HoldExclusiveForTests (which panics in a production binary), and one production file
+// that imports testpg (whose TakeExclusive and Held mark the record) answers the first as a site and
+// the other five as problems, and an empty tree answers an error, not an empty list. A plain
+// transaction whose closure guards its read with treelock.ProjectRead, which takes and marks
+// nothing, is no problem.
 func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 	t.Parallel()
 	fixture := t.TempDir()
@@ -313,6 +319,12 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 		"internal/store/plain_site.go": "package store\nfunc (s *Store) Plain(ctx context.Context) error {\n" +
 			"\treturn Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {\n" +
 			"\t\treturn treelifecycle.ConfirmCleanup(ctx, tx, \"P\", \"T\", 1)\n\t})\n}\n",
+		"internal/store/plain_take_site.go": "package store\nfunc (s *Store) PlainTake(ctx context.Context) error {\n" +
+			"\treturn Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {\n" +
+			"\t\treturn treelock.Take(ctx, tx, treelock.Exclusive())\n\t})\n}\n",
+		"internal/store/plain_guard_site.go": "package store\nfunc (s *Store) PlainGuard(ctx context.Context) error {\n" +
+			"\treturn Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {\n" +
+			"\t\tif err := treelock.ProjectRead(ctx); err != nil {\n\t\t\treturn err\n\t\t}\n\t\treturn nil\n\t})\n}\n",
 		"internal/store/helper_site.go": "package store\nfunc helper(ctx context.Context, tx pgx.Tx) error {\n" +
 			"\treturn treelock.Ensure(ctx, tx)\n}\n",
 		"internal/store/mark_site.go": "package store\nfunc mark(ctx context.Context) {\n" +
@@ -346,17 +358,27 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 	slices.Sort(got)
 	want := []string{
 		"internal/store/helper_site.go helper treelock.Ensure(treelock.Ensure)",
+		"internal/store/plain_take_site.go Store.PlainTake treelock.Take(treelock.Exclusive())",
 		"internal/store/scoped_site.go Store.Scoped TransactScoped(treelock.Exclusive())",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("sites = %q, want %q", got, want)
 	}
 	slices.Sort(wrapped)
-	if len(wrapped) != 4 ||
-		!strings.HasPrefix(wrapped[0], "internal/daemon/forged_site.go:2: imports internal/testpg, whose helpers forge the runner's mark") ||
-		!strings.HasPrefix(wrapped[1], "internal/store/hold_site.go:3 zzHoldTx: calls treelock.HoldExclusiveForTests") ||
-		!strings.HasPrefix(wrapped[2], "internal/store/mark_site.go:3 mark: marks a held record as the runner's outside store.TransactScoped") ||
-		!strings.HasPrefix(wrapped[3], "internal/store/plain_site.go:4 Store.Plain: treelifecycle.ConfirmCleanup inside a closure Transact opens") {
-		t.Errorf("wrapped = %q, want the testpg import, the call of HoldExclusiveForTests, the mark outside the runner and the plain transaction around ConfirmCleanup", wrapped)
+	wantWrapped := []string{
+		"internal/daemon/forged_site.go:2: imports internal/testpg, whose helpers forge the runner's mark",
+		"internal/store/hold_site.go:3 zzHoldTx: calls treelock.HoldExclusiveForTests",
+		"internal/store/mark_site.go:3 mark: marks a held record as the runner's outside store.TransactScoped",
+		"internal/store/plain_site.go:4 Store.Plain: treelifecycle.ConfirmCleanup inside a closure Transact opens",
+		"internal/store/plain_take_site.go:4 Store.PlainTake: treelock.Take inside a closure Transact opens",
+	}
+	if len(wrapped) != len(wantWrapped) {
+		t.Errorf("wrapped = %q, want the testpg import, the call of HoldExclusiveForTests, the mark outside the runner and the plain transactions around ConfirmCleanup and Take, and not the read guard", wrapped)
+		return
+	}
+	for i, prefix := range wantWrapped {
+		if !strings.HasPrefix(wrapped[i], prefix) {
+			t.Errorf("wrapped[%d] = %q, want %q…", i, wrapped[i], prefix)
+		}
 	}
 }
