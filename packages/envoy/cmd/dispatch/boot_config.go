@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -63,6 +64,11 @@ type bootConfig struct {
 	// checks include the exact name merge-window; otherwise the effective cap is 0.
 	// A repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// MergeBotModes is DISPATCH_MERGE_BOT_MODES, each repository's merge bot mode (mergeBotModes);
+	// a repository it does not name is off.
+	MergeBotModes mergebot.Modes
+	// MergeBotGroupSizes is the configured maximum N for each print-mode repository.
+	MergeBotGroupSizes mergebot.GroupSizes
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
 	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.

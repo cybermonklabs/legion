@@ -57,10 +57,10 @@ type startupState struct {
 	cancel      context.CancelFunc
 
 	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
-	// server and the readiness gate first, and serveErr is that server's. In step-off mode serve
-	// makes the listener and the server, and the gate stays nil. registration is this process's
-	// row in the registry of live server processes once the registry admitted it: in
-	// registerBeforeLoops in step-on mode, in serve in step-off mode.
+	// server and the readiness gate after the publisher's stream check, and serveErr is that
+	// server's. In step-off mode serve makes the listener and the server, and the gate stays nil.
+	// registration is this process's row in the registry of live server processes once the
+	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
@@ -72,18 +72,19 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database       *store.Store
-	renamePairs    []store.RepoRename
-	renamesErr     error
-	renames        refs.Renames
-	mergeWindow    []string
-	approvalCheck  mergewindow.ApprovalCheck
-	attributor     *delivery.Attributor
-	webDistDir     string
-	release        readiness.Build
-	dashboardEntry string
-	releaseEnv     releasePassEnv
-	fileStore      files.Store
+	database           *store.Store
+	renamePairs        []store.RepoRename
+	renamesErr         error
+	renames            refs.Renames
+	mergeWindow        []string
+	approvalCheck      mergewindow.ApprovalCheck
+	mergeableReadSince time.Time
+	attributor         *delivery.Attributor
+	webDistDir         string
+	release            readiness.Build
+	dashboardEntry     string
+	releaseEnv         releasePassEnv
+	fileStore          files.Store
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
 	searchIndexesInBackground bool

@@ -101,6 +101,7 @@ func (state *startupState) registerBeforeLoops() bool {
 // stored vectors with, from which every process's queue takes the one identity that embeds and
 // drops (embedqueue, active.go); and whether it stores files in a bucket, which keeps an upload's
 // bytes in its row as well while any live process has none, and refuses backfill-files meanwhile.
+// Its mergeability barrier tells the window's readers when this process first required fresh reads.
 // The gate is nil in step-off mode.
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	embedderIdentity := ""
@@ -108,13 +109,14 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		embedderIdentity = state.embedder.Identity()
 	}
 	return joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   state.release.DashboardBuild,
-		SigningKeys:      state.signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        state.fileStore != nil,
+		Commit:             buildCommit,
+		DashboardBuild:     state.release.DashboardBuild,
+		SigningKeys:        state.signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   embedderIdentity,
+		FileStore:          state.fileStore != nil,
+		MergeableReadSince: state.mergeableReadSince,
 	}, state.release.DashboardAssets, state.gate)
 }
 

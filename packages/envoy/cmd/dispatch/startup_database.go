@@ -161,7 +161,13 @@ func (startup *startupState) openDatabase() {
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
 	}
-	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck)
+	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
+	if err != nil {
+		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
+		os.Exit(1)
+	}
+	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+		WithMergeableReadSince(mergeableReadSince)
 
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
@@ -215,6 +221,7 @@ func (startup *startupState) openDatabase() {
 	startup.renames = renames
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
+	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
 	startup.release = release

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -307,6 +308,44 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
 	if err := mergewindow.CheckQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return nil
+}
+
+// mergeBotModes is DISPATCH_MERGE_BOT_MODES as the boot takes it, each repository one of repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseModes): unset, every
+// repository's bot is off, and a refused entry refuses the start, naming the setting.
+func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
+	modes, err := mergebot.ParseModes(env.get("DISPATCH_MERGE_BOT_MODES"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return modes, nil
+}
+
+// mergeBotModesWithoutRepos checks the mode entries without membership while the repository
+// list is refused, as mergeWindowQueueCapsWithoutRepos does for caps.
+func mergeBotModesWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return nil
+}
+
+// mergeBotGroupSizes requires a fixed N for each repository in print mode.
+func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
+	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return sizes, nil
+}
+
+// mergeBotGroupSizesWithoutRepos checks explicit sizes while the repository list is refused.
+// No accepted modes name print repositories whose missing sizes could be judged.
+func mergeBotGroupSizesWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
 	}
 	return nil
 }

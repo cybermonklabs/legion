@@ -34,14 +34,28 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	mergeWindowReposValid := err == nil
 	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
 	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
-	// A refused repository list names no repository to hold a queue cap or the approval check to,
-	// so while it is refused they are judged only by the rules that need no list.
+	// A refused repository list withholds membership checks, not the settings' own syntax,
+	// values or uniqueness rules.
 	if mergeWindowReposValid {
 		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeWindowQueueCapsWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	if mergeWindowReposValid {
+		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotModesWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_BOT_MODES", err)
+	// A refused modes setting yields no print repositories to require a size for; explicit
+	// sizes are still checked independently.
+	if mergeWindowReposValid {
+		boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
+	} else {
+		err = mergeBotGroupSizesWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
