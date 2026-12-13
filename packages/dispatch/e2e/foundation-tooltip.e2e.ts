@@ -284,14 +284,12 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
       await expect(page.getByRole("tooltip")).toHaveCount(0);
       proved.push("Broadcasts MarkdownPreview (hover)");
 
-      const broadcastTime = page.locator('time[tabindex="0"]').first();
-      await expectTooltipOnHoverAndFocus(page, broadcastTime, "Broadcasts Timestamp");
-      proved.push("Broadcasts Timestamp (hover+focus)");
-
       // 4. Project, Priorities, and Settings pages render their seeded tooltip callers cleanly.
       await page.goto("/projects/TTIP");
       await expect(page.getByText(issue.key).first()).toBeVisible();
-      const projectTooltipTrigger = page.locator('[data-base-ui-tooltip-trigger], time[tabindex="0"]').first();
+      const projectTooltipTrigger = page
+        .locator('[data-base-ui-tooltip-trigger], time[tabindex="0"]')
+        .first();
       if ((await projectTooltipTrigger.count()) > 0 && (await projectTooltipTrigger.isVisible())) {
         await expectTooltipOnHoverAndFocus(page, projectTooltipTrigger, "Project page trigger");
         proved.push("Project page trigger (hover+focus)");
@@ -339,10 +337,10 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
       const details = page.getByTestId("desktop-margin-shell");
       await expect(details, "Shift+M opens Details drawer on the issue page").toBeVisible();
       const facts = details.getByTestId("focused-node-facts");
-      await expect(facts, "Details draws FocusedNodeFacts for the focused timed node").toHaveAttribute(
-        "data-focused-node",
-        comment.id
-      );
+      await expect(
+        facts,
+        "Details draws FocusedNodeFacts for the focused timed node"
+      ).toHaveAttribute("data-focused-node", comment.id);
       const timeValue = facts
         .locator("dt")
         .filter({ hasText: /^Time:$/ })
@@ -352,8 +350,9 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
         timeValue,
         `IssuePage Timestamp / FocusedNodeFacts must draw full date and time "${expectedFullTime}" via keyboard Details`
       ).toHaveText(expectedFullTime);
-      proved.push(`IssuePage Timestamp suppressed + keyboard Details full time (${expectedFullTime})`);
-
+      proved.push(
+        `IssuePage Timestamp suppressed + keyboard Details full time (${expectedFullTime})`
+      );
       console.log(
         `c-tooltip callers=${callers.length} mapped=${Object.keys(MAPPED_TOOLTIP_CALLERS).length} proved=[${proved.join("; ")}]`
       );

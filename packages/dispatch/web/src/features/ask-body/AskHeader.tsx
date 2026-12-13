@@ -288,7 +288,9 @@ function DrawnAskHeader({
             : undefined
         }
         kind={
-          place === "card" && !inBlock ? { kind: "question", word: ASK_LINE_WORDS.kind } : undefined
+          place === "card" && !inBlock
+            ? { kind: "question", word: ASK_LINE_WORDS.kind, dataAttributes: marks?.pageChrome }
+            : undefined
         }
         who={provenance ? askWho(place, asker, marks) : undefined}
         time={

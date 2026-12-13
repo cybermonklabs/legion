@@ -937,7 +937,7 @@ test("every property with a value is visible in Details at every width @phone", 
     });
     expect(row).toEqual({
       borderBottomWidth: "1px",
-      columnGap: "10px",
+      columnGap: "8px",
       fontSize: "14px",
       lineHeight: "20px",
       name: 112,

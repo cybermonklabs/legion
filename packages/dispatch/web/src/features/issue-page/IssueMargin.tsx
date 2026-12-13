@@ -462,12 +462,11 @@ export function IssueMarginPanel({
     </span>
   );
 
-  return (
-    <OverlayModalProvider modal>
-      <div className="flex min-w-0 flex-col gap-3" ref={panel}>
-        <PropertySection
-          drawerBox={drawerBox}
-          headingRef={developmentHeading}
+  const body = (
+    <div className="flex min-w-0 flex-col gap-3" ref={panel}>
+      <PropertySection
+        drawerBox={drawerBox}
+        headingRef={developmentHeading}
         name="development"
         sections={sections}
       >
@@ -952,7 +951,7 @@ export function IssueMarginPanel({
         issueKey={issue.key}
       />
       <DetailsHistory issue={issue} state={state} />
-      </div>
-    </OverlayModalProvider>
+    </div>
   );
+  return <OverlayModalProvider modal>{body}</OverlayModalProvider>;
 }

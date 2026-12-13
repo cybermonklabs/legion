@@ -433,6 +433,7 @@ function DetailsDrawer({
             hidden={!open}
             tabIndex={phoneOpen ? -1 : undefined}
             ref={(element) => {
+              box.current = element;
             }}
             style={isPhoneViewport ? undefined : { width: `${width}px` }}
           >

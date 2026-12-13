@@ -63,9 +63,7 @@
       "route": "/agents/broadcasts",
       "rootSelector": "main .design-row",
       "requiredPlaces": [],
-      "expectedWords": [
-        { "place": "root", "words": "Broadcast baseline message" }
-      ],
+      "expectedWords": [{ "place": "root", "words": "Broadcast baseline message" }],
       "orderedFields": [
         {
           "place": "root",
@@ -79,9 +77,7 @@
       "route": "/agents",
       "rootSelector": "main [data-agent-name]",
       "requiredPlaces": [],
-      "expectedWords": [
-        { "place": "root", "words": "Header states live agent" }
-      ],
+      "expectedWords": [{ "place": "root", "words": "Header states live agent" }],
       "orderedFields": []
     }
   ]

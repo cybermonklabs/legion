@@ -19,7 +19,7 @@ import {
   createIssue,
   createProject,
 } from "./api";
-import { badgeOf, pressMenuItem, rewriteRule, rewriteText } from "./ask-card";
+import { badgeOf, keptRewrite, pressMenuItem, rewriteRule, rewriteText } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { test } from "./test";
 import { asUser } from "./users";
@@ -333,7 +333,7 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
         { description: "No shift past 1 px.", label: "Holds still" },
         { description: "Needs adjustment.", label: "Shifted" },
       ];
-      await createAsk(issue.key, {
+      const createdAsk = await createAsk(issue.key, {
         options,
         question: questionText,
         urgency: "high",
@@ -429,8 +429,8 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
         );
 
         const rewrittenQuestion = `Rewritten ${width}px header stability question?`;
-        const validRewrite = rewriteText(rewrittenQuestion, options);
-        await setModelRules([rewriteRule(validRewrite, { delayMs: 0 })]);
+        const validRewrite = await keptRewrite(createdAsk.id, () => rewrittenQuestion);
+        await setModelRules([rewriteRule(validRewrite, { delayMs: 200 })]);
         await badge.click();
         await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
         expectStableHeight(
@@ -447,8 +447,14 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
         // Write states: pending (held) -> failed (500) -> done (Retry) (negative control 1).
         const rewrittenText = card.getByText(rewrittenQuestion).first();
         await expect(rewrittenText).toBeVisible();
-        const preWriteQuestion = await readBox(rewrittenText, `AskCard ${width}px pre-write question`);
-        const preWriteButton = await readBox(answerButton, `AskCard ${width}px pre-write Answer button`);
+        const preWriteQuestion = await readBox(
+          rewrittenText,
+          `AskCard ${width}px pre-write question`
+        );
+        const preWriteButton = await readBox(
+          answerButton,
+          `AskCard ${width}px pre-write Answer button`
+        );
         const preWriteHeader = await readBox(header, `AskCard ${width}px pre-write header`);
 
         let releaseWrite: () => void = () => {};
@@ -544,9 +550,11 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
         await expect(keepButton).toBeVisible();
 
         const beforeHeader = await readBox(decisionHeader, `DecisionCard ${width}px idle header`);
-        const beforeHeading = await readBox(decisionHeading, `DecisionCard ${width}px idle heading`);
+        const beforeHeading = await readBox(
+          decisionHeading,
+          `DecisionCard ${width}px idle heading`
+        );
         const beforeKeep = await readBox(keepButton, `DecisionCard ${width}px idle Keep button`);
-
         await keepButton.click();
         await expect(keepButton).toBeDisabled();
         expectStableHeight(
