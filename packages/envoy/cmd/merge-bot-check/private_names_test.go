@@ -256,9 +256,41 @@ func TestPrivateNamesUnstartedNewerRunIsNotAnOldSuccess(t *testing.T) {
 			record := readFixture[privateNamesRecord](t, "private-names", "rerun-after-success")
 			runs := record.CheckRuns[strings.Repeat("c", 40)]
 			runs[1].Status = status
-			wrong, err := privateNamesWrong(runs, record.Groups[0].PassAt)
+			wrong, err := privateNamesWrong(runs, strings.Repeat("c", 40), record.Groups[0].PassAt)
 			if err != nil || wrong {
 				t.Fatalf("unstarted %s run = wrong %t, error %v; want no wrong row", status, wrong, err)
+			}
+		})
+	}
+}
+
+func TestPrivateNamesRejectsForeignRunIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, runName, head string
+		want                int
+	}{
+		{"matching", "private-names", strings.Repeat("a", 40), 1},
+		{"foreign check", "other-check", strings.Repeat("a", 40), 3},
+		{"foreign head", "private-names", strings.Repeat("b", 40), 3},
+		{"missing name", "", strings.Repeat("a", 40), 3},
+		{"missing head", "private-names", "", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := readFixture[privateNamesRecord](t, "private-names", "success-before-pass")
+			checkRun := &record.CheckRuns[strings.Repeat("a", 40)][0]
+			checkRun.Name, checkRun.HeadSHA = tc.runName, tc.head
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "record.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"private-names", "--from-file", path}, &stdout, &stderr)
+			if code != tc.want || tc.want == 3 && !strings.Contains(stderr.String(), "UNKNOWN") {
+				t.Fatalf("exit=%d stdout=%s stderr=%s; want exit %d", code, &stdout, &stderr, tc.want)
 			}
 		})
 	}
