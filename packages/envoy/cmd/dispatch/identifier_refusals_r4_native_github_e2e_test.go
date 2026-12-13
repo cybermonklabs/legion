@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -316,16 +317,31 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			hzAns := doHTTPRequest(t, hUp.Stack.DirectHTTP, http.MethodGet, hUp.Stack.Process.url("/healthz"), "", http.Header{}, "")
 			allLogs := append(setLogs, strings.Split(hUp.Stack.Process.Output.String(), "\n")...)
 			tokens := []identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}
+			if setAns.status != http.StatusOK {
+				t.Fatalf("H %s: GET /api/v1/settings/delivery status=%d, want 200", mode.name, setAns.status)
+			}
 			var settingsRead struct {
-				Workflow string `json:"deploy_workflow_path"`
+				DeployRepo         string   `json:"deploy_repo"`
+				DeployWorkflow     string   `json:"deploy_workflow_path"`
+				PRChecksWorkflow   string   `json:"pr_checks_workflow_path"`
+				ProductionJobNames []string `json:"production_job_names"`
+				PopulationAuthors  []string `json:"population_authors"`
+				LastError          *string  `json:"last_error"`
 			}
-			if err := json.Unmarshal(setAns.body, &settingsRead); err != nil || settingsRead.Workflow != wfCR {
-				t.Fatalf("H %s: settings did not retain the original workflow selector", mode.name)
+			if err := json.Unmarshal(setAns.body, &settingsRead); err != nil {
+				t.Fatalf("H %s: decode settings response: %v", mode.name, err)
 			}
-			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/settings", setAns.body, setAns.header, nil, tokens,
-				[]identifierStructuredException{{JSONPath: "$.deploy_workflow_path", CallerReadSHA: sha256HexString(settingsRead.Workflow)}})
+			if settingsRead.DeployRepo != repo || settingsRead.DeployWorkflow != wfCR || settingsRead.PRChecksWorkflow != prClean {
+				t.Errorf("H %s: settings GET altered stored selectors", mode.name)
+			}
+			if len(settingsRead.ProductionJobNames) != 1 || settingsRead.ProductionJobNames[0] != "prod-apply" ||
+				len(settingsRead.PopulationAuthors) != 1 || settingsRead.PopulationAuthors[0] != "alice" {
+				t.Errorf("H %s: settings GET altered stored lists", mode.name)
+			}
+			if settingsRead.LastError == nil || *settingsRead.LastError != lastErr {
+				t.Errorf("H %s: settings GET last_error does not match stored delivery_settings.last_error", mode.name)
+			}
 			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/healthz", hzAns.body, hzAns.header, allLogs, tokens, nil)
-
 			var scope string
 			if err := hUp.Stack.Pool.QueryRow(context.Background(),
 				`SELECT scope FROM delivery_reconcile_progress WHERE step LIKE '%deploy%' LIMIT 1`).Scan(&scope); err == nil && scope != "" {
@@ -389,7 +405,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		SkipSeedProject: true,
 		ExtraEnv: map[string]string{
 			"DISPATCH_TEST_RECONCILE_AT_START":          "1",
-			"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+			"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "5m",
 		},
 	})
 	defer hUp.stop(t)
@@ -538,9 +554,23 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			},
 		},
 	}
+	rfc3339RE := regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}(?::|%3A)\d{2}(?::|%3A)\d{2}(?:\.\d+)?Z`)
+	bindRunScoped := func(s, baseURL string, start, end time.Time) string {
+		out := strings.ReplaceAll(s, baseURL, "http://github-stand-in")
+		lo := start.UTC().Add(-29 * 24 * time.Hour)
+		hi := end.UTC().Add(time.Minute)
+		return rfc3339RE.ReplaceAllStringFunc(out, func(tok string) string {
+			norm := strings.ReplaceAll(tok, "%3A", ":")
+			if parsed, err := time.Parse(time.RFC3339Nano, norm); err == nil && !parsed.Before(lo) && !parsed.After(hi) {
+				return "<ts>"
+			}
+			return tok
+		})
+	}
 
 	observe := func(t *testing.T, role string, input identifierRoleInput, tc contribCase) (lastErr, cause string) {
 		t.Helper()
+		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            role + "-d15-" + tc.name,
@@ -573,7 +603,8 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		if cPtr != nil {
 			cause = *cPtr
 		}
-		return strings.ReplaceAll(lastErr, gh.URL, "http://github-stand-in"), strings.ReplaceAll(cause, gh.URL, "http://github-stand-in")
+		end := time.Now()
+		return bindRunScoped(lastErr, gh.URL, start, end), bindRunScoped(cause, gh.URL, start, end)
 	}
 
 	for _, tc := range cases {

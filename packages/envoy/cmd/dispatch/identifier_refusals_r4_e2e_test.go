@@ -105,6 +105,17 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 	r4NativeCasesMu.Unlock()
 	slices.Sort(names)
 
+	t.Run("coverage", func(t *testing.T) {
+		refs := make([]r4CaseRef, 0, len(names))
+		for _, name := range names {
+			tc := cases[name]
+			refs = append(refs, r4CaseRef{Name: tc.Name, PRow: tc.PRow, DRows: tc.DRows})
+		}
+		for _, problem := range r4NativeCheckCoverage(refs) {
+			t.Error(problem)
+		}
+	})
+
 	for _, name := range names {
 		tc := cases[name]
 		t.Run(tc.Name, func(t *testing.T) {
