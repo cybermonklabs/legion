@@ -56,7 +56,7 @@ func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *tes
 		}),
 		withProjectTokens(&tokens))
 	g.store.mu.Lock()
-	g.store.claims = append(g.store.claims, supervise.Claim{Token: reviewer, Issue: testTree, Role: checker, Generation: 1})
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: reviewer, Project: testProject, Issue: testTree, Role: checker, Generation: 1})
 	g.store.mu.Unlock()
 	name := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name
 	const initialReview = "ghs_review_first_sjawhar"
@@ -560,8 +560,8 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 	}
 	g.store.mu.Lock()
 	g.store.claims = append(g.store.claims,
-		supervise.Claim{Token: checkerToken, Issue: testTree, Role: checker, Generation: 1},
-		supervise.Claim{Token: secondImplementer, Issue: testTree, Role: claim.RoleImplementer, Generation: 1})
+		supervise.Claim{Token: checkerToken, Project: testProject, Issue: testTree, Role: checker, Generation: 1},
+		supervise.Claim{Token: secondImplementer, Project: testProject, Issue: testTree, Role: claim.RoleImplementer, Generation: 1})
 	g.store.mu.Unlock()
 
 	holds := func(slot claim.Role) string {

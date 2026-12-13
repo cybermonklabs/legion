@@ -106,7 +106,7 @@ func crashRelayOfTheReleaseBefore(t *testing.T) {
 		t.Parallel()
 		rig, event, toB := twoSessionStart(t, "15")
 		const a, b, role = "ses_cr15_a", "ses_cr15_b", "cr15"
-		pull, err := rig.consumers.Pull(rig.ctx, a)
+		pull, err := rig.consumers.Pull(rig.ctx, a, fixedConsumerName(t, a))
 		if err != nil {
 			t.Fatalf("pull %s's session consumer as the release before's relay does: %v", a, err)
 		}

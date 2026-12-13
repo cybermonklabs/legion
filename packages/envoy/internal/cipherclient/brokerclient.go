@@ -24,12 +24,12 @@
 // and testdata/renewal.json holds both clients to it (TestRenewalCorpus).
 //
 // When it waits: the broker answers 503 with Retry-After when it could not check the identity's
-// token because the key set of that token's issuer could not be read (UnavailableError), and the
-// token may well be sound once that wait has passed. The client keeps the moment the wait ends,
-// read as at most a minute on (maxRetryAfter), and sends no trade before it: Token and
-// AirlockPlaceholder wait for it inside their context for as long as its deadline, or two minutes
-// where it has none (callBound), leaves room, and Run waits the larger of its own step and that
-// wait. The TypeScript client keeps the same rule.
+// token because the discovery document or the key set of that token's issuer could not be read
+// (UnavailableError), and the token may well be sound once that wait has passed. The client keeps
+// the moment the wait ends, read as at most a minute on (maxRetryAfter), and sends no trade before
+// it: Token and AirlockPlaceholder wait for it inside their context for as long as its deadline,
+// or two minutes where it has none (callBound), leaves room, and Run waits the larger of its own
+// step and that wait. The TypeScript client keeps the same rule.
 //
 // What it refuses to do: hand out a token it could not renew. Token answers the held token while
 // that token is live and the broker is merely unreachable, and answers the error once the broker
@@ -118,8 +118,8 @@ const (
 	callBound = 2 * time.Minute
 	// issuerUnavailable is the code the broker's token endpoint names beside OAuth's
 	// temporarily_unavailable for a trade whose subject or actor token it could not check because
-	// the key set of that token's issuer could not be read (internal/cipher/oauth,
-	// keySetUnreadable), with Retry-After.
+	// the discovery document or the key set of that token's issuer could not be read
+	// (internal/cipher/oauth, keySetUnreadable), with Retry-After.
 	issuerUnavailable = "ISSUER_UNAVAILABLE"
 )
 
@@ -303,16 +303,16 @@ func IsFinalRefusal(err error) bool {
 // 5xx. It is never a refusal (RefusedError, which is read only from a 4xx) and never final
 // (IsFinalRefusal), so every caller that reads each failure but a permanent RefusedError as one a
 // later trade may cure reads it so. The outage the broker names is its answer when it could not
-// check the identity's token because the key set of that token's issuer could not be read: 503
-// temporarily_unavailable with the code ISSUER_UNAVAILABLE (IssuerUnavailable) and a Retry-After
-// of the spacing of its reads of that set. A 503 that asks for a wait keeps this client from
-// sending a trade before that wait has passed (outageLeft).
+// check the identity's token because the discovery document or the key set of that token's issuer
+// could not be read: 503 temporarily_unavailable with the code ISSUER_UNAVAILABLE
+// (IssuerUnavailable) and a Retry-After of the spacing of its reads of that set. A 503 that asks
+// for a wait keeps this client from sending a trade before that wait has passed (outageLeft).
 type UnavailableError struct {
 	// Status is the answer's HTTP status.
 	Status int
 	// OAuthError and Code are the answer's `error` and `code` members as the broker wrote them,
-	// empty where it named none: temporarily_unavailable and ISSUER_UNAVAILABLE through a key set
-	// that could not be read.
+	// empty where it named none: temporarily_unavailable and ISSUER_UNAVAILABLE through a
+	// discovery document or key set that could not be read.
 	OAuthError, Code string
 	// RetryAfter is the wait the answer's Retry-After names (serverwait.Read), read as at most
 	// maxRetryAfter, and zero where it names none.
@@ -328,7 +328,8 @@ type UnavailableError struct {
 func (e *UnavailableError) Error() string { return e.text }
 
 // IssuerUnavailable reports whether this is the broker's answer that it could not check the
-// identity's token, because the key set of that token's issuer could not be read.
+// identity's token, because the discovery document or the key set of that token's issuer could
+// not be read.
 func (e *UnavailableError) IssuerUnavailable() bool { return e.Code == issuerUnavailable }
 
 // outageGate is the wait a 503 asked for: no trade goes to the broker before until, and a call
@@ -515,14 +516,15 @@ func (c *Client) Now() time.Time { return c.now() }
 // with no identity.
 //
 // A 503 that asks for a wait (an UnavailableError with a RetryAfter, the broker's answer when it
-// could not read the key set of the identity's issuer among them) is waited out where no live
-// token is in hand: Token sends no trade before the wait has passed and then trades again, for as
-// long as ctx's deadline, or callBound where it has none, leaves room for the next wait, and then
-// answers the outage, saying how long it tried (waitOut). A call whose deadline leaves no room for
-// the wait answers the outage at once and sends nothing. The wait holds no lock, so neither Run,
-// Drop nor another Token waits behind it, and a held token still live is answered at once through
-// it, with no trade and no wait. Every other failure is answered after one trade; a caller that
-// waits for a registration to land runs Run, which trades again.
+// could not read the discovery document or the key set of the identity's issuer among them) is
+// waited out where no live token is in hand: Token sends no trade before the wait has passed and
+// then trades again, for as long as ctx's deadline, or callBound where it has none, leaves room
+// for the next wait, and then answers the outage, saying how long it tried (waitOut). A call
+// whose deadline leaves no room for the wait answers the outage at once and sends nothing. The
+// wait holds no lock, so neither Run, Drop nor another Token waits behind it, and a held token
+// still live is answered at once through it, with no trade and no wait. Every other failure is
+// answered after one trade; a caller that waits for a registration to land runs Run, which
+// trades again.
 func (c *Client) Token(ctx context.Context) (*Token, error) {
 	return waitOut(ctx, c, func() (*Token, error) {
 		c.mu.Lock()
@@ -1074,7 +1076,7 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 	outage := &UnavailableError{Status: status, OAuthError: answer.Error, Code: answer.Code, RetryAfter: min(wait, maxRetryAfter)}
 	words := c.brokerURL.Words(answer.Error)
 	if outage.IssuerUnavailable() {
-		outage.text = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's key set could not be read: HTTP %d %s",
+		outage.text = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d %s",
 			shown, refusedIdentity(c.subject), status, words)
 	} else {
 		outage.text = fmt.Sprintf("the broker at %s answered HTTP %d %s", shown, status, words)

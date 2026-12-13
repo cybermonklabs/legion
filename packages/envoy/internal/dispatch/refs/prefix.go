@@ -10,8 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // prefixCandidateLimit bounds what one ResolvePrefix read loads, and what ResolvePrefixes loads
@@ -36,15 +39,22 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // takes its document's owner, and a document candidate of a project sets neither, its own Ref
 // being that document. An item with no owner of either kind - a direct message - sets neither.
 //
-// FirstLine is the head of what a person reads to tell two candidates apart, as the function
-// FirstLine cuts it: an ask's question, a comment's or a message's body, a document's name, a
-// block's text. A direct message's is left out for a caller that may not read the conversation
-// (Viewer).
+// FirstLine is the head of what a person reads to tell two candidates apart: an ask's question,
+// a comment's or a message's body and a document's name, each as the function FirstLine cuts it,
+// and a block's text, as firstLineOfPiece cuts it. A direct message's is left out for a caller
+// that may not read the conversation (Viewer).
 //
 // FirstLineTree is the display tree of FirstLine, which this package never fills: the API fills
 // it for a caller that sends `Dispatch-Trees: 1`, beside the first line of every candidate but a
 // document's, whose first line is its file's name (api.writeAmbiguousID). It is absent wherever
 // FirstLine is.
+//
+// FirstLinePiece is whether FirstLine is read as a piece of the text it was cut from, a U+FEFF it
+// starts with being its first character, rather than as the whole text it starts, whose leading
+// U+FEFF is a byte order mark: the piece the function FirstLine answers for an item's text, and
+// always for a block's, whose text is a piece of its document (firstLineOfPiece). It is the rule
+// FirstLine was cut by, carried to the read of FirstLineTree, which reads a piece through
+// pmdoc.PieceMarkdown; no answer carries it.
 //
 // EditedAt, DeletedAt and DeletedBy are a comment's or a message's marks, as the reads of the post
 // itself carry them (model.Comment, model.Message): the time its author last edited it, and the
@@ -53,16 +63,17 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // and on a candidate of any other kind; a block candidate is a block of a document
 // (blockPrefixCandidates), which no correction marks.
 type Candidate struct {
-	Kind          string            `json:"kind"`
-	ID            string            `json:"id"`
-	Ref           string            `json:"ref"`
-	IssueKey      string            `json:"issue_key,omitempty"`
-	Document      string            `json:"document,omitempty"`
-	FirstLine     string            `json:"first_line,omitempty"`
-	FirstLineTree model.DisplayTree `json:"first_line_tree,omitempty"`
-	EditedAt      *time.Time        `json:"edited_at,omitempty"`
-	DeletedAt     *time.Time        `json:"deleted_at,omitempty"`
-	DeletedBy     *model.Actor      `json:"deleted_by,omitempty"`
+	Kind           string                   `json:"kind"`
+	ID             string                   `json:"id"`
+	Ref            string                   `json:"ref"`
+	IssueKey       string                   `json:"issue_key,omitempty"`
+	Document       string                   `json:"document,omitempty"`
+	FirstLine      string                   `json:"first_line,omitempty"`
+	FirstLinePiece bool                     `json:"-"`
+	FirstLineTree  displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
+	EditedAt       *time.Time               `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time               `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor             `json:"deleted_by,omitempty"`
 }
 
 type ErrPrefixAmbiguous struct {
@@ -122,7 +133,7 @@ type Scope struct {
 // It is its two halves composed: the read of the candidates (readPrefixCandidates) and the choice
 // among them (choosePrefixCandidate). Both callers that resolve one short id at a time read the
 // same candidates and choose by the same rule (pickPrefixCandidate): the resolver that rewrites a
-// body's short ids as it is indexed (text.Resolver.Items), for the source's writer, with the zero
+// body's short ids as it is indexed (mentions.Resolver.Items), for the source's writer, with the zero
 // Viewer and the owner the reference names, which reads the two halves itself
 // (Reader.resolveItem), and the API route that resolves one id for a person or a session through
 // this function, with the viewer it authenticated and, where its route names no owner, the whole
@@ -154,7 +165,7 @@ type Scope struct {
 // the answer to the caller who wrote it; the resolver never builds one, since it chooses among the
 // candidates by value (pickPrefixCandidate).
 //
-// prefix is an id written short as text.IsIDPrefix reads one: at least eight of the hex digits
+// prefix is an id written short as mentions.IsIDPrefix reads one: at least eight of the hex digits
 // and hyphens an id's lowercase text form is written with, compared without case, and never a
 // whole id, since an exact id needs no resolving and always wins. A value IsIDPrefix refuses is a
 // programming error at the call site - every caller reads the id out of a reference the same
@@ -170,7 +181,7 @@ type Scope struct {
 // index serves; a prefix whose hyphens are not where a uuid's are can start no id and matches
 // nothing without a query. A block's is matched among the block ids of the one document version
 // named. Either way it is one query, which fills every candidate's first line too.
-func ResolvePrefix(ctx context.Context, q Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) (Candidate, error) {
+func ResolvePrefix(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) (Candidate, error) {
 	found, err := readPrefixCandidates(ctx, q, who, kind, scope, prefix, viewer)
 	if err != nil {
 		return Candidate{}, err
@@ -178,8 +189,8 @@ func ResolvePrefix(ctx context.Context, q Queryer, who model.Actor, kind string,
 	return choosePrefixCandidate(kind, prefix, found)
 }
 
-func readPrefixCandidates(ctx context.Context, q Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
-	if !text.IsIDPrefix(prefix) {
+func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+	if !mentions.IsIDPrefix(prefix) {
 		return nil, nil
 	}
 	switch kind {
@@ -236,7 +247,7 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
 // of them. Its errors name the table it reads, which kind chooses and does not spell
 // (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -290,7 +301,7 @@ func itemPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, kind
 // the session, or the session authored one of the messages of the thread, found back down
 // in_reply_to. A human needs neither arm, and nor does an index-time resolver, which reads no
 // direct message's first line at all.
-func messagePrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -364,12 +375,12 @@ func messagePrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, s
 // with the prefix it wrote (ResolvePrefix).
 func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{
-		Kind:      kind,
-		ID:        id,
-		Ref:       itemRef(kind, issueKey, project, slug, id),
-		FirstLine: FirstLine(body, origins),
-		EditedAt:  marks.editedAt,
+		Kind:     kind,
+		ID:       id,
+		Ref:      itemRef(kind, issueKey, project, slug, id),
+		EditedAt: marks.editedAt,
 	}
+	candidate.FirstLine, candidate.FirstLinePiece = FirstLine(body, origins)
 	var err error
 	if candidate.DeletedAt, candidate.DeletedBy, err = marks.deleted(); err != nil {
 		return Candidate{}, fmt.Errorf("decode the delete mark of a candidate: %w", err)
@@ -386,7 +397,7 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 // artifactPrefixCandidates is the documents and files prefix names, oldest id first. A document
 // is owned by an issue or by a project, never by a document, so a document scope names nothing.
 // A document who may not see is none of them.
-func artifactPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -417,7 +428,8 @@ func artifactPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, 
 }
 
 func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "artifact", ID: *document.id, FirstLine: FirstLine(name, origins)}
+	candidate := Candidate{Kind: "artifact", ID: *document.id}
+	candidate.FirstLine, _ = FirstLine(name, origins)
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = parent.Ref
 	}
@@ -436,7 +448,7 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
 // who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
 // id, whichever version names it.
-func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}
@@ -482,10 +494,12 @@ func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, sco
 
 // blockCandidate is one block of document as a candidate, body being its text: addressed under
 // its document's reference and owned by its document's owner, the issue, or else the project
-// document itself. origins are the server's, whose dashboard URLs in body are references
-// (FirstLine).
+// document itself. Its first line is cut from body as a piece of the document wherever it stands
+// (firstLineOfPiece), as the block's excerpt is (BlockExcerpt), and is read as one
+// (Candidate.FirstLinePiece). origins are the server's, whose dashboard URLs in body are
+// references.
 func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: FirstLine(body, origins)}
+	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: firstLineOfPiece(body, origins), FirstLinePiece: true}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = BlockRef(parent.Ref, blockID)
 		if document.issueKey != nil {

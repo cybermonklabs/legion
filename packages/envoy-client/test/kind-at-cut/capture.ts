@@ -382,6 +382,9 @@ try {
       slug: `/api/v1/issues/${scenario.issue}/artifacts/${scenario.slug}`,
       list: `/api/v1/issues/${scenario.issue}/artifacts`,
       issue: `/api/v1/issues/${scenario.issue}`,
+      // The issue read this reader sends (DispatchClient.getIssue): it asks Dispatch to count no
+      // backlinks, which a Dispatch older than the parameter ignores.
+      "issue-no-count": `/api/v1/issues/${scenario.issue}?referenced_by_count=none`,
       "project-list": `/api/v1/projects/${scenario.project}/artifacts`,
       "data-slug": `/api/v1/issues/${scenario.issue}/artifacts/data-txt`,
     };

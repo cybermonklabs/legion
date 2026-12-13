@@ -1,6 +1,6 @@
 /** @stack real the server's decisions read sorts the view; a sent Change is re-read */
 import { isIdPrefix } from "@legion/contracts";
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -10,11 +10,23 @@ import {
   NODE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
-import { getArtifact, getAsk, getIssueDecisions, listComments } from "./api";
-import { nextFrames } from "./frames";
+import {
+  answerAsk,
+  createAsk,
+  createIssue,
+  createProject,
+  editArtifact,
+  getArtifact,
+  getAsk,
+  getIssueDecisions,
+  listComments,
+  patchIssue,
+} from "./api";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
+import { asPlanner } from "./issue-layout-seed-support";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, phase } from "./issue-page";
+import { gotoIssue, openDetails, phase } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -32,6 +44,7 @@ import {
   rowOf,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   expectFallbackLine,
   FALLBACK_LINES,
@@ -44,6 +57,7 @@ import {
   tabStopRow,
 } from "./issue-page-i";
 import { planBody } from "./issue-page-k";
+import { withIssuePage } from "./issue-page-option";
 import {
   computedBorderWidth,
   controlLook,
@@ -61,6 +75,7 @@ import {
 import { openSettledView, verificationBody } from "./issue-page-v";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { asUser } from "./users";
 
 /** A stored text as the renderer draws its paragraphs and `drawnRows` reads them back: the blocks
  *  between its blank lines, each with the up to three spaces of indentation its first line may
@@ -1090,4 +1105,164 @@ test("an address the view draws no row for draws the outline's line for it in th
       `the task's fragment again under Plan draws the outline in the view's place ${at}`
     ).toHaveCount(0);
   });
+});
+
+// WebKit: the "A focused control taken away" clause reads the parent's link removed in Details;
+// see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds an untied decision, holds the asks read, and waits for a live parent removal.
+test("a late Decisions foot after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "VLF", name: "View landings" });
+  const parent = await createIssue({ project: "VLF", title: "Parent" });
+  const issue = await createIssue({
+    force: true,
+    parent: parent.key,
+    project: "VLF",
+    spec: ":::requirement{#r1}\nThe page draws the agents' decisions at its foot.\n:::\n",
+    title: "Only the folded foot",
+  });
+  await editArtifact(
+    issue.primary_artifact_id ?? "",
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            "## Decisions\n\n:::decision{#d-untied}\n### Tie nothing\n\nA choice no statement rests on.\n:::\n",
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const release = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await release.promise;
+        }
+        await route.continue();
+      }
+    );
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, presetPath(issue.key, "decisions"));
+    await expect.poll(() => held).toBeGreaterThan(0);
+    const foot = decisionsFoot(page);
+    await expect(foot).toBeVisible();
+    await expect(foot).not.toBeFocused();
+    await expect(decisionsBody(page).locator("[data-node-row]")).toHaveCount(0);
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    release.resolve();
+    await expectLoadSettled(traffic);
+    await expect(foot).toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the foot's asks read answered");
+  } finally {
+    await reader.close();
+  }
+});
+
+/** Holds an answered question's read through Details' parent removal, with or without an
+ *  addressed row; see the module doc of `web/src/components/focus-place.ts`. */
+async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<void> {
+  await createProject({ key: "VLD", name: "View landings" });
+  const parent = await createIssue({ project: "VLD", title: "Parent" });
+  const issue = await createIssue({ parent: parent.key, project: "VLD", title: "A late decision" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const asked = await createAsk(
+    issue.key,
+    { question: "Which transport do the services speak?", urgency: "med" },
+    asPlanner
+  );
+  await answerAsk(asked.id, {
+    expected_edited_at: null,
+    selected: [],
+    text: "Plain HTTP for every service.",
+  });
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const released = Promise.withResolvers<void>();
+    let requests = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      async (route) => {
+        requests += 1;
+        await released.promise;
+        await route.continue();
+      }
+    );
+    const traffic = watchApiRequests(page);
+    await gotoIssue(
+      page,
+      `${presetPath(issue.key, "decisions")}${addressed ? `?ask=${asked.id}` : ""}`
+    );
+    await expect.poll(() => requests).toBeGreaterThan(0);
+    await expect(decisionsBody(page)).toBeAttached();
+    const row = nodeRow(page, asked.id);
+    await expect(row).toHaveCount(0);
+    await expect(decisionsBody(page).locator("[data-node-row]")).toHaveCount(0);
+    const mutations = await page.evaluateHandle(() => {
+      const box = document.querySelector("[data-decisions-body]")?.parentElement;
+      if (box === undefined || box === null) throw new Error("The view has no stage");
+      const counted = { held: 0 };
+      new MutationObserver(() => {
+        const active = document.activeElement;
+        if (active !== null && active !== document.body && !active.contains(box)) counted.held += 1;
+      }).observe(box, { childList: true, subtree: true });
+      return counted;
+    });
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    await expect(row).toHaveCount(0);
+    await nextFrames(page);
+    expect(
+      await mutations.evaluate((counted) => counted.held),
+      "a held focus already ended the old take"
+    ).toBe(0);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    released.resolve();
+    await expect(row).toHaveCount(1);
+    await expectLoadSettled(traffic);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      addressed ? "the addressed decision was drawn" : "the view's first row was drawn"
+    );
+  } finally {
+    await reader.close();
+  }
+}
+
+// WebKit: the "A focused control taken away" clause reads a late addressed decision after
+// parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
+test("a late decision address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await lateDecisionRow(browser, true);
+});
+
+// WebKit: the "A focused control taken away" clause reads the stage's take without an address
+// landing after parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
+test("a view's late first row after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await lateDecisionRow(browser, false);
 });

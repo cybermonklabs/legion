@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -25,6 +24,8 @@ import (
 const (
 	// registeredLine is joinRegistry's, once the process's row is written.
 	registeredLine = `msg="dispatch: registered this server process"`
+	// embeddingQueueLaunchLine is startEmbeddingQueue's synchronous log on the boot goroutine.
+	embeddingQueueLaunchLine = `msg="dispatch: starting embedding queue"`
 	// coveragePassLine is the embedding queue's boot coverage pass (embedqueue.Cover), which
 	// names the identity the process looked up as active (activeIdentity) and how many other
 	// identities' vectors it dropped (foreignVectorsDropped). Both INFO lines of the pass hold it:
@@ -32,13 +33,6 @@ const (
 	// filled them yet, since the pass can run before that loop's first fill.
 	coveragePassLine = `level=INFO msg="dispatch embedqueue: coverage pass`
 )
-
-// passesHold is the longest the row below holds both processes in their registration, once both
-// wait there, for the coverage passes of a build whose queue starts before registering: such a
-// queue starts before the boot reaches the registry at all, and its pass is a few statements and
-// one call to a fake on loopback, so it has logged by then or within this. A build that starts
-// its queue after registering logs no pass in the hold, which then runs until releaseBy.
-const passesHold = 5 * time.Second
 
 // seededEmbeddedAt is when every seeded vector says it was embedded: long before the row runs,
 // so a vector the row's processes dropped and embedded again is told from the one seeded.
@@ -58,17 +52,16 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 // The test holds both processes in their registration together, as a live peer whose signing
 // keys they do not share holds a deploy's processes (processes.Register's wait): a server_processes
 // row of a key neither holds, carrying no embedder identity, stamped an hour ahead so it stays
-// live without a heartbeat. Each process logs that it waits on that peer, and the test holds them
-// both there until both have run their coverage pass or releaseBy has passed, then deletes the
-// peer's row, as its own deregistration does, and both register. So a build whose queue starts
-// before registering looks, and drops, while neither process is live; this one's queue cannot look
-// before its process's row is live.
+// live without a heartbeat. Once both processes have logged that they wait on that peer, the
+// test deletes the peer's row, as its own deregistration does, and both register. Each process
+// logs its queue launch synchronously on the boot goroutine, so an early launch is detected even
+// if its queue goroutine does not run until after registration.
 //
 // The database holds three vectors of each process's identity, windows of no comment, which no
 // step of the coverage pass but the identity steps touches, and embedder_active records an
 // identity neither process carries. Then:
-//   - each process ran its coverage pass after it registered, which is the order serve has
-//     (startup_http.go);
+//   - each process launched its queue and ran its coverage pass after it registered, which is
+//     the order serve has (startup_http.go);
 //   - the identity each process's pass names active is one a process carries, and every seeded
 //     vector of it is the one seeded: neither process dropped the vectors of an identity a
 //     process found active. The process whose identity is active drops the other identity's
@@ -76,9 +69,13 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //   - a process whose pass names the other identity active dropped nothing;
 //   - both passes name one active identity, and embedder_active records it.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break: it deletes the peer's row by
-	// releaseBy, before each process's give-up try processes.LiveWindow and one
-	// processes.HeartbeatInterval after its first refusal, and a process that gives up never registers.
+	// Not parallel: both refusals must be observed and the peer deleted before either process
+	// gives up admission, processes.LiveWindow and one processes.HeartbeatInterval after its
+	// first refusal, on the wall clock.
+	//
+	// Both processes run at once, so the test reserves both slots before its first start, and
+	// neither start sets requireRunsAlone's marker in the environment cmdtest.Build's memo key holds.
+	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	fake := startAzureEmbeddingsFake(t)
 	ctx := context.Background()
@@ -106,27 +103,10 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	names := []string{"A", "B"}
 
-	// Both wait on the peer. Each tries again every HeartbeatInterval and gives up at the try
-	// LiveWindow and one HeartbeatInterval after its first refusal (its line's time). The row
-	// deletes the peer's row at releaseBy, or once both passes have logged, which is before the
-	// earlier refusal's give-up try, so a try after the delete admits each.
-	var releaseBy time.Time
+	// The synchronous queue-launch lines show an early launch even if neither queue goroutine
+	// runs here.
 	for _, name := range names {
-		process := named[name]
-		process.waitForLog(t, 2*time.Minute, registryRefusalLine)
-		refused, err := time.Parse(time.RFC3339Nano, logAttributes(process.logLines(registryRefusalLine)[0])["time"])
-		if err != nil {
-			t.Fatalf("read when %s was first refused: %v", name, err)
-		}
-		if last := refused.Add(processes.LiveWindow - processes.HeartbeatInterval); releaseBy.IsZero() || last.Before(releaseBy) {
-			releaseBy = last
-		}
-	}
-	if held := time.Now().Add(passesHold); held.Before(releaseBy) {
-		releaseBy = held
-	}
-	for time.Now().Before(releaseBy) && !(named["A"].logged(coveragePassLine) && named["B"].logged(coveragePassLine)) {
-		time.Sleep(50 * time.Millisecond)
+		named[name].awaitLog(t, registryRefusalLine)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, peer); err != nil {
 		t.Fatalf("deregister the refusing peer: %v", err)
@@ -135,10 +115,15 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	passes := map[string]map[string]string{}
 	for _, name := range names {
 		process := named[name]
-		process.waitForLog(t, 30*time.Second, registeredLine)
-		process.waitForLog(t, 30*time.Second, coveragePassLine)
+		process.awaitLog(t, registeredLine)
+		process.awaitLog(t, coveragePassLine)
+		process.awaitLog(t, embeddingQueueLaunchLine)
 		pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
 		output := process.Output.String()
+		if strings.Index(output, embeddingQueueLaunchLine) < strings.Index(output, registeredLine) {
+			t.Errorf("%s launched its embedding queue before it registered, while no live row carried its identity:\n%s",
+				name, output)
+		}
 		if strings.Index(output, coveragePassLine) < strings.Index(output, registeredLine) {
 			t.Errorf("%s ran its coverage pass before it registered, while no live row carried its identity:\n%s\n%s",
 				name, pass, registered)

@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
 // Query names one job attempt's run and the runner the job holds.
@@ -113,7 +115,7 @@ const clockTicks = 100
 // when the job's record cannot be read, so the job's time left is still known.
 func WorkerStart(proc string, pid int) (time.Time, error) {
 	for pid > 1 {
-		fields, comm, err := statAfterComm(proc, pid)
+		fields, comm, err := process.StatAfterComm(proc, pid)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -141,21 +143,6 @@ func WorkerStart(proc string, pid int) (time.Time, error) {
 		pid = parent
 	}
 	return time.Time{}, errors.New("no Runner.Worker process is among this process's parents")
-}
-
-// statAfterComm reads /proc/<pid>/stat: `<pid> (<comm>) <state> <ppid> ...`. The comm can hold
-// spaces and parentheses, so the fields are those after its last ")".
-func statAfterComm(proc string, pid int) (fields []string, comm string, err error) {
-	data, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return nil, "", err
-	}
-	line := strings.TrimSpace(string(data))
-	open, end := strings.IndexByte(line, '('), strings.LastIndexByte(line, ')')
-	if open < 0 || end < open {
-		return nil, "", fmt.Errorf("%s/%d/stat holds no (comm): %q", proc, pid, line)
-	}
-	return strings.Fields(line[end+1:]), line[open+1 : end], nil
 }
 
 // bootTime is the btime line of /proc/stat: the boot's Unix time.

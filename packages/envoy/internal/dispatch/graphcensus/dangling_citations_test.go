@@ -174,7 +174,7 @@ func citeFromNotes(t *testing.T, database *store.Store, notes testDocument, targ
 // its spec: this package cannot read docs' (docs.ReturnDeclined, held to the restore in docs'
 // TestTheRestoreTakesBackOnlyWhatNoPersonRemoved). declining() declines none.
 func declining(asks ...string) ReturnDeclined {
-	return func(_ context.Context, _ graphstore.Queryer, work RestoreWork) (bool, error) {
+	return func(_ context.Context, _ store.Queryer, work RestoreWork) (bool, error) {
 		return slices.Contains(asks, work.Ask), nil
 	}
 }

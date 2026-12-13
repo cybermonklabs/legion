@@ -35,9 +35,12 @@ const (
 	outcomeBusUnavailable     requestOutcome = "bus_unavailable"
 	// outcomeNoLiveSession belongs to the send route alone: the session registry holds no entry
 	// of the target within the gone horizon and the known-session store no record of it, so
-	// nothing of it is live and nothing of it is known. outcomeSessionStopped is that route's 409
-	// for a connected_only send whose target is stopped: the sender asked to be told rather than
-	// have its message wait, and nothing was stored. outcomeCapabilityRefused is the send route's
+	// nothing of it is live and nothing of it is known. outcomeSessionStopped is the 409 of a
+	// connected_only request that no live session takes: a send whose target is stopped, or a
+	// role publish or marked send that no live holder takes (roleSend.noHolder,
+	// refuseConnectedRoleMiss, refuseConnectedRoleStopped). The sender asked to be told rather
+	// than have its message wait, and nothing was stored or handed off.
+	// outcomeCapabilityRefused is the send route's
 	// target, or the publish route's role holder (sendToRole), that will not take this delivery
 	// mode.
 	outcomeNoLiveSession     requestOutcome = "no_live_session"
@@ -312,9 +315,10 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 }
 
 // refuseRoleNoSourceSession answers a role publish whose keep would tell nobody
-// (roleSend.keepTellsNobody: it names no source session and delivers no Dispatch post), to a role
-// with no live holder, with the 404 refuseRoleHolder writes (roleHolderRefusal), whose error also
-// says that nothing was kept and why (noSourceSessionNotKept), and records it under
+// (roleSend.keepTellsNobody: it names no source session, delivers no Dispatch post and asks for
+// no keep time), to a role with no live holder while ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION is
+// unset, with the 404 refuseRoleHolder writes (roleHolderRefusal), whose error also says that
+// nothing was kept and why (noSourceSessionNotKept), and records it under
 // outcomeRoleNoSourceSession, carrying a lapsed holder as refuseRoleHolder does.
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
 	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, "")

@@ -82,7 +82,7 @@ type typedNodesReads struct {
 // supertag is the supertag of the block node at address, "(no node)" where the store holds none.
 func (r typedNodesReads) supertag(address string) string {
 	r.t.Helper()
-	node, held, err := graphstore.ReadNode(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address)
 	if err != nil {
 		r.t.Fatalf("read the node of %s: %v", address, err)
 	}

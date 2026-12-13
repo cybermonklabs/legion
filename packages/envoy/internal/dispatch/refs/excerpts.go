@@ -95,22 +95,32 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // Each row keeps the contract of the release before this one, which reads and writes the same
 // rows during a roll and after a rollback: a null excerpt_version is owed, and a set one, s, says
 // that the row holds, for every version of its document from s to the latest that a writer of
-// either build recorded, the cut that version's write made, or the cut of the text a
-// reconciliation read at s (it cuts the document's live text, which can hold an edit not yet
-// saved as a version). A document owed whole (OweExcerpts) is the one exception: its latest
-// version has been recorded by no writer, its rows hold the cuts of the versions before it, and
-// no reader of this build serves them (StoredExcerpts) until its pass records it. That build
-// reads no owed row, so while a process of it lives the version write sets each row null as well
-// (ClearExcerpts), and a process of it that starts later owes the document's rows in the first
-// pass its MarkStaleExcerpts makes, the document's freshness being below its latest version. The
+// either build recorded, the cut that version's write made, or the cut a reconciliation stored
+// at s. A document owed whole (OweExcerpts) is the one exception: its latest version has been
+// recorded by no writer, its rows hold the cuts of the versions before it, and no reader of this
+// build serves them (StoredExcerpts) until its pass records it. That build reads no owed row, so
+// while a process of it lives the version write sets each row null as well (ClearExcerpts), and
+// a process of it that starts later owes the document's rows in the first pass its
+// MarkStaleExcerpts makes, the document's freshness being below its latest version. The
 // freshness is the stamp that build puts on every row, kept once for the document. Where it is
 // version, this build checked every row at version, and a row stamped below it is one this build
 // left as it was, which that build alone would have stamped version and its guard
 // (excerpt_version null or below version) would skip; so a replay of a version this build
-// checked, and a reconciliation whose live text holds an unsaved edit, write only owed rows, as
-// that guard does. Where it is behind - a new version, or the block-index pass after a version too
-// large to cut, which checks no cut and moves no freshness - a row that build's reconciliation
-// wrote from an older or a live text differs, and is written at the step that build writes it.
+// checked writes only owed rows, as that guard does. Where it is behind - a new version, or the
+// block-index pass after a version too large to cut, which checks no cut and moves no freshness -
+// a row that build's reconciliation wrote from an older or a live text differs, and is written at
+// the step that build writes it. That build's reconciliation cuts the document's live text, which
+// can hold an edit not yet saved as a version. This build's reconciliation records only from the
+// listed version's text: under the owner lock it compares its read with that version's stored
+// text, and defers a read of other text with no row or freshness written (docs'
+// recordReconciledExcerpts). Only a document that is unreadable, or has no stored state, stands
+// for that stored text with no blocks, so its mentions are stored with no excerpt. Every other
+// read, an empty one included, is compared with that stored text (docs' textWithBlocksAndState).
+// It lists no retired document (DriftedExcerptsAt): a save of one can keep typing no version holds
+// and writes no version, so its read may never again be its latest version's text. The drift, the
+// retry reads and the marking leave it out whatever it owes, typed or not, and the reconciliation's
+// record and the block index's owed-document pass check the retirement under the owner lock and
+// write nothing for it, so these passes stamp none of its rows and end none of its owed rows.
 //
 // A reconciliation of the previous build takes no owner lock and reads no latest version, and the
 // record needs no lock of its own against it. Its write of a row this build's version write left as
@@ -145,7 +155,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // moves nowhere. A version write names the targets on its event; one that writes in a write phase
 // works them out first (ExcerptsMoved), which reads the owed state, and queues the statement alone
 // (QueueRecordExcerpts).
-func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func RecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	moved, err := scanTargets(q.Query(ctx, recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts))
 	if err != nil {
@@ -294,7 +304,7 @@ const queueRecordExcerptsStatement = `
 // served answers: the record then writes excerpts' cut over that row, or finds it holding that cut
 // already. The previous build alone has the same window between its own version write's phases
 // and its own reconciliation.
-func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
@@ -431,7 +441,7 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // is the average over every node, so the read of such a node was planned again on every
 // execution: 0.9 to 1.6 ms of planning against 0.3 ms to run, over the read-cost corpus, for a node
 // that missed that list by the luck of the sample (check c-read-cost).
-func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		join artifacts a on a.id = r.from_id::uuid
@@ -488,11 +498,23 @@ type ExcerptDrift struct {
 // neither is listed. A document whose backoff row names its latest version and is not yet due by
 // the moment the caller passes ($2, the database's now() where null) is left out, so the limit is
 // spent on documents a batch can still record; a row naming an older version is a failure of a
-// version the document has since replaced, and holds nothing back. The exclusion is an anti-join
-// inside the limited distinct, so it is judged only for the documents the two arms list, and a
-// plan that merges the ordered walk of refs_excerpt_drift with the owed rows, sorted once read,
-// stops after limit documents, whatever the visibility map says; the backoff table holds only
-// failing documents and is read whole once.
+// version the document has since replaced, and holds nothing back. A retired document
+// (artifact_retirements, docs' RetireDocument) is left out of both arms too, typed or not, by a
+// probe of that table's primary key (DocumentRetired): a save of it can keep typing no version
+// holds in its stored state and writes no version (docs' settlement.commitVersion), so its read
+// may never again be its latest version's text (docs' recordReconciledExcerpts). Listed, a typed
+// one would be read and deferred at each of its due times for ever. The retry reads and the marking
+// leave it out too, and the reconciliation's record and the block index's owed-document pass check
+// the retirement under the owner lock and write nothing for it, so these passes stamp none of its
+// mention rows and end none of its owed rows, its reference_excerpt_owed row included: a cut of its
+// read can be a cut of text no version holds, and a stamp of its latest version with no cut would
+// say that each row holds that version's cut (RecordExcerpts), which no pass made. The route
+// answers each mention it owes with the document's name (StoredExcerpts), and every other with the
+// excerpt its row holds. Both exclusions sit inside the limited distinct, so they are judged only
+// for the rows the two arms list, and a plan that merges the ordered walk of refs_excerpt_drift
+// with the owed rows, sorted once read, stops after limit documents, whatever the visibility map
+// says; the backoff table holds only failing documents and is read whole once, and
+// artifact_retirements is probed through its key for each row listed.
 var driftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
@@ -512,6 +534,7 @@ var driftedExcerptsAtQuery = `
 			where b.artifact_id = owing.from_id::uuid and b.next_attempt_at > coalesce($2::timestamptz, now())
 			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
 		)
+		  and not ` + DocumentRetired("owing.from_id::uuid") + `
 		order by owing.from_id
 		limit $1
 	) d
@@ -521,14 +544,19 @@ var driftedExcerptsAtQuery = `
 // that are not waiting out a backoff (DeferExcerptsAt): every mention indexed before migration
 // 0092, each one rebuild-refs inserts, one a version write of a process beside a build that reads
 // no owed row set null (ClearExcerpts), one MarkStaleExcerpts found behind, and each document a
-// version too large to cut, or an unrendered one, owed whole (OweExcerpts).
+// version too large to cut, or an unrendered one, owed whole (OweExcerpts). It lists no retired
+// document, whatever it owes, typed or not: a save of one can keep typing no version holds and
+// writes no version, so its read may never again be its latest version's text; the reconciliation's
+// record checks the retirement again under the owner lock and writes nothing for a document retired
+// after this read, so the reconciliation stamps none of its rows and ends none of its owed rows
+// (driftedExcerptsAtQuery).
 //
 // at is the moment a backoff is judged due by: nil, as the reference-excerpt reconciliation passes
 // in production, is the database's own now(), the clock DeferExcerptsAt stamps a retry by where it
 // is given no moment, so every next_attempt_at is written and judged on one clock and no process's
 // clock, however far it is off the database's, moves a retry. A test passes a fake's reading,
 // which it also defers with, so a row written base ahead of a moment is due exactly base later.
-func DriftedExcerptsAt(ctx context.Context, q Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
+func DriftedExcerptsAt(ctx context.Context, q store.Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
 	rows, err := q.Query(ctx, driftedExcerptsAtQuery, limit, at)
 	if err != nil {
 		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
@@ -590,10 +618,15 @@ func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 // documentOwes is whether the document whose uuid the SQL expression id names owes excerpts, as
 // the drift lists it (driftedExcerptsAtQuery): a mention row of it holds no excerpt version, read
 // through refs_excerpt_drift, or it is owed whole (documentOwedWhole) and holds a mention
-// (documentHoldsMention). The retry reads count a backoff row by it.
+// (documentHoldsMention), and it is not retired (DocumentRetired), since the drift lists a
+// retired document in neither arm. The retry reads count a backoff row by it, so the row of a
+// retired document is deleted and counts for no retry, and the reconciliation, whose record writes
+// nothing for a retired document (docs' recordReconciledExcerpts), stamps none of its rows and ends
+// none of its owed rows.
 func documentOwes(id string) string {
-	return `(exists (select 1 from refs r where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = ` + id + `::text)
-		or (` + documentOwedWhole(id) + ` and ` + documentHoldsMention(id) + `))`
+	return `((exists (select 1 from refs r where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = ` + id + `::text)
+		or (` + documentOwedWhole(id) + ` and ` + documentHoldsMention(id) + `))
+		and not ` + DocumentRetired(id) + `)`
 }
 
 // settledExcerptBackoff opens both retry reads with settled, the delete of every backoff row whose
@@ -624,13 +657,13 @@ var (
 // reconciliation holds while it waits for no write. A backoff row of an older version than the
 // document's latest does not count: that document is listed now, and the batch that just ran
 // either took it or was full. It first deletes the rows of documents that owe nothing any more - a
-// later version write cut their excerpts, or the document is gone - which no success of the
-// reconciliation's own would reach, and keeps the row of a document owed whole; the table holds
-// only documents that failed, so both statements read a few rows. The reconciliation reads it
-// where it stamps and judges every retry on the database's now(), as in production; where it
-// judges by a moment of its own, a test's fake's, it reads NextExcerptRetryAt, which answers the
+// later version write cut their excerpts, the document is retired, or it is gone - which no
+// success of the reconciliation's own would reach, and keeps the row of a document owed whole; the
+// table holds only documents that failed, so both statements read a few rows. The reconciliation
+// reads it where it stamps and judges every retry on the database's now(), as in production; where
+// it judges by a moment of its own, a test's fake's, it reads NextExcerptRetryAt, which answers the
 // wait from that moment rather than a time.
-func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
+func NextExcerptRetry(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var next *time.Time
 	if err := q.QueryRow(ctx, nextExcerptRetryQuery).Scan(&next); err != nil {
 		return time.Time{}, fmt.Errorf("read the next reference excerpt retry: %w", err)
@@ -649,10 +682,10 @@ func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
 // less. A backoff row of an older version than the document's latest does not count: that
 // document is listed now, and the batch that just ran either took it or was full. It first
 // deletes the rows of documents that owe nothing any more - a later version write cut their
-// excerpts, or the document is gone - which no success of the reconciliation's own would reach,
-// and keeps the row of a document owed whole; the table holds only documents that failed, so both
-// statements read a few rows.
-func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait time.Duration, owed bool, err error) {
+// excerpts, the document is retired, or it is gone - which no success of the reconciliation's own
+// would reach, and keeps the row of a document owed whole; the table holds only documents that
+// failed, so both statements read a few rows.
+func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wait time.Duration, owed bool, err error) {
 	var micros *int64
 	if err := q.QueryRow(ctx, nextExcerptRetryAtQuery, at).Scan(&micros); err != nil {
 		return 0, false, fmt.Errorf("read the next reference excerpt retry: %w", err)
@@ -839,16 +872,27 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // version, until a recorder records it. The reconciliation runs it once per process, in its first
 // pass.
 //
+// It leaves a retired document (artifact_retirements, docs' RetireDocument) as it is, its rows,
+// its freshness and its owed row, in its walk and in its statement alike (DocumentRetired). A save
+// of a retired document can keep typing no version holds and writes no version, so the drift and
+// the retry reads leave it out whatever it owes, typed or not (DriftedExcerptsAt), and the
+// reconciliation's record and the block index's owed-document pass write nothing for it under the
+// owner lock: a row the marking owed would stay owed by these passes, answering the document's name
+// where it served an excerpt recorded at one of the document's versions. The statement reads the
+// retirement again under the batch's owner locks, which RetireDocument takes too, so a document
+// retired between the walk and its batch is left as it is as well.
+//
 // It walks, in id order and staleExcerptsBatch documents to a transaction, the documents that hold
-// a mention and whose freshness and owed row are both missing or below their latest version
-// (staleExcerptDocumentsQuery), reading each through keys alone: artifacts' primary key, the
-// freshness row's, the owed row's, artifact_versions' (artifact_id, number) and a probe of
-// refs_pkey. No statement of it reads refs whole. Each batch first takes its documents' owner
-// locks (store.LockOwners: a document's owner is its issue where it has one, else the document, as
-// docs' lockArtifactOwner takes it), which orders the batch against every version write,
-// reconciliation and block-index pass of those documents. Under the locks it reads each document's
-// latest version, freshness and owed row again and, where the freshness and the owed row are both
-// missing or below that version, sets null each of the document's rows stamped below it
+// a mention, that are not retired, and whose freshness and owed row are both missing or below
+// their latest version (staleExcerptDocumentsQuery), reading each through keys alone: artifacts'
+// primary key, the freshness row's, the owed row's, artifact_versions' (artifact_id, number), a
+// probe of artifact_retirements_pkey and a probe of refs_pkey. No statement of it reads refs whole.
+// Each batch first takes its documents' owner locks (store.LockOwners: a document's owner is its
+// issue where it has one, else the document, as docs' lockArtifactOwner takes it), which orders the
+// batch against every version write, reconciliation, block-index pass and retirement of those
+// documents. Under the locks it reads each document's latest version, freshness, owed row and
+// retirement again and, where the document is not retired and the freshness and the owed row are
+// both missing or below that version, sets null each of the document's rows stamped below it
 // (markStaleDocumentStatement). So each document's rows become owed in one commit, and a read
 // between two batches finds each document as the previous build's single update leaves it before
 // that update or after it. It runs every batch before it returns. Where a version write commits
@@ -888,13 +932,14 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 }
 
 // staleExcerptDocumentsQuery lists, in id order after $1 and at most $2, the documents that hold a
-// mention and whose freshness and owed row are both missing or below their latest version, with
-// the issue each belongs to, null for a project document: the walk of artifacts' primary key, each
-// document's freshness, owed row and latest version read through their keys, and its mention
-// through a probe of refs_pkey that stops at the first row. The probe is a lateral join so that it
-// stays a keyed probe of each document, which an exists in the predicate can be planned out of as
-// a hashed read of every row of refs.
-const staleExcerptDocumentsQuery = `
+// mention, that are not retired, and whose freshness and owed row are both missing or below their
+// latest version, with the issue each belongs to, null for a project document: the walk of
+// artifacts' primary key, each document's freshness, owed row and latest version read through
+// their keys, its retirement through a probe of artifact_retirements_pkey (DocumentRetired), and
+// its mention through a probe of refs_pkey that stops at the first row. The probe is a lateral
+// join so that it stays a keyed probe of each document, which an exists in the predicate can be
+// planned out of as a hashed read of every row of refs.
+var staleExcerptDocumentsQuery = `
 	select a.id::text, a.issue_key
 	from artifacts a
 	cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention
@@ -902,15 +947,16 @@ const staleExcerptDocumentsQuery = `
 	  and greatest(coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = a.id), 0),
 	               coalesce((select o.version from reference_excerpt_owed o where o.artifact_id = a.id), 0))
 	      < (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = a.id)
+	  and not ` + DocumentRetired("a.id") + `
 	order by a.id
 	limit $2`
 
 // markStaleDocumentStatement owes the rows of the document $1 stamped below its latest version,
-// where its freshness and its owed row (reference_excerpt_owed) are both missing or below that
-// version, and answers how many rows it owed, reading the latest version, the freshness, the owed
-// row and the rows each through its key. It moves the freshness to that version (checked) only
-// where the document owes no excerpt, by a mention row or whole, once its update has run: where
-// all three of these hold.
+// where the document is not retired and its freshness and its owed row (reference_excerpt_owed)
+// are both missing or below that version, and answers how many rows it owed, reading the latest
+// version, the freshness, the owed row, the retirement and the rows each through its key. It moves
+// the freshness to that version (checked) only where the document owes no excerpt, by a mention row
+// or whole, once its update has run: where all three of these hold.
 //
 //   - No mention row of the document was owed (excerpt_version null) before the statement. Every
 //     part of one statement reads the snapshot from before its update, and it reads those rows
@@ -940,9 +986,11 @@ const staleExcerptDocumentsQuery = `
 // recorded, the end the stale step avoids for a document whose owed row holds that version; the
 // recorder's rules 5 and 6 end it instead. The cost is that the marking at a later process start
 // lists the document again, until a recorder records it. A document whose latest version its
-// freshness or its owed row holds, or that is gone, is left as it is. Each row it sets null
-// announces itself on dispatch_excerpts_owed at commit (refs_excerpts_owed_notify, migration 0153).
-const markStaleDocumentStatement = `
+// freshness or its owed row holds, that is retired (DocumentRetired, read under the owner lock the
+// batch holds, as MarkStaleExcerpts says why), or that is gone, is left as it is. Each row it sets
+// null announces itself on dispatch_excerpts_owed at commit (refs_excerpts_owed_notify, migration
+// 0153).
+var markStaleDocumentStatement = `
 	with document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) as latest,
 		       (select f.version from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid) as freshness,
@@ -951,6 +999,7 @@ const markStaleDocumentStatement = `
 	stale as (
 		select latest, coalesce(owed_version, 0) > coalesce(freshness, 0) as owed_whole from document
 		where latest > greatest(coalesce(freshness, 0), coalesce(owed_version, 0))
+		  and not ` + DocumentRetired("$1::text::uuid") + `
 	),
 	owed as (
 		update refs r set excerpt_version = null

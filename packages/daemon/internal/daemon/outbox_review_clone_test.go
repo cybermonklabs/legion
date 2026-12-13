@@ -5,115 +5,46 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A reviewer's own clone (workspace/reviewgit.go) is made from its issue's shared clone at the
-// deterministic place workspace.ReviewLocation names, at the head of the issue's pull request the
-// daemon records, under the issue's turn, which every provision and removal of the issue's
-// workspace takes, and handed the repository's store lock free, for the clone to take around its
-// steps on the shared clone, the checkout places, and a way to GitHub at the issue's recorded
-// repository with the repository owner's read lease, for a head the shared clone lacks
-// (workspace.OriginWithToken). A clone that cannot be made fails the call, naming the issue; under
-// a runtime that provisions its own (a Sandbox pod), the host makes none.
-func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) {
-	t.Parallel()
-	repo := ghrepo.MustParse("acme/widgets")
-	stateDir := t.TempDir()
-	located, err := workspace.Location(stateDir, repo, "S1-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt := fake.NewRuntime()
-	var made []workspace.ReviewRequest
-	var refuse error
-	var turnTaken <-chan struct{}
-	var r *outbox
-	r = &outbox{
-		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
-		supervisor: &supervisor{deps: supervise.Deps{Runtime: rt, RefreshGate: supervise.NewRefreshGate(0)}},
-		provisionReview: func(_ context.Context, request workspace.ReviewRequest) error {
-			made = append(made, request)
-			turn, release := r.provisions.issues.take(located.Dir)
-			turnTaken = lockBeside(turn, release)
-			if !stillHeld(turnTaken) {
-				t.Error("the review clone was made outside its issue's turn")
-			}
-			shared, releaseStore := r.provisions.stores.take(located.Clone)
-			if request.StoreLock != sync.Locker(shared) {
-				releaseStore()
-				t.Errorf("the review clone was handed store lock %p, want its repository's %p", request.StoreLock, shared)
-			} else if !takenFree(lockBeside(shared, releaseStore)) {
-				t.Error("the review clone was handed its repository's store lock held, want it free for the clone to take")
-			}
-			if request.CheckoutSlot == nil {
-				t.Error("the review clone was handed no checkout places")
-			}
-			return refuse
-		},
-	}
-	const head = "0123456789abcdef0123456789abcdef01234567"
-	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "release/v7.1", head); err != nil {
-		t.Fatalf("ensureReviewClone: %v", err)
-	}
-	testwait.Receive(t, "the issue's turn after ensureReviewClone returned", turnTaken)
-	review, err := workspace.ReviewLocation(stateDir, repo, "S1-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(made) != 1 {
-		t.Fatalf("made %d review clones, want one", len(made))
-	}
-	if got := made[0]; got.Clone != located.Clone || got.Dir != review || got.Repo != repo || got.Issue != "S1-2" || got.DefaultBranch != "release/v7.1" || got.Head != head {
-		t.Errorf("the review clone was asked of %+v, want the shared clone %s into %s for S1-2 of %s at %s, release/v7.1 its default", got, located.Clone, review, repo, head)
-	}
-	if made[0].Origin.IsZero() || made[0].Origin.URL != workspace.GitHubURL(repo) {
-		t.Errorf("the review clone was handed the way to origin %q (zero: %v), want %s, the issue's recorded repository", made[0].Origin.URL, made[0].Origin.IsZero(), workspace.GitHubURL(repo))
-	}
-
-	refuse = errors.New("the shared clone records no branch")
-	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "main", head); err == nil || !strings.Contains(err.Error(), "the review clone of S1-2") || !strings.Contains(err.Error(), "records no branch") {
-		t.Errorf("ensureReviewClone with a clone that failed = %v, want the failure naming the issue", err)
-	}
-	testwait.Receive(t, "the issue's turn after a failing ensureReviewClone returned", turnTaken)
-	made, refuse = nil, nil
-	rt.InPod = true
-	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "main", head); err != nil {
-		t.Fatalf("ensureReviewClone under a runtime that provisions its own: %v", err)
-	}
-	if len(made) != 0 {
-		t.Errorf("a pod's review clone was made on the host %d times, want none", len(made))
-	}
+// reviewCloneRemoval is an outbox whose acts are the ones given, the workspace removal row of an
+// issue whose linger expired, that issue's workspace, and the retired review clone an earlier
+// build kept for the issue's reviewer, with its `.jj` and a file.
+type reviewCloneRemoval struct {
+	runner  *outbox
+	row     record.OutboxRow
+	working workspace.Workspace
+	review  string
 }
 
-// The removal of an issue's workspace at its linger's expiry removes the reviewer's own clone of
-// the issue with it, so no reviewed issue leaves a whole checkout on the daemon's host; and a
-// removal whose issue has no review clone removes nothing else.
-func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
-	t.Parallel()
+func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	until := time.Now().Add(-time.Minute)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	removals := 0
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, project: "legion", log: quietLogger(),
 		stateDir: t.TempDir(),
-		remove:   func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+		acts:     acts,
+	}
+	working, err := workspace.Location(runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
+	if err != nil {
+		t.Fatal(err)
 	}
 	review, err := workspace.ReviewLocation(runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
 	if err != nil {
@@ -126,18 +57,115 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())
-	if err := runner.execute(context.Background(), row); err != nil {
+	return &reviewCloneRemoval{runner: runner, row: row, working: working, review: review}
+}
+
+// gone fails t unless the retired review clone, and the name a removal moves it aside to, are
+// both gone.
+func (r *reviewCloneRemoval) gone(t *testing.T) {
+	t.Helper()
+	for _, gone := range []string{r.review, r.review + ".removing"} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there after the workspace's removal: %v", gone, err)
+		}
+	}
+}
+
+// The removal of an issue's workspace at its linger's expiry removes the retired review clone an
+// earlier build kept for the issue's reviewer with it, so no reviewed issue leaves that checkout
+// on the daemon's host. A removal whose issue has no retired clone removes nothing else.
+func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
+	t.Parallel()
+	removals := 0
+	rig := newReviewCloneRemoval(t, outboxActs{
+		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+	})
+	if err := rig.runner.execute(context.Background(), rig.row); err != nil {
 		t.Fatalf("execute workspace removal: %v", err)
 	}
 	if removals != 1 {
 		t.Fatalf("the issue's workspace was removed %d times, want once", removals)
 	}
-	for _, gone := range []string{review, review + ".removing"} {
-		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s is still there after the workspace's removal: %v", gone, err)
-		}
-	}
-	if err := runner.execute(context.Background(), row); err != nil {
+	rig.gone(t)
+	if err := rig.runner.execute(context.Background(), rig.row); err != nil {
 		t.Fatalf("a removal with no review clone left: %v", err)
+	}
+}
+
+// answeringSwitch is a paneuser.Switch that answers each act at once with its done line, as a
+// helper that made the act answers, and records the op and the act of each request it is sent.
+// during, where set, runs while the act is in flight, before its answer.
+type answeringSwitch struct {
+	mu     sync.Mutex
+	ops    []string
+	during func()
+}
+
+var _ paneuser.Switch = (*answeringSwitch)(nil)
+
+func (s *answeringSwitch) Host(_ context.Context, op string, request any, answer func(line []byte) error) error {
+	asked, _ := request.(paneuser.WorkspaceRequest)
+	s.mu.Lock()
+	s.ops = append(s.ops, op+" "+asked.Act)
+	s.mu.Unlock()
+	if s.during != nil {
+		s.during()
+	}
+	return answer([]byte(`{"kind":"` + paneuser.LineDone + `"}`))
+}
+
+// took is the op and the act of each request the daemon sent, in order.
+func (s *answeringSwitch) took() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.ops...)
+}
+
+// A retired review clone is the daemon's own under either mode, kept by a build before the shared
+// review under a `reviews` the pane user never writes, so under a pane user the removal of its
+// issue's workspace removes it in the daemon's own process too: the switch takes the workspace's
+// removal alone. The clone goes under the issue's turn, the lock the workspace's removal holds, so
+// an act of the issue that waited for that turn never finds the clone still there.
+func TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderTheIssuesTurn(t *testing.T) {
+	t.Parallel()
+	host := &answeringSwitch{}
+	rig := newReviewCloneRemoval(t, newPaneActs(paneUserOf(t, rigPaneUser, host), nil, ""))
+	next := make(chan error, 1)
+	host.during = func() {
+		// The issue's turn is taken while the removal holds it, so it is the same turn, and the
+		// wait for it ends only once the removal lets it go.
+		turn, release := rig.runner.provisions.issues.take(rig.working.Dir)
+		go func() {
+			defer release()
+			turn.Lock()
+			defer turn.Unlock()
+			_, err := os.Lstat(rig.review)
+			next <- err
+		}()
+	}
+	if err := rig.runner.execute(context.Background(), rig.row); err != nil {
+		t.Fatalf("execute workspace removal: %v", err)
+	}
+	if took, want := host.took(), []string{paneuser.OpWorkspace + " " + paneuser.ActRemove}; !slices.Equal(took, want) {
+		t.Fatalf("the switch took %q, want the workspace's removal alone, %q", took, want)
+	}
+	rig.gone(t)
+	if err := testwait.Receive(t, "the issue's next turn", next); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the issue's next turn found the retired review clone %s: %v", rig.review, err)
+	}
+}
+
+// A tmux review fetches the commits its issue's shared clone lacks from GitHub at the name a
+// configured rename serves, and under a configured git origin from the repository the shared clone
+// is provisioned from there, its recorded name, never the renamed one the base does not mirror.
+func TestAReviewFetchReachesTheRepositoryItsSharedCloneHolds(t *testing.T) {
+	t.Parallel()
+	recorded, served := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("acme-corp/gadgets")
+	if got, want := reviewFetchURL(workspace.GitOrigin{}, recorded, served), workspace.GitHubURL(served); got != want {
+		t.Errorf("with no git origin the review fetches from %s, want GitHub's %s", got, want)
+	}
+	origin := workspace.GitOrigin{Base: "https://git.example.test/mirror"}
+	if got, want := reviewFetchURL(origin, recorded, served), origin.URL(recorded); got != want {
+		t.Errorf("under %s the review fetches from %s, want the shared clone's %s", origin.Base, got, want)
 	}
 }

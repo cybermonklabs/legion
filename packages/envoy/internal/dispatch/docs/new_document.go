@@ -138,7 +138,7 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	if graphstore.AddressFits(artifact.RefKey) {
 		// The document is the node this create makes (graphstore.Created).
 		node := graphstore.Created(graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt))
-		held, found, err := graphstore.ReadNode(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
 		if err != nil {
 			return model.Artifact{}, graphstore.Uncaused{}, err
 		}
@@ -330,12 +330,12 @@ func isVersionedSeed(ctx context.Context) bool {
 // none should); any ask block, with an id or without, which the reconciliation indexes, repairs
 // or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
 // four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
-// (refuseCICheckBlocks). A check block carrying `ci_repo` carries `ci_check` too, or the seed
-// refuses it (refuseCICheckText), so this counts each check block a settlement holds to the rules
-// of `ci_repo`. The rest of a settlement writes nothing for such a seed: the version is the
-// caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the parse
-// took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a
-// new document has no ask row, pending author or check result to reconcile.
+// (refuseCICheckBlocks). Valid ordinary repository scope has already passed the seed's
+// validation (refuseCICheckText) and owes no extra repair. The rest of a settlement writes
+// nothing for such a seed: the version is the caller's, at the seed's head, so no content follows
+// it (contentChangedSinceVersion); the parse took out every anchor mark (asUploaded), so the sweep
+// finds none (sweepUnrecordedMarks); and a new document has no ask row, pending author or check
+// result to reconcile.
 func seedOwesSettlement(tree *pmdoc.Node) bool {
 	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
 		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {

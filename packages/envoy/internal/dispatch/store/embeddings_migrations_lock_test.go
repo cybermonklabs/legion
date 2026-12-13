@@ -19,20 +19,23 @@ import (
 // The holder must take at least ROW EXCLUSIVE: a plain SELECT's ACCESS SHARE is compatible with
 // CREATE TRIGGER's own lock (unlike the search migrations, which also ALTER TABLE ADD COLUMN and
 // so need ACCESS EXCLUSIVE, conflicting with a reader) - a no-op UPDATE matching no row still
-// takes the table-level lock its statement needs.
+// takes the table-level lock its statement needs. The Store retries under threeAttempts, so the
+// runner gives up on 0077 after three attempts rather than go on for production's three minutes
+// (pgmigrate.LockTimeoutRetryBudget).
 //
 // The store runs under production's Timeout on a fake clock, as TestSearchMigrationsLockOneTableAtATime
 // says why: the reading of what the runner holds while it waits, and the read of issues and
 // schema_migrations under a lock_timeout of 1 ms (readWhileTheRunnerWaits), must land inside that
 // wait, and the runner's pauses run on the fake clock, which the test moves past each. Once the
-// holder has ended, the runner applies the rest of the set, concurrent builds among it, and the test
-// moves the fake past each pause the runner arms between two tries for the migration key once no
-// session holds the key (receiveMovingPastTheKeyPauses), as TestSearchMigrationsLockOneTableAtATime
-// does.
+// holder has ended, the runner applies the rest of the set under production's retry budget,
+// concurrent builds among it, and the test moves the fake past each pause the runner arms between
+// two tries for the migration key once no session holds the key (receiveMovingPastTheKeyPauses),
+// as TestSearchMigrationsLockOneTableAtATime does.
 func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 72)
+	store.locking = threeAttempts
 	fake := underLocking(store, 0)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -63,6 +66,7 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release messages: %v", err)
 	}
+	store.locking = pgmigrate.Locking{Clock: fake}
 	go func() { migrated <- store.Migrate(ctx) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)

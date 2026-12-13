@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -53,8 +54,18 @@ func (recordedIssues) State(ctx context.Context, tx pgx.Tx) (State, []supervise.
 	return state, nil, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (r recordedIssues) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return r.State(ctx, tx)
+}
+
 func (recordedIssues) ObservedState(context.Context, pgx.Tx) (State, []supervise.Claim, error) {
 	return State{}, nil, errors.New("no test of this file reads the observed view")
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (recordedIssues) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // serveRecords replaces the harness's server with one over the same store, supervisor and boot

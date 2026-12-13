@@ -249,7 +249,8 @@ const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/core/p
 // probeOptions allow two attempts, so a definitive verdict shows as one attempt and a transient one
 // as two. Each attempt's budget is long enough that a pod the stand-ins answer at once is judged
 // within it on a loaded machine too; an attempt ends as soon as the pod answers, so it costs a
-// passing test nothing. A test whose attempt must run out sets unfinishedBudget.
+// passing test nothing. For attempts that must run out, table rows use probeRow; direct tests
+// set unfinishedBudget themselves.
 func probeOptions(t *testing.T) ImageProbe {
 	return ImageProbe{
 		Contract: 3, Budget: 10 * time.Second, RoleReferences: testRoleReferences,
@@ -273,18 +274,6 @@ func probeOptionsToDeadline(t *testing.T) ImageProbe {
 // runs out.
 const unfinishedBudget = 300 * time.Millisecond
 
-// rowProbe is probeOptions for a row of a table whose rows are refused or run out: a row whose
-// probe must run out takes unfinishedBudget, and a refused row keeps probeOptions' budget, since a
-// refusal ends its attempt as soon as the attempt reads the status the row planted and, on a
-// loaded machine, unfinishedBudget could run out before that read.
-func rowProbe(t *testing.T, refused bool) ImageProbe {
-	p := probeOptions(t)
-	if !refused {
-		p.Budget = unfinishedBudget
-	}
-	return p
-}
-
 // probe runs the image probe through the rig's Prober when it has one, else its runtime.
 func (g *probeRig) probe(p ImageProbe) error {
 	g.t.Helper()
@@ -295,6 +284,30 @@ func (g *probeRig) probe(p ImageProbe) error {
 		_, err = g.r.ProbeImage(g.ctx, p)
 	}
 	return err
+}
+
+// probeRow keeps the real-clock budget for a row expecting refusal: the attempt ends as soon as
+// the runtime reads the planted status, but a short wall-clock budget could expire before a loaded
+// runtime reads it. Each attempt of a row that must run out uses the runtime's fake wait clock,
+// advanced past the budget only after the planted state is read.
+func (g *probeRig) probeRow(refused bool) error {
+	g.t.Helper()
+	if refused {
+		return g.probe(probeOptions(g.t))
+	}
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	phases := make(chan string, 8)
+	p := probeOptions(g.t)
+	p.Budget = neverFinishedBudget
+	p.onPhase = func(phase string) { phases <- phase }
+	result := make(chan error, 1)
+	go func() { result <- g.probe(p) }()
+	ended := func() bool { return len(result) > 0 }
+	for range p.Retry.Attempts {
+		g.runsOut(fc, phases, p.Budget, ended)
+	}
+	return testwait.Receive(g.t, "the probe", result)
 }
 
 func wantContains(t *testing.T, err error, wants ...string) {
@@ -309,9 +322,9 @@ func wantContains(t *testing.T, err error, wants ...string) {
 // okLine is the OK line an image prints when every check of the daemon's boot run passed, the run
 // the probe Sandbox starts (session-storage=skipped): confirming contract, the prompt-named
 // agents' models resolved, the capability list checked, model fallback off, and an Oh My Pi
-// omp/18.18.6 whose help lists --session-id.
+// omp/18.18.6 whose help lists --session-id and --resume-in-cwd.
 func okLine(contract int) string {
-	return bootprobe.OKLine("/opt/omp/bin/omp", contract, bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken)
+	return bootprobe.OKLine("/opt/omp/bin/omp", contract, bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken)
 }
 
 // Role references whose encoding the image's Decode refuses would fail the probe pod, and the
@@ -520,7 +533,7 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
 				"probe-image: capability model-fallback: reported (the daemon reports it from the image probe's read at boot, or the plugin gate's under tmux)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.SessionIDFlagTaken) + "\n")
+				bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -547,7 +560,7 @@ func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.SessionIDFlagTaken) + "\n")
+				bootprobe.OKLine("/opt/omp/bin/omp", 3, testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -584,7 +597,7 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 	}
 	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{terminated(probeContainer, 0, "Completed")}}}
 
-	outcome := r.judge("legion-probe", "sha256:00", pod, string(fixture), nil, 256)
+	outcome := r.judge("legion-probe", "sha256:00", pod, string(fixture), nil, 256, false)
 
 	if !outcome.Passed {
 		t.Fatalf("judge = %+v, want a pass", outcome)
@@ -595,9 +608,14 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 }
 
 // ompLine is okLine(3) as the image build's run prints it (session-storage=probed), with the
-// omp-version mark version and the omp-session-id mark sessionID.
+// omp-version mark version, the omp-session-id mark sessionID and the omp-resume-in-cwd mark taken.
 func ompLine(version, sessionID string) string {
-	return bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", version, sessionID)
+	return resumeLine(version, sessionID, bootprobe.OmpFlagTaken)
+}
+
+// resumeLine is ompLine with the omp-resume-in-cwd mark resumeInCWD.
+func resumeLine(version, sessionID, resumeInCWD string) string {
+	return bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", version, sessionID, resumeInCWD)
 }
 
 // lineBeforeTheOmpMarks is the OK line of an image whose legion predates the omp-version and
@@ -621,11 +639,11 @@ func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *tes
 		name, log string
 		want      string
 	}{
-		{"a help that lists no --session-id", ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent),
+		{"a help that lists no --session-id", ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent),
 			"Succeeded, but its Oh My Pi, omp/18.18.6, does not take --session-id (omp-session-id=absent: its help lists no such flag)"},
-		{"a help the probe could not read", ompLine("omp/18.18.6", bootprobe.SessionIDFlagUnread),
+		{"a help the probe could not read", ompLine("omp/18.18.6", bootprobe.OmpFlagUnread),
 			"Succeeded, but the probe could not read whether its Oh My Pi, omp/18.18.6, takes --session-id (omp-session-id=unread: the log tail says why)"},
-		{"a help and a version the probe could not read", ompLine(bootprobe.OmpVersionUnread, bootprobe.SessionIDFlagUnread),
+		{"a help and a version the probe could not read", ompLine(bootprobe.OmpVersionUnread, bootprobe.OmpFlagUnread),
 			"Succeeded, but the probe could not read whether its Oh My Pi, whose version the probe could not read, takes --session-id"},
 		{"an older image's OK line, with neither mark", lineBeforeTheOmpMarks,
 			"Succeeded, but its legion CLI predates the omp-session-id mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --session-id"},
@@ -657,11 +675,11 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 		log                string
 		version, sessionID string
 	}{
-		{"--session-id taken under an exchange audience", exchangeKeyed(), ompLine("omp/18.18.6", bootprobe.SessionIDFlagTaken), "omp/18.18.6", bootprobe.SessionIDFlagTaken},
-		{"no --session-id and no agent secrets", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent), "omp/18.18.6", bootprobe.SessionIDFlagAbsent},
+		{"--session-id taken under an exchange audience", exchangeKeyed(), ompLine("omp/18.18.6", bootprobe.OmpFlagTaken), "omp/18.18.6", bootprobe.OmpFlagTaken},
+		{"no --session-id and no agent secrets", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent), "omp/18.18.6", bootprobe.OmpFlagAbsent},
 		{"no --session-id under an enrollment with no exchange audience", withOptions(func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
-		}), ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent), "omp/18.18.6", bootprobe.SessionIDFlagAbsent},
+		}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent), "omp/18.18.6", bootprobe.OmpFlagAbsent},
 		{"an older image's OK line, with neither mark, and no exchange audience", withOptions(func(*Options) {}), lineBeforeTheOmpMarks, "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -677,11 +695,78 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 			if report.ModelFallback != "off" {
 				t.Errorf("report.ModelFallback = %q, want off", report.ModelFallback)
 			}
-			passed := fmt.Sprintf("model-fallback=off omp-version=%s omp-session-id=%s log=", testCase.version, testCase.sessionID)
+			passed := fmt.Sprintf("model-fallback=off omp-version=%s omp-session-id=%s omp-resume-in-cwd=taken log=", testCase.version, testCase.sessionID)
 			if testCase.version == "" {
-				passed = `model-fallback=off omp-version="" omp-session-id="" log=`
+				passed = `model-fallback=off omp-version="" omp-session-id="" omp-resume-in-cwd="" log=`
 			}
 			if !strings.Contains(logged.String(), passed) {
+				t.Errorf("log = %s, want the pass's line carrying %q", logged.String(), passed)
+			}
+		})
+	}
+}
+
+// lineBeforeTheResumeMark is the OK line of an image whose legion predates the omp-resume-in-cwd
+// mark and reports its Oh My Pi's version and the omp-session-id mark.
+const lineBeforeTheResumeMark = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken daemon-api-version=3"
+
+// A deployment that runs a role on Oh My Pi resumes each such role with --resume-in-cwd, so its
+// probe passes only an image whose OK line says its Oh My Pi takes the flag, with or without an
+// exchange audience: a help that lists no such flag, a help the probe could not read, and a line
+// whose legion predates the mark, with the version it reports or with none, are each refused once,
+// naming what the line says, why the deployment needs the flag and the remedy. Without the
+// requirement an image whose help lists no such flag passes, and an image whose help lists it
+// passes with it, its pass logging the mark.
+func TestProbeImageRequiresResumeInCWDForAnOhMyPiDeployment(t *testing.T) {
+	t.Parallel()
+	why := []string{
+		"this deployment runs Oh My Pi roles, and the daemon resumes each with --resume-in-cwd, so that the session runs in its launch directory rather than in the directory it was saved in",
+		"use a worker image built with an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609) and a legion that reports it — log tail: probe-image: OK",
+	}
+	for _, testCase := range []struct {
+		name, log, want string
+	}{
+		{"a help that lists no --resume-in-cwd", resumeLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent),
+			"Succeeded, but its Oh My Pi, omp/18.18.6, does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)"},
+		{"a help the probe could not read", resumeLine("omp/18.18.6", bootprobe.OmpFlagUnread, bootprobe.OmpFlagUnread),
+			"Succeeded, but the probe could not read whether its Oh My Pi, omp/18.18.6, takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)"},
+		{"a legion that predates the mark and reports the version", lineBeforeTheResumeMark,
+			"Succeeded, but its legion CLI predates the omp-resume-in-cwd mark: its OK line reports Oh My Pi omp/18.18.6 and nothing that shows it takes --resume-in-cwd"},
+		{"a legion that predates every Oh My Pi mark", lineBeforeTheOmpMarks,
+			"Succeeded, but its legion CLI predates the omp-resume-in-cwd mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --resume-in-cwd"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			g := newProbeRig(t, nil)
+			g.succeeds(testCase.log + "\n")
+			probe := probeOptionsToDeadline(t)
+			probe.RequireResumeInCWD = true
+
+			err := g.probe(probe)
+
+			wantContains(t, err, append([]string{"worker image sha256:" + testDigestHex + " failed its probe: pod " + probeSandboxName + " " + testCase.want}, why...)...)
+			if n := g.creates.Load(); n != 1 {
+				t.Errorf("ran the probe %d times for a definitive answer, want once", n)
+			}
+		})
+	}
+	for _, testCase := range []struct {
+		name, log, resumeInCWD string
+		require                bool
+	}{
+		{"--resume-in-cwd taken under the requirement", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken), bootprobe.OmpFlagTaken, true},
+		{"no --resume-in-cwd and no requirement", resumeLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent), bootprobe.OmpFlagAbsent, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			logged := &lockedLog{}
+			g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }))
+			g.succeeds(testCase.log + "\n")
+			probe := probeOptionsToDeadline(t)
+			probe.RequireResumeInCWD = testCase.require
+
+			if _, err := g.r.ProbeImage(g.ctx, probe); err != nil {
+				t.Fatalf("ProbeImage = %v, want a pass", err)
+			}
+			if passed := "omp-resume-in-cwd=" + testCase.resumeInCWD + " log="; !strings.Contains(logged.String(), passed) {
 				t.Errorf("log = %s, want the pass's line carrying %q", logged.String(), passed)
 			}
 		})
@@ -723,11 +808,11 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 				"legion probe-image: capability browser is missing: /nonexistent/chromium (PUPPETEER_EXECUTABLE_PATH) --version: fork/exec /nonexistent/chromium: no such file or directory")
 		}, []string{"Failed (container probe terminated", "exit code 1", "capability browser is missing"}},
 		{"a build-time probe's result", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"without resolving the prompt-named agents' models (its OK line's agent-models mark: skipped, where the daemon's probe requires resolved)"}},
 		{"a probe that left the browser row unchecked", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"Succeeded without checking the whole capability list (its OK line's capabilities mark: browser-skipped, where the daemon's probe requires checked)"}},
 		{"a CLI that predates the discovery-on pod lane", func(g *probeRig) {
@@ -806,7 +891,7 @@ func TestProbeImageHoldsTheProvidersSecretToTheDaemonsSeed(t *testing.T) {
 	}
 }
 
-// neverFinishedBudget is the attempt budget of TestProbeImageRetriesAProbeThatNeverFinished's rows,
+// neverFinishedBudget is the attempt budget of a row whose probe never finishes,
 // on the rig's fake clock: longer than one recheckInterval, so a check of the attempt's wait runs
 // after what the row planted reaches the store and before the budget runs out (runsOut).
 const neverFinishedBudget = 4 * recheckInterval
@@ -956,22 +1041,10 @@ func TestProbeImageRetriesAProbeThatNeverFinished(t *testing.T) {
 			"the load probe is waiting"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			fc := clocktest.New(rigNow)
 			g := newProbeRig(t, nil)
-			g.r.clock = fc
 			testCase.setup(g)
-			phases := make(chan string, 8)
-			p := probeOptions(t)
-			p.Budget = neverFinishedBudget
-			p.onPhase = func(phase string) { phases <- phase }
-			result := make(chan error, 1)
-			go func() { result <- g.probe(p) }()
-			ended := func() bool { return len(result) > 0 }
-			for range 2 {
-				g.runsOut(fc, phases, p.Budget, ended)
-			}
 
-			err := testwait.Receive(t, "the probe", result)
+			err := g.probeRow(false)
 
 			wantContains(t, err, append([]string{"the worker image probe never completed within its retry budget (2 attempts)"}, testCase.want...)...)
 			if n := g.creates.Load(); n != 2 {
@@ -1303,9 +1376,8 @@ func TestProbeImageRefusesAProvidersSecretThePodCannotMount(t *testing.T) {
 			}, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, "cannot mount the providers Secret "+ProvidersSecretName(testProject), entries, testCase.fault)
@@ -1431,9 +1503,8 @@ func TestProbeImageRefusesAnOperatorVolumeThePodCannotMount(t *testing.T) {
 			}, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, append(testCase.want, testCase.message)...)
@@ -1523,8 +1594,7 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 // message, given once rather than retried to the budget. A CreateContainerConfigError saying
 // anything else is left to the budget, whose detail quotes the waiting reason.
 func TestProbeImageRefusesAContainerTheKubeletCannotConfigure(t *testing.T) {
-	// Not parallel: its last row's 300 ms attempts must read the status the row planted before they
-	// run out, and other tests' load could delay that read past them.
+	t.Parallel()
 	for _, testCase := range []struct {
 		name, message string
 		refused       bool
@@ -1538,9 +1608,8 @@ func TestProbeImageRefusesAContainerTheKubeletCannotConfigure(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.waitsSaying("CreateContainerConfigError", testCase.message)
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, "cannot configure its container probe", "CreateContainerConfigError", testCase.message)
@@ -1661,9 +1730,8 @@ Output: mount.nfs: Connection timed out for ` + export + ` on /var/lib/kubelet/p
 					t.Fatal(err)
 				}
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, append(testCase.want, testCase.message)...)
@@ -1720,9 +1788,8 @@ func TestProbeImageRefusesAClaimThatIsNotThere(t *testing.T) {
 				o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: "team", MountPath: "/mnt/team", ReadOnly: true}}
 			}), withTestBootTimeout())
 			g.finishes(unplaced(testCase.message, testCase.age))
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, `cannot mount volume "team", which runtime.kubernetes.pod.volumes gives it from PersistentVolumeClaim "team-share": `+testCase.message)
@@ -1772,9 +1839,8 @@ func TestProbeImageCountsACSIFailureBySeries(t *testing.T) {
 			}, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, `cannot mount volume "team", which runtime.kubernetes.pod.volumes gives it from PersistentVolumeClaim "team-share": `+message)

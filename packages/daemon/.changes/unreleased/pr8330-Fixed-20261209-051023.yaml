@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The daemon's merge-state ladders now use one injectable runtime clock
+  (`mergeStateClock`, defaulting to `clock.Real()` in production) for ladder
+  waits, due-time checks, REST `answeredAt`, and GraphQL `readAt`, while
+  keeping HTTP/token timeouts, query elapsed time, pacing, and rate-limit holds
+  on real time. This removes the real-time timer races in
+  `TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown` and
+  `TestAHeadHandedOverIsReadOnItsOwnLadder`.
+time: 2026-12-09T05:10:23Z
+custom:
+  Issue: pr8330

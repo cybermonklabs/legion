@@ -6,10 +6,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration and write-only test seams.
+// serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
+// warned of a lone carriage return.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,
@@ -47,7 +49,7 @@ type serverWriteState struct {
 	claimWalkBound time.Duration
 	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
 	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
-	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
+	// how long a handler runs (IdempotencyRunLimit); zero, which every server the deployment builds
 	// leaves them, keeps those. The renewal and the run bound run on the server's clock
 	// (Deps.Clock), so a test that needs a renewal or the bound moves that clock. Only a test sets
 	// these: one that ages a lease in the database itself sets the renewal past the run, so no
@@ -91,4 +93,8 @@ type serverWriteState struct {
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// TestHooksEnabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
+	// return in a write's identifier, which every route it mounts warns through (routeHandler,
+	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.
+	loneCRCallers auth.CallerLog
 }

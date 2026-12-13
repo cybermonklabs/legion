@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -99,7 +100,7 @@ func openExpertPressClone(t *testing.T, dsn, scale string) *store.Store {
 	if err != nil {
 		t.Fatalf("open the expert-press clone: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	var privateClone bool
 	if err := database.Pool.QueryRow(ctx, `
 		select coalesce(current_database() = 'dispatch_press_trace'

@@ -1,0 +1,82 @@
+-- psql "$DSN" -XAtq -c "begin" -c "create temp table c on commit drop as select * from claims where token = 'legion-legion-legion-7-implementer'" -c "alter table c drop column retired" -c "explain (format json, analyze, buffers) insert into claims select * from c on conflict (token) do update set state = excluded.state" -c "rollback"
+-- PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+[
+  {
+    "Plan": {
+      "Node Type": "ModifyTable",
+      "Operation": "Insert",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "claims",
+      "Alias": "claims",
+      "Startup Cost": 0.00,
+      "Total Cost": 10.40,
+      "Plan Rows": 0,
+      "Plan Width": 0,
+      "Actual Startup Time": 1.884,
+      "Actual Total Time": 1.884,
+      "Actual Rows": 0.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Conflict Resolution": "UPDATE",
+      "Conflict Arbiter Indexes": ["claims_pkey"],
+      "Tuples Inserted": 0,
+      "Conflicting Tuples": 1,
+      "Shared Hit Blocks": 56,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 1,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "c",
+          "Alias": "c",
+          "Startup Cost": 0.00,
+          "Total Cost": 10.40,
+          "Plan Rows": 40,
+          "Plan Width": 1744,
+          "Actual Startup Time": 0.013,
+          "Actual Total Time": 0.015,
+          "Actual Rows": 1.00,
+          "Actual Loops": 1,
+          "Disabled": false,
+          "Shared Hit Blocks": 0,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 1,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Planning": {
+      "Shared Hit Blocks": 188,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.506,
+    "Triggers": [
+    ],
+    "Execution Time": 2.013
+  }
+]

@@ -14,6 +14,7 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -128,7 +129,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: "Go.", user: "alice" },
     state: "answered",
@@ -213,7 +214,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     route_status_reason: null,
     replies: [],
   });
-  const createComment = spyOn(api, "createComment").mockResolvedValue({
+  const createComment = answerIssueComments().mockResolvedValue({
     anchor: null,
     ask_id: "ask-1",
     author: { id: "alice", kind: "user" },
@@ -253,11 +254,9 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     // The reader's own question names no turn: it is waiting on them wherever it is drawn.
     await block.findByRole("radio", { name: "Ship Release it" });
     expect(block.queryByTestId("turn-ask-1")).toBeNull();
-    // Ask back is the card's menu's; it puts the answer box to asking back, which the action
-    // then sends.
-    await user.click(block.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    await user.click(block.getByLabelText("Your answer"));
+    // The decision offers options and none is picked, so the card's action asks back: one press
+    // sends the box as a question back.
+    await user.click(block.getByLabelText("Ask a question back"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
@@ -618,7 +617,7 @@ test("a pane's decision block hosts its answer form and tells its host which que
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: null, user: "alice" },
     state: "answered",

@@ -72,9 +72,11 @@ type Manifest struct {
 	// SymbolsScope is unset or "module" (ScopeModule), and set only beside Symbols. A build that
 	// predates the field refuses a map holding it as an unknown field.
 	SymbolsScope SymbolsScope `json:"symbols_scope,omitempty"`
-	// Splitter is a file_split's command, run from the map's registry directory, and Settle the
+	// Splitter is a file_split's command, run from the map's registry directory, Joiner the
+	// command, run the same way, that joins a split back into the shared file, and Settle the
 	// rules it declares for overlaps that only touch comments or add identical entries.
 	Splitter []string `json:"splitter,omitempty"`
+	Joiner   []string `json:"joiner,omitempty"`
 	Settle   []string `json:"settle,omitempty"`
 	// SourcePackage, DestPackage, Types, Funcs, Consts and Aliases describe a go_decl_extract.
 	SourcePackage string   `json:"source_package,omitempty"`

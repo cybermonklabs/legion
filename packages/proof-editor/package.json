@@ -18,6 +18,11 @@
       "bun": "./src/display.ts",
       "default": "./src/display.ts"
     },
+    "./fold-anchor": {
+      "types": "./src/fold-anchor.ts",
+      "bun": "./src/fold-anchor.ts",
+      "default": "./src/fold-anchor.ts"
+    },
     "./headless": {
       "types": "./src/lib-headless.ts",
       "bun": "./src/lib-headless.ts",

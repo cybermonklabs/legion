@@ -18,8 +18,8 @@
 # workspace (MODULE.bazel's go_deps reads go.work), but the builds that ship resolve from one
 # module's go.mod: the envoy server image (packages/envoy/docker/Dockerfile), the GOWORK=off
 # builds of build-envoy-command.sh, the heldport wrapper image's build of packages/envoy/infra,
-# and the worker image's go-modules stage, which drops packages/envoy/infra and tools from its
-# go.work. A `go get` in one module raises that module's go.mod alone, and a new import can take
+# and the worker image's go-modules stage, which drops packages/envoy/infra from its go.work. A
+# `go get` in one module raises that module's go.mod alone, and a new import can take
 # a package from a module that only another module's go.mod requires: Bazel would then test
 # versions that no shipped build links. go work sync writes into each module's go.mod the version
 # the workspace selects of every module that provides that module a package, so it changes no

@@ -120,8 +120,8 @@ const HOST = "docked composer";
 const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 
 /** What the composer says of a stopped reply the reader took off its message with the
- *  composer's own control. */
-const MOVED_NOTE = movedNote("as a reply");
+ *  composer's own control: a reply to a message is a message. */
+const MOVED_NOTE = movedNote("message", "as a reply");
 
 /** What Send says while the host has the composer away from the issue its refused comment is for. */
 const WRITTEN_FOR_ISSUE =

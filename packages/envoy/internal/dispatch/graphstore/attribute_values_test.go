@@ -149,7 +149,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			node := IssueNode("STATE-"+state, "CORE", who, at)
 			node.State = state
 			writeNode(t, ctx, database, node)
-			held, found, err := ReadNode(ctx, database.Pool, node.Kind, node.ID)
+			held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID)
 			if err != nil || !found || held.State != state {
 				t.Errorf("the row of a node written %s reads %q (found %t, %v)", state, held.State, found, err)
 			}

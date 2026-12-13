@@ -22,6 +22,7 @@ import {
 } from "../../__tests__/commits";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import {
@@ -42,7 +43,8 @@ import type {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
-import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
+import { AskThread, type AskThreadQuery } from "./AskThread";
+import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -144,7 +146,8 @@ function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
 }
 
 /** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, picks or types
- *  an answer, and presses Answer with Enter. */
+ *  an answer, and presses Answer with Enter. `answerAsk` is what Dispatch answers the answer's
+ *  request with (`answerAskAnswers`). */
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
@@ -152,13 +155,9 @@ async function answerWithEnter(
   Recorded?: Commits<null>["Recorded"],
   open = answeredAsk({ answer: null, state: "open" })
 ) {
+  answerAskAnswers().mockImplementation((id, input) => answerAsk(id, input));
   const card = (
-    <AskCard
-      answerAsk={answerAsk}
-      ask={open}
-      getAskThread={async () => thread(open)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
   const content = Recorded === undefined ? card : <Recorded host={null}>{card}</Recorded>;
   const subject: InboxListRow = { ask: issueAsk({ id: open.id }), kind: "ask" };
@@ -267,6 +266,95 @@ test("a press on the held Send sends nothing once its answer has landed", async 
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(reads).toBe(2);
     expect(sent).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// An answer that landed is no unsent draft. The card the Inbox keeps drawn while its read after
+// the answer is out, and until that read drops the row, still reads Answer, from the pick beside
+// the cleared words; when the card leaves the pick goes too, and the tab keeps no draft of the
+// answered ask.
+test("an answered ask's pick goes when its card leaves after the Inbox's read, and the card reads Answer until then", async () => {
+  answerDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const kept = () => window.sessionStorage.getItem("dispatch.draft:answer:ask-1");
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(kept()).not.toBeNull();
+
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    expect(send.textContent).toBe("Answer");
+    // The read the Inbox adopted drops the answered ask's row, and its card with it.
+    act(() => setAnswerVisible(false));
+    expect(kept()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("words typed after a bodyless answer lands survive leaving and returning to the card", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    const box = view.getByLabelText("Your answer");
+    await user.click(box);
+    await user.type(box, "Words typed after landing");
+    expect(box).toHaveValue("Words typed after landing");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    expect(view.getByLabelText("Your answer")).toHaveValue("Words typed after landing");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The reader moves to another row once the answer has landed and comes back before the Inbox's
+// read after it is adopted: the card is drawn anew, and the Inbox's own hold on the ask, which
+// outlives the card, keeps its action at Answer, never an offer to ask back on an answered ask.
+test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    const again = view.getByRole("button", { name: "Answer" });
+    expect(again).not.toBe(send);
+    expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
+    await act(async () => nextRead.resolve([]));
   } finally {
     view.unmount();
   }
@@ -484,16 +572,23 @@ const emptyReplies: MyRepliesResponse = {
   total: 0,
 };
 
+/** What Dispatch answers a reply to the ask with (`answerIssueComments`), called with the ask's
+ *  issue and the comment the reply posts. */
+type ReplyAnswer = (issueKey: string, input: CreateCommentInput) => Promise<Comment>;
+
 /** Draws the settled ask's thread in the Inbox's reading column, on the row of the ask's thread,
  *  with the Inbox's reads a Send reads again (`readInboxAfterSend`): its asks, its threads, and
  *  the replies reads beside them. The first read of each answers at once; the asks' second read
  *  waits on `askRead` and every later one on `followUp`, and the threads' second waits on
- *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes. */
+ *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes.
+ *  `createReply` answers every reply to the ask that a composer posts, the Inbox's and the one
+ *  `outside` draws alike. */
 function renderInboxReply(
-  createReply: CreateReply,
+  createReply: ReplyAnswer,
   Recorded?: Commits<null>["Recorded"],
   outside?: ReactNode
 ) {
+  answerIssueComments().mockImplementation((issueKey, input) => createReply(issueKey, input));
   const askRead = Promise.withResolvers<InboxRow[]>();
   const followUp = Promise.withResolvers<InboxRow[]>();
   const threadRead = Promise.withResolvers<MyRepliesResponse>();
@@ -535,9 +630,7 @@ function renderInboxReply(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const askThread = { data: thread(settledAsk) } as unknown as AskThreadQuery;
-  const composer = (
-    <AskThread ask={settledAsk} createReply={createReply} order="oldest" thread={askThread} />
-  );
+  const composer = <AskThread ask={settledAsk} order="oldest" thread={askThread} />;
   const content = Recorded === undefined ? composer : <Recorded host={null}>{composer}</Recorded>;
   const subject: InboxListRow = {
     kind: "thread",
@@ -851,17 +944,19 @@ test("an Inbox Reply is held, saying Replying, while a composer outside the Inbo
     <div data-testid="page-thread">
       <AskThread
         ask={settledAsk}
-        createReply={() => {
-          sent.push("page");
-          return outsidePost.promise;
-        }}
         order="oldest"
         thread={{ data: thread(settledAsk) } as unknown as AskThreadQuery}
       />
     </div>
   );
+  // Both composers post the same request, so its answer tells them apart by order: the page's
+  // Reply is pressed first, and any post after it is the Inbox's.
   const { view } = renderInboxReply(
     async () => {
+      if (sent.length === 0) {
+        sent.push("page");
+        return outsidePost.promise;
+      }
       sent.push("inbox");
       return ownReply;
     },

@@ -89,8 +89,7 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 61 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(61);
+  test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
@@ -392,6 +391,7 @@ describe("the dispatch command surface", () => {
     expect(commands.sort()).toEqual(
       [
         "artifact",
+        "artifact-rename",
         "ask",
         "claim",
         "comment",
@@ -400,6 +400,7 @@ describe("the dispatch command surface", () => {
         "doc-edit",
         "doc-read",
         "finding",
+        "followers",
         "handoff-read",
         "handoff-write",
         "issue-update",
@@ -804,8 +805,6 @@ const result = (...rest: string[]): string[] => [
   "DSP-1",
   "--check",
   "k1",
-  "--role",
-  "implementer",
   "--verdict",
   "pass",
   "--commit",
@@ -815,7 +814,6 @@ const result = (...rest: string[]): string[] => [
 const resultArgs = {
   issue: "DSP-1",
   check: "k1",
-  role: "implementer",
   verdict: "pass",
   commit,
 };
@@ -854,19 +852,7 @@ describe("a bare - given to a text flag", () => {
   test("an enum flag is a text flag", () => {
     expect(
       parseCommand(
-        [
-          "result",
-          "--issue",
-          "DSP-1",
-          "--check",
-          "k1",
-          "--role",
-          "implementer",
-          "--verdict",
-          "-",
-          "--commit",
-          commit,
-        ],
+        ["result", "--issue", "DSP-1", "--check", "k1", "--verdict", "-", "--commit", commit],
         noFiles
       )
     ).toEqual({

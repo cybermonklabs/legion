@@ -1,0 +1,20 @@
+kind: Fixed
+body: >-
+  An older Dispatch event of an issue the daemon records nothing of, delivered again after a newer
+  event of that issue applied (a nak's redelivery, or a replay of a give-up), no longer acts on its
+  older state. Before, the workflow and admission handled it as news: a labelled triage root's
+  event queued a person's handover or a triage wake, an unhanded todo woke the controller, and an
+  event that no preparation replaced with Dispatch's current view recorded the issue as a new root
+  or a child. Intake now marks an issue event at or below the newest issue event or view of that
+  issue the daemon applied (`dispatch_issues.applied_seq`), the rule a recorded issue's own
+  sequence already held; the workflow still takes its pending-basis cue from it, and the
+  workflow's and admission's state changes hold back. When the daemon prepares a todo event from
+  Dispatch's current view and that view shows a labelled triage root, it now reads who set the
+  label, so a person's label queues the handover from the view. Each such fact is logged at info:
+  `intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it
+  was`, which the echo of the daemon's own status write of an unrecorded issue also writes. Only
+  issue events and views count: an answer, comment, ask, claim or result of the issue applies as
+  before, whatever its sequence.
+time: 2026-12-12T18:16:08Z
+custom:
+    Issue: INFRA-9098

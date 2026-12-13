@@ -130,15 +130,32 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-// runnerGivesUpAfter is how long the runner takes to give up on a lock no attempt gets:
-// pgmigrate.LockTimeoutAttempts (3) waits of pgmigrate.LockTimeout (5 s), with the doubling
-// pauses from pgmigrate.LockTimeoutRetryPause between them (2 s, then 4 s), 21 s in all.
-const runnerGivesUpAfter = pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + ((1<<(pgmigrate.LockTimeoutAttempts-1))-1)*pgmigrate.LockTimeoutRetryPause
+// threeAttempts is the Locking a test of the runner's give-up sets on its Store before it runs the
+// Store on a fake clock (underLocking, which keeps its RetryBudget): production's bounds with a
+// RetryBudget of 10 s. On a fake clock only the test's moves spend the budget: the pauses it moves
+// past (2 s after the first attempt, then 4 s, doubling from pgmigrate.LockTimeoutRetryPause), and
+// the moves to the lock watch's tick inside each attempt (a 25th of the lock_timeout, 200 ms at
+// pgmigrate.LockTimeout), so three attempts spend at most 6.6 s of it, while a fourth attempt would
+// start after a pause of 8 s, at 14 s or more, past the budget. Under production's
+// pgmigrate.LockTimeoutRetryBudget the runner would go on trying for three minutes of the fake's
+// time, twenty attempts where they take none of it (pgmigrate's
+// TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds).
+var threeAttempts = pgmigrate.Locking{RetryBudget: 10 * time.Second}
+
+// threeAttemptCount is the attempts threeAttempts makes, on a fake clock, of a step whose lock wait
+// outlasts its lock_timeout on every attempt.
+const threeAttemptCount = 3
+
+// runnerGivesUpAfter is how long threeAttemptCount attempts of a step take on the wall clock where
+// each waits out pgmigrate.LockTimeout (5 s), with the doubling pauses from
+// pgmigrate.LockTimeoutRetryPause between them (2 s, then 4 s): 21 s in all.
+const runnerGivesUpAfter = threeAttemptCount*pgmigrate.LockTimeout + ((1<<(threeAttemptCount-1))-1)*pgmigrate.LockTimeoutRetryPause
 
 // A migration whose lock another transaction holds gives up once the runner's lock timeout runs
 // out on every one of its attempts, naming itself, the lock it wanted and the session that held
 // it, and applies nothing. Unbounded, it waits for as long as the holder lives, and every read and
-// write of the table queues behind its request for that long.
+// write of the table queues behind its request for that long. The Store retries under
+// threeAttempts, so it gives up after three attempts.
 //
 // The store runs under production's Timeout, 5 s, on a fake clock: the error's lock and holder are
 // what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under
@@ -159,9 +176,10 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	// Not parallel: it holds migrate's give-up to a bound on the database's clock, every attempt's lock_timeout and 10 s more, which the package's tests beside it could stretch.
 	// Every attempt waits out the lock timeout, which the server counts from the moment that
 	// attempt's wait began; the pauses between them run on the store's fake clock.
-	gaveUp := pgmigrate.LockTimeoutAttempts * pgmigrate.LockTimeout
+	gaveUp := threeAttemptCount * pgmigrate.LockTimeout
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
+	store.locking = threeAttempts
 	fake := underLocking(store, 0)
 	if _, err := store.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
@@ -198,14 +216,14 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 		t.Fatalf("migrate applied a migration whose lock another transaction held, %s after its first wait for that lock began, on the database's clock", waited.Round(time.Millisecond))
 	}
 	var lockTimeout *pgmigrate.LockTimeoutError
-	if !errors.As(err, &lockTimeout) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts:", pgmigrate.LockTimeoutAttempts)) {
-		t.Fatalf("migrate = %v, want a *pgmigrate.LockTimeoutError after %d attempts: nothing bounds a migration's lock wait", err, pgmigrate.LockTimeoutAttempts)
+	if !errors.As(err, &lockTimeout) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts:", threeAttemptCount)) {
+		t.Fatalf("migrate = %v, want a *pgmigrate.LockTimeoutError after %d attempts: nothing bounds a migration's lock wait", err, threeAttemptCount)
 	}
 	if lockTimeout.Timeout != pgmigrate.LockTimeout {
 		t.Errorf("the migration gave up under a lock_timeout of %v, want the store's, %v", lockTimeout.Timeout, pgmigrate.LockTimeout)
 	}
 	if waited < gaveUp || waited > gaveUp+10*time.Second {
-		t.Errorf("migrate gave up %s after its first wait for the lock began, on the database's clock; want about %s: %d attempts of the %s lock timeout", waited.Round(time.Millisecond), gaveUp, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeout)
+		t.Errorf("migrate gave up %s after its first wait for the lock began, on the database's clock; want about %s: %d attempts of the %s lock timeout", waited.Round(time.Millisecond), gaveUp, threeAttemptCount, pgmigrate.LockTimeout)
 	}
 	t.Logf("migrate gave up %s after its first wait for the lock began, on the database's clock: %v", waited.Round(time.Millisecond), err)
 	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)

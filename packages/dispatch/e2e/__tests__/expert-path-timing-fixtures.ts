@@ -1,6 +1,5 @@
 import { fileURLToPath } from "node:url";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   type JournalEvent,
   type ListenerRow,
@@ -33,7 +32,6 @@ export const scope = {
 };
 export const live = AGENT_LIVE_PATH;
 export const issue = ISSUE_PATH;
-export const dirs = temporaryDirectories("expert-path-timing");
 const script = fileURLToPath(
   new URL("../../scripts/expert-path/expert-path-timing.ts", import.meta.url)
 );
