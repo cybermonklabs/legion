@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -451,6 +452,8 @@ go_test(
         "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
+    # After its tests pass, the held-merge-close proof over this run's test.xml (check).
+    check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
@@ -515,6 +518,16 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The check workflow_test runs after its tests pass (its `check`, bazel/go/defs.bzl): the
+# held-merge-close proof, over the test's own test.xml. held-merge-close.json declares its required
+# cases, which cover the owning architect's done on a merged child held with its task stopped,
+# together with the close and merge paths around it.
+# keep
+required_cases_check(
+    name = "held_merge_close_check",
+    cases = "held-merge-close.json",
 )
 
 # The sources of this package's test binary and of everything it imports, which

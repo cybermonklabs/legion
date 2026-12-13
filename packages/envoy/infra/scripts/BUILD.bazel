@@ -1,5 +1,5 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # Job test-x86_64: the verdict test for operator-token-minters.sh (fakes kubectl, gcloud and
@@ -71,11 +71,13 @@ step_test(
 # The check //packages/envoy/infra/gcp:gcp_test and //packages/envoy/infra/provider:provider_test
 # run after their tests pass (their `check`, bazel/go/defs.bzl): the complete component-input
 # proof, over the target's own test.xml. component-inputs.json declares each target's required
-# cases.
-sh_binary(
+# cases, the ones that hold the component's assertions. It also refuses a run with
+# PRODUCTION_RENDER_OUT set, under which TestProductionRender writes its document rather than
+# comparing it.
+required_cases_check(
     name = "component_inputs_check",
-    srcs = ["component-inputs-check.sh"],
-    data = ["component-inputs.json"],
+    cases = "component-inputs.json",
+    refuse_test_env = ["PRODUCTION_RENDER_OUT"],
     visibility = [
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/provider:__pkg__",

@@ -1,0 +1,18 @@
+{
+  "//packages/daemon/internal/workflow:workflow_test": [
+    "TestAnArchitectsDoneStandsAHeldMergedChildInVerifying",
+    "TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying",
+    "TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn",
+    "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks",
+    "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass",
+    "TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere",
+    "TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands",
+    "TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen",
+    "TestAWorkersDoneLeavesAHeldMergedChildHeld",
+    "TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld",
+    "TestAnArchitectsDoneOnAMergedChildIsSetBack",
+    "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge",
+    "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/b_stopped_at_its_review",
+    "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/a_stopped_at_its_merge"
+  ]
+}
