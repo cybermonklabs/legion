@@ -50,6 +50,7 @@ type config struct {
 	buildTimings string
 	pgURL        string
 	rtStoreKey   string
+	cases        string
 }
 
 type buildTiming struct {
@@ -86,6 +87,7 @@ type keyRow struct {
 	Committed      bool   `json:"committed"`
 	InFlight       bool   `json:"in_flight"`
 	StoredResponse string `json:"stored_response,omitempty"`
+	CreatedAt      string `json:"created_at,omitempty"`
 }
 
 type fixture struct {
@@ -119,8 +121,13 @@ type fixture struct {
 	RowBefore      map[string]any    `json:"row_before,omitempty"`
 	RowAfter       map[string]any    `json:"row_after,omitempty"`
 	Extra          map[string]any    `json:"extra,omitempty"`
-	DurationMS     int64             `json:"duration_ms"`
-	Notes          string            `json:"notes,omitempty"`
+	// PreEvents are the events that committed after the fixture's window opened and before its
+	// request was sent; Events those that committed from the send until the window closed.
+	PreEvents  []map[string]any  `json:"pre_request_events,omitempty"`
+	Events     []map[string]any  `json:"events,omitempty"`
+	Window     map[string]string `json:"window,omitempty"`
+	DurationMS int64             `json:"duration_ms"`
+	Notes      string            `json:"notes,omitempty"`
 }
 
 type manifest struct {
@@ -129,6 +136,7 @@ type manifest struct {
 	BCommit      string            `json:"b_commit"`
 	CheckoutHead string            `json:"checkout_head"`
 	RTStoreKey   string            `json:"rt_store_key,omitempty"`
+	Cases        string            `json:"cases,omitempty"`
 	BuildTimings []buildTiming     `json:"build_timings"`
 	Binaries     []binaryIdentity  `json:"binaries"`
 	Identifiers  map[string]string `json:"identifier_sha256"`
@@ -228,8 +236,11 @@ func (r *recorder) add(f fixture, request, response []byte) {
 		Before  map[string]any    `json:"row_before,omitempty"`
 		After   map[string]any    `json:"row_after,omitempty"`
 		Extra   map[string]any    `json:"extra,omitempty"`
+		Pre     []map[string]any  `json:"pre_request_events,omitempty"`
+		Events  []map[string]any  `json:"events,omitempty"`
+		Window  map[string]string `json:"window,omitempty"`
 		Notes   string            `json:"notes,omitempty"`
-	}{f.Seq, f.CaseID, f.Build, f.Form, f.Step, f.Method, f.URLTemplate, f.Status, f.Code, f.RequestSHA256, f.BodySHA256, f.ResponseSHA256, f.SafeHeaders, f.HeaderDigests, keyRowForLog(f.KeyRow), f.CountsDelta, f.RowBefore, f.RowAfter, f.Extra, f.Notes})
+	}{f.Seq, f.CaseID, f.Build, f.Form, f.Step, f.Method, f.URLTemplate, f.Status, f.Code, f.RequestSHA256, f.BodySHA256, f.ResponseSHA256, f.SafeHeaders, f.HeaderDigests, keyRowForLog(f.KeyRow), f.CountsDelta, f.RowBefore, f.RowAfter, f.Extra, f.PreEvents, f.Events, f.Window, f.Notes})
 	fmt.Println("fixture " + string(line))
 }
 
@@ -266,6 +277,7 @@ func main() {
 	flag.StringVar(&cfg.buildTimings, "build-timings", "", "build timings jsonl")
 	flag.StringVar(&cfg.pgURL, "pg-url", "", "postgres server URL")
 	flag.StringVar(&cfg.rtStoreKey, "rt-store-key", "", "RT_STORE_KEY")
+	flag.StringVar(&cfg.cases, "cases", "", "comma list of route/path cases to run; empty runs all")
 	flag.Parse()
 
 	timings, err := readBuildTimings(cfg.buildTimings)
@@ -275,7 +287,7 @@ func main() {
 	}
 	rec := &recorder{outDir: cfg.outDir, manifest: manifest{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339), WCommit: cfg.wCommit, BCommit: cfg.bCommit,
-		CheckoutHead: cfg.checkoutHead, RTStoreKey: cfg.rtStoreKey, BuildTimings: timings,
+		CheckoutHead: cfg.checkoutHead, RTStoreKey: cfg.rtStoreKey, Cases: cfg.cases, BuildTimings: timings,
 		Identifiers: map[string]string{},
 	}}
 	defer rec.runCleanups()
@@ -381,7 +393,8 @@ func runBuild(cfg config, rec *recorder, workDir, role, commit, listenerBin, dis
 	if err != nil {
 		return err
 	}
-	e := &env{role: role, commit: commit, lst: lst, disp: disp, dbURL: dbURL, apiToken: apiToken, dispatchBearer: dispatchBearer, rec: rec, modelOn: modelOn}
+	e := &env{role: role, commit: commit, lst: lst, disp: disp, dbURL: dbURL, apiToken: apiToken, dispatchBearer: dispatchBearer, rec: rec, modelOn: modelOn,
+		cases: parseCases(cfg.cases), items: map[string]string{}, seenEvents: map[int64]bool{}}
 	defer e.closeDB()
 	return e.suite()
 }
@@ -398,6 +411,37 @@ type env struct {
 	projectKey     string
 	issueKey       string
 	conn           *pgx.Conn
+	cases          map[string]bool
+	// items names each message, comment, ask and definition the driver made by the case that made
+	// it, so an event's payload can be tied to a case without printing the id.
+	items        map[string]string
+	seenEvents   map[int64]bool
+	maxEvent     int64
+	window       map[string]string
+	preRequest   []eventRow
+	requestStart string
+	requestEnd   string
+}
+
+func parseCases(list string) map[string]bool {
+	cases := map[string]bool{}
+	for _, c := range strings.Split(list, ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			cases[c] = true
+		}
+	}
+	return cases
+}
+
+// want reports whether the run covers route's path; a run naming no cases covers every one.
+func (e *env) want(route, path string) bool {
+	if len(e.cases) == 0 {
+		return true
+	}
+	if path != "" {
+		route += "/" + path
+	}
+	return e.cases[route]
 }
 
 // Synthetic session ids. Each lone-CR form is the ordinary id with a carriage return at its
@@ -460,19 +504,34 @@ func (e *env) suite() error {
 		}
 	}
 
-	e.listenerWriters()
-	e.dispatchWriters()
+	if e.want("listener-writers", "") {
+		e.listenerWriters()
+	}
+	if e.want("dispatch-writers", "") {
+		e.dispatchWriters()
+	}
 
 	routes := []routeSpec{acceptV1, acceptV2, replyMessageV1, replyMessageV2, replyCommentV1, replyCommentV2}
 	for _, rt := range routes {
-		e.ownerPath(rt)
+		if e.want(rt.name, "owner") {
+			e.ownerPath(rt)
+		}
 	}
 	for _, rt := range []routeSpec{replyMessageV1, replyMessageV2, replyCommentV1, replyCommentV2} {
-		e.rolePath(rt)
-		e.successorPath(rt)
-		e.keptPath(rt)
+		if e.want(rt.name, "role") {
+			e.rolePath(rt)
+		}
+		if e.want(rt.name, "successor") {
+			e.successorPath(rt)
+		}
+		if e.want(rt.name, "kept") {
+			e.keptPath(rt)
+		}
 	}
-	e.definitionPath()
+	if e.want(replyMessageV1.name, "definition") {
+		e.definitionPath()
+	}
+	e.openWindow()
 	return nil
 }
 
@@ -544,6 +603,7 @@ func (e *env) sequence(rt routeSpec, pathName string, it item, owner string, own
 }
 
 func (e *env) keyedRequest(caseID string, rt routeSpec, pathName, form, step, target string, it item, actorID, idem string) {
+	e.openWindow()
 	before := e.counts()
 	rowBefore := e.itemRow(it)
 	body := rt.body(actorID)
@@ -559,13 +619,14 @@ func (e *env) keyedRequest(caseID string, rt routeSpec, pathName, form, step, ta
 	f.RowBefore, f.RowAfter = rowBefore, e.itemRow(it)
 	f.KeyRow = e.readKeyRow(idem)
 	f.Extra = map[string]any{"actor_id_sha256": sha256Hex([]byte(actorID)), "actor_has_cr": strings.ContainsRune(actorID, '\r')}
-	e.rec.add(f, req, resp)
+	e.add(f, it, req, resp)
 }
 
 func (e *env) rowRead(caseID, step string, it item) {
-	e.rec.add(fixture{CaseID: caseID, Build: e.role, Commit: e.commit, Step: step, Target: "sql", Method: "SQL",
+	e.openWindow()
+	e.add(fixture{CaseID: caseID, Build: e.role, Commit: e.commit, Step: step, Target: "sql", Method: "SQL",
 		URLTemplate: map[bool]string{true: "comment_deliveries", false: "message_deliveries"}[it.comment],
-		RowAfter:    e.itemRow(it), CountsAfter: e.counts()}, nil, nil)
+		RowAfter:    e.itemRow(it), CountsAfter: e.counts()}, it, nil, nil)
 }
 
 // ownerPath is the attempt's own session: a person's direct message, or a person's comment that
@@ -693,10 +754,11 @@ func (e *env) definitionPath() {
 	}
 	if def, ok := run("ordinary", sidWriter); ok {
 		e.definitionSequence(caseID, def, sidWriter)
+		e.openWindow()
 		f, req, resp, err := e.do(e.disp.url(replyMessageV2.path(def)), "POST", agentHeaders(e.disp.agentToken, "rp-"+randomHex(6)+"-v2def"), replyMessageV2.body(sidWriter))
 		if err == nil {
 			f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate, f.Keyed = "reply-message-v2/definition", e.role, e.commit, "definition-id-on-v2", "dispatch", replyMessageV2.tmpl, true
-			e.rec.add(f, req, resp)
+			e.add(f, item{id: def}, req, resp)
 		}
 	}
 	for _, form := range crForms(sidWriter) {
@@ -724,6 +786,7 @@ func (e *env) definitionSequence(caseID, def, writer string) {
 }
 
 func (e *env) definitionReply(caseID, form, step, def, actorID, idem string) {
+	e.openWindow()
 	before := e.counts()
 	rowBefore := e.definitionState(def)
 	f, req, resp, err := e.do(e.disp.url(replyMessageV1.path(def)), "POST", agentHeaders(e.disp.agentToken, idem), replyMessageV1.body(actorID))
@@ -737,7 +800,7 @@ func (e *env) definitionReply(caseID, form, step, def, actorID, idem string) {
 	f.RowBefore, f.RowAfter = rowBefore, e.definitionState(def)
 	f.KeyRow = e.readKeyRow(idem)
 	f.Extra = map[string]any{"actor_id_sha256": sha256Hex([]byte(actorID)), "actor_has_cr": strings.ContainsRune(actorID, '\r')}
-	e.rec.add(f, req, resp)
+	e.add(f, item{id: def}, req, resp)
 }
 
 // listenerWriters sends lone-CR ids to every listener writer and reader of a session id the
@@ -777,6 +840,7 @@ func (e *env) dispatchWriters() {
 		e.captureCall(callSpec{caseID: caseID, step: "comment-mention-" + f.name, target: "dispatch", method: "POST", tmpl: "/api/v1/issues/{key}/comments",
 			url: e.disp.url("/api/v1/issues/" + e.issueKey + "/comments"), hdr: personHeaders(),
 			body: map[string]any{"body": "Synthetic comment.", "mentions": []map[string]any{{"target": "session:" + f.value}}, "delivery": "btw"}, form: f.name, counts: true})
+		e.openWindow()
 		before := e.counts()
 		f2, req, resp, err := e.do(e.disp.url("/api/v1/broadcasts"), "POST", personHeaders(), map[string]any{
 			"body": "Synthetic broadcast.", "delivery": "btw", "session_ids": []string{f.value},
@@ -788,7 +852,7 @@ func (e *env) dispatchWriters() {
 		f2.CaseID, f2.Build, f2.Commit, f2.Form, f2.Step, f2.Target, f2.URLTemplate = caseID, e.role, e.commit, f.name, "broadcast-"+f.name, "dispatch", "/api/v1/broadcasts"
 		f2.CountsBefore, f2.CountsAfter = before, e.counts()
 		f2.Extra = map[string]any{"broadcast_attempt_sessions": e.broadcastSessions(resp)}
-		e.rec.add(f2, req, resp)
+		e.add(f2, item{}, req, resp)
 	}
 }
 
@@ -836,6 +900,7 @@ func (e *env) roleSet(caseID, step, sid, role, previous string) int {
 	if previous != "" {
 		body["previous_session_id"] = previous
 	}
+	e.openWindow()
 	f, req, resp, err := e.do(e.lst.url("/v1/roles/set"), "POST", bearerHeaders(e.apiToken), body)
 	if err != nil {
 		e.rec.note("%s %s %s: %v", e.role, caseID, step, err)
@@ -843,11 +908,12 @@ func (e *env) roleSet(caseID, step, sid, role, previous string) int {
 	}
 	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, step, "listener", "/v1/roles/set"
 	f.Extra = map[string]any{"session_id_sha256": sha256Hex([]byte(sid)), "previous_sha256": sha256Hex([]byte(previous)), "role": role}
-	e.rec.add(f, req, resp)
+	e.add(f, item{}, req, resp)
 	return f.Status
 }
 
 func (e *env) roleGet(caseID, step, role string) {
+	e.openWindow()
 	f, req, resp, err := e.do(e.lst.url("/v1/roles/"+role+"?include=unresponsive"), "GET", bearerHeaders(e.dispatchBearer), nil)
 	if err != nil {
 		e.rec.note("%s %s %s: %v", e.role, caseID, step, err)
@@ -861,10 +927,11 @@ func (e *env) roleGet(caseID, step, role string) {
 	}
 	_ = json.Unmarshal(body, &parsed)
 	f.Extra = map[string]any{"role": role, "holder_sha256": sha256Hex([]byte(parsed.Holder)), "holder_state": parsed.HolderState, "holder_has_cr": strings.ContainsRune(parsed.Holder, '\r')}
-	e.rec.add(f, req, resp)
+	e.add(f, item{}, req, resp)
 }
 
 func (e *env) successorsGet(caseID, step, sid string) {
+	e.openWindow()
 	f, req, resp, err := e.do(e.lst.url("/v1/sessions/"+url.PathEscape(sid)+"/successors"), "GET", bearerHeaders(e.dispatchBearer), nil)
 	if err != nil {
 		e.rec.note("%s %s %s: %v", e.role, caseID, step, err)
@@ -881,7 +948,7 @@ func (e *env) successorsGet(caseID, step, sid string) {
 		digests = append(digests, sha256Hex([]byte(s)))
 	}
 	f.Extra = map[string]any{"session_sha256": sha256Hex([]byte(sid)), "successor_sha256": digests}
-	e.rec.add(f, req, resp)
+	e.add(f, item{}, req, resp)
 }
 
 func (e *env) createIssue(title string) (string, error) {
@@ -893,6 +960,7 @@ func (e *env) createIssue(title string) (string, error) {
 }
 
 func (e *env) directMessage(sid, delivery, caseID string) (item, error) {
+	e.openWindow()
 	f, req, resp, err := e.do(e.disp.url("/api/v1/agents/"+sid+"/messages"), "POST", personHeaders(), map[string]any{"body": "Synthetic direct message for " + caseID + ".", "delivery": delivery})
 	if err != nil {
 		return item{}, err
@@ -901,8 +969,9 @@ func (e *env) directMessage(sid, delivery, caseID string) (item, error) {
 	_, body, _ := splitResponse(resp)
 	id, idErr := idOf(body, "id")
 	it := item{id: id}
+	e.items[id] = caseID + "/direct-message"
 	f.RowAfter = e.itemRow(it)
-	e.rec.add(f, req, resp)
+	e.add(f, it, req, resp)
 	if f.Status != http.StatusCreated || idErr != nil {
 		return item{}, fmt.Errorf("direct message: status=%d", f.Status)
 	}
@@ -910,6 +979,7 @@ func (e *env) directMessage(sid, delivery, caseID string) (item, error) {
 }
 
 func (e *env) issueMessage(target, caseID string) (item, error) {
+	e.openWindow()
 	f, req, resp, err := e.do(e.disp.url("/api/v1/issues/"+e.issueKey+"/messages"), "POST", personHeaders(), map[string]any{"body": "Synthetic issue message for " + caseID + ".", "target": target, "delivery": "btw"})
 	if err != nil {
 		return item{}, err
@@ -918,8 +988,9 @@ func (e *env) issueMessage(target, caseID string) (item, error) {
 	_, body, _ := splitResponse(resp)
 	id, idErr := idOf(body, "id")
 	it := item{id: id}
+	e.items[id] = caseID + "/issue-message"
 	f.RowAfter = e.itemRow(it)
-	e.rec.add(f, req, resp)
+	e.add(f, it, req, resp)
 	if f.Status != http.StatusCreated || idErr != nil {
 		return item{}, fmt.Errorf("issue message: status=%d", f.Status)
 	}
@@ -927,6 +998,7 @@ func (e *env) issueMessage(target, caseID string) (item, error) {
 }
 
 func (e *env) mentionComment(target, caseID string) (item, error) {
+	e.openWindow()
 	f, req, resp, err := e.do(e.disp.url("/api/v1/issues/"+e.issueKey+"/comments"), "POST", personHeaders(), map[string]any{
 		"body": "Synthetic comment for " + caseID + ".", "mentions": []map[string]any{{"target": target}}, "delivery": "btw",
 	})
@@ -937,8 +1009,9 @@ func (e *env) mentionComment(target, caseID string) (item, error) {
 	_, body, _ := splitResponse(resp)
 	id, idErr := idOf(body, "id")
 	it := item{id: id, comment: true}
+	e.items[id] = caseID + "/comment"
 	f.RowAfter = e.itemRow(it)
-	e.rec.add(f, req, resp)
+	e.add(f, it, req, resp)
 	if f.Status != http.StatusCreated || idErr != nil {
 		return item{}, fmt.Errorf("comment: status=%d", f.Status)
 	}
@@ -946,6 +1019,7 @@ func (e *env) mentionComment(target, caseID string) (item, error) {
 }
 
 func (e *env) createAsk(caseID, step, actorID string) (string, error) {
+	e.openWindow()
 	f, req, resp, err := e.do(e.disp.url("/api/v1/issues/"+e.issueKey+"/asks"), "POST", agentHeaders(e.disp.agentToken, ""), map[string]any{
 		"question": "Should the capture driver frobnicate the widget store today?",
 		"options":  []map[string]any{{"label": "Yes"}, {"label": "No"}},
@@ -962,9 +1036,10 @@ func (e *env) createAsk(caseID, step, actorID string) (string, error) {
 	}
 	if idErr == nil {
 		f.RowAfter = e.askAuthor(id)
+		e.items[id] = caseID + "/" + step
 	}
 	f.Extra = map[string]any{"actor_id_sha256": sha256Hex([]byte(actorID)), "actor_has_cr": strings.ContainsRune(actorID, '\r')}
-	e.rec.add(f, req, resp)
+	e.add(f, item{id: id}, req, resp)
 	if f.Status != http.StatusCreated || idErr != nil {
 		return "", fmt.Errorf("ask: status=%d", f.Status)
 	}
@@ -972,6 +1047,7 @@ func (e *env) createAsk(caseID, step, actorID string) (string, error) {
 }
 
 func (e *env) define(caseID, step, ask string) (string, error) {
+	e.openWindow()
 	f, req, resp, err := e.doTimeout(e.disp.url("/api/v2/definitions"), "POST", personHeaders(), map[string]any{"ask_id": ask, "words": []string{"frobnicate"}}, 200*time.Second)
 	if err != nil {
 		return "", err
@@ -979,7 +1055,10 @@ func (e *env) define(caseID, step, ask string) (string, error) {
 	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, step, "dispatch", "/api/v2/definitions"
 	_, body, _ := splitResponse(resp)
 	id, idErr := idOf(body, "id")
-	e.rec.add(f, req, resp)
+	if idErr == nil {
+		e.items[id] = caseID + "/" + step
+	}
+	e.add(f, item{id: id}, req, resp)
 	if f.Status != http.StatusCreated || idErr != nil {
 		return "", fmt.Errorf("define: status=%d", f.Status)
 	}
@@ -987,8 +1066,9 @@ func (e *env) define(caseID, step, ask string) (string, error) {
 }
 
 func (e *env) definitionRow(caseID, step, def string) {
-	e.rec.add(fixture{CaseID: caseID, Build: e.role, Commit: e.commit, Step: step, Target: "sql", Method: "SQL", URLTemplate: "definitions",
-		RowAfter: e.definitionState(def), CountsAfter: e.counts()}, nil, nil)
+	e.openWindow()
+	e.add(fixture{CaseID: caseID, Build: e.role, Commit: e.commit, Step: step, Target: "sql", Method: "SQL", URLTemplate: "definitions",
+		RowAfter: e.definitionState(def), CountsAfter: e.counts()}, item{id: def}, nil, nil)
 }
 
 type callSpec struct {
@@ -999,6 +1079,7 @@ type callSpec struct {
 }
 
 func (e *env) captureCall(c callSpec) error {
+	e.openWindow()
 	var before map[string]int64
 	if c.counts {
 		before = e.counts()
@@ -1012,7 +1093,7 @@ func (e *env) captureCall(c callSpec) error {
 	if c.counts {
 		f.CountsBefore, f.CountsAfter = before, e.counts()
 	}
-	e.rec.add(f, req, resp)
+	e.add(f, item{}, req, resp)
 	return nil
 }
 
@@ -1059,13 +1140,17 @@ func (e *env) doTimeout(target, method string, hdr http.Header, body any, timeou
 	reqBuf.WriteString("\r\n")
 	reqBuf.Write(payload)
 
+	e.preRequest = append(e.preRequest, e.eventsSince()...)
+	e.requestStart = e.dbNow()
 	t0 := time.Now()
 	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
+		e.requestEnd = e.dbNow()
 		return fixture{}, reqBuf.Bytes(), nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
+	e.requestEnd = e.dbNow()
 	if err != nil {
 		return fixture{}, reqBuf.Bytes(), nil, err
 	}
@@ -1132,6 +1217,163 @@ func (e *env) closeDB() {
 	if e.conn != nil {
 		_ = e.conn.Close(context.Background())
 	}
+}
+
+type eventRow struct {
+	id        int64
+	typ       string
+	createdAt time.Time
+	columns   map[string]any
+	payload   string
+	actorKind string
+	actorID   string
+}
+
+func (e *env) dbNow() string {
+	var now time.Time
+	if err := e.query(func(ctx context.Context, conn *pgx.Conn) error {
+		return conn.QueryRow(ctx, `select clock_timestamp()`).Scan(&now)
+	}); err != nil {
+		return "read_error: " + err.Error()
+	}
+	return now.UTC().Format(time.RFC3339Nano)
+}
+
+// eventsSince is every events row this run has not read yet, in id order. It reads back some way
+// below the highest id seen: an id is drawn at insert, so a transaction holding a lower id can
+// commit after one holding a higher id.
+func (e *env) eventsSince() []eventRow {
+	var out []eventRow
+	err := e.query(func(ctx context.Context, conn *pgx.Conn) error {
+		rows, err := conn.Query(ctx, `
+			select id, type, created_at, (to_jsonb(ev) - 'payload' - 'actor' - 'refused_destinations')::text,
+				payload::text, coalesce(actor ->> 'kind', ''), coalesce(actor ->> 'id', '')
+			from events ev where id > $1 order by id`, e.maxEvent-200)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var ev eventRow
+			var columns string
+			if err := rows.Scan(&ev.id, &ev.typ, &ev.createdAt, &columns, &ev.payload, &ev.actorKind, &ev.actorID); err != nil {
+				return err
+			}
+			if e.seenEvents[ev.id] {
+				continue
+			}
+			e.seenEvents[ev.id] = true
+			e.maxEvent = max(e.maxEvent, ev.id)
+			_ = json.Unmarshal([]byte(columns), &ev.columns)
+			out = append(out, ev)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		e.rec.note("%s: read events: %v", e.role, err)
+	}
+	return out
+}
+
+// labelEvents prints each identifier an event holds as its digest, so the record keeps none.
+func (e *env) labelEvents(evs []eventRow, it item) []map[string]any {
+	if len(evs) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(evs))
+	for _, ev := range evs {
+		l := map[string]any{
+			"id": ev.id, "type": ev.typ, "created_at": ev.createdAt.UTC().Format(time.RFC3339Nano),
+			"actor_kind": ev.actorKind, "actor_id_sha256": sha256Hex([]byte(ev.actorID)),
+			"payload_sha256": sha256Hex([]byte(ev.payload)), "published": ev.columns["published_at"] != nil,
+		}
+		if seq, ok := ev.columns["seq"]; ok {
+			l["seq"] = seq
+		}
+		for _, col := range []string{"issue_key", "artifact_id", "project_key"} {
+			if v, ok := ev.columns[col].(string); ok && v != "" {
+				l[col+"_sha256"] = sha256Hex([]byte(v))
+			}
+		}
+		if v, ok := ev.columns["issue_key"].(string); ok {
+			l["owner_is_suite_issue"] = v == e.issueKey
+		}
+		var payload map[string]any
+		if json.Unmarshal([]byte(ev.payload), &payload) == nil {
+			keys := make([]string, 0, len(payload))
+			for k := range payload {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			l["payload_keys"] = keys
+			ids := map[string]string{}
+			for _, k := range []string{"comment_id", "message_id", "ask_id", "reply_id", "definition_id"} {
+				if v, ok := payload[k].(string); ok {
+					ids[k] = v
+				}
+			}
+			for _, k := range []string{"comment", "message", "ask"} {
+				if nested, ok := payload[k].(map[string]any); ok {
+					if v, ok := nested["id"].(string); ok {
+						ids[k+".id"] = v
+					}
+				}
+			}
+			for k, v := range ids {
+				if v == "" {
+					continue
+				}
+				l[k+"_sha256"] = sha256Hex([]byte(v))
+				l[k+"_names_fixture_item"] = it.id != "" && v == it.id
+				if c, ok := e.items[v]; ok {
+					l[k+"_case"] = c
+				}
+			}
+			for _, k := range []string{"attempt", "state", "delivery", "duplicate"} {
+				if v, ok := payload[k]; ok {
+					l[k] = v
+				}
+			}
+			for _, k := range []string{"target", "session_id"} {
+				if v, ok := payload[k].(string); ok {
+					l[k+"_sha256"] = sha256Hex([]byte(v))
+				}
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// openWindow first puts every event read since the last window on a fixture of its own, so no
+// event is laid on a request that came after it.
+func (e *env) openWindow() {
+	pending := append(e.preRequest, e.eventsSince()...)
+	opened := e.dbNow()
+	if len(pending) > 0 {
+		e.rec.add(fixture{CaseID: "events-between-fixtures", Build: e.role, Commit: e.commit, Step: "events-between-fixtures",
+			Target: "sql", Method: "SQL", URLTemplate: "events", Events: e.labelEvents(pending, item{}),
+			Window: map[string]string{"read_before": opened}}, nil, nil)
+	}
+	e.window = map[string]string{"opened": opened}
+	e.preRequest, e.requestStart, e.requestEnd = nil, "", ""
+}
+
+func (e *env) add(f fixture, it item, req, resp []byte) {
+	evs := e.eventsSince()
+	w := e.window
+	if w == nil {
+		w = map[string]string{}
+	}
+	if e.requestStart != "" {
+		w["request_start"], w["request_end"] = e.requestStart, e.requestEnd
+	}
+	w["closed"] = e.dbNow()
+	f.Window = w
+	f.PreEvents = e.labelEvents(e.preRequest, it)
+	f.Events = e.labelEvents(evs, it)
+	e.window, e.preRequest, e.requestStart, e.requestEnd = nil, nil, "", ""
+	e.rec.add(f, req, resp)
 }
 
 func (e *env) counts() map[string]int64 {
@@ -1245,12 +1487,13 @@ func (e *env) readKeyRow(idem string) *keyRow {
 		var headers *string
 		var response []byte
 		var path string
-		err := conn.QueryRow(ctx, `select login, method, path, status, headers::text, response, recovery is not null, committed_at is not null
-			from request_keys where idempotency_key = $1`, idem).Scan(&k.Login, &k.Method, &path, &status, &headers, &response, &k.HasRecovery, &k.Committed)
+		var createdAt time.Time
+		err := conn.QueryRow(ctx, `select login, method, path, status, headers::text, response, recovery is not null, committed_at is not null, created_at
+			from request_keys where idempotency_key = $1`, idem).Scan(&k.Login, &k.Method, &path, &status, &headers, &response, &k.HasRecovery, &k.Committed, &createdAt)
 		if err != nil {
 			return err
 		}
-		k.Found, k.PathSHA256 = true, sha256Hex([]byte(path))
+		k.Found, k.PathSHA256, k.CreatedAt = true, sha256Hex([]byte(path)), createdAt.UTC().Format(time.RFC3339Nano)
 		if status == nil {
 			k.InFlight = true
 		} else {

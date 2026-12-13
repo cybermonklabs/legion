@@ -118,13 +118,16 @@ status=0
   -b-dispatch "$WORK/bin/b-dispatch" \
   -build-timings "$WORK/build-timings.jsonl" \
   -pg-url "${DISPATCH_TEST_DATABASE_URL:-}" \
-  -rt-store-key "${RT_STORE_KEY:-}" || status=$?
+  -rt-store-key "${RT_STORE_KEY:-}" \
+  -cases "${CAPTURE_CASES:-}" || status=$?
 
 tar -czf "$WORK/capture-reply-paths.tar.gz" -C "$OUT_DIR" .
 archive_sha=$(sha256_file "$WORK/capture-reply-paths.tar.gz")
+run_label=$(date -u +%Y%m%dT%H%M%SZ)
 if [[ -n "${RT_STORE:-}" && -x "${RT_STORE}" ]]; then
-  "$RT_STORE" put "$WORK/capture-reply-paths.tar.gz" "captures/reply-paths/capture-reply-paths.tar.gz" || true
+  "$RT_STORE" put "$WORK/capture-reply-paths.tar.gz" "captures/reply-paths/capture-reply-paths-$run_label.tar.gz" || true
 fi
+echo "capture-reply-paths: cases=${CAPTURE_CASES:-all} stored_as=captures/reply-paths/capture-reply-paths-$run_label.tar.gz"
 echo "capture-reply-paths: manifest sha256=$(sha256_file "$OUT_DIR/manifest-reply-paths.json") archive sha256=$archive_sha bytes=$(stat -c %s "$WORK/capture-reply-paths.tar.gz") driver_exit=$status"
 echo "capture-reply-paths: archive base64 begin"
 base64 -w 0 "$WORK/capture-reply-paths.tar.gz"
