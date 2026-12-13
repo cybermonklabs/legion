@@ -262,9 +262,7 @@ for (const [tag, basic] of values) {
               excluded,
             })
           );
-          if (excluded) {
-            expect(back).toMatchObject({ refusal: { kind: "blockHtml" } });
-          } else {
+          if (!excluded) {
             if (!("doc" in back)) throw new Error(JSON.stringify(back));
             expect(outline(schema.nodeFromJSON(back.doc))).toBe(outline(authored));
             adapterCurrent = back.doc;

@@ -957,10 +957,13 @@ const VALUE_MARK = "\uE000";
  * a text is the reading of the same text with each such `/` replaced by U+E000 (`corrected`), and
  * the uncorrected one, which ends the tag there unless `>` follows, the reading with each such
  * `/` but that one replaced by `"`, which ends no tag either. Neither replacement moves a point,
- * since each is one UTF-16 unit, and `restore` puts each `/` back into a reading's HTML or tree,
- * the escaped `"` or percent-encoded U+E000 included, so the prediction is the whole reading. A
- * backslash-escaped `<` opens no tag and is left as it is; a text that holds its marker already
- * cannot be predicted, and its prediction fails every comparison.
+ * since each is one UTF-16 unit, and `restore` puts each `/` back into a reading, so the
+ * prediction is the whole reading: a tree's JSON holds the marker escaped (`\"`) or as itself, and
+ * HTML holds it as itself in raw HTML, escaped (`&quot;`) in text, or percent-encoded in an
+ * address. The later-slash family holds no `"` of its own and no construct whose HTML the compiler
+ * quotes, so every `"` of its HTML is a marker. A backslash-escaped `<` opens no tag and is left
+ * as it is; a text that holds its marker already cannot be predicted, and its prediction fails
+ * every comparison.
  */
 function slashSpelling(
   body: string,
@@ -992,7 +995,10 @@ function slashSpelling(
     body: marked,
     restore: corrected
       ? (reading) => reading.replaceAll(VALUE_MARK, "/").replaceAll(/%EE%80%80/gi, "/")
-      : (reading) => reading.replaceAll("&quot;", "/").replaceAll('\\"', "/"),
+      : (reading) =>
+          reading.startsWith("{")
+            ? reading.replaceAll('\\"', "/")
+            : reading.replaceAll("&quot;", "/").replaceAll('"', "/"),
   };
 }
 
@@ -1402,13 +1408,16 @@ if (settings.phase !== "patches") {
   let effectiveDifferences = 0;
   let effectiveMutationsRefused = 0;
   const effectiveShown: string[] = [];
+  const differencesByKind = new Map<string, number>();
   const reachedEffective = new Set<string>();
   const placementsReached = new Set<number>();
   const compare = (what: string, label: string, body: string, want: string, got: string) => {
     effectiveComparisons++;
     if (want === got) return;
     effectiveDifferences++;
-    if (effectiveShown.length < 10) {
+    const seen = differencesByKind.get(what) ?? 0;
+    differencesByKind.set(what, seen + 1);
+    if (seen === 0 || effectiveShown.length < 10) {
       effectiveShown.push(
         `${label} [${what}]\n  in:       ${JSON.stringify(body)}\n` +
           `  expected: ${JSON.stringify(want.slice(0, 600))}\n  actual:   ${JSON.stringify(got.slice(0, 600))}`
@@ -1477,6 +1486,9 @@ if (settings.phase !== "patches") {
       `${placementsReached.size} of ${slashPlacements.length} placements reached, ` +
       `${effectiveMutationsRefused} one-word mutations refused`
   );
+  for (const [what, count] of [...differencesByKind].sort()) {
+    console.log(`  ${what}: ${count} differences`);
+  }
   for (const line of effectiveShown) console.log(`----\n${line}`);
   failed ||=
     effectiveDifferences > 0 ||
