@@ -4027,6 +4027,8 @@ test("a decision in a retired document is placed at its block in the document's 
     const user = userEvent.setup();
     await user.click(box);
     await user.paste("Ship it after the fix");
+    const question = early.querySelector<HTMLElement>("[data-ask-question]");
+    if (question === null) throw new Error("the early form draws no question");
     await act(async () => held.resolve(retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)));
     const placed = await waitFor(() => {
       const host = view.container.querySelector<HTMLElement>(
@@ -4036,6 +4038,14 @@ test("a decision in a retired document is placed at its block in the document's 
       return host;
     });
     expect(within(placed).getByRole("textbox", ANSWER_BOX)).toBe(box);
+    // The question's painted element is moved into the block, never drawn again.
+    expect(question.isConnected).toBe(true);
+    expect(
+      question.closest('[data-inbox-retired-context] [data-block-id="ship_it"]')
+    ).not.toBeNull();
+    expect(
+      view.container.querySelectorAll("[data-inbox-retired-context] [data-ask-question]")
+    ).toHaveLength(1);
     expect(box.value).toBe("Ship it after the fix");
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     expect(screen.getByTestId("inbox-pane")).toHaveTextContent("This document is retired.");

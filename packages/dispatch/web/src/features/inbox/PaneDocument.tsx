@@ -782,6 +782,9 @@ function DocumentPaneBody({
   thread,
 }: DocumentPaneProps): ReactNode {
   const [host] = useState(() => window.document.createElement("div"));
+  // The decision's header and question, drawn once into an element of their own, which a retired
+  // document's context moves into its block, so the question's painted element is kept.
+  const [questionHost] = useState(() => window.document.createElement("div"));
   // Whether the element stands in the document's slot under its block.
   const [placed, setPlaced] = useState(false);
   const placedRef = useRef(false);
@@ -941,6 +944,13 @@ function DocumentPaneBody({
     [writes]
   );
 
+  const holdQuestion = useCallback(
+    (target: HTMLElement) => {
+      moveThreadHost(questionHost, target);
+      return undefined;
+    },
+    [questionHost]
+  );
   const holdAlone = useCallback(
     (target: HTMLElement) => {
       moveThreadHost(host, target);
@@ -1044,18 +1054,7 @@ function DocumentPaneBody({
             className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
             data-inbox-decision={item}
           >
-            {decisionHeader}
-            <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
-              {markdownText({
-                markdown: earlyForm.facts.question,
-                source: textSourceOf("ask", decisionAsk.id, decisionAsk.issue_key),
-                surface: "ask-card-question",
-                tree:
-                  earlyForm.facts.question === decisionAsk.question
-                    ? decisionAsk.question_tree
-                    : undefined,
-              })}
-            </div>
+            <ThreadHost hold={holdQuestion} />
             <ThreadHost hold={holdAlone} />
           </section>
         </InboxOpenPaintScope>
@@ -1079,7 +1078,7 @@ function DocumentPaneBody({
         <RetiredContext
           artifactId={artifactId}
           blockId={blockId}
-          header={decisionHeader}
+          holdQuestion={holdQuestion}
           hold={holdUnderBlock}
           item={item}
         />
@@ -1148,6 +1147,28 @@ function DocumentPaneBody({
               host
             )
           : null}
+      {decisionHeader !== null &&
+      earlyForm?.kind === "ready" &&
+      decisionAsk !== undefined &&
+      (!underBlock || retired)
+        ? createPortal(
+            <InboxOpenPaintScope threadId={item}>
+              {decisionHeader}
+              <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
+                {markdownText({
+                  markdown: earlyForm.facts.question,
+                  source: textSourceOf("ask", decisionAsk.id, decisionAsk.issue_key),
+                  surface: "ask-card-question",
+                  tree:
+                    earlyForm.facts.question === decisionAsk.question
+                      ? decisionAsk.question_tree
+                      : undefined,
+                })}
+              </div>
+            </InboxOpenPaintScope>,
+            questionHost
+          )
+        : null}
     </>
   );
 
@@ -1175,13 +1196,14 @@ function DocumentPaneBody({
 function RetiredContext({
   artifactId,
   blockId,
-  header,
+  holdQuestion,
   hold,
   item,
 }: {
   artifactId: string;
   blockId: string;
-  header: ReactNode;
+  /** Takes the decision's header and question, drawn once by the pane, into the block. */
+  holdQuestion: (target: HTMLElement) => (() => void) | undefined;
   hold: (target: HTMLElement) => (() => void) | undefined;
   item: string;
 }): ReactNode {
@@ -1218,6 +1240,8 @@ function RetiredContext({
       return;
     }
     block.setAttribute("data-inbox-decision", item);
+    // The pane's own question stands in the header slot, so the block's source copy of it hides.
+    block.querySelector<HTMLElement>("[data-proof-block-content]")?.setAttribute("hidden", "");
     setSlots({ footer: footerSlot, header: headerSlot });
   }, [blockId, item, text.data]);
   return (
@@ -1233,7 +1257,9 @@ function RetiredContext({
         </p>
       ) : null}
       <div className="dispatch-markdown mt-3" ref={root} />
-      {typeof slots === "object" ? createPortal(header, slots.header) : null}
+      {typeof slots === "object"
+        ? createPortal(<ThreadHost hold={holdQuestion} />, slots.header)
+        : null}
       {typeof slots === "object" ? createPortal(<ThreadHost hold={hold} />, slots.footer) : null}
     </div>
   );

@@ -615,6 +615,18 @@ function inColumn(element: Locator): Promise<boolean> {
   });
 }
 
+/** Whether `element`'s top stands inside the column's visible box: where the base's section
+ *  placement leaves a card right under its heading, cut or not by the column's foot. */
+function topInColumn(element: Locator): Promise<boolean> {
+  return element.evaluate((node) => {
+    const column = node.closest("[data-inbox-pane-scroller]");
+    if (column === null) throw new Error("the element stands outside the column");
+    const top = node.getBoundingClientRect().top;
+    const visible = column.getBoundingClientRect();
+    return top >= visible.top - 1 && top < visible.bottom;
+  });
+}
+
 /** Whether the page has drawn a decision's early form at any time since it loaded. */
 async function watchEarlyDecision(page: Page): Promise<() => Promise<boolean>> {
   await page.addInitScript(() => {
@@ -832,12 +844,13 @@ test("a decision far below its section's heading has its card in the column on o
     await expect.poll(() => inColumn(farCard)).toBe(true);
     await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
 
-    // Back and forth by keyboard the document stands built, so each decision is placed at once,
-    // by its early footer or, where its readiness answers after its block is drawn, by its own.
+    // Back and forth by keyboard the document stands built. The near decision, right under its
+    // heading, is placed as the base places it, its card's top in the column; the far one is
+    // brought into the column, as the base would leave it below.
     await keyTo(page, seeded.far, seeded.near);
     const nearCard = pane.locator('[data-dispatch-ask-block="near-order"] [data-ask-card]');
     await expect(nearCard).toBeVisible();
-    await expect.poll(() => inColumn(nearCard)).toBe(true);
+    await expect.poll(() => topInColumn(nearCard)).toBe(true);
     await keyTo(page, seeded.near, seeded.far);
     await expect(farCard).toBeVisible();
     await expect.poll(() => inColumn(farCard)).toBe(true);
