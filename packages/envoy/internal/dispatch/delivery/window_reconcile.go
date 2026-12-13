@@ -2068,66 +2068,123 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 // running check names (windowCheckResults). A record's view is reduced into that head's checks
 // fact (recordWindowObservation); an absent record, one past its 7 days included, or a failed
 // read writes no checks fact and marks checks unread, since absence is no proof that nothing
-// failed. Its reason is keyed by the head even before a checks row exists.
+// failed. Its reason is keyed by the head even before a checks row exists. The checks row's write
+// version is taken before the CI read, so a failure yields to any answer committed during it.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
-	started, err := r.windowClock(ctx)
+	held, err := r.windowChecksVersion(ctx, repo, number, head)
 	if err != nil {
 		return err
 	}
 	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
+	if err == nil && present {
+		if err := r.clearChecksReasons(ctx, repo, number); err != nil {
+			return err
+		}
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), nil)
+		return err
+	}
 	cause := "no CI record of the head"
-	var failure *string
 	if err != nil {
 		cause = fmt.Sprintf("the read of its head's CI record failed: %v", err)
 	}
-	if err != nil || !present {
-		failure = new(windowStoredCause(cause))
-	}
-	if err := r.keepChecksFailure(ctx, repo, number, head, started, failure); err != nil {
-		return err
-	}
-	if err != nil || !present {
-		cost.checksUnread++
-		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
-		_, err := r.pool.Exec(ctx, `
-			update pull_request_window_checks set unread = true
-			where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
-			repo.full, number, head, started)
-		return err
-	}
-	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), nil)
-	return err
+	cost.checksUnread++
+	cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
+	return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 }
 
-// A missing record and a failed read need a reason even before a checks row exists.
-// Keep it only for this head, and avoid waking the evaluator for the same reason again.
-// A checks row written since started answered the head after this read began, so the read's
-// failure stores no reason, as its unread mark does not land either. The facts row is locked in
-// a statement of its own before the fence is read: an answer that holds that row (a settlement's
-// ask of an approval check read) is waited for, and its checks row is then read committed, which
-// a single update would read from the snapshot it took before the wait.
-func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo, number int, head string, started time.Time, failure *string) error {
-	const next = `(coalesce(unread_causes, '{}'::jsonb)
-		- array(select k from jsonb_object_keys(coalesce(unread_causes, '{}'::jsonb)) k where starts_with(k, $4)))
-		|| case when $5::text is null then '{}'::jsonb else jsonb_build_object($3::text, $5::text) end`
+// windowChecksRow is a head's checks row as a CI record read found it before the read: whether the
+// row was there, and its write version, null on a row no write has touched since the column came.
+type windowChecksRow struct {
+	found   bool
+	version *int64
+}
+
+func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string) (windowChecksRow, error) {
+	var row windowChecksRow
+	err := r.pool.QueryRow(ctx, `
+		select version from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+		repo.full, number, head).Scan(&row.version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return row, nil
+	}
+	row.found = err == nil
+	return row, err
+}
+
+// windowChecksVersionLock locks a head's checks row and answers whether its write version is still
+// $4, the one a read of its CI record took before it read.
+const windowChecksVersionLock = `select version is not distinct from $4::bigint from pull_request_window_checks
+	where repo = $1 and number = $2 and head_sha = $3 for update`
+
+// windowFactsLock locks a pull request's facts row.
+const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
+
+// windowChecksCauses is #$2's checks reasons (keys with prefix $4) replaced by $3's reason $5.
+const windowChecksCauses = `(coalesce(unread_causes, '{}'::jsonb)
+	- array(select k from jsonb_object_keys(coalesce(unread_causes, '{}'::jsonb)) k where starts_with(k, $4)))
+	|| case when $5::text is null then '{}'::jsonb else jsonb_build_object($3::text, $5::text) end`
+
+// keepChecksFailure leaves a head's checks unread with failure, unless an answer of those checks
+// committed after the read took held. Where the row was there, the row's lock makes an open answer
+// commit first; a changed version stops both the mark and the reason. Where none was, the facts
+// lock waits out a settlement whose approval check ask holds that row, and only then is the checks
+// row looked for, since the statement that waited reads from before the wait. An insert still in
+// flight takes the reason out when it commits (pull_request_window_checks_cause). The reason
+// replaces the pull request's other checks reasons, so only the read head's stands.
+func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo, number int, head string, held windowChecksRow, failure string) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `
-		select from pull_request_window_facts where repo = $1 and number = $2 for update`, repo.full, number); err != nil {
-		return err
+	if held.found {
+		var unchanged bool
+		err := tx.QueryRow(ctx, windowChecksVersionLock, repo.full, number, head, held.version).Scan(&unchanged)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !unchanged {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `
+			update pull_request_window_checks set unread = true
+			where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, windowFactsLock, repo.full, number); err != nil {
+			return err
+		}
+		var inserted bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3)`,
+			repo.full, number, head).Scan(&inserted); err != nil {
+			return err
+		}
+		if inserted {
+			return nil
+		}
 	}
 	if _, err := tx.Exec(ctx, `
-		update pull_request_window_facts set unread_causes = `+next+`
-		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+next+`
-			and ($5::text is null or not exists (select from pull_request_window_checks c
-				where c.repo = $1 and c.number = $2 and c.head_sha = $6 and c.updated_at >= $7))`,
-		repo.full, number, windowChecksCauseKey(head), windowChecksCauseKey(""), failure, head, started); err != nil {
+		update pull_request_window_facts set unread_causes = `+windowChecksCauses+`
+		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+windowChecksCauses,
+		repo.full, number, windowChecksCauseKey(head), windowChecksCauseKey(""), failure); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// clearChecksReasons takes every checks reason out of #number's facts row: a read of its head's CI
+// record answered.
+func (r *WindowReconcile) clearChecksReasons(ctx context.Context, repo windowRepo, number int) error {
+	_, err := r.pool.Exec(ctx, `
+		update pull_request_window_facts set unread_causes = `+windowChecksCauses+`
+		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+windowChecksCauses,
+		repo.full, number, "", windowChecksCauseKey(""), nil)
+	return err
 }
 
 // notifyFencedReviewRead asks for another refresh (MergeWindowRefreshChannel) of a pull request

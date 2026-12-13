@@ -5166,19 +5166,25 @@ Migration `20261212195151_pull_request_window_unread_causes` adds the nullable `
 This build edits a facts row's `unread` and its causes together: a mark puts in the answer it was given for each fact it adds, and an edit that clears a fact takes that fact's answer out, so no answer stands against another fact.
 The loader takes an answer only beside its fact's own mark.
 Under `checks@<head>` the column keeps the reason the last read of that head's CI record failed or found no record; a successful read takes it out.
-A failed read stores no reason where a checks row of that head was written after the read began, as its unread mark of that row is fenced the same way.
-It locks the facts row before it reads that fence, so an answer whose transaction holds the facts row, such as a settlement's ask of an approval check read, is waited for and then seen.
+A failed read marks an existing checks row unread and stores its reason in one transaction, only if its write version is unchanged since before the CI read.
+It holds the checks row lock through the reason write, so a settlement commits before that decision or answers the marked row afterward.
+With no checks row at capture, the failed read locks the facts row and then checks again for a checks row in a fresh statement; a committed insert stops the reason write.
 The column has no default or check, so the migration reads and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
 Older builds still name only the preceding columns.
 A `BEFORE UPDATE OF unread` trigger removes the stored reason of each fact whose unread membership changes while `unread_causes` stays unchanged.
 It preserves reasons for unchanged facts and null causes, so an older build's answer followed by its later unread mark cannot restore a reason from before that answer, even after a head move.
 
-Migration `20261213070000_pull_request_window_checks_cause` removes a head's `checks@<head>` reason when either build answers that head's checks: a checks row is inserted with `unread = false`, or a write of its `unread` leaves it false, as a settlement that reads an unread row or writes a read row again for a changed view does.
+Migration `20261213070000_pull_request_window_checks_cause` adds the nullable `pull_request_window_checks.version` column and the sequence `pull_request_window_checks_versions`.
+A `BEFORE INSERT OR UPDATE` trigger assigns a fresh version on each write by either build, so transaction start times do not decide whether an answer overtook a failed CI read.
+The column has no default or backfill; an untouched old row's null version compares equal to itself, and a delete and reinsert cannot repeat a non-null version.
+An unchanged, already-read observation writes no row and is no answer to a failed read alongside it.
+The migration also removes a head's `checks@<head>` reason when either build answers that head's checks: a checks row is inserted with `unread = false`, or a write of its `unread` leaves it false.
 It clears no other head's reason and clears nothing when checks become unread.
-Its triggers are deferred to the answer's commit, so they also remove a reason that a failed read stored while the answer's transaction was still open; the failed read's fence covers an answer that committed after the read began and before its reason write.
-The triggers lock the facts row after the checks row and leave the facts row's clock unchanged.
-This migration reads and rewrites no rows, and takes the checks table's trigger lock alone.
+The clearing triggers run at the answer's commit and lock the facts row before checking for its reason in a separate statement.
+An insert that was still in flight when a no-row read stored its reason therefore waits for that read and clears the key afterward.
+Both the failed read and the clearing triggers lock checks before facts and leave the facts row's clock unchanged; a no-row read locks only facts and never waits on a checks row.
+This migration reads and rewrites no rows; adding the column takes ACCESS EXCLUSIVE on the checks table, bounded by the runner's lock timeout.
 
 Migration `20261206131500_pull_request_window_approval_history` adds nullable `approval_history` and `approval_history_at` columns.
 The columns remain for a rolling release: the preceding release still writes them while both releases serve.
