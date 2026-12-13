@@ -949,6 +949,9 @@ func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	return claimed.Actor.Kind + ":" + claimed.Actor.ID, true
 }
 
+// UnreadExternalLinksPrefix identifies the unreadable external-links field note.
+const UnreadExternalLinksPrefix = "external_links "
+
 // issueEventLinks reads an issue event's links (external_links) as the pull requests they name,
 // each once, in Dispatch's order (pullRequestLink), and whether the event named the links at all.
 // An absent field (an event of a Dispatch before it sent them) says nothing of them, and so does a
@@ -965,7 +968,7 @@ func issueEventLinks(raw json.RawMessage, unread *[]string) ([]PullRequestLink, 
 		URL string `json:"url"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {
-		*unread = append(*unread, fmt.Sprintf("external_links %s is no list of links: %v", raw, err))
+		*unread = append(*unread, fmt.Sprintf(UnreadExternalLinksPrefix+"%s is no list of links: %v", raw, err))
 		return nil, false
 	}
 	if listed == nil {
