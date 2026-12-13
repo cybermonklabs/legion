@@ -106,7 +106,10 @@ function listLine(readings: readonly Reading[], list: Reading["list"]): string {
   const times = (of: readonly Reading[]) =>
     of.map(({ opening }) => opening.ms.toFixed(1)).join(", ");
   const middle = median(counted.map(({ opening }) => opening.ms));
-  return `${list} dismissed: median ${middle.toFixed(1)} ms to the first row over ${times(counted)}; first response ${counted
+  // A reading is a whole number of tenths of a millisecond, Chromium's clock step for a page that is
+  // not cross-origin isolated, so the median of an even count is exact at two places and a reader
+  // can recompute it from the readings listed.
+  return `${list} dismissed: median ${middle.toFixed(2)} ms to the first row over ${times(counted)}; first response ${counted
     .map(({ opening }) => opening.bytes)
     .join(", ")} bytes; warm-up ${times(warmups)}`;
 }

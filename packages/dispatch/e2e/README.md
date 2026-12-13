@@ -690,7 +690,7 @@ Each fresh page, stored page and cold load opens a context of its own, but the w
 edit runs in the first fresh page and the typing in the last cold load: when that page failed, that
 step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
-In CI, Playwright goes on to a row's next step after a missed deadline, but the 6-minute bound of
+In CI, Playwright goes on to a row's next step after a missed deadline, but the 7-minute bound of
 the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
 deadlines than that bound's margin ends the leg at that step, which fails by name
 ([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
