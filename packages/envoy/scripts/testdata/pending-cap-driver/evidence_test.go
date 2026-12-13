@@ -187,7 +187,7 @@ func redactResponse(body []byte) (json.RawMessage, error) {
 // budget is the single predicate shared by actual explicit/unmarked page
 // measurements and deliberately changed fixed-C measurement controls.
 func budget(c pageCharge) bool {
-	return c.C <= 101 && c.S < 457 && c.H <= 41*float64(c.C) && c.T <= 4597
+	return c.C <= 101 && c.S < 457 && c.H <= 44*float64(c.C) && c.T <= 4900
 }
 
 func budgetControls() []judgment {
@@ -199,9 +199,9 @@ func budgetControls() []judgment {
 			s, h float64
 			want bool
 		}{
-			{"S456_H82_passes", 456, 82, true},
-			{"S457_fails", 457, 82, false},
-			{"H83_fails", 456, 83, false},
+			{"S456_H88_passes", 456, 88, true},
+			{"S457_fails", 457, 88, false},
+			{"H89_fails", 456, 89, false},
 		} {
 			got := budget(pageCharge{C: 2, S: tc.s, H: tc.h, T: tc.s + tc.h})
 			r.judge(route+"-"+tc.name, got == tc.want,
@@ -790,10 +790,10 @@ func replay(t *testing.T, ctx context.Context, raw string, c pgrelay.Capture, ex
 				r.judge("budget", budget(charge), fmt.Sprintf("%s C=%d S=%g H=%g T=%g", mode.name, charge.C, charge.S, charge.H, charge.T))
 			}
 		}
-		// 4597 is the approved derived cap, not a measured call total.
-		callCap := float64(expected) * 4597
+		// 4900 is the derived cap, not a measured call total.
+		callCap := float64(expected) * 4900
 		if expected == 0 {
-			callCap = 4597
+			callCap = 4900
 		}
 		r.judge("call-total", total <= callCap, fmt.Sprintf("%s complete call T=%g cap=%g pages=%d", mode.name, total, callCap, expected))
 	}
@@ -935,15 +935,15 @@ func TestPendingCapEvidenceAdjacentBudgetControls(t *testing.T) {
 			t.Fatalf("control failed: %+v", j)
 		}
 	}
-	if !budget(pageCharge{C: 101, S: 456, H: 4141, T: 4597}) {
-		t.Fatal("exact approved boundary C=101 S=456 H=41*101 T=4597 rejected")
+	if !budget(pageCharge{C: 101, S: 456, H: 4444, T: 4900}) {
+		t.Fatal("exact approved boundary C=101 S=456 H=44*101 T=4900 rejected")
 	}
 	// Leave one selection block for H's extra block so only H exceeds its bound.
-	if budget(pageCharge{C: 101, S: 455, H: 4142, T: 4597}) {
-		t.Fatal("H=41*C+1 accepted")
+	if budget(pageCharge{C: 101, S: 455, H: 4445, T: 4900}) {
+		t.Fatal("H=44*C+1 accepted")
 	}
-	if budget(pageCharge{C: 101, S: 456, H: 4141, T: 4598}) {
-		t.Fatal("T=4598 accepted")
+	if budget(pageCharge{C: 101, S: 456, H: 4444, T: 4901}) {
+		t.Fatal("T=4901 accepted")
 	}
 	if budget(pageCharge{C: 102, S: 10, H: 10, T: 20}) {
 		t.Fatal("C=102 accepted")

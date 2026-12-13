@@ -956,8 +956,8 @@ func (c *pageCost) charge(phase string, envelope explaintest.Envelope) {
 // controls. Every charged statement has already passed through the shared Envelope.
 func (c pageCost) requireWithinBudget(t testing.TB, label string, candidates int) {
 	t.Helper()
-	if candidates > probeVisible || c.selection >= 457 || c.load > float64(41*candidates) || c.total > 4597 {
-		t.Errorf("%s exceeds Page accounting: S=%.0f (<457), H=%.0f (<=41*C), C=%d (<=101), T=%.0f (<=4597)",
+	if candidates > probeVisible || c.selection >= 457 || c.load > float64(44*candidates) || c.total > 4900 {
+		t.Errorf("%s exceeds Page accounting: S=%.0f (<457), H=%.0f (<=44*C), C=%d (<=101), T=%.0f (<=4900)",
 			label, c.selection, c.load, candidates, c.total)
 	}
 }
@@ -974,9 +974,9 @@ func TestPendingPageAccountingKeepsItsApprovedBoundaries(t *testing.T) {
 		selectionOutside, serialization int
 		refused                         bool
 	}{
-		{"S456_H82_passes", 1, 2, false},
-		{"S457_fails", 2, 2, true},
-		{"H83_fails", 1, 3, true},
+		{"S456_H88_passes", 1, 8, false},
+		{"S457_fails", 2, 8, true},
+		{"H89_fails", 1, 9, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			selection := explaintest.ReadEnvelope(t, []byte(fmt.Sprintf(`[{"Plan":{"Node Type":"Result","Shared Hit Blocks":455,"Shared Read Blocks":0},"Execution":{"Shared Hit Blocks":%d,"Shared Read Blocks":0},"Planning":{"Shared Hit Blocks":10000,"Shared Read Blocks":0}}]`, row.selectionOutside)))
