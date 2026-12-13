@@ -78,7 +78,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	seedDeliverySettings(t, ctx, pool)
 	fetches, github := countingGitHub(t)
 	tuning := tuningFor(t)
-	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The run loop's tries, its checks of the durable and the hold's renewals and loss run on the
 	// hold's clock, a fake the row moves; it stands where the run began until then, so every one of
 	// them is armed relative to that moment.
