@@ -1,4 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { act, type RenderResult } from "@testing-library/react";
+import { createElement, Fragment } from "react";
+
+import { displayTree } from "../../__tests__/display-trees";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { MarkdownBody } from "../refs/MarkdownBody";
+import * as markdownEngine from "../refs/markdown-engine";
 import { keepAnswerPlace, theAnswerKeeperMovedIt } from "./answer-place";
 
 const original = globalThis.ResizeObserver;
@@ -35,7 +42,7 @@ function heightOf(room: HTMLElement): number {
 
 /** A reading column of 600 px under a top at 100 px, holding a card whose answer form starts
  *  300 px down its content; `contentHeight` is how tall the content is before any change. */
-function column(contentHeight = 1000, withTurn = true) {
+function column(contentHeight = 1000, withTurn = true, drawThread?: (thread: HTMLElement) => void) {
   let growth = 0;
   let headerGrowth = 0;
   let formGrowth = 0;
@@ -95,6 +102,7 @@ function column(contentHeight = 1000, withTurn = true) {
       if (entries.length > 0) observer.callback(entries, observer as unknown as ResizeObserver);
     }
   };
+  drawThread?.(thread);
   const stop = keepAnswerPlace(card, { above, below });
   // A browser reports every element an observer starts watching once, at its first frame.
   resize(header, thread, ...turn.children);
@@ -105,8 +113,9 @@ function column(contentHeight = 1000, withTurn = true) {
     scroller,
     scroll: () => scroll,
     answerTop: () => form.getBoundingClientRect().top,
-    grow(amount: number) {
+    grow(amount: number, paint?: () => void) {
       growth += amount;
+      paint?.();
       resize(thread);
     },
     reorder(answerFirst: boolean, by: number) {
@@ -175,6 +184,89 @@ async function nextFrame(): Promise<void> {
   const frame = Promise.withResolvers<void>();
   requestAnimationFrame(() => frame.resolve());
   await frame.promise;
+}
+
+function holdMarkdownPaints(pending: boolean) {
+  const own = markdownEngine.renderWithEngine;
+  const waiting = new Set<() => void>();
+  const held = spyOn(markdownEngine, "renderWithEngine").mockImplementation((...args) => {
+    if (pending) {
+      args[4]({
+        engine: undefined,
+        openMermaidFence: undefined,
+        parsed: undefined,
+        pending: true,
+      });
+    }
+    let cancel: (() => void) | undefined;
+    const paint = () => {
+      cancel = own(...args);
+    };
+    waiting.add(paint);
+    return () => {
+      waiting.delete(paint);
+      cancel?.();
+    };
+  });
+  return {
+    release() {
+      for (const paint of waiting) {
+        waiting.delete(paint);
+        paint();
+      }
+    },
+    restore: () => held.mockRestore(),
+  };
+}
+
+for (const pending of [false, true]) {
+  test(`the initial ${pending ? "pending" : "empty"} Markdown paint does not scroll, but later replies and repaints hold Answer`, async () => {
+    await markdownEngine.warmMarkdownRenderer();
+    const paints = holdMarkdownPaints(pending);
+    const body = (key: string, markdown: string) =>
+      createElement(MarkdownBody, {
+        key,
+        markdown,
+        tree: pending ? undefined : displayTree(markdown),
+      });
+    const initial = body("initial", "The mirror is ready.");
+    let view: RenderResult | undefined;
+    const c = column(500, true, (thread) => {
+      view = renderWithQueries(createElement(Fragment, null, initial), { container: thread });
+    });
+    try {
+      if (view === undefined) throw new Error("The initial Markdown body did not mount.");
+      await act(async () => {
+        c.grow(224, paints.release);
+      });
+      await nextFrame();
+      expect(c.scroll()).toBe(0);
+      expect(heightOf(c.above)).toBe(0);
+      expect(heightOf(c.below)).toBe(0);
+
+      c.move(100);
+      const later = body("later", "The ledger is ready too.");
+      view.rerender(createElement(Fragment, null, initial, later));
+      await act(async () => {
+        c.grow(80, paints.release);
+      });
+      await nextFrame();
+      expect(c.scroll()).toBe(180);
+
+      view.rerender(
+        createElement(Fragment, null, body("initial", "The mirror is ready tonight."), later)
+      );
+      await act(async () => {
+        c.grow(40, paints.release);
+      });
+      await nextFrame();
+      expect(c.scroll()).toBe(220);
+    } finally {
+      c.stop();
+      view?.unmount();
+      paints.restore();
+    }
+  });
 }
 
 test("a reply above an answer keeps it on screen", () => {

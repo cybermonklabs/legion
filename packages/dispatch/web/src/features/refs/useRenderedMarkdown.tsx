@@ -355,7 +355,7 @@ const latePaintListeners = new Set<LatePaintListener>();
  * it, in the task that painted it, before the browser paints: a body the reader was shown as
  * pending, and one that carries its tree and so waited for the engine's chunk with nothing of it
  * shown and no pending mark (`renderWithEngine` marks only a body with no tree pending
- * meanwhile). Two listen, and each places the reader again where it last placed them, if they
+ * meanwhile). Two listeners place the reader again where they last placed them, if they
  * still stand there: `use-follow-latest.ts`, where the newest turn formats after Jump to latest
  * placed the reader at it - an empty body as much as a pending one, which is what its own rule
  * asks of any body that formats after that placement - and which also places again a reader who
@@ -363,7 +363,10 @@ const latePaintListeners = new Set<LatePaintListener>();
  * thread (`features/inbox/ThreadBody.tsx`'s `ThreadTurns`), where a body of a thread opened at
  * its first unread message formats after that placement, which a thread drawn before the engine
  * had arrived made against bodies still pending or empty and so short, and which places nothing
- * while the reader has Newest first picked. Answers the unsubscribe.
+ * while the reader has Newest first picked. The Inbox's answer keeper
+ * (`features/inbox/answer-place.ts`) instead refreshes its baseline after the first paint of a
+ * body still empty or pending when the card opened, so that initial layout is not held as a
+ * later reply. Answers the unsubscribe.
  */
 export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
   latePaintListeners.add(listener);
@@ -540,16 +543,18 @@ class PreservingPaintRunner {
  * meanwhile.
  *
  * A paint that replaces a pending element, and every paint that began after the commit that drew
- * its body, tells those two about itself (`onMarkdownLatePaint`) - among them the worker's answer,
- * and the paint of a body that carries its tree once the engine's chunk arrives, which waited for
+ * its body, tells its listeners about itself (`onMarkdownLatePaint`) - among them the worker's
+ * answer and the paint of a body that carries its tree once the engine's chunk arrives, which waited for
  * it empty rather than pending: a placement made in the commit that drew either was made against
- * a body still short. Each places the reader again where it had placed them, at the newest turn
- * or at a thread's first unread message, if they still stand there: `use-follow-latest.ts` for an
+ * a body still short. The placement listeners place the reader again at the newest turn or at
+ * a thread's first unread message, if they still stand there: `use-follow-latest.ts` for an
  * empty body as for a pending one, which is what its own rule asks of a body that formats after
  * its placement. Jump to latest also places again a reader who stands at the top of the box,
- * whom `use-follow-latest.ts` reads as following the newest turn. A paint that began inside that
- * commit - the engine loaded, the parse already cached - and replaces no pending element is not
- * late and tells nobody, even where its slices finish tasks later.
+ * whom `use-follow-latest.ts` reads as following the newest turn. The Inbox's answer keeper
+ * refreshes its baseline for the first paint of an initially empty or pending body, instead of
+ * treating that initial layout as a later reply. A paint that began inside that commit - the
+ * engine loaded, the parse already cached - and replaces no pending element is not late and
+ * tells nobody, even where its slices finish tasks later.
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`) is sliced if the
  * surface gave a `paintInSlices` or `buildInSlices` callback. It is built a piece at a time and
