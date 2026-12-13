@@ -98,6 +98,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -198,6 +199,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "docker/githooks/prepush-check",
         "docker/jj",
     ],
     visibility = [

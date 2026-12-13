@@ -7,15 +7,13 @@ name: CI job envoy-infra-go
 # Each caller keeps `needs: changes` and the `if:` that decides whether its job runs.
 # The proof job runs only for envoy-infra-build with complete component-input coverage planned.
 # The share jobs use one file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
 # runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
@@ -72,14 +70,12 @@ jobs:
   # clock build (envoy-infra-go/native-clock). Each unit's configuration in
   # .github/ci/configurations.json names its row as its unit coordinate. Both rows run when both
   # units are selected, and when changes did not succeed, where each row's bazel-test step runs
-  # its unit's configured plan or fails for want of one
-  # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). The
-  # `if:` skips the job where no unit is selected, so the matrix is never expanded empty; where a
-  # unit is selected, the matrix lists it, so no selected unit is left without a row. Each row
-  # runs the shared setup and only its own unit's steps, each gated on the row's unit and on that
-  # unit's presence, and ends with its own ci-ok report. GitHub makes the caller's result, which
-  # ci-ok reads, out of every row: a row that failed or was cancelled fails it
-  # (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+  # its unit's configured plan or fails for want of one. The `if:` skips the job where no unit is
+  # selected, so the matrix is never expanded empty; where a unit is selected, the matrix lists
+  # it, so no selected unit is left without a row. Each row runs the shared setup and only its
+  # own unit's steps, each gated on the row's unit and on that unit's presence, and ends with its
+  # own ci-ok report. GitHub makes the caller's result, which ci-ok reads, out of every row: a
+  # row that failed or was cancelled fails it.
   envoy-infra-go:
     # The name reads the row's unit, so GitHub appends no matrix value to it: the live row keeps
     # the name envoy-infra-go-share, and only the native row adds (native-clock).
@@ -136,7 +132,7 @@ jobs:
       # versions, so a run whose module files main has already filled restores an entry built from
       # the same versions. The live step below is a Bazel run, whose test binaries Bazel's caches
       # hold; the host go its tests run reads this entry.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -165,7 +161,6 @@ jobs:
       # under -race, so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Live tests of envoy-infra against nats-server (natslive)
         if: matrix.unit == 'envoy-infra-go' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null)
-        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -173,8 +168,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
       # The native row's steps, with no infra-only test filter: the native clock unit runs on a
-      # row of its own, beside the live row rather than after it.
-      # why: .github/ci-notes/ci.md#the-native-clock-build-in-the-slow-infra-job
+      # row of its own, beside the live row rather than after it. tools/moves/README.md, "Native
+      # clock build in CI", says what the row runs and what it records.
       - name: Bound native clock work by the remaining job budget
         id: native-clock-budget
         if: matrix.unit == 'native-clock' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null)
@@ -251,7 +246,7 @@ jobs:
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
       # The race tests are a Bazel run, whose objects Bazel's caches hold.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -303,7 +298,6 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       # Read the selector's plan to identify selected legs and coverage of both component-input targets.
       # An unreadable or invalid plan returns refused and fails this producer job.
-      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
       - id: component-plan
         name: Read whether this run selected the complete component-input tests
         if: ${{ !cancelled() }}

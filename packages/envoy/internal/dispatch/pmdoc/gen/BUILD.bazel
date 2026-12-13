@@ -11,6 +11,7 @@ bun_script_test(
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:srcs",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bunx tsc --noEmit -p
@@ -37,6 +38,7 @@ bun_script_test(
         "//packages/proof-editor:srcs",
     ],
     directory = "packages/envoy",
+    tags = ["x86_64"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.
@@ -69,7 +71,10 @@ harness_test(
     src = "differential.test.sh",
     checkout = True,
     data = ["differential.sh"],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
