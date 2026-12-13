@@ -648,12 +648,13 @@ func heldParentReaders() []heldParentReader {
 			var answers []string
 			for _, ask := range noneAndEachAsk[1:] {
 				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+					previous := pr.HeadSHA
 					pr.HeadSHA = "merged-head"
 					s, err := h.r.engine.mergingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
-					return h.r.engine.mergeForwardLanded(ctx, tx, s, pr)
+					return h.r.engine.mergeForwardLanded(ctx, tx, s, pr, previous)
 				}))
 			}
 			return answers

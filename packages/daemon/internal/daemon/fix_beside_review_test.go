@@ -32,9 +32,9 @@ import (
 
 // fixBesideIssues are the issues of TestFixBesideReviewThroughDispatch, each on a pull request of
 // its own: the walk of a fix beside a review, the control with no fix flag, the control of a
-// review whose footer names another head, the fix that takes the merge forward its implementer
-// owes, and that merge's control, which no fix takes. No two titles share a word that counts
-// (walkTitles says why).
+// review whose footer names another head, the fix beside a merge forward the move into testing
+// withdrew, and the ordinary merge forward that fences its old-head completion. No two titles
+// share a word that counts (walkTitles says why).
 var fixBesideIssues = []fixRigIssue{
 	{title: "Golf ledger balances accounts", number: 7, verification: fixRigVerification},
 	{title: "Hotel indexer skips dotfiles", number: 8, verification: fixRigVerification},

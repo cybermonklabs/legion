@@ -925,7 +925,8 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // mergeForwardLanded records that a merge forward landed (dispatch://INFRA-4374 R1): pr's head,
 // just moved by a synchronize (pullRequestSynchronized) or by a reopen at a head pushed while the
 // pull request was closed (pullRequestOpened), is the first head off the one the merge forward was
-// asked of. It runs in whatever phase issue stands in, and once for each ask: the
+// asked of, so previous, the head that move left, is the asked head. A move off any other head
+// lands nothing. It runs in whatever phase issue stands in, and once for each ask: the
 // record keeps the new head as the one the merge left (record.MergeForward.Landed), which is a
 // new value rather than a change of the one the record holds, since a copy of the pull request
 // shares it.
@@ -947,10 +948,15 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // fix's one end push: the record keeps the new head as the one it left, asks no review, and tells
 // nobody, since the fix's own end decides what runs after it (afterFix) and no step beside the fix
 // was held for this merge.
-func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+//
+// While a fix of the task holds its branch (fixHoldsBranch), the only push there is the fix's end
+// push. An ask no fix took, such as one the move into testing or reviewing withdrew (owedMerge),
+// therefore does not land with it: nothing is recorded and nobody is told. Since a later move
+// leaves the fix's head, not the asked one, no later move lands that ask either.
+func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, previous string) error {
 	issue := s.issue
 	asked := pr.MergeForward
-	if asked == nil || asked.Landed != "" || asked.Head == pr.HeadSHA {
+	if asked == nil || asked.Landed != "" || previous != asked.Head || asked.Head == pr.HeadSHA {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -966,6 +972,10 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 		e.logOnCommit(ctx, "workflow: the merge forward a fix took landed with its end push", "issue", issue.Key, "tree", issue.Tree,
 			"task", asked.Fix.Task, "fix", asked.Fix.Number, "pullRequest", pr.Number, "head", asked.Head, "landed", pr.HeadSHA)
 		return nil
+	}
+	holds, err := e.fixHoldsBranch(ctx, tx, issue, s.walk)
+	if err != nil || holds {
+		return err
 	}
 	at := record.StandsAt(issue)
 	var recipients []roleRecipient

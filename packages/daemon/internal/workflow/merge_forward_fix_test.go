@@ -161,6 +161,11 @@ func askedInPlanning(t *testing.T, engine *Engine) *fixRig {
 		asked.Withdrawn || asked.Landed != "" || asked.Fix != nil {
 		t.Fatalf("the record's merge forward = %+v, want an ask of %s to the implementer made in planning, standing, not landed and taken by no fix", asked, fixHead)
 	}
+	if messages := mergeForwardMessages(t, r.pool); len(messages) != 2 ||
+		messages[0].Role != claim.RoleImplementer || messages[0].Step != record.MergeForwardAsk || messages[0].Head != fixHead ||
+		messages[1].Role != claim.RolePlanner || messages[1].Step != record.MergeForwardHold || messages[1].Head != fixHead {
+		t.Fatalf("merge-forward messages %+v, want the implementer's ask and the planner's hold at %s", messages, fixHead)
+	}
 	return r
 }
 
@@ -250,14 +255,126 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		if result := r.apply("fix-done", fixCompletion(fixHead)); result.Refusal != nil {
 			t.Fatalf("the fix's completion with no commit was refused: %+v", result.Refusal)
 		}
-		if counts := r.counts(); counts.Pass != 0 {
-			t.Fatalf("the task counts %+v, want no return: the fix made no commit", counts)
-		}
 		if got := len(mergeForwardMessages(t, r.pool)); got != queued {
 			t.Fatalf("merge-forward messages %+v, want only the %d queued before the fix", mergeForwardMessages(t, r.pool), queued)
 		}
 		if starts, fixStarts := r.startsOf(claim.RoleImplementer), r.fixStarts(); len(starts) != implementerStarts || len(fixStarts) != 1 {
 			t.Fatalf("implementer starts %+v and fix starts %+v, want no start of the implementer beside fix 1's", starts, fixStarts)
+		}
+		testerStarts, reviewerStarts := len(r.startsOf(claim.RoleTester)), len(r.startsOf(claim.RoleReviewer))
+		r.move(TriggerReviewApproved, "", reviewReport("approved"))
+		r.assertRunEnded(3, 1, ResultPassed, 0)
+		if fix := r.latestFix(); fixWay(fix.Way) != wayOn {
+			t.Fatalf("the fix = %+v, want way %d taken after the review ended", fix, wayOn)
+		}
+		if counts := r.counts(); counts.Pass != 0 {
+			t.Fatalf("the task counts %+v after the way was taken, want no return: the fix made no commit", counts)
+		}
+		if got := len(r.startsOf(claim.RoleTester)); got != testerStarts {
+			t.Fatalf("tester starts %+v, want the same %d starts after the way was taken", r.startsOf(claim.RoleTester), testerStarts)
+		}
+		if got := len(r.startsOf(claim.RoleReviewer)); got != reviewerStarts {
+			t.Fatalf("reviewer starts %+v, want the same %d starts after the way was taken", r.startsOf(claim.RoleReviewer), reviewerStarts)
+		}
+	})
+
+	// A commit-making fix that opens beside an ask the move out of implementing withdrew takes
+	// nothing. Its push at Y lands no ordinary merge, so the tester's report at X stands and the
+	// fix's way runs the tester again at Y. Later moves off Y land nothing for X, and the ordinary
+	// landing kept before X still fences its own head. Its reds are the withdrawn ask taken
+	// (owedMerge), under which the fix's start facts owe a merge, and the fix's push landed as the
+	// ordinary merge of X (mergeForwardLanded), under which the tester's report at X is refused.
+	for _, later := range []string{"synchronize", "reopen", "merger's push"} {
+		t.Run("a commit-making fix beside a withdrawn ask lands nothing, nor does a later "+later, func(t *testing.T) {
+			r := askedOfImplementer(t, returnEngine())
+			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			pr := recordedPR(t, r.pool, "LEGION-208")
+			pr.MergeForward.Earlier = []record.LandedMergeForward{{Head: formerHead, Landed: fixHead}}
+			seedPR(t, r.pool, pr)
+			r.fails(fixHead, "k-ci")
+			if asked := r.asked(); asked == nil || !asked.Withdrawn || asked.Fix != nil || asked.Landed != "" {
+				t.Fatalf("the fix took the withdrawn ask: %+v", asked)
+			}
+			r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+			if facts := r.startFactsIn(phase.Implementing); !facts.Own || facts.Fix != 1 || facts.MergeHead != "" || facts.MergeBase != "" {
+				t.Fatalf("the fix's start facts = %+v, want fix 1's own, owing no merge", facts)
+			}
+			queued := len(mergeForwardMessages(t, r.pool))
+			r.fixPushes(headTwo)
+			if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {
+				t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
+			}
+			entry := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester).Entry
+			r.at(fixHead, stateOf("k-unit", stateYes, "", "tester"), ciPassing("k-ci2"))
+			if result := r.testerCompletesAt(fixHead, "test-at-x"); result.Refusal != nil {
+				t.Fatalf("the tester's report at X after the fix's own push was refused: %+v", result.Refusal)
+			}
+			r.assertRunEnded(2, 1, ResultPassed, 0)
+			var rerun []record.SuperviseRequest
+			for _, start := range r.startsOf(claim.RoleTester) {
+				if start.Entry > entry {
+					rerun = append(rerun, start)
+				}
+			}
+			if len(rerun) != 1 || rerun[0].Entry != entry+1 || rerun[0].MoveTo != headTwo {
+				t.Fatalf("tester starts after entry %d: %+v, want one rerun at %s", entry, rerun, headTwo)
+			}
+			if counts := r.counts(); counts.Pass != 1 {
+				t.Fatalf("the task counts %+v, want exactly one return", counts)
+			}
+			if fix := r.latestFix(); fixWay(fix.Way) != wayAfterFix {
+				t.Fatalf("the fix = %+v, want way %d taken", fix, wayAfterFix)
+			}
+			if asked := r.asked(); asked == nil || asked.Fix != nil || asked.Landed != "" {
+				t.Fatalf("the fix's push invented a landing or takeover: %+v", asked)
+			}
+			switch later {
+			case "reopen":
+				pr := recordedPR(t, r.pool, "LEGION-208")
+				pr.State = record.PullRequestClosed
+				seedPR(t, r.pool, pr)
+				if result := r.apply("later-reopen", intake.PullRequestOpened{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
+					Base: "main", HeadSHA: headThree, Reopened: true}); result.Refusal != nil {
+					t.Fatalf("the later reopen was refused: %+v", result.Refusal)
+				}
+			default:
+				sender := ""
+				if later == "merger's push" {
+					sender = "legion-merger[bot]"
+				}
+				if result := r.apply("later-sync", intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
+					Before: headTwo, HeadSHA: headThree, Sender: sender}); result.Refusal != nil {
+					t.Fatalf("the later synchronize was refused: %+v", result.Refusal)
+				}
+			}
+			if asked := r.asked(); asked == nil || asked.Head != fixHead || asked.Fix != nil || asked.Landed != "" ||
+				len(asked.Earlier) != 1 || asked.Earlier[0].Head != formerHead || asked.Earlier[0].Landed != fixHead || asked.Earlier[0].Fix != nil {
+				t.Fatalf("the later move changed the stale ask or its prior ordinary landing: %+v", asked)
+			}
+			if got := len(mergeForwardMessages(t, r.pool)); got != queued {
+				t.Fatalf("merge-forward messages %+v, want only the %d queued before the fix's push", mergeForwardMessages(t, r.pool), queued)
+			}
+			if pr := recordedPR(t, r.pool, "LEGION-208"); pr.HeadSHA != headThree {
+				t.Fatalf("the later move left head %s, want %s", pr.HeadSHA, headThree)
+			}
+			if code := refusalCode(r.testerCompletesAt(formerHead, "test-before-x-again")); code != "HANDOFF_HEAD_MERGED_FORWARD" {
+				t.Fatalf("the preserved ordinary landing's completion fence answered %q, want HANDOFF_HEAD_MERGED_FORWARD", code)
+			}
+		})
+	}
+
+	t.Run("control: an ordinary merge of a withdrawn ask keeps its fence", func(t *testing.T) {
+		r := askedOfImplementer(t, returnEngine())
+		move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		if result := r.apply("ordinary-sync", intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
+			Before: fixHead, HeadSHA: headTwo}); result.Refusal != nil {
+			t.Fatalf("the ordinary synchronize was refused: %+v", result.Refusal)
+		}
+		if asked := r.asked(); asked == nil || !asked.Withdrawn || asked.Fix != nil || asked.Landed != headTwo {
+			t.Fatalf("the ordinary withdrawn ask's landing = %+v, want %s with no fix", asked, headTwo)
+		}
+		if code := refusalCode(r.testerCompletesAt(fixHead, "ordinary-test-at-x")); code != "HANDOFF_HEAD_MERGED_FORWARD" {
+			t.Fatalf("the ordinary landing's completion fence answered %q, want HANDOFF_HEAD_MERGED_FORWARD", code)
 		}
 	})
 
