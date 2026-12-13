@@ -313,7 +313,7 @@ func TestArtifactRefKeyIsTheTriggers(t *testing.T) {
 // empty) and parties (null where nil).
 func requireProjectRow(t *testing.T, ctx context.Context, database *store.Store, kind, id, project string, parties []string) {
 	t.Helper()
-	node, held, err := ReadNode(ctx, database.Pool, kind, id)
+	node, held, err := ReadNode[NoAttributes](ctx, database.Pool, kind, id)
 	if err != nil || !held {
 		t.Fatalf("read node %s/%s: held %t, %v", kind, id, held, err)
 	}

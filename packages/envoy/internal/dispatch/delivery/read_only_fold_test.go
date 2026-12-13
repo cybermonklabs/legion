@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -60,12 +59,14 @@ var resultsHeadsReads = []resultsHeadsRead{
 // answers: the one that passes them to a read's statement as its parameters
 // (headsStatement.query), and the branch reads, which read no pull_request_heads row and read a
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
-// (Branches.ReadCommitOnBranch). A function is named by its name, and a method as Type.Method.
+// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch).
+// A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
-	"Branches.ReadCommitOnBranch",
+	"Branches.PrefetchDefaultBranchCommit",
+	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",
 }
@@ -1131,7 +1132,7 @@ func foldColumn[T any](value *T) string {
 // foldRead asks question of its read on q, through attributor, with answers: the pool and the
 // request's answers for the read-only read, and the oracle's transaction and none for the
 // writer's.
-func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
+func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":

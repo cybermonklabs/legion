@@ -17,7 +17,7 @@ E drops) or lines 95-97 ("Reading how plans went"), or to
 holds the change's paragraph that names `dispatch plans` and the choice paragraph E drops), needs
 a refresh of each of these that holds the changed bytes or their blob: the texts of `../drops/`,
 `../patches/owner-walk-D.patch`, this directory's `plan.md` and `architect-common.md`, the patch's
-sha256, the blob list and the drop table of `../patches/README.md`, and `PR_4902_FILES` of
-`../../rig.test.ts`. Every form's manifest takes `../drops/owner-walk-plans-read.txt` out, so it
+sha256, and the blob list and the drop table of `../patches/README.md`.
+Every form's manifest takes `../drops/owner-walk-plans-read.txt` out, so it
 must occur once in `plan.md`; E's manifest takes its two drop texts out, so each must occur once in
 its file; and D's patch must apply to `architect-common.md`.

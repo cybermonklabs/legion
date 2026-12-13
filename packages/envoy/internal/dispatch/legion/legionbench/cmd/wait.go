@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -78,10 +79,8 @@ func waitConsumers(ctx context.Context, r *report, pool *store.Pool, project, bu
 			}
 		}
 		seen = append(seen, state.heads)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollEvery):
+		if err := clock.Real().Sleep(ctx, pollEvery); err != nil {
+			return err
 		}
 	}
 }

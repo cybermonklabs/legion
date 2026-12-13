@@ -1,7 +1,7 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 
 import { landOnRow } from "../IssueTree";
-import { useFollowing } from "../slots/following";
+import { actsFollowing, useFollowing } from "../slots/following";
 
 /**
  * Puts the focus on the item of `tree` that draws node `id`, the node the address names, once
@@ -41,9 +41,9 @@ export function useAddressLanding({
   id,
   tree,
 }: {
-  /** The reader's acts since they followed the address: a controller their first act aborts
-   *  (`StageSlot`'s `ReaderActsWatch`). None where the view is drawn without the stage, which
-   *  then lands as where the reader made no act. */
+  /** The original following's watch, started before the issue read by
+   *  `FollowingReaderActsProvider` and passed through the stage; see the module doc of
+   *  `components/focus-place.ts`. Absent when the view is mounted without its page host. */
   acts: RefObject<AbortController | undefined> | undefined;
   /** The ids of the rows the view draws, joined by spaces, and empty while it draws none: a
    *  string, which compares by value, so the landing looks again only when the rows change. */
@@ -66,31 +66,29 @@ export function useAddressLanding({
     // The landing ends as it starts: the reader has acted since the following, and the page
     // stays as they left it.
     if (acts?.current?.signal.aborted === true) return;
-    landOnRow(item, held);
+    landOnRow(item, held, undefined, acts?.current?.signal);
   }, [acts, drawn, following, id, tree]);
   return held;
 }
 
 /**
- * Whether the reader has acted since they followed the address (`following`), as read during a
- * render from the controller the stage hands the view (`acts`, `StageSlot`'s `ReaderActsWatch`).
+ * Whether the reader has acted in the original following, read from the shared controller
+ * `FollowingReaderActsProvider` owns above the issue read and the stage passes as `acts`.
  *
- * The stage starts each following's controller as that following's first commit is laid out, after
- * its render, which still reads the last following's controller; this hook notes its following as
- * each of its commits is laid out, after the stage. So a render of a following the view has not
- * committed in yet reads `acted: false`: the reader cannot have acted in it yet.
+ * A navigation's render can still see the preceding following's controller until the provider's
+ * keyed watcher lays out, before the page and views. The provider records which following each
+ * controller is for (`FollowingReaderActsWatch`), so a controller started for another following
+ * reads `acted: false`, and an act made before a delayed mount reads `acted: true`.
+ * This hook does not reset the original following's controller.
  */
 export function useAddressActed(acts: RefObject<AbortController | undefined> | undefined): {
   readonly acted: boolean;
   readonly following: string;
 } {
   const following = useFollowing();
-  const committed = useRef<string | undefined>(undefined);
-  useLayoutEffect(() => {
-    committed.current = following;
-  }, [following]);
+  const watched = acts?.current;
   return {
-    acted: committed.current === following && acts?.current?.signal.aborted === true,
+    acted: actsFollowing(watched) === following && watched?.signal.aborted === true,
     following,
   };
 }

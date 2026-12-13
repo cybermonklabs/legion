@@ -14,12 +14,11 @@
  * `dashboardRepliesQuery` (`features/dashboard/useWaitingItems.ts`), which the header's count
  * sends, so the page sends each once.
  */
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 
-import { ApiError, api } from "../../../api/client";
+import { api } from "../../../api/client";
 import { type EventPages, mergeEventPages } from "../../../api/event-feed";
-import { queryRetry } from "../../../api/query-client";
+import { pageRetry } from "../../../api/query-client";
 import { EVENT_FRESH } from "../../refs/reference-target";
 
 /** How many threads a page of a route holds, and how many rows a page of a choice draws (R2,
@@ -29,25 +28,6 @@ export const THREADS_PAGE = 20;
 /** How many events the first page of the events read holds, as the server answers it at most
  *  (R7's newest 200). */
 export const EVENTS_PAGE = 200;
-
-/** Whether `error` is what a page read rejects with where the build that answered serves no page:
- *  one from before the pages answers the route's bare list while a release rolls out
- *  (`threadPageNotOffered` in `api/client.ts`), and a read again would reach the same build as
- *  likely as not. Threads draws its older-build sentence for it. */
-export function isOlderBuild(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status === 404 &&
-    error.code === "NOT_FOUND" &&
-    error.message === NO_ROUTE_ROLLING_RELEASE_MESSAGE
-  );
-}
-
-/** A page read is retried as every read of the page is (`queryRetry`), but an older build's bare
- *  list, which `queryRetry` would read twice more as a `404`. */
-function pageRetry(failureCount: number, error: unknown): boolean {
-  return !isOlderBuild(error) && queryRetry(failureCount, error);
-}
 
 /** The comment pages of All, or of Mine with `author` the reader's login (R3, R4): each page's
  *  parameter is the `before` of the page above it. */

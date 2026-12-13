@@ -13,25 +13,36 @@ import (
 //   - the merge snapshot's head (issues.merge_head, record.Merge.Head), on the issue's row read by
 //     its key (issues_pkey) and held to the project as projectRecordsIssue holds it: issues.project
 //     is the Dispatch key the project's token lowercases;
+//   - the head of the merge the issue's newest next change starts its branch from
+//     (issues.next_change_start_head, record.Issue.NextChangeStart.Head), on the same row: the
+//     snapshot can be a linked merge of another repository, and once the change's start has
+//     cleared the run's rows and its start's queued row and delivery have ended, no other place
+//     names that head of the issue's own repository;
 //   - the head a start was written with in each queued start of the issue (the `supervise` outbox
 //     rows' startAt.mergedHead, record.SuperviseRequest.StartAt), read by outbox_issue (issue, id);
 //   - the same head as a claim's pending task delivery keeps it (pending_task_deliveries.start_at's
-//     mergedHead, supervise.Delivery.StartAt), of each claim of the issue: the claims of the issue's
-//     tree read by claims_tree (tree), held to the issue and to the project's token
-//     (claims.project), and each one's delivery by that table's key (claim_token);
+//     mergedHead, supervise.Delivery.StartAt), of each claim of the issue: the claims of the issue
+//     the call names ($2) under the project's token (claims.project), read once by claims_issue
+//     (issue, project) in a materialized common table (held), and each one's delivery by that
+//     table's key (claim_token). The arm holds those claims to the issue's tree (claims.tree)
+//     outside the common table, so the issue row's tree never keys the read of claims;
 //   - the final head (head_sha) of each of the issue's pull requests that merged, of any task, read
-//     by pull_requests' key (issue, branch).
+//     by pull_requests_issue (issue).
 //
 // Only a value of a commit id's shape is a head, so a null, an empty value and anything else a row
 // holds there answer none. Each head is answered once, in byte order.
-const mergedHeadsSQL = `select heads.head from issues i
+const mergedHeadsSQL = `with held as materialized (
+		select c.token, c.tree from claims c where c.issue = $2 and c.project = $1)
+	select heads.head from issues i
 	cross join lateral (
 		select i.merge_head
 		union all
+		select i.next_change_start_head
+		union all
 		select o.payload->'startAt'->>'mergedHead' from outbox o where o.issue = i.key and o.kind = 'supervise'
 		union all
-		select d.start_at->>'mergedHead' from claims c join pending_task_deliveries d on d.claim_token = c.token
-			where c.tree = i.tree and c.issue = i.key and c.project = $1
+		select d.start_at->>'mergedHead' from held h join pending_task_deliveries d on d.claim_token = h.token
+			where h.tree = i.tree
 		union all
 		select p.head_sha from pull_requests p where p.issue = i.key and p.state = 'merged'
 	) heads (head)
@@ -41,10 +52,11 @@ const mergedHeadsSQL = `select heads.head from issues i
 
 // MergedHeads is every merged head the record of issue names, each once and sorted, read for the
 // project whose token is project (claim.ProjectToken) in one statement (mergedHeadsSQL): the head
-// of the issue's merge snapshot, the head a start of a next change was written with, in a queued
-// start's outbox row and in the pending task delivery of a claim of the issue, which keeps it until
-// the task ends, and the final head of each of the issue's pull requests that merged, a task's
-// included. The record names a head whatever pull request of the issue is open now. None is nil.
+// of the issue's merge snapshot, the head of the merge the issue's newest next change starts its
+// branch from, the head a start of a next change was written with, in a queued start's outbox row
+// and in the pending task delivery of a claim of the issue, which keeps it until the task ends,
+// and the final head of each of the issue's pull requests that merged, a task's included. The
+// record names a head whatever pull request of the issue is open now. None is nil.
 //
 // The daemon sends them with every read of the issue's workspace (shimwire.WorkspaceWork's
 // MergedHeads), which leaves each head and its ancestors out of the work it counts: a squash merge

@@ -55,12 +55,12 @@ func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, 
 	return w.Writer.DoneVerifying(ctx, head, revision)
 }
 
-func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
-	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
+func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {
+	record, err := w.Writer.ReadHead(owner, repo, number, sha)
 	if err == nil && w.afterCarriage != nil {
-		w.afterCarriage(carriage)
+		w.afterCarriage(record.Carriage)
 	}
-	return carriage, err
+	return record, err
 }
 
 func (w *proofWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {

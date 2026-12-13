@@ -145,7 +145,7 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 		}
 	}
 
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, recorded)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, recorded)
 	if err != nil || !held || node.State != graphstore.StateLive || node.Visibility != graphstore.VisibilityAuthor || node.Project != "CORE" {
 		t.Fatalf("the run an older pod recorded reads node %+v (held %t, %v), want it live, reserved for its author, in CORE", node, held, err)
 	}
@@ -159,7 +159,7 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	if values := runFrameValues(t, database, framed); values != 2 {
 		t.Errorf("the run an older pod appended a frame to holds %d frame values, want 2: the one its node was written with and the older pod's", values)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, deleted); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, deleted); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("the run an older pod deleted reads node %+v (held %t, %v), want it kept at state gone", node, held, err)
 	}
 
@@ -268,7 +268,7 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 
 	for index, written := range runs {
 		id := ids[index]
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, id)
+		node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, id)
 		if err != nil || !held {
 			t.Fatalf("the run of %s reads no node after the backfill (held %t, %v)", written.name, held, err)
 		}
@@ -277,8 +277,8 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 			t.Fatalf("read the ends_at of the run of %s: %v", written.name, err)
 		}
 		if node.Visibility != graphstore.VisibilityAuthor || node.State != graphstore.StateLive || node.Project != written.project ||
-			node.Attributes[graphstore.AttributeEndsAt] != endsAt.UTC().Format(time.RFC3339Nano) ||
-			node.Attributes[graphstore.AttributeWords] != "What does "+written.name+" ask?" {
+			node.Attributes.(graphstore.InteractionAttributes).EndsAt != endsAt.UTC().Format(time.RFC3339Nano) ||
+			node.Attributes.(graphstore.InteractionAttributes).Words != "What does "+written.name+" ask?" {
 			t.Errorf("the run of %s reads node %+v, want it reserved for its author, live, in %q, ending %s", written.name, node,
 				written.project, endsAt.UTC().Format(time.RFC3339Nano))
 		}
@@ -324,7 +324,7 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 	}
 	var people, sessions []string
 	for kind, into := range map[string]*[]string{graphstore.KindPerson: &people, graphstore.KindSession: &sessions} {
-		nodes, err := graphstore.NodesOfKind(ctx, database.Pool, kind)
+		nodes, err := graphstore.NodesOfKind[graphstore.NoAttributes](ctx, database.Pool, kind)
 		if err != nil {
 			t.Fatalf("read the %s nodes: %v", kind, err)
 		}
@@ -388,7 +388,7 @@ func requireTheOwedRunLockOrder(t *testing.T) {
 	if done := reportedKind(t, report, graphstore.KindInteraction); done.Rows != 1 || !done.Complete {
 		t.Errorf("the backfill reports %#v for runs with no node, want 1 and the kind complete", done)
 	}
-	if node, held, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindInteraction, run); err != nil || !held ||
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](context.Background(), database.Pool, graphstore.KindInteraction, run); err != nil || !held ||
 		node.MadeBy.ID != alice.ID || node.Visibility != graphstore.VisibilityAuthor {
 		t.Errorf("the run reads node %+v (held %t, %v) after the backfill, want alice's, reserved for her: the run the test followed is not one that committed",
 			node, held, err)
@@ -449,7 +449,7 @@ func requireTheGoneRunLockOrder(t *testing.T) {
 	if done := reportedKind(t, report, "interaction_gone"); done.Rows != 1 || !done.Complete {
 		t.Errorf("the backfill reports %#v for runs whose row is gone, want 1 and the kind complete", done)
 	}
-	if held, found, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindInteraction, run); err != nil || !found || held.State != graphstore.StateGone {
+	if held, found, err := graphstore.ReadNode[graphstore.InteractionAttributes](context.Background(), database.Pool, graphstore.KindInteraction, run); err != nil || !found || held.State != graphstore.StateGone {
 		t.Errorf("the run whose row is gone reads %+v (held %t, %v) after the backfill, want it gone: the run the test followed is not one that committed",
 			held, found, err)
 	}

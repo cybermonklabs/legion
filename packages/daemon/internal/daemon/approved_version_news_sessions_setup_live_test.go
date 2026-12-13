@@ -8,13 +8,10 @@ package daemon
 // run's seed, its setup check and its boot.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -111,7 +108,11 @@ func newSessionsModelProxy(t *testing.T, gateway, keyFile string) *sessionsModel
 func (p *sessionsModelProxy) count() int64 { return p.calls.Load() }
 
 // startSessionsNATS starts natsd from the checkout, with JetStream on a store of its own, on a port
-// the kernel picks, which its log names; it is stopped when the test ends.
+// the kernel picks, and returns the URL of the address its log names. With no -a, natsd claims a
+// loopback address of its own (a 127.a.b.c on Linux, 127.0.0.1 elsewhere), so the URL is built from
+// the `<address>:<port>` of its `Listening for client connections on` line, never from 127.0.0.1:
+// a server another stack holds on 127.0.0.1 at that port would be reached instead. It is stopped
+// when the test ends.
 func startSessionsNATS(t *testing.T, logs string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/natsd")
@@ -120,16 +121,16 @@ func startSessionsNATS(t *testing.T, logs string) string {
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 	command.Stdout, command.Stderr = sessionsLog(t, logs, "natsd.log", output), sessionsLog(t, logs, "natsd.log", output)
 	startSessionsProcess(t, "natsd", command)
-	listening := regexp.MustCompile(`Listening for client connections on [^ ]*:(\d+)`)
-	var port string
+	listening := regexp.MustCompile(`Listening for client connections on (\S+:\d+)`)
+	var address string
 	sessionsAwait(t, "natsd to listen", 30*time.Second, func() bool {
 		if match := listening.FindStringSubmatch(output.String()); match != nil {
-			port = match[1]
+			address = match[1]
 			return true
 		}
 		return false
 	})
-	return "nats://127.0.0.1:" + port
+	return "nats://" + address
 }
 
 // startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
@@ -258,6 +259,7 @@ func (r *sessionsRun) seed() {
 	var firstPhase map[string][]string
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		starts, differences, firstPhase = map[claim.Token]record.SuperviseRequest{}, nil, map[string][]string{}
+		r.pulls = map[int]versionNewsPull{}
 		issues := make([]record.Issue, len(r.members))
 		for i, member := range r.members {
 			var listed struct {
@@ -297,6 +299,9 @@ func (r *sessionsRun) seed() {
 				}
 				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
+				}
+				if reviewerLaunchedFrom(member.phase) {
+					r.pulls[pr.Number] = versionNewsPull{key: member.key, head: pr.HeadSHA}
 				}
 			}
 			if err := r.admit(ctx, tx, member.key); err != nil {
@@ -628,30 +633,25 @@ func plainStartRefusal(name string, entry, given int64) string {
 		"which its first phase start queues, raises no entry and gives none", name, entry, given)
 }
 
-// boot boots the whole daemon over the local runtime, in the base arm after writing the base
-// commit's prompt files over the snapshot the boot wrote, then runs the run's beforePanes where it
-// has one, and waits for every seeded claim's pane to report ready. The daemon's token source is
-// the run's workflowTokens where it sets one, else a workflowTokenRecorder. The seed is checked
-// before the daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at
-// the boot.
+// boot starts the daemon, installs any beforePanes fixture, and waits for the seeded panes.
+// The base arm passes the archived role parts to the launcher without changing the head snapshot.
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
 	r.seed()
 	r.standAtTheirEntries()
 	r.daemon = newRecordingLog(r.log())
-	o := r.rt.daemonOverrides(&sessionsRuntime{localRuntime: r.rt, launchable: r.launchable})
+	launches := &sessionsRuntime{localRuntime: r.rt, launchable: r.launchable}
+	if r.arm == sessionsBase {
+		launches.base = r.s.base
+	}
+	o := r.rt.daemonOverrides(launches)
 	wired := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
 		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
 		// before the runtime exists.
-		if r.arm == sessionsBase {
-			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
-				return nil, err
-			}
-		}
 		if r.beforePanes != nil {
 			if err := r.beforePanes(r.cfg.StateDir); err != nil {
 				return nil, err
@@ -662,6 +662,11 @@ func (r *sessionsRun) boot() {
 	o.workflowTokens = r.workflowTokens
 	if o.workflowTokens == nil {
 		o.workflowTokens = &workflowTokenRecorder{}
+	}
+	// The repositories as repositoriesGitHub answers them, and the pull request of each member a
+	// reviewer is launched from, whose base that launch reads (versionNewsGitHub).
+	if o.githubAPI == "" {
+		o.githubAPI = versionNewsGitHub(t, r.pulls)
 	}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
 	r.deadline = time.Now().Add(r.s.bound)
@@ -677,11 +682,15 @@ func (r *sessionsRun) boot() {
 type sessionsRuntime struct {
 	*localRuntime
 	launchable map[claim.Token]bool
+	base       string
 }
 
 func (g *sessionsRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if !g.launchable[spec.Claim] {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: this proof starts only the sessions its run seeded", spec.Claim)
+	}
+	if err := g.useBasePrompt(&spec); err != nil {
+		return runtime.Locator{}, err
 	}
 	return g.localRuntime.Spawn(ctx, spec)
 }
@@ -690,70 +699,21 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	if !g.launchable[spec.Claim] {
 		return runtime.Locator{}, fmt.Errorf("resume %s: this proof starts only the sessions its run seeded", spec.Claim)
 	}
+	if err := g.useBasePrompt(&spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	return g.localRuntime.Resume(ctx, prev, spec)
 }
 
-// writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
-// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
-// holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
-// that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
-// exists but cannot be read, or any other stat error, fails the arm.
-func (s *sessionsLive) writeBasePrompts(stateDir string) error {
-	written, differ, left := 0, 0, 0
-	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
-		from := filepath.Join(s.base, "packages", "daemon", "internal", "prompts", pair[0])
-		to := filepath.Join(stateDir, "prompts", pair[1])
-		if err := filepath.WalkDir(to, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(to, path)
-			if err != nil {
-				return err
-			}
-			_, err = os.Stat(filepath.Join(from, rel))
-			if errors.Is(err, fs.ErrNotExist) {
-				if err := os.Remove(path); err != nil {
-					return err
-				}
-				left++
-				fmt.Printf("   the base arm: leaves out %s, which the base commit %s does not hold\n",
-					filepath.Join("prompts", pair[1], rel), s.baseCommit)
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("the snapshot holds %s, and the base commit's copy of it cannot be read: %w", path, err)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(from, path)
-			if err != nil {
-				return err
-			}
-			body, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			target := filepath.Join(to, rel)
-			if head, err := os.ReadFile(target); err != nil || !bytes.Equal(head, body) {
-				differ++
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-				return err
-			}
-			written++
-			return os.WriteFile(target, body, 0o600)
-		}); err != nil {
-			return err
-		}
+func (g *sessionsRuntime) useBasePrompt(spec *runtime.SpawnSpec) error {
+	if g.base == "" {
+		return nil
 	}
-	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's, and %d of the head's left out\n",
-		written, s.baseCommit, stateDir, differ, left)
+	key := composedRole{spec.Role, claim.IsTreeArchitect(spec.Role, spec.Issue, spec.Tree)}
+	paths, err := sessionsPromptPaths(g.base, key)
+	if err != nil {
+		return err
+	}
+	spec.Prompt.RolePromptPaths = paths
 	return nil
 }

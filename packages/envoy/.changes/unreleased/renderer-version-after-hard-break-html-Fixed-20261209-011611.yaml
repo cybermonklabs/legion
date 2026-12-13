@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Dispatch's renderer version is now 5, so a text read of a document renders it again where its
+    latest version was stored under 4. A version stored under 4 of a paragraph holding a hard break
+    before inline HTML, such as `<div>`, could hold that HTML at the start of its line, where the
+    current writer writes it four columns in. A text read answered those stored bytes while the
+    server held the document open, and rendered the document otherwise, so one document token
+    answered two texts.
+time: 2026-12-09T01:16:11Z
+custom:
+    Issue: renderer-version-after-hard-break-html

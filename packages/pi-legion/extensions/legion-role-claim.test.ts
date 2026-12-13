@@ -7,7 +7,7 @@ import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
 } from "@legion/envoy-client/envoy-settings";
-import type { ZodNumberProperty } from "@legion/pi-shared/pi-types";
+import type { ZodNumberProperty, ZodStringProperty } from "@legion/pi-shared/pi-types";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment, type EnvironmentRestore } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -113,9 +113,9 @@ beforeAll(async () => {
   envoyEntry.setNatsConnectForTests(natsStandInConnect);
   const legionEntry = await import("./legion.ts?legion-entry");
   legionExtension = legionEntry.default;
-  // The boot's capability report measures through this host rather than the production one, which
-  // reaches Oh My Pi's own modules and runs the pane's `gh` and `dispatch`; what the rows say is
-  // `legion.test.ts`'s to pin.
+  // The boot's capability report measures through this host rather than the production one
+  // (`ompCapabilityHost`), since that one reaches modules that exist only inside Oh My Pi's bundle
+  // and runs the pane's commands; what the rows say is `legion.test.ts`'s to pin.
   legionEntry.setLegionCapabilityHostForTests(() => ({
     discoverAgents: async () => ({ agents: [] }),
     disabledAgents: async () => [],
@@ -126,6 +126,8 @@ beforeAll(async () => {
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async () => ({ code: 1, stdout: "", stderr: "no command runs in this test" }),
   }));
 });
@@ -249,13 +251,14 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
     return Response.json({ session_id: sessionID, machine_id: "test", dir: "/tmp", topics: [] });
   }) as typeof fetch;
   const activeTools = ["read", "task", "wait"];
-  const property = (): ZodNumberProperty => ({
+  const property = (): ZodNumberProperty & ZodStringProperty => ({
     optional: property,
     nullable: property,
     describe: property,
     int: property,
     min: property,
     max: property,
+    regex: property,
   });
   const createPi = () => ({
     zod: {

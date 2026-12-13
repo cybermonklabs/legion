@@ -110,6 +110,8 @@ export const issueFields = {
   parent: z.string().nullable(),
   /** Issue keys this issue waits on, of any project, sorted. */
   blocked_by: z.array(z.string()),
+  /** Equal to blocked_by on this release; absent on an earlier server. */
+  needs: z.array(z.string()).optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
@@ -201,8 +203,9 @@ export type ArchitectureTreeAttachment = "direct" | "inherited" | "contained";
 export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>[number];
 
 /** What an `issue.created`, `issue.updated` or `issue.closed` write changed, read in its own
- *  transaction. Each field is absent from every other `issue.*` type and from an event written
- *  before the fields existed, which a reader takes as "anything may have changed". */
+ *  transaction. `issue.claimed` and `issue.released` carry `ancestors` too, and each other field
+ *  is absent from every other `issue.*` type. Each is absent from an event written before the
+ *  fields existed, which a reader takes as "anything may have changed". */
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
@@ -219,7 +222,7 @@ export const issueEventChangesFields = {
   /** Present only when the status or the assignee moved: for a close or a reopen every login
    *  with a Replies row on one of the issue's open asks, for an assignee move the assignee the
    *  issue was taken from and the one it was given to - a side holding nobody named as the
-   *  project's default assignee, the person the issue's questions reach while nobody holds it -
+   *  project's default assignee, where questions without an explicit recipient go -
    *  for the two together the sorted union of both, and for any other status move `[]`. */
   thread_logins: z.array(z.string()).optional(),
   /** On an `issue.created` whose create went past the near-copy refusal with `force`: `past`
@@ -277,7 +280,9 @@ export const IssueEventPayloadSchema = z.object({
  * `issue.claimed` and `issue.released`: who is working the issue now, whose claim this one
  * replaced or cleared, and why. `previous_claim` is present on a takeover (the holder's
  * session was no longer live), a release, and a close; the previous claimant's own agent
- * topic receives the event so it learns it no longer holds the work.
+ * topic receives the event so it learns it no longer holds the work. `ancestors` is the issue's
+ * parent chain, as on `issue.created`, `issue.updated` and `issue.closed`, absent from an event
+ * written before it existed.
  */
 export const issueClaimEventPayloadFields = {
   key: z.string(),
@@ -287,6 +292,7 @@ export const issueClaimEventPayloadFields = {
   claim: IssueClaimSchema.nullable(),
   previous_claim: IssueClaimSchema.optional(),
   reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
+  ancestors: issueEventChangesFields.ancestors,
 };
 
 export const IssueClaimEventPayloadSchema = z.strictObject(issueClaimEventPayloadFields).readonly();
@@ -432,8 +438,9 @@ export type CheckResultRetractedEventPayload = z.output<
  *  goes on the issue it left and one on the issue it reached, each carrying this payload;
  *  `from` and `to` are those two issues, either null and never both, and `source` is what
  *  decided the new one (`external_link`, `github_issue_link`, `branch`, `title_body`,
- *  `commit_message`, or `none` where the pull request is now credited to nobody). */
-export const IssuePullRequestAttributionEventPayloadSchema = z
+ *  `commit_message`, or `none` where the pull request is now credited to nobody). `reason`
+ *  names the actual deciding input, including the selected trailer where one decided it. */
+export const WrittenIssuePullRequestAttributionEventPayloadSchema = z
   .strictObject({
     repo: z.string(),
     number: z.number().int(),
@@ -441,8 +448,15 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
     from: z.string().nullable(),
     to: z.string().nullable(),
     source: z.string(),
+    reason: z.string().min(1),
   })
   .readonly();
+
+/** Retained events predate `reason`; keep their existing fields and preserve new explanations. */
+export const IssuePullRequestAttributionEventPayloadSchema =
+  WrittenIssuePullRequestAttributionEventPayloadSchema.unwrap()
+    .partial({ reason: true })
+    .readonly();
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema

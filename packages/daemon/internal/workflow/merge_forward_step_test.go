@@ -129,8 +129,9 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim"), Entry: 1})
 			return pool
 		}
-		// Every push of an issue in the workflow asks the read (mergeStateOwed), at either place.
-		reads := []string{"LEGION-208"}
+		// Every push of an issue in the workflow asks the read of its pull request (mergeStateOwed),
+		// named by its repository and number, at either place.
+		reads := []string{"sjawhar/legion#42"}
 
 		t.Run(tc.name+", a confirmed conflict", func(t *testing.T) {
 			pool := seed(t)
@@ -170,12 +171,11 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 }
 
 // A merge forward tells nothing to the role of a step the deployment no longer defines: with the
-// checker dropped from the engine's deployment (Config.Deployment), the issue at the checker's step
-// has the implementer asked to merge the base forward and the checker sent no hold, and the
-// merge's landing sends the checker no landed message, since that role's task is stopped
-// (stopLostRole) and a message held for its released claim would bring the claim back
-// (mergeForwardWorker). The control is the same issue under a deployment that defines the checker,
-// which is told both.
+// checker dropped from the settings, the issue at the checker's step has the implementer asked to
+// merge the base forward and the checker sent no hold, and the merge's landing sends the checker
+// no landed message, since that role's task is stopped until the role is defined again and a
+// message held for its released claim would bring the claim back (mergeForwardWorker). The
+// control is the same issue under a deployment that defines the checker, which is told both.
 func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}

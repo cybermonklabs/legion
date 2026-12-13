@@ -85,8 +85,51 @@ func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
 	}
 }
 
+// armedMarkWait is one arm of VerifyMark's wait for a browser's update (markTimer), as
+// holdMarkWaits hands it to a test: the duration it was armed with and the channel the test fires
+// it on.
+type armedMarkWait struct {
+	d    time.Duration
+	fire chan time.Time
+}
+
+// verifiedMark is what one VerifyMark call answered.
+type verifiedMark struct {
+	anchored Anchored
+	err      error
+}
+
+// holdMarkWaits makes service's VerifyMark waits the test's own. Each arm (markTimer) is handed to
+// arms, which holds one of them unread, with an unbuffered channel the test fires it on, so a fire
+// goes through only to a call that is waiting on it; misses takes a signal, one at most, each time
+// a call has looked and missed its mark (afterMarkMiss). The test closes the fire channels it took
+// in a cleanup of its own.
+func holdMarkWaits(service *Service) (arms <-chan armedMarkWait, misses <-chan struct{}) {
+	armed := make(chan armedMarkWait, 1)
+	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+		fire := make(chan time.Time)
+		armed <- armedMarkWait{d: d, fire: fire}
+		return fire, func() bool { return true }
+	}
+	missed := make(chan struct{}, 1)
+	service.afterMarkMiss = func(string) { signal(missed) }
+	return armed, missed
+}
+
+// startVerifyMark runs VerifyMark of the comment mark id on a goroutine of its own and hands what
+// it answered to the channel it returns.
+func startVerifyMark(service *Service, artifactID, id string) <-chan verifiedMark {
+	found := make(chan verifiedMark, 1)
+	go func() {
+		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, id)
+		found <- verifiedMark{anchored, err}
+	}()
+	return found
+}
+
 func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	t.Parallel()
+	waits := testwait.Context(t)
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
@@ -106,17 +149,8 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	// fires it: no verdict reads a wall clock or races a real timer. (A 1 s bound on the whole
 	// call failed under the package's parallel load in envoy-go-race-docs job 138998017546, and a
 	// browser write 100 ms after the call's start raced its real 300 ms timer.)
-	type armedWait struct {
-		d    time.Duration
-		fire chan time.Time
-	}
-	arms := make(chan armedWait, 2)
-	var armed []armedWait
-	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
-		fire := make(chan time.Time)
-		arms <- armedWait{d: d, fire: fire}
-		return fire, func() bool { return true }
-	}
+	arms, misses := holdMarkWaits(service)
+	var armed []armedMarkWait
 	// A row that fails before it fires a wait leaves no call waiting on it: a closed channel
 	// fires every receive.
 	testcleanup.Add(t, func() {
@@ -124,56 +158,31 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 			close(wait.fire)
 		}
 	})
-	awaitArm := func(call string) armedWait {
+	awaitArm := func(call string) armedMarkWait {
 		t.Helper()
-		select {
-		case arm := <-arms:
-			armed = append(armed, arm)
-			if arm.d != 300*time.Millisecond {
-				t.Errorf("VerifyMark of %s armed its wait for %v, want MarkWait, 300ms", call, arm.d)
-			}
-			return arm
-		case <-time.After(roomWait(t)):
-			t.Fatalf("VerifyMark of %s armed no wait", call)
-			return armedWait{}
+		arm := testwait.Receive(t, "VerifyMark of "+call+" to arm its wait", arms)
+		armed = append(armed, arm)
+		if arm.d != 300*time.Millisecond {
+			t.Errorf("VerifyMark of %s armed its wait for %v, want MarkWait, 300ms", call, arm.d)
 		}
-	}
-
-	misses := make(chan struct{}, 1)
-	service.afterMarkMiss = func(string) {
-		select {
-		case misses <- struct{}{}:
-		default:
-		}
+		return arm
 	}
 
 	// A mark the browser writes after the call has looked and missed it is the call's answer,
 	// through the room update's wake, with the wait unfired.
-	type verified struct {
-		anchored Anchored
-		err      error
-	}
-	found := make(chan verified, 1)
-	go func() {
-		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
-		found <- verified{anchored, err}
-	}()
+	found := startVerifyMark(service, artifactID, "b1")
 	awaitArm("the mark the browser writes")
 	select {
 	case <-misses:
 	case got := <-found:
 		t.Fatalf("VerifyMark of the mark the browser writes answered %q, %v before it had looked and missed it", got.anchored.Quote, got.err)
-	case <-time.After(roomWait(t)):
+	case <-waits.Done():
 		t.Fatal("VerifyMark of the mark the browser writes never looked and missed it")
 	}
 	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-	select {
-	case got := <-found:
-		if got.err != nil || got.anchored.Quote != "brown" {
-			t.Fatalf("VerifyMark = %q, %v", got.anchored.Quote, got.err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("VerifyMark did not answer the mark the browser wrote while it waited")
+	got := testwait.Receive(t, "VerifyMark to answer the mark the browser wrote while it waited", found)
+	if got.err != nil || got.anchored.Quote != "brown" {
+		t.Fatalf("VerifyMark = %q, %v", got.anchored.Quote, got.err)
 	}
 
 	// A mark the document never takes is answered ErrAnchorMissing, and only once the wait fires:
@@ -189,16 +198,12 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	case wait.fire <- time.Now():
 	case err := <-missing:
 		t.Fatalf("VerifyMark of a mark the document never takes answered %v before its wait fired", err)
-	case <-time.After(roomWait(t)):
+	case <-waits.Done():
 		t.Fatal("VerifyMark of a mark the document never takes neither waited on its wait nor answered")
 	}
-	select {
-	case err := <-missing:
-		if !errors.Is(err, ErrAnchorMissing) {
-			t.Fatalf("VerifyMark of a mark the document never takes = %v, want ErrAnchorMissing once its wait fired", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("VerifyMark did not answer once its wait fired")
+	err := testwait.Receive(t, "VerifyMark to answer once its wait fired", missing)
+	if !errors.Is(err, ErrAnchorMissing) {
+		t.Fatalf("VerifyMark of a mark the document never takes = %v, want ErrAnchorMissing once its wait fired", err)
 	}
 }
 
@@ -244,28 +249,64 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
-	written := make(chan struct{})
+	// The row writes the mark once the call has looked and missed it (afterMarkMiss), and fires the
+	// call's wait (holdMarkWaits) only once the write has returned, so the call's last read comes
+	// after the write however loaded the machine is: no verdict reads a wall clock or races a real
+	// timer. A write on a timer of its own would race the call's real 300 ms wait under the
+	// package's parallel load, and the call would refuse a mark the document took a moment later.
+	arms, misses := holdMarkWaits(service)
+	var arm armedMarkWait
+	// A row that fails before it fires the wait leaves no call waiting on it: a closed channel
+	// fires every receive.
+	testcleanup.Add(t, func() {
+		if arm.fire != nil {
+			close(arm.fire)
+		}
+	})
 	var replaced atomic.Int32
 	service.afterReadWarm = func(room string) {
 		if room != artifactID || !replaced.CompareAndSwap(0, 1) {
 			return
 		}
 		// The verification subscribes to this instance as the hook returns, so evicting it here
-		// leaves the mark to land in the instance that replaces it, announced to nobody. The
-		// write waits out the verification's first read, which must find nothing.
+		// leaves the mark to land in the instance that replaces it, announced to nobody.
 		if err := service.Evict(context.Background(), room); err != nil {
 			t.Errorf("evict the warm room: %v", err)
 		}
-		go func() {
-			defer close(written)
-			time.Sleep(100 * time.Millisecond)
-			browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-		}()
 	}
-	anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
-	<-written
-	if err != nil || anchored.Quote != "brown" {
-		t.Fatalf("VerifyMark of a mark written into the room that replaced the subscribed one = %q, %v, want brown", anchored.Quote, err)
+
+	found := startVerifyMark(service, artifactID, "b1")
+	waits := testwait.Context(t)
+	select {
+	case arm = <-arms:
+		if arm.d != 300*time.Millisecond {
+			t.Errorf("VerifyMark armed its wait for %v, want MarkWait, 300ms", arm.d)
+		}
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before it armed its wait", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark armed no wait")
+	}
+	select {
+	case <-misses:
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before it had looked and missed the mark", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark never looked and missed the mark")
+	}
+	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
+	// The fire goes through only while the call still waits on it, so no update of the instance
+	// it subscribed to woke it: what it answers is its last read's.
+	select {
+	case arm.fire <- time.Now():
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before its wait fired: the mark reached the instance it subscribed to, so this run proves nothing", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark neither waited on its wait nor answered")
+	}
+	got := testwait.Receive(t, "VerifyMark to answer once its wait fired", found)
+	if got.err != nil || got.anchored.Quote != "brown" {
+		t.Fatalf("VerifyMark of a mark written into the room that replaced the subscribed one = %q, %v, want brown", got.anchored.Quote, got.err)
 	}
 }
 
@@ -1915,6 +1956,56 @@ func TestRefreshAnchorsRefreshesEveryRowSharingAMark(t *testing.T) {
 		if anchor := loadCommentAnchor(t, service, id); anchor.Quote != "brown" || anchor.Orphaned {
 			t.Errorf("row %s stored quote %q orphaned %t, want brown", id, anchor.Quote, anchor.Orphaned)
 		}
+	}
+}
+
+// A mark on text whose markdown spelled a carriage return as the character reference &#13;, which
+// the tree holds as a CR, anchors its quote with a line feed there (pmdoc.LineFeeds), as every text
+// a write stores is: MarkQuote answers the quote so, and a refresh writes it so, in the row and in
+// its comment.anchor_refreshed event, over a row an earlier write stored with the raw CR. The quote
+// so stored still finds its text where a stored quote is matched again, which reads a line feed and
+// a CR alike: BlockForQuote names the block that holds the CR, and an upload marks the anchor there
+// again, leaving the row as it stands.
+func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	// No settlement may run: it would refresh the row before the refresh this test reads.
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Intro.\n\nOne&#13;two.\n")
+	const covered, quoted = "One\rtwo.", "One\ntwo."
+	const markID, rowID = "carriage", "00000000-0000-4000-8000-0000000000c1"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: markID, By: alice}, covered, nil)
+	if err != nil {
+		t.Fatalf("mark %q: %v", covered, err)
+	}
+	if anchored.Quote != quoted || anchored.BlockID == "" {
+		t.Errorf("MarkQuote anchors %q in block %q, want %q in the block that holds the CR", anchored.Quote, anchored.BlockID, quoted)
+	}
+	// The row as an earlier write stored it, with the CR the mark covers.
+	insertAnchorRow(t, service, artifactID, "comment", rowID, markID, covered)
+	_, refreshed := refreshLiveAnchors(t, service, artifactID)
+	if len(refreshed) != 1 {
+		t.Fatalf("the refresh announced %d events, want one for row %s, whose stored quote holds the raw CR", len(refreshed), rowID)
+	}
+	if id, anchor := refreshedAnchor(t, refreshed[0]); id != rowID || anchor.Quote != quoted || anchor.Orphaned {
+		t.Errorf("the refresh announced row %s quoting %q (orphaned %t), want row %s quoting %q", id, anchor.Quote, anchor.Orphaned, rowID, quoted)
+	}
+	if anchor := loadCommentAnchor(t, service, rowID); anchor.Quote != quoted || anchor.Orphaned {
+		t.Errorf("the refreshed row stores quote %q (orphaned %t), want %q", anchor.Quote, anchor.Orphaned, quoted)
+	}
+
+	if blockID, err := service.BlockForQuote(context.Background(), artifactID, quoted); err != nil || blockID != anchored.BlockID {
+		t.Errorf("BlockForQuote(%q) = %q, %v, want the block that holds the CR, %q", quoted, blockID, err, anchored.BlockID)
+	}
+	if _, err := joinedReplaceText(service, artifactID, "Intro.\n\nOne&#13;two.\n\nAfter.\n", alice); err != nil {
+		t.Fatalf("upload the document again: %v", err)
+	}
+	if _, quote, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkComment), markID); !found || quote != covered {
+		t.Errorf("after the upload the mark covers %q (found %t), want it marked again on %q", quote, found, covered)
+	}
+	if anchor := loadCommentAnchor(t, service, rowID); anchor.Quote != quoted || anchor.Orphaned {
+		t.Errorf("after the upload the row stores quote %q (orphaned %t), want %q as it stood", anchor.Quote, anchor.Orphaned, quoted)
 	}
 }
 

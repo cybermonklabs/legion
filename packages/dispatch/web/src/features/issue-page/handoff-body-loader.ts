@@ -32,7 +32,7 @@ export interface HandoffBodyState {
 
 const IDLE: HandoffBodyState = { failures: 0, reading: false };
 
-type Standing = "queued" | "out" | "waiting";
+type Standing = "queued" | "out" | "waiting" | "requeued";
 
 /**
  * The reads of the bodies of the handoffs the issue's history draws (the plan's D13 and its table
@@ -47,9 +47,11 @@ type Standing = "queued" | "out" | "waiting";
  * once, or as the request out answers, with every other that came in meanwhile. The ids past one
  * request's limit, and the ids an answer left to keep within `HANDOFF_BODIES_MAX_BYTES`, are asked
  * for at the reader's next scroll, or `LEFT_WAIT_MS` after an answer is drawn, and only while
- * their entries are still in the band: one that goes out of it is dropped, and asked for at once
- * when it comes back. A failed request fails each id it asked for, and an answer's `null` fails
- * its id; a Retry asks again for every id of that failure still in the band, its own among them.
+ * their entries are still in the observer's band and eligible in the current layout. Layout can
+ * defer a waiting id without removing it from the band; a later scroll checks it again. An entry
+ * the observer reports outside the band is dropped, and asked for at once when it comes back.
+ * A failed request fails each id it asked for, and an answer's `null` fails its id; a Retry asks
+ * again for every id of that failure still in the band, its own among them.
  *
  * A body is kept in the query cache under `handoffBodyKey` while an entry draws it and for the
  * cache's 5 minutes after (`handoffBodyQuery`), and a version never changes once written, so a
@@ -62,6 +64,7 @@ type Standing = "queued" | "out" | "waiting";
 export class HandoffBodyLoader {
   readonly #issueKey: string;
   readonly #client: QueryClient;
+  readonly #eligibleLeft: ((ids: readonly string[]) => readonly string[]) | undefined;
   #band: readonly string[] = [];
   #inBand: ReadonlySet<string> = new Set();
   #bandTold = false;
@@ -77,9 +80,17 @@ export class HandoffBodyLoader {
   readonly #states = new Map<string, HandoffBodyState>();
   readonly #listeners = new Set<() => void>();
 
-  constructor(issueKey: string, client: QueryClient) {
+  /** `eligibleLeft` is a pure layout filter for previously waiting ids, evaluated only when
+   *  their request can send. It neither changes the observer's band nor starts a read. Ids it
+   *  excludes remain waiting for a later scroll or drawn-answer wait. */
+  constructor(
+    issueKey: string,
+    client: QueryClient,
+    eligibleLeft?: (ids: readonly string[]) => readonly string[]
+  ) {
     this.#issueKey = issueKey;
     this.#client = client;
+    this.#eligibleLeft = eligibleLeft;
   }
 
   /** The handoffs whose entries are within one screen of Details' view, in the order drawn. */
@@ -170,7 +181,7 @@ export class HandoffBodyLoader {
     let changed = false;
     for (const [id, standing] of this.#standing) {
       if (standing === "waiting") {
-        this.#standing.set(id, "queued");
+        this.#standing.set(id, "requeued");
         changed = true;
       }
     }
@@ -180,13 +191,20 @@ export class HandoffBodyLoader {
 
   #send(): void {
     if (this.#closed || this.#out || !this.#landed || !this.#bandTold) return;
+    const left = this.#band.filter((id) => this.#standing.get(id) === "requeued");
+    const eligible = new Set(left.length === 0 ? [] : (this.#eligibleLeft?.(left) ?? left));
     const ids: string[] = [];
     for (const id of this.#first) {
       if (ids.length < HANDOFF_BODIES_MAX_IDS) ids.push(id);
     }
     const sent = new Set(ids);
     for (const id of this.#band) {
-      if (this.#standing.get(id) !== "queued" || sent.has(id)) continue;
+      const standing = this.#standing.get(id);
+      if ((standing !== "queued" && standing !== "requeued") || sent.has(id)) continue;
+      if (standing === "requeued" && !eligible.has(id)) {
+        this.#standing.set(id, "waiting");
+        continue;
+      }
       if (ids.length < HANDOFF_BODIES_MAX_IDS) {
         ids.push(id);
         sent.add(id);
@@ -194,7 +212,10 @@ export class HandoffBodyLoader {
         this.#standing.set(id, "waiting");
       }
     }
-    if (ids.length === 0) return;
+    if (ids.length === 0) {
+      if (left.length > 0) this.#changed();
+      return;
+    }
     for (const id of ids) {
       this.#first.delete(id);
       this.#standing.set(id, "out");
@@ -263,7 +284,8 @@ export class HandoffBodyLoader {
     for (const id of ids) {
       const standing = this.#standing.get(id);
       const failures = this.#failed.get(id)?.count ?? 0;
-      const reading = standing === "out" || (standing === "queued" && failures > 0);
+      const reading =
+        standing === "out" || ((standing === "queued" || standing === "requeued") && failures > 0);
       const held = this.#states.get(id) ?? IDLE;
       if (held.failures === failures && held.reading === reading) continue;
       if (failures === 0 && !reading) this.#states.delete(id);

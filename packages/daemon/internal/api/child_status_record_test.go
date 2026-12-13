@@ -50,9 +50,7 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
-	handlers := []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}
+	handlers := statusHandlers(records, records)
 	statuses := &statusRecorder{}
 	var served dispatch.Client = statuses
 	if over != nil {
@@ -93,6 +91,16 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 	return h, handlers, statuses
 }
 
+// statusHandlers is the handler chain statusHarness serves (daemon/workflow.go): the blockers
+// mirror over records, the workflow engine over engineRecords, and admission over records with an
+// admission cap of 2, the engine and admission logging nowhere. engineRecords is records unless a
+// test gives the engine a store of its own, as legacyMergerHoldingItsUnreadMergeTask does.
+func statusHandlers(records, engineRecords record.Store) []intake.Handler {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := workflow.New(engineRecords, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
+	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}
+}
+
 // statusEcho is the Dispatch event the daemon's own status write of the child makes, as the
 // consumer decodes it (intake's decodeDispatchEvent): it arrives after the route has answered,
 // behind every event queued before it.
@@ -126,6 +134,7 @@ func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handle
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "echo", echo, handlers...); err != nil {
 		t.Fatalf("apply the echo of the route's own write: %v", err)
 	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
 	if after := recordedChild(t, h, statusChild); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the child after its own write's echo = %#v, want it as the route left it, %#v", after, before)
 	}

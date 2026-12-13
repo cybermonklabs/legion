@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
@@ -49,7 +51,7 @@ const (
 	verifyRetry = time.Minute
 
 	// verifyRetryMax is the longest the verify loop leaves a head it fails to read: the wait after
-	// each failed answer of one episode doubles from verifyRetry up to it (verifyRetryAfter), and a
+	// each failed answer of one episode doubles from verifyRetry up to it (verifyBackoff), and a
 	// request of the episode written again does not cut it short, so a GitHub or NATS outage costs
 	// a waiting head reads at 1, 3, 7 and 15 minutes after the first and every 8 minutes from then,
 	// and the head is read at most 8 minutes after the outage ends, or at once in the listener's
@@ -59,8 +61,8 @@ const (
 	verifyRetryMax = 8 * time.Minute
 
 	// verifyCurrentnessInterval bounds this process's named-pull reads of one request's own pull
-	// request while runningSuite holds its answer. A replacement can read once at its first pass.
-	// Whole verify reads keep their existing one-minute retry.
+	// request while a suite holds its answer (judgeSuites). A replacement can read once at its first
+	// pass. Whole verify reads keep the suite hold's own retry (judgeSuites' readAgain).
 	verifyCurrentnessInterval = 30 * time.Minute
 
 	// verifyForget is how long the verify loop remembers a head it failed on after its last
@@ -70,19 +72,42 @@ const (
 	// than read anew. A listener of this release writes no request again, and gives the episode up
 	// once the request is gone.
 	verifyForget = time.Hour
+
+	// actionsSuiteQuiet is how long the verify loop still holds its answer after the newest change
+	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
+	// (judgeSuites). It covers the moment between one job's end and GitHub's creation of the jobs
+	// that depend on it: such creations were measured at most 11 seconds after the latest earlier
+	// job's end, and 2 minutes is more than ten times that. GitHub can leave such a suite
+	// in_progress after its last run completed, so a suite whose runs stay quiet this long is
+	// answered past.
+	actionsSuiteQuiet = 2 * time.Minute
+
+	// githubActionsSlug is the GitHub Actions App's slug, as a check suite's app names it.
+	githubActionsSlug = "github-actions"
 )
+
+// verifyBackoff is the schedule of the verify loop's reads again of a head it fails to read, read
+// by the failed answers in a row of one episode (Ceiling): verifyRetry doubling up to
+// verifyRetryMax.
+var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 
 // verifyFailure is what the verify loop remembers of a head it could not answer: the settlement
 // episode and the request revision it failed at, how many answers of that episode failed in a row,
 // when it reads the head again, whether it gave the episode up, and when it last failed. A read
 // request has no episode, and is remembered as episode zero in a map of its own (readFailed).
+//
+// suiteRuns is the run ids of each GitHub Actions check suite that had not completed at the last
+// whole read of the head, by suite id (suiteJudgement.runs), which the next read compares its own
+// with (judgeSuites): a run that read finds and suiteRuns lacks holds the answer. It outlives the
+// episode (verify), and a read request keeps none.
 type verifyFailure struct {
-	episode  uint64
-	revision uint64
-	failures int
-	retryAt  time.Time
-	gaveUp   bool
-	at       time.Time
+	episode   uint64
+	revision  uint64
+	failures  int
+	retryAt   time.Time
+	gaveUp    bool
+	at        time.Time
+	suiteRuns map[string][]string
 }
 
 // verifyCurrentnessKey binds a currentness decision to one request, never just its SHA or episode.
@@ -132,11 +157,16 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // reaches only requests written before the read began. A read that fails, a listing that does not
 // end within maxPages, and a write that does not land leave VerifiedRev as it was: only a complete
 // answer counts, an empty one included. A status listing GitHub refuses costs the answer the
-// head's statuses alone. A head GitHub still runs a check suite of with runs in it is written but
-// not answered (runningSuite). Only there, a fresh read of its own pull request may prove the
-// episode obsolete and stop it without answering (retireObsolete). An answered request, or one
-// whose retirement stopped or found the episode ended, is deleted only where the key still holds
-// it at V0 (cistore.Writer.DoneVerifying), so a newer request stays for the next pass.
+// head's statuses alone. A head with another App's check suite that has not completed and has
+// runs in it is written but not answered; a GitHub Actions suite that has not completed holds the
+// answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
+// change (the latest of its updated_at and its runs' completed_at) or while one of those times
+// does not parse, and while a read finds a run in it that the read before did not
+// (judgeSuites). Only where a suite holds the answer, a fresh read of its own pull request may
+// prove the episode obsolete and stop it without answering (retireObsolete). An answered request,
+// or one whose retirement stopped or found the episode ended, is deleted only where the key still
+// holds it at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for
+// the next pass.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own
@@ -146,6 +176,11 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // where the key still holds it at the revision listed (cistore.Writer.DoneReading). A run GitHub
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the
 // record as it was, and the listener asks again later.
+//
+// The GitHub calls of a read request count under the CI reconcile's caller kind, ci_reconcile,
+// as the pass's own do, in the rate reading (githubrate). Each answer logs them on its own INFO
+// line, "ci verify read a held head from GitHub", with requests. The verify loop's answers to
+// verify requests count as other.
 //
 // A limit in force on the App's budget ends the pass with the requests it has not reached left in
 // place; a limit on one installation's budget costs that installation's heads alone. A head the
@@ -490,8 +525,12 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	now := r.clock()
 	failed, held := r.verifyFailed[key]
 	if held && failed.episode != request.Episode {
-		// A new settlement episode of the head is asked afresh, whatever the last one met.
-		held, failed = false, verifyFailure{}
+		// A new settlement episode of the head is asked afresh, whatever the last one met. The run
+		// ids of its suites the last read found stay (suiteRuns): they are a fact of the head, not
+		// of the episode, and the read's own write of a run new to the record moves the listener
+		// to a new episode, so forgetting them would lose the comparison just where GitHub is
+		// adding runs.
+		held, failed = false, verifyFailure{suiteRuns: failed.suiteRuns}
 	}
 	if held && failed.gaveUp {
 		r.doneVerifying(ctx, writer, request)
@@ -499,7 +538,8 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	if held && now.Before(failed.retryAt) && (failed.failures > 0 || failed.revision == request.Revision) {
 		// A failed head waits out its backoff, whichever request of the episode asks; a head whose
-		// answer was held (runningSuite) is read at once when its request is written again.
+		// answer was held (judgeSuites) waits until its readAgain, and is read at once when its
+		// request is written again.
 		return true, false
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
@@ -523,17 +563,22 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		fail(what, err)
 		return true, true
 	}
-	if suite := runningSuite(answer.suites); suite != "" {
-		// GitHub is still filling the head: a suite with runs in it has not completed, as an
-		// Actions workflow between one job's end and its dependants' runs, which GitHub creates a
-		// moment later. The runs read are written, and no answer is, so the head is not announced
-		// on runs GitHub is about to add to. This is no failure of the read; the head is read
-		// again after verifyRetry, or at once when its request is written again.
+	// now was read before the GitHub read, so a read judged past a suite's quiet time began after
+	// it ended. The run ids are kept before the answer is written, so a write that fails keeps them
+	// for the next read too.
+	judged := judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now)
+	failed.suiteRuns = judged.runs
+	if judged.held != "" {
+		// GitHub may still be filling the head (judgeSuites). The runs read are written, and no
+		// answer is, so the head is not announced on runs GitHub is about to add to. This is no
+		// failure of the read; the head is read again at judged.readAgain, or at once when its
+		// request is written again.
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
-		failed.retryAt = now.Add(verifyRetry)
+		failed.retryAt = judged.readAgain
 		remember(&r.verifyFailed, key, failed)
-		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head", append(fields, "suite", suite)...)
+		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
+			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
 		retired, goesOn := r.retireObsolete(ctx, writer, request, pull, &c)
 		if retired {
 			delete(r.verifyFailed, key)
@@ -546,6 +591,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	delete(r.verifyFailed, key)
 	r.doneVerifying(ctx, writer, request)
+	for _, suite := range judged.passed {
+		r.Logger.Info("ci verify answered past an open GitHub Actions suite whose runs all completed",
+			append(fields, "suite", suite.id, "newest_change", suite.newest.UTC().Format(time.RFC3339))...)
+	}
 	return true, true
 }
 
@@ -637,7 +686,7 @@ func (r *Reconciler) hasPullRow(ctx context.Context, head contracts.CIHead) (boo
 	return found, err
 }
 
-// retireObsolete is reached only by runningSuite's hold. It reads this request's own pull request
+// retireObsolete is reached only where a suite holds the answer (judgeSuites). It reads this request's own pull request
 // at most once each thirty minutes, including failed attempts, and keeps the full verify reads
 // unchanged. A missing or unreadable stored row, or a request with no claim ID, keeps the hold.
 // Only a 200 proving the pull closed or open at another SHA permits RetireVerify. That guarded
@@ -836,13 +885,10 @@ func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request con
 }
 
 // verifyRetryAfter is how long the verify loop leaves a head after the failures-th failed answer in
-// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax.
+// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax
+// (verifyBackoff).
 func verifyRetryAfter(failures int) time.Duration {
-	retry := verifyRetry
-	for i := 1; i < failures && retry < verifyRetryMax; i++ {
-		retry *= 2
-	}
-	return min(retry, verifyRetryMax)
+	return verifyBackoff.Ceiling(failures)
 }
 
 // permanentVerifyFailure reports whether err is a failure every later read of the head would
@@ -868,19 +914,147 @@ func permanentVerifyFailure(err error) bool {
 	return false
 }
 
-// runningSuite names a check suite that has not completed and has runs in it
-// (latest_check_runs_count above zero), and answers "" when there is none. A suite another App
-// leaves queued with no run of its own holds nothing, as it holds nothing in the record.
-func runningSuite(suites []object) string {
+// suiteJudgement is what judgeSuites makes of the check suites of one whole read of a head.
+type suiteJudgement struct {
+	// held names the first suite that holds the answer, "" where none does, and reason says why.
+	held, reason string
+	// readAgain is when the verify loop reads a held head again.
+	readAgain time.Time
+	// passed is each GitHub Actions suite that has not completed which the answer goes past.
+	passed []passedSuite
+	// runs is the run ids of each GitHub Actions suite that has not completed, by suite id.
+	runs map[string][]string
+}
+
+// passedSuite is a GitHub Actions suite that has not completed which an answer goes past, and its
+// newest change (suiteNewest).
+type passedSuite struct {
+	id     string
+	newest time.Time
+}
+
+// judgeSuites judges whether the check suites of one whole read of a head, which began at now,
+// hold the verify answer, suite by suite. A suite that has completed, or has no run in it
+// (latest_check_runs_count not above zero), holds nothing: a suite another App leaves queued with
+// no run of its own holds nothing in the record either. Another App's suite that has not completed
+// and has runs holds, since no read shows that such an App has finished creating its checks.
+//
+// A GitHub Actions suite (githubActionsSlug) that has not completed holds while one of its runs on
+// the head has not completed, and for actionsSuiteQuiet after its newest change (suiteNewest). Past
+// that it holds only where seen, the run ids the head's last whole read found in the suite, lacks
+// one of this read's: GitHub added a run since. Otherwise the answer goes past it (passed). Every
+// suite is judged, so runs holds the run ids of every such suite, whichever suite holds. Two rare
+// cases hold too: a GitHub Actions suite whose updated_at, or the completed_at of one of whose
+// runs, does not parse, and a suite GitHub lists with no id.
+//
+// A held head is read again at the latest end of its holds, a quiet hold's end or verifyRetry
+// after now for any other, and never later than verifyRetry after now. Suite and run ids are
+// decimal strings (contracts.GithubPRNumber); a run that names no suite belongs to none.
+func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time) suiteJudgement {
+	var judged suiteJudgement
+	retry := now.Add(verifyRetry)
+	// latest is the latest end of the holds met: a quiet hold's end, and retry for any other.
+	var latest time.Time
+	hold := func(suite, reason string, until time.Time) {
+		if judged.held == "" {
+			judged.held, judged.reason = suite, reason
+		}
+		if until.After(latest) {
+			latest = until
+		}
+	}
+	var bySuite map[string][]object
 	for _, raw := range suites {
 		if status, _ := raw["status"].(string); status == "" || status == "completed" {
 			continue
 		}
-		if count, ok := jsonCount(raw["latest_check_runs_count"]); ok && count > 0 {
-			return fmt.Sprint(raw["id"])
+		if count, ok := jsonCount(raw["latest_check_runs_count"]); !ok || count <= 0 {
+			continue
+		}
+		id := contracts.GithubPRNumber(raw["id"])
+		app, _ := raw["app"].(object)
+		slug, _ := app["slug"].(string)
+		switch {
+		case id == "":
+			// GitHub gives every suite an id: one with none is matched with no run, and holds.
+			hold("unknown", "the suite has no id", retry)
+			continue
+		case slug != githubActionsSlug:
+			hold(id, "another App's suite has not completed", retry)
+			continue
+		}
+		if bySuite == nil {
+			bySuite = runsBySuite(runs)
+		}
+		suiteRuns := bySuite[id]
+		ids := make([]string, 0, len(suiteRuns))
+		unfinished := false
+		for _, run := range suiteRuns {
+			ids = append(ids, contracts.GithubPRNumber(run["id"]))
+			if status, _ := run["status"].(string); status != "completed" {
+				unfinished = true
+			}
+		}
+		remember(&judged.runs, id, ids)
+		if unfinished {
+			hold(id, "a run of the suite has not completed", retry)
+			continue
+		}
+		newest, ok := suiteNewest(raw, suiteRuns)
+		if !ok {
+			hold(id, "a time of the suite does not parse", retry)
+			continue
+		}
+		if end := newest.Add(actionsSuiteQuiet); now.Before(end) {
+			hold(id, "the suite changed within the quiet time", end)
+			continue
+		}
+		if prior, ok := seen[id]; ok && slices.ContainsFunc(ids, func(run string) bool { return !slices.Contains(prior, run) }) {
+			hold(id, "GitHub added a run to the suite since the last read", retry)
+			continue
+		}
+		judged.passed = append(judged.passed, passedSuite{id: id, newest: newest})
+	}
+	judged.readAgain = latest
+	if retry.Before(latest) {
+		judged.readAgain = retry
+	}
+	return judged
+}
+
+// runsBySuite is runs grouped by the id of the check suite each names (check_suite.id). A run that
+// names none is left out.
+func runsBySuite(runs []object) map[string][]object {
+	bySuite := make(map[string][]object)
+	for _, run := range runs {
+		suite, _ := run["check_suite"].(object)
+		if id := contracts.GithubPRNumber(suite["id"]); id != "" {
+			bySuite[id] = append(bySuite[id], run)
 		}
 	}
-	return ""
+	return bySuite
+}
+
+// suiteNewest is the newest change of a check suite whose runs have all completed: the latest of
+// its updated_at and its runs' completed_at. It answers false where one of them is missing or is
+// not RFC 3339.
+func suiteNewest(suite object, runs []object) (time.Time, bool) {
+	updated, _ := suite["updated_at"].(string)
+	newest, err := time.Parse(time.RFC3339, updated)
+	if err != nil {
+		return time.Time{}, false
+	}
+	for _, run := range runs {
+		completed, _ := run["completed_at"].(string)
+		at, err := time.Parse(time.RFC3339, completed)
+		if err != nil {
+			return time.Time{}, false
+		}
+		if at.After(newest) {
+			newest = at
+		}
+	}
+	return newest, true
 }
 
 // jsonCount is a JSON number as a decoded object carries it.

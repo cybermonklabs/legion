@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import fixture from "../__fixtures__/display-read-census.json" with { type: "json" };
 import {
   CLASSES,
@@ -304,4 +307,223 @@ describe("reading production", () => {
       held.restore();
     }
   });
+
+  // A version that stores a file is answered as the file's bytes with `Content-Disposition:
+  // attachment` (serveFileVersion), whatever its Content-Type says and whatever the bytes spell:
+  // JSON shaped like a document version's answer, or bytes that are no JSON at all. Either is the
+  // server's own answer for that path, refused before its body is read, and never asked again.
+  test.each([
+    [
+      "JSON shaped like a document version",
+      'attachment; filename="plan.json"',
+      "application/json",
+      JSON.stringify({
+        markdown: "A stored file's bytes, shaped as a version.",
+        number: 1,
+        blocks: [],
+      }),
+    ],
+    [
+      "bytes that are no JSON",
+      "ATTACHMENT;filename=plan.png",
+      "image/png",
+      "\u0089PNG\r\n\u001a\n",
+    ],
+  ])(
+    "a 2xx attachment, %s, is a stored file refused at once",
+    async (_, disposition, type, body) => {
+      const held = holdDeadlines(
+        () =>
+          new Response(body, {
+            headers: { "content-type": type, "content-disposition": disposition },
+          })
+      );
+      try {
+        const config = { url: "http://dispatch.test", credential: held.credential };
+        const spend = { requests: 0 };
+        await expect(
+          get(config, "/api/v1/artifacts/doc-a/versions/1", new Rate(1000), spend)
+        ).rejects.toThrow("a stored file's bytes (Content-Disposition: attachment), not JSON");
+        expect(spend.requests).toBe(1);
+      } finally {
+        held.restore();
+      }
+    }
+  );
+
+  // An empty version is a document version too: only the attachment marks a stored file, so a
+  // version with none, or with another disposition, is read as the JSON it is.
+  test("a version answered with no attachment is read as its JSON, an empty one too", async () => {
+    const answers: Record<string, string>[] = [
+      {},
+      { "content-disposition": 'inline; filename="spec.md"' },
+    ];
+    for (const headers of answers) {
+      const held = holdDeadlines(() => Response.json({ markdown: "", number: 1 }, { headers }));
+      try {
+        const config = { url: "http://dispatch.test", credential: held.credential };
+        const spend = { requests: 0 };
+        const read = await get(config, "/api/v1/artifacts/doc-a/versions/1", new Rate(1000), spend);
+        expect(read).toEqual({ markdown: "", number: 1 });
+        expect(spend.requests).toBe(1);
+      } finally {
+        held.restore();
+      }
+    }
+  });
+});
+
+/**
+ * The census run as its operator runs it, on a corpus whose version units hold a text and no
+ * `served`, against a fake Dispatch that answers version 1 of `doc-a` as a stored JSON file's
+ * bytes, an attachment, and version 2 as the version's JSON. A text is no evidence of which it
+ * was, so the census refuses to read the corpus's texts until a run that fetches has read both
+ * versions again, and reads nothing else again.
+ */
+describe("a corpus whose version units hold a text and no served", () => {
+  const script = join(import.meta.dir, "..", "display-read-census.ts");
+  // Each is a paragraph the guard indexes, of MIN_STORED_PARAGRAPH characters at least.
+  const fileText =
+    "These words are the bytes of a stored JSON file, which no version of the document held as Markdown.";
+  const documentText =
+    "These words are version 2 of the document, its own Markdown, which the version route answers as JSON.";
+  const commentText =
+    "These words are a comment on the issue, which the census read without a version and keeps as it was.";
+  const served: string[] = [];
+  let directory = "";
+  let server: { stop(closeActiveConnections?: boolean): void | Promise<void> } | undefined;
+  let dispatchUrl = "";
+
+  beforeAll(() => {
+    directory = mkdtempSync(join(tmpdir(), "display-read-census-"));
+    const started = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        served.push(path);
+        if (path === "/api/v1/artifacts/doc-a/versions/1") {
+          return new Response(JSON.stringify({ markdown: fileText, number: 1, blocks: [] }), {
+            headers: {
+              "content-type": "application/json",
+              "content-disposition": 'attachment; filename="plan.json"',
+            },
+          });
+        }
+        if (path === "/api/v1/artifacts/doc-a/versions/2") {
+          return Response.json({ markdown: documentText, number: 2 });
+        }
+        return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
+      },
+    });
+    server = started;
+    dispatchUrl = `http://127.0.0.1:${started.port}`;
+    const line = (record: Record<string, unknown>) =>
+      `${JSON.stringify({ texts: [], requests: 1, at: 1_000, ms: 10, ...record })}\n`;
+    const version = (number: number, markdown?: string) =>
+      line({
+        unit: `version/doc-a/${number}`,
+        texts:
+          markdown === undefined
+            ? []
+            : [{ id: `version/doc-a/${number}`, group: "document-version", markdown }],
+      });
+    writeFileSync(
+      join(directory, "corpus.jsonl"),
+      line({ unit: "project-issues/ACME", issues: ["ACME-1"] }) +
+        line({ unit: "project-architecture/ACME" }) +
+        line({
+          unit: "project-artifacts/ACME",
+          versions: [1, 2, 3].map((number) => ({ artifact: "doc-a", number })),
+        }) +
+        line({
+          unit: "issue-comments/ACME-1",
+          texts: [{ id: "comment/c-1", group: "comment", markdown: commentText }],
+        }) +
+        line({ unit: "issue-messages/ACME-1" }) +
+        line({ unit: "issue-asks/ACME-1" }) +
+        line({ unit: "issue-artifacts/ACME-1", versions: [] }) +
+        // What the older census made of the attachment, of version 2's JSON and of an empty
+        // version 3: the empty one put nothing false in the corpus and is not read again.
+        version(1, fileText) +
+        version(2, documentText) +
+        version(3)
+    );
+    for (const [name, text] of [
+      ["file", fileText],
+      ["document", documentText],
+      ["comment", commentText],
+    ]) {
+      writeFileSync(join(directory, `${name}.md`), `${text}\n`);
+    }
+  });
+
+  afterAll(async () => {
+    await server?.stop(true);
+    if (directory !== "") rmSync(directory, { recursive: true, force: true });
+  });
+
+  async function census(...args: string[]): Promise<{ status: number; out: string; err: string }> {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        script,
+        "--corpus",
+        join(directory, "corpus.jsonl"),
+        "--work",
+        join(directory, "work"),
+        ...args,
+      ],
+      {
+        cwd: directory,
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: join(directory, "home"),
+          TMPDIR: directory,
+          DISPATCH_URL: dispatchUrl,
+          DISPATCH_TOKEN: "token",
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const [out, err, status] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { status, out, err };
+  }
+
+  const guard = (name: string) => census("--check-no-stored-text", join(directory, `${name}.md`));
+
+  test("no run reads its texts, and the refusal names the versions to read again", async () => {
+    const refused = await guard("file");
+    expect(refused.status).not.toBe(0);
+    expect(refused.err).toContain(
+      "holds 2 document versions with a text and no `served`, whose text may be the bytes of a stored file"
+    );
+    expect(refused.err).toContain("Run the census without --no-fetch to read those versions again");
+    expect(refused.out).not.toContain("--check-no-stored-text:");
+    expect(served).toEqual([]);
+  }, 30_000);
+
+  test("a run that fetches reads those two versions again, and the file's bytes are no text", async () => {
+    const fetched = await census("--fetch-only", "--project", "ACME");
+    expect(fetched.status).toBe(0);
+    expect([...served].sort()).toEqual([
+      "/api/v1/artifacts/doc-a/versions/1",
+      "/api/v1/artifacts/doc-a/versions/2",
+    ]);
+    const file = await guard("file");
+    expect(file.status).toBe(0);
+    expect(file.out).toContain("no stored text");
+    const document = await guard("document");
+    expect(document.status).toBe(1);
+    expect(document.err).toContain("the stored text version/doc-a/2 (document-version)");
+    const comment = await guard("comment");
+    expect(comment.status).toBe(1);
+    expect(comment.err).toContain("the stored text comment/c-1 (comment)");
+  }, 30_000);
 });

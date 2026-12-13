@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -42,7 +43,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 			t.Fatalf("the open step workers of %s in %s = %+v, %v; want the %s's one", key, tc.at, workers, err, tc.role)
 		}
 		row := workers[0].Row
-		owed, err := PhaseWorkerOwedTurn(context.Background(), nil, nil, issue, row)
+		owed, err := PhaseWorkerOwedTurn(context.Background(), nil, ghrepo.Renames{}, nil, issue, row)
 		if err != nil || !owed || !reflect.DeepEqual(row, tc.want) {
 			t.Fatalf("the %s's step's row = %+v, owed %t (%v); want %+v, owed its turn", tc.role, row, owed, err, tc.want)
 		}

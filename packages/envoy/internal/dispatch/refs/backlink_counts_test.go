@@ -459,6 +459,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{"lens_block", backlinkFinding},
 		{"risk", backlinkRisk},
 		{"interaction", "22222222-2222-4222-8222-222222222222"},
+		{ResultNodeKind, backlinkResult},
 	} {
 		insertReference(t, tx, "comment", citingComment, target[0], target[1])
 	}
@@ -539,7 +540,7 @@ func scanFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) s
 // viewBacklinkTargets is every node of toKind the view points at, read from the view itself so
 // that each test covers whatever arms the fixture filled without naming an id, plus one address
 // nothing points at, which must be absent from every answer.
-func viewBacklinkTargets(t *testing.T, q Queryer, toKind string) []string {
+func viewBacklinkTargets(t *testing.T, q store.Queryer, toKind string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select distinct to_id from graph_edges where to_kind = $1 order by to_id`, toKind)
 	if err != nil {

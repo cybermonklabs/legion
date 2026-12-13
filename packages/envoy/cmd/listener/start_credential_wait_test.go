@@ -96,7 +96,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
-	registerProbeRoutes(mux, &deps, start, nil)
+	registerProbeRoutes(mux, &deps, nil, start, nil)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
@@ -187,7 +187,7 @@ func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start 
 // the codes the step called it with, and atExit what the step had written to its log (written) when
 // it first did. Only the start's goroutine writes them, before it reports its outcome.
 type stepExit struct {
-	written bytes.Buffer
+	written logtest.Buffer
 	codes   []int
 	atExit  string
 }
@@ -769,7 +769,7 @@ const edgeStartMachine = "edge-start-wait"
 // edgeStartServer is a server for an edge listener's start: its authorization is what the test's
 // function made of a fresh nkey user, public, whose seed it holds, and of the server's no_auth_user,
 // fallback. The one startEdgeStartServer starts holds the stream, which fallback created, as a
-// shared listener or Dispatch creates it for an edge listener that only reads it; the one
+// shared listener creates it for an edge listener that only reads it; the one
 // startResponderEdgeServer starts runs no JetStream, and a streamResponder answers in its place.
 type edgeStartServer struct {
 	server                      *testnats.Server

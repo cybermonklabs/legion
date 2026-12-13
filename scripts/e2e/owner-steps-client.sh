@@ -9,7 +9,7 @@
 #     commit of main's first-parent line whose daemon API contract, as scripts/daemon-contract.sh
 #     prints it for that commit, is below this checkout's, walked on refs/remotes/origin/main as
 #     this script fetched it (below), taken with `git archive` into the run's own directory and
-#     given its own `bun install --frozen-lockfile`;
+#     given its own `bun install --frozen-lockfile --ignore-scripts`;
 #   - control-client-plan-version-absent, client-register-plan: planRegister with the architect's
 #     grant (mintClaimGrant) answers 200 with the plan; the same call naming a version Dispatch does
 #     not hold fails the same check;
