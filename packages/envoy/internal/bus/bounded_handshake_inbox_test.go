@@ -14,31 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request of the client's own whose reply is waiting in its inbox when nats.go begins a
-// reconnect's handshake answers at once, and its inbox ends off its goroutine. Each of these
-// requests unsubscribes on its own goroutine only for a reply it took while the connection is still
-// in the life its inbox was subscribed in (endReplies): the probe's request (RequestCore), a
-// session consumer's request (requestConfirmed) and a role forward's wait for the stream
-// (PendingForward.Wait). A wait that counted any reply it took as one over a live link, also one it
-// took from the inbox once the connection changed, would unsubscribe on its own goroutine, which
-// waits for nats.go's connection lock. The request would then answer only when the attempt ends,
-// at the client's connect timeout (connectTimeout, 5 s).
-//
-// The row sends the probe and the consumer request to a subject a responder answers, and the
-// forward to a subject the stream captures. The probe and the consumer request each stop as their
-// wait for the reply begins (the client's replyWaitBegins seam). The responder answers both. The
-// server sends the client those answers before the answer to the client's own flush, so once that
-// flush is answered, each answer is in its inbox. Once the stream's acknowledgement is in the
-// forward's inbox too, the row holds the reconnect's handshake. Then it lets the two requests go on
-// and calls the forward's Wait. Each answers within 1 s of the hold: the probe and the consumer
-// request with the responder's answer, the forward nil. Every inbox is gone once the hold is
-// released.
-//
-// The controls: the three inboxes are subscribed before the hold; the lock is still held, and no
-// later attempt has reached the hold, when the three have answered. The negative controls make the
-// waits count every reply as one over a live link:
-// with stored.go's waits so changed, the probe and the consumer request answer only when the
-// attempt ends; with nats.go's, the forward does.
+// Queued replies must survive connection loss, but their local inbox owners
+// must not survive the terminal answer even while transport cleanup is held.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t)
@@ -163,6 +140,9 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}
 	if err := got["PendingForward.Wait"].err; err != nil {
 		t.Errorf("PendingForward.Wait whose acknowledgement was in its inbox answered %v, want nil", err)
+	}
+	if got := conn.NumSubscriptions(); got != before {
+		t.Fatalf("the answered requests retained %d inboxes while the transport stayed held", got-before)
 	}
 
 	releaseUntilConnected(t, hold, conn)

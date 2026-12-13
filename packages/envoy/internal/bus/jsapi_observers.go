@@ -8,6 +8,7 @@ package bus
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -145,9 +146,9 @@ func newRawSend(bank *JetStreamAPIBank, caller JetStreamCaller, conn *nats.Conn)
 
 // publishMsg publishes msg on the send's connection, its attempt counted as it is made, and its
 // proved refusal from nats.go's own result, before any wrapping of it (refusalCause).
-func (s *rawSend) publishMsg(msg *nats.Msg) error {
+func (s *rawSend) publishMsg(ctx context.Context, msg *nats.Msg) error {
 	s.attempt = s.bank.RawAttempt(s.caller, msg.Subject)
-	err := s.conn.PublishMsg(msg)
+	err := s.conn.PublishMsgWithContext(ctx, msg)
 	s.attempt.Refused(err)
 	return err
 }

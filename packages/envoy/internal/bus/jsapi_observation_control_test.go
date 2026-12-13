@@ -440,7 +440,7 @@ func TestAnOutcomeCountedAsideAfterItsOperationSettledLinksNoAnswer(t *testing.T
 	held, counted := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(release)
-	_, answered, err := boundedBeside(ctx, func() connWatch { return connWatch{} }, func() (int, error) {
+	_, answered, err := boundedBeside(ctx, func(context.Context) connWatch { return connWatch{} }, func() (int, error) {
 		bank.SDKAnswer(asideInfo, asideAnswer, nil)
 		cancel()
 		<-held

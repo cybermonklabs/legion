@@ -53,15 +53,13 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // (errWindowElapsed, and before the publish ErrWindowEndedBeforePublish as well), a read of conn's
 // state before the publish that ctx ended (reconnectWaitEnded, with ErrWindowEndedBeforePublish
 // too, since nothing was sent), nats.go's refusal before sending (refused), a flush that failed or
-// ran out of the window, ErrPublishDenied, or one wrapping ErrPublishUnconfirmed. publish is
-// conn.PublishMsg, bound to the same conn: every caller reads its connection once and passes it and
-// its PublishMsg, so publish publishes on the connection observe and confirmPublished judge. It is
-// a parameter so a test can make the server's answer arrive before publish returns, which is the
-// case the state read before it exists for.
+// ran out of the window, ErrPublishDenied, or one wrapping ErrPublishUnconfirmed.
+// The publish callback keeps observation at the actual raw send boundary and
+// lets tests arrange a server answer before publication returns.
 //
-// The publish and the flush each take nats.go's connection lock first, and the flush starts its
-// timer only once it holds the lock when no window clock is set. A window clock starts the flush
-// timeout before the lock. The calls themselves can still wait for the attempt (readWithin).
+// Without a window clock, the flush timer starts after transport acquisition;
+// a configured window clock starts it before acquisition. Both can cancel their
+// acquisition without abandoning an operation that could later send.
 //
 // Both reads of conn's state wait for nats.go's connection lock, which nats.go holds through a
 // reconnect's dial and handshake, so each is made within ctx (observeWithin). A read before the
@@ -70,17 +68,9 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // that ctx ended gives (ensureConnWithContext). A read after the flush that has not answered is
 // answered as confirmPublished answers a reconnect.
 //
-// A ctx that has ended - cancelled, or its deadline spent - is refused before publish is called,
-// never after: a core publish is on its way to the subject the moment publish returns, so
-// answering failure behind it tells the caller a message failed that its subscribers receive - and
-// a core subject has no duplicate window, so the caller's retry delivers it twice. The deadline is
-// also read off the clock, since it can pass before ctx's timer marks ctx done; a ctx with no
-// deadline has the zero one, already spent, though every caller bounds its own. ctx is read twice
-// (windowSpent): before the read of conn's state, and again once that read has answered, since
-// the read is given ConnLockWait whatever ctx does and ctx can end in it. The check after publish
-// stays for a window that runs out during publish itself; that publish is not known to have left
-// this process, the same ambiguity a flush that runs out of the window has, and is answered the
-// same way. A cancel that lands after the second check goes unseen: the publish is made.
+// Once a native write starts, cancellation cannot establish that it was unsent:
+// its native result and the existing confirmation rules retain that ambiguity.
+// Context errors from publication acquisition instead establish an unsent call.
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
@@ -94,6 +84,9 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	if err := publish(msg); err != nil {
+		if errors.Is(err, nats.ErrPublishNotSent) {
+			return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+		}
 		return c.refused(err, msg)
 	}
 	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
@@ -137,7 +130,7 @@ func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before
 // cancellation or deadline keeps its own error.
 func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
 	if c.windowClock == nil {
-		return conn.FlushTimeout(timeout)
+		return conn.FlushTimeoutWithContext(ctx, timeout)
 	}
 	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
 	defer cancel()
@@ -164,19 +157,15 @@ type connState struct {
 	reconnects uint64
 }
 
-// observe reads the last error, then whether the connection is connected, then its reconnect
-// count, in that order, so that a reconnect's clearing of the last error is always seen with one of
-// the other two (confirmPublished).
 func observe(conn *nats.Conn) connState {
-	lastError := conn.LastError()
-	connected := conn.IsConnected()
-	return connState{lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
+	state, _ := observeWithin(context.Background(), conn)
+	return state
 }
 
-// observeWithin is observe, made within ctx (readWithin), since each of its reads waits for
-// nats.go's connection lock. answered is false when the reads have not answered when ctx ends.
 func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
-	return readWithin(ctx, func() connState { return observe(conn) })
+	state, answered := readWithin(ctx, conn.ConnectionStateWithContext)
+	connected := state.Status == nats.CONNECTED || state.Status == nats.DRAINING_SUBS || state.Status == nats.DRAINING_PUBS
+	return connState{lastError: state.LastError, connected: connected, reconnects: state.Reconnects}, answered
 }
 
 // confirmPublished reports whether a core publish to subject, made after before was observed and
@@ -200,19 +189,16 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // A reconnect clears the last error (doReconnect), so a connection that drops right behind the
 // flush's PONG would read as unchanged. The clear happens only after the drop has marked the
 // connection reconnecting (processOpErr), and a reconnect counts itself before it marks the
-// connection connected again, both under the connection's lock; so reading the error, then the
-// status, then the count, a cleared error comes with a status that is not connected or a count
-// that moved, and either fails the publish as unconfirmed. Not connected is IsConnected, which
-// counts a draining connection as connected, so a publish during Drain still confirms, and a
-// closed one as not.
+// connection connected again, under the same lock as the state snapshot.
+// A cleared error therefore comes with a disconnected status or a changed
+// reconnect count. Draining remains connected for publication confirmation.
 //
 // The reads after the flush are made within ctx (observeWithin). Reads that have not answered when
 // ctx ends were made while nats.go holds its connection lock through a reconnect's handshake, and
 // fail the publish as unconfirmed, as a read that finds the connection not connected does. A
-// window's request runs its flush beside the wait for the answer. It passes context.Background()
-// unless the client has a window clock, in which case the context carries the request's wall
-// deadline. If the request times out before the flush returns, it waits for the flush's result,
-// unless a reply already settled the request or the window's connection is lost (window.request).
+// window's request can take a queued reply or loss before its flush finishes;
+// the connection then owns that child through its actual completion. An
+// unanswered timeout still waits for the flush's native verdict.
 // In production the request's wall deadline sets the flush's time budget.
 // A test's requestExpiry or acknowledgement clock can end the answer wait before that deadline.
 //

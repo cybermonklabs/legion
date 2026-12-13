@@ -5,6 +5,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -63,21 +64,69 @@ type connWatch struct {
 // ends it too: the cost is one request sent again, where the cost of missing the event is a wait
 // to the request's deadline. A client with no connection answers a watch whose conn is nil.
 func (c *Client) watchConnection() connWatch {
-	watch := connWatch{client: c, changed: c.ConnectionChanged()}
-	if watch.conn = c.Connection(); watch.conn != nil {
-		watch.reconnects = watch.conn.Stats().Reconnects
-	}
+	watch, _ := c.watchConnectionContext(context.Background())
 	return watch
 }
 
-// watchConnectionWithin is watchConnection for a request its caller bounds by ctx. The reconnect
-// count's read waits for nats.go's connection lock (nats.Conn.Stats), which nats.go holds through
-// a reconnect's dial and handshake, so it is made within ctx (readWithin): a read that has not
-// answered when ctx ends reports false, and the request sends nothing and answers as a wait for a
-// reconnecting connection that ctx ended (reconnectWaitEnded), rather than holding its caller
-// until the attempt ends. A ctx that can never end reads it at once on the caller's goroutine.
 func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, bool) {
-	return readWithin(ctx, c.watchConnection)
+	return readWithin(ctx, c.watchConnectionContext)
+}
+
+func (c *Client) watchConnectionContext(ctx context.Context) (connWatch, error) {
+	watch, err := c.watchSnapshot(ctx)
+	if err != nil || watch.conn == nil {
+		return watch, err
+	}
+	state, err := watch.conn.ConnectionStateWithContext(ctx)
+	watch.reconnects = state.Reconnects
+	return watch, err
+}
+
+func (c *Client) watchSnapshot(ctx context.Context) (connWatch, error) {
+	if err := c.lockWatch(ctx); err != nil {
+		return connWatch{}, err
+	}
+	defer c.mu.Unlock()
+	return connWatch{client: c, changed: c.connChangedLocked(), conn: c.Conn}, nil
+}
+
+// Close and Drain can hold the client mutex during native transport work too.
+// Cancellation must cover that acquisition before a watch can be joined.
+func (c *Client) lockWatch(ctx context.Context) error {
+	if ctx.Done() == nil {
+		c.mu.Lock()
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.mu.TryLock() {
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		return nil
+	}
+	timer := time.NewTimer(time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if c.mu.TryLock() {
+				if err := ctx.Err(); err != nil {
+					c.mu.Unlock()
+					return err
+				}
+				return nil
+			}
+			timer.Reset(time.Millisecond)
+		}
+	}
 }
 
 // lost reports whether a connection event of the client (ConnectionChanged) has dropped the
@@ -96,7 +145,6 @@ func (w *connWatch) lost() bool {
 		default:
 			return false
 		}
-		w.changed = w.client.ConnectionChanged()
 		if w.lostRequest() {
 			return true
 		}
@@ -117,35 +165,49 @@ func (w *connWatch) lost() bool {
 // relay's restart after such a pull does not keep a consumer the server holds a waiting request
 // for (SessionConsumers.RestartAtFloorDroppingRequests).
 func (w *connWatch) lostRequest() bool {
-	return w.client.Connection() != w.conn || w.conn.IsClosed() || w.conn.Stats().Reconnects != w.reconnects
+	lost, _ := w.lostRequestWithin(context.Background())
+	return lost
 }
 
-// bound returns ctx ended, with ErrRequestLostWithConnection as its cause (lostWithConnection),
-// as soon as the watched request is lost, and the func that releases the goroutine watching for
-// that, which the caller defers. A wait that takes no channel but a context - a sync
-// subscription's NextMsgWithContext, a JetStream request handed a context (RequestOnConnection) -
-// waits on it to end at the connection event rather than at ctx's deadline, and so does a wait that
-// must read no state of nats.go's itself (boundedBeside, the wait of BoundedOn and
-// BoundedOnConnection), since the loss is read here. After each event it wakes on it takes the next
-// channel before it reads the connection, as lost does, so a reconnect between the two is seen.
+func (w *connWatch) lostRequestWithin(ctx context.Context) (bool, bool) {
+	now, err := w.client.watchSnapshot(ctx)
+	if err != nil {
+		return false, false
+	}
+	w.changed = now.changed
+	if now.conn != w.conn {
+		return true, true
+	}
+	state, err := w.conn.ConnectionStateWithContext(ctx)
+	return state.Status == nats.CLOSED || state.Reconnects != w.reconnects, err == nil
+}
+
 func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for {
 			select {
 			case <-bounded.Done():
 				return
 			case <-w.changed:
 			}
-			w.changed = w.client.ConnectionChanged()
-			if w.lostRequest() {
+			lost, answered := w.lostRequestWithin(bounded)
+			if !answered {
+				return
+			}
+			if lost {
 				cancel(ErrRequestLostWithConnection)
 				return
 			}
 			w.client.watchWentOnForTest()
 		}
 	}()
-	return bounded, func() { cancel(nil) }
+	return bounded, func() {
+		cancel(nil)
+		<-done
+	}
 }
 
 // watchWentOnForTest runs the client's watchWentOn test hook, when one is set, on a watch that

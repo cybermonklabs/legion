@@ -3045,10 +3045,11 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		// ends as one (reconnectWaitEnded).
 		var status nats.Status
 		if conn != nil {
-			var answered bool
-			if status, answered = readWithin(ctx, conn.Status); !answered {
+			state, answered := readWithin(ctx, conn.ConnectionStateWithContext)
+			if !answered {
 				return reconnectWaitEnded(ctx)
 			}
+			status = state.Status
 		}
 		// A live connection serves even a stopped client: deliveries still in their handlers during
 		// Drain publish their forwards and exceptions through it.
@@ -3092,7 +3093,8 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.Close()
 			return err
 		}
-		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
+		state, _ := readWithin(ctx, nc.ConnectionStateWithContext)
+		maxPayload := state.MaxPayload
 
 		c.mu.Lock()
 		// Drain and Close read c.Conn under c.mu after stopping the client, so checking here, under
@@ -3667,8 +3669,8 @@ func advertisedMaxPayload(ctx context.Context, conn *nats.Conn) (int64, bool) {
 	if conn == nil {
 		return 0, false
 	}
-	maxPayload, answered := readWithin(ctx, conn.MaxPayload)
-	return maxPayload, answered && maxPayload > 0
+	state, answered := readWithin(ctx, conn.ConnectionStateWithContext)
+	return state.MaxPayload, answered && state.MaxPayload > 0
 }
 
 // checkEnvelopePayload refuses an envelope the connected transport cannot take before cancellation
@@ -4450,7 +4452,9 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err := checkEnvelopePayload(ctx, conn, msg); err != nil {
 		return err
 	}
-	return c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)
+	return c.publishConfirmed(ctx, conn, msg, func(msg *nats.Msg) error {
+		return conn.PublishMsgWithContext(ctx, msg)
+	})
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey
@@ -4567,9 +4571,8 @@ func (c *Client) startStoredForward(ctx context.Context, caller JetStreamCaller,
 		return nil, err
 	}
 	conn := c.Connection()
-	life := lifeOf(conn).current()
 	inbox := conn.NewInbox()
-	replies, err := conn.SubscribeSync(inbox)
+	replies, err := conn.SubscribeSyncWithContext(ctx, inbox)
 	if err != nil {
 		return nil, err
 	}
@@ -4584,30 +4587,30 @@ func (c *Client) startStoredForward(ctx context.Context, caller JetStreamCaller,
 		Data:    data,
 		Header:  headers,
 	}
-	publish := conn.PublishMsg
+	publish := func(msg *nats.Msg) error { return conn.PublishMsgWithContext(ctx, msg) }
 	var publication *forwardPublishObservation
 	if observer := publishObserver(ctx); observer != nil {
 		publication = &forwardPublishObservation{observer: observer, observation: PublishObservation{
 			EventID: item.EventID, Subject: subject, MsgID: msgID, Transport: TransportCore,
 		}}
 		publish = func(msg *nats.Msg) error {
-			err := conn.PublishMsg(msg)
+			err := conn.PublishMsgWithContext(ctx, msg)
 			// A spent window never calls publish. Once called, keep nats.go's positive
 			// unanswered outcomes apart from its definite local no-send refusals.
-			publication.observation.Sent = err == nil || sendUnanswered(err)
+			publication.observation.Sent = err == nil || (!errors.Is(err, nats.ErrPublishNotSent) && sendUnanswered(err))
 			return err
 		}
 	}
 	err = c.publishConfirmed(ctx, conn, published, publish)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		endReplies(replies, false)
+		endReplies(replies)
 		if publication != nil {
 			publication.observation.Err, publication.observation.Refused = err, serverPublishRefusal(err)
 			publication.observer(publication.observation)
 		}
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, unconfirmed: err, operations: c.apiBank(), caller: caller,
+	return &PendingForward{replies: replies, unconfirmed: err, operations: c.apiBank(), caller: caller,
 		publication: publication}, nil
 }
 
@@ -4616,9 +4619,6 @@ func (c *Client) startStoredForward(ctx context.Context, caller JetStreamCaller,
 type PendingForward struct {
 	// replies is the forward's reply inbox, which the stream answers on.
 	replies *nats.Subscription
-	// life is the life of the connection replies was subscribed in (connLife), which says where
-	// Wait ends replies (endReplies).
-	life <-chan struct{}
 	// The forward's window: ctx, the caller's bound (StartRequestStoredWithin), or, where ctx is
 	// nil, deadline on the machine's clock (StartRequestStoredTo).
 	ctx      context.Context
@@ -4672,11 +4672,6 @@ func (f *PendingForward) next() (*nats.Msg, error) {
 // answered and no later reply comes, so a caller that answers for the forward can say so at once
 // rather than wait out its window. Any other reply is not the stream's acknowledgement and is
 // passed over.
-//
-// Wait unsubscribes on its caller's goroutine only for a reply it took while the connection was
-// still in the life replies was subscribed in. Once nats.go reports the connection lost, a
-// reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
-// reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
 func (f *PendingForward) Wait() (stored StoredAck, err error) {
 	defer func() { f.operations.operationReturned(f.caller, OperationPublish, err) }()
 	defer func() {
@@ -4687,8 +4682,7 @@ func (f *PendingForward) Wait() (stored StoredAck, err error) {
 			f.publication.observer(observation)
 		}
 	}()
-	replied := false
-	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
+	defer endReplies(f.replies)
 	for {
 		response, err := f.next()
 		if errors.Is(err, nats.ErrTimeout) {
@@ -4697,7 +4691,6 @@ func (f *PendingForward) Wait() (stored StoredAck, err error) {
 		if err != nil {
 			// The server's no-responders answer: nothing, not even a stream, took the forward.
 			if errors.Is(err, nats.ErrNoResponders) {
-				replied = true
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
 			}
 			return StoredAck{}, err
@@ -4710,12 +4703,10 @@ func (f *PendingForward) Wait() (stored StoredAck, err error) {
 			// comes. Any other reply that is no acknowledgement (readPublishAcknowledgement) is
 			// passed over.
 			if ack.Stream != "" && ack.Duplicate {
-				replied = true
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
 			}
 			continue
 		}
-		replied = true
 		// The stream's error answer to the forward, which no later reply changes.
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
