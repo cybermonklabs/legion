@@ -15,8 +15,12 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
@@ -44,17 +48,6 @@ go_test(
     ],  # keep
     deps = [
         ":listenertest",
-        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/proof",
-        "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

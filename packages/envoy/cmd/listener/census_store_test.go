@@ -94,7 +94,7 @@ func TestTheCensusStoreOpensOnceTheListenerGivesConsumerDeliveryAndItsKeeperRais
 		return strings.Contains(rig.harness.logs.String(), "the census bucket is open")
 	})
 	select {
-	case <-rig.relays.delivery.consumerGrantHeld():
+	case <-rig.relays.delivery.consumerGrantReady():
 	default:
 		t.Fatal("the census store opened its bucket while the listener held no evidence of the session consumers' grant")
 	}
@@ -151,7 +151,7 @@ authorization {
 		return strings.Contains(rig.harness.logs.String(), "the NATS user may not manage session consumers")
 	})
 	select {
-	case <-rig.relays.delivery.consumerGrantHeld():
+	case <-rig.relays.delivery.consumerGrantReady():
 		t.Fatal("a listener under a host's grant holds the consumer grant's evidence")
 	default:
 	}

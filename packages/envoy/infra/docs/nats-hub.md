@@ -248,9 +248,10 @@ runs a listener.
 
 The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them, hold
 the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
-(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which the start of a listener or
-of `envoy-dispatch` that moves the role lanes off a stream an older listener created with them
-lists the stream's consumers.
+(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which a listener's start that
+moves the role lanes off a stream an older listener created with them lists the stream's consumers.
+`DispatchPermissions` holds it for the listener beside `envoy-dispatch`, which connects as
+Dispatch's user; `envoy-dispatch` itself owns no stream.
 A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
