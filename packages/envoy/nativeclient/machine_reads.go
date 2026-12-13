@@ -23,7 +23,7 @@ func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) 
 		c.tail = nil
 		return
 	}
-	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed}
+	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, admissions: c.admissions}
 	m.emit(SendTail{Context: c.id, Request: listenerwire.CatchupTailRequest{RequestID: c.tail.id}})
 	m.arm(c, TimerTail, now.Add(m.periods.CatchupAnswer))
 }
@@ -85,9 +85,15 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 }
 
 // tailRefused takes a tail request's refusal: a context retired or unknown registers again, and a
-// busy service is asked again after its interval.
+// busy service is asked again after its interval. A request sent before the registration in force
+// was admitted, as the check that goes with a registration is, can read the context's subject
+// before that registration's record lands and be answered after it: in a running session its
+// retired or unknown answer decides nothing of the registration in force, so the check goes again.
+// At the session's end no check goes again, so the answer is taken as it stands.
 func (m *Machine) tailRefused(c *contextState, now time.Time, t *tailRequest, ref *listenerwire.CatchupRefusal) {
 	switch {
+	case ref != nil && gone(ref.Code) && c.registered && t.admissions != c.admissions && !m.ending:
+		m.sendTail(c, now, t.purpose)
 	case ref != nil && gone(ref.Code):
 		m.contextGone(c, now, ref)
 	default:
@@ -340,6 +346,7 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 // registration keeps read_seq and writes nothing new.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
+	c.admissions++
 	if rt := c.retiring; rt != nil {
 		rt.recovering = false
 	}

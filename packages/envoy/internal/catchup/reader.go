@@ -272,15 +272,17 @@ type framed struct {
 // (a reader), and sends each item it reads that is in its view as a catch-up frame on f.live,
 // through the storage client (sendItem); an item a merged read's view excludes is passed over, so
 // the read goes on past it to the tail. The reader takes no acknowledgement and keeps no state on
-// disk. Its read ends at the first item above the tail, once the stream's leader holds no item
-// under the filter after the last item the reader answered up to the tail (bus.Client.NextBySubject),
-// or, for a merged read, at the item in its view that its page's byte budget holds back. The
-// reader's consumer may sit on a copy of the stream that has not yet applied an item the leader
-// stored before the capture, and that copy reports nothing pending: a read that ended there would
-// account for the tail without the item, so the reader pulls again until its copy delivers it, as
-// it does after a pull that came back empty while it still held some. A delivery the reader lost
-// never skips an item: the reader reads again from just after the last item it answered
-// (bus.Reader.Next). At ctx's deadline the read ends with boundEnded; at ctx's other end it fails.
+// disk. Its read ends at the first item above the tail; once the reader holds no more, when the
+// last item it read is the tail, or when the stream's leader holds no item under the filter after
+// that item up to the tail (bus.Client.NextBySubject); or, for a merged read, at the item in its
+// view that its page's byte budget holds back. The reader's consumer sits on one copy of the
+// stream, which may not yet have applied, or counted, an item the leader stored before the
+// capture, and then reports nothing pending: a read that ended there would answer its tail without
+// the item. So while the leader holds such an item the reader pulls again, after retryPause when a
+// pull took none, as it does after a pull that took none while the reader still held some. A
+// delivery the reader lost never skips an item: the reader reads again from just after the last
+// item it answered (bus.Reader.Next). At ctx's deadline the read ends with boundEnded; at ctx's
+// other end it fails.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	out := framed{last: f.start}
 	if f.start >= f.tail {
@@ -317,12 +319,15 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			read = msg.Sequence
 		}
 		if pending == 0 {
+			if read >= f.tail {
+				return out, nil
+			}
 			next, err := s.store.NextBySubject(ctx, native.MailboxStream, f.filter, read+1)
 			switch {
 			case errors.Is(err, bus.ErrNoMessage):
 				return out, nil
 			case err != nil:
-				return s.endedOr(ctx, out, fmt.Errorf("read the next item of %s after %d from the leader: %w", f.filter, read, err))
+				return s.endedOr(ctx, out, fmt.Errorf("read the next item of %s from %d: %w", f.filter, read+1, err))
 			case next.Sequence > f.tail:
 				return out, nil
 			}
