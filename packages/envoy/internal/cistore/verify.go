@@ -348,8 +348,10 @@ func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, 
 // carries a claim.
 func stopEpisode(state *State, ttl time.Duration, now int64) {
 	hash := state.Claim.Hash
-	clearPublishing(state)
-	bumpGeneration(state)
+	if !state.Claim.ownBasis() || !state.publishingMarked() {
+		clearPublishing(state)
+		bumpGeneration(state)
+	}
 	state.Claim = nil
 	if state.VerifyStopped == hash {
 		state.VerifyStops++
