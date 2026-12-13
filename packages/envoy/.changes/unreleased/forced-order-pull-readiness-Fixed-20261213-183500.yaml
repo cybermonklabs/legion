@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Forced-order consumer-name tests wait for the exact local or routed pull subscription on
+  the client's server as well as consumer leadership. Both initial and post-restart fetches
+  report asynchronous batch errors with the test and server version instead of treating a
+  rejected fetch as an empty delivery. Controls withhold the routed subscription and force
+  real batch refusals without changing the stale-state loss assertions or server versions.
+time: 2026-12-13T18:35:00Z
+custom:
+  Issue: forced-order-pull-readiness
