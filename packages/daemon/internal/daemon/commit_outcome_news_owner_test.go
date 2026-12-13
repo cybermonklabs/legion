@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// newsSettleMatch is the statement of the settlement of a tree's news (settleNews) that no other
-// transaction of its reconcile sends: the enqueue of a news-only start.
-const newsSettleMatch = "insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token"
+// newsSettleMatch is the text of the outbox insert of record's enqueue (Enqueue and EnqueueID). The
+// settlement of a tree's news (settleNews) is the one transaction of its reconcile that sends it,
+// by the enqueue of a news-only start.
+const newsSettleMatch = "coalesce($7::timestamptz, now())"
 
 // The two lines of a settlement of a tree's news (settleNews).
 const (

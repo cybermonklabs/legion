@@ -129,7 +129,7 @@ type SentAgainNoteRecord struct {
 // from and the commit it moved to, the head of the branch after the merge (MovedFrom, MovedTo);
 // and, where the base on origin holds commits the branch does not hold, that base (Base, with
 // BaseAhead). What the worker does about a base ahead, before its task, is its prompt's
-// (go/worker-common.md). A start that moved nothing and found the branch level with its base puts
+// (roles/pod.md). A start that moved nothing and found the branch level with its base puts
 // no note in front of the task.
 type BranchStartNoteRecord struct {
 	TaskHead

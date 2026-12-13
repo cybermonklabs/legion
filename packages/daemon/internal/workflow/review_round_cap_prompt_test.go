@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,29 +20,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// capPromptedOnDefault is the sentence the cap's message adds on a run of the default steps with no
-// plan rows: the three agents the review round cap prompted, with no task named, as the message's
-// task sentence names none on such a run (capPrompted, taskSentence). Each agent's prompt still
-// names its task (defaultCapPrompt).
-const capPromptedOnDefault = " Legion prompted the implementer, the tester and the reviewer to agree on one list" +
-	" of every finding still open, which the implementer records on the issue and closes with one final patch."
+var defaultCapAgents = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 
 // capTopicOf gives the role and role topic the cap prompt records for one agent.
 func capTopicOf(t *testing.T, key string, role claim.Role) texts.CapPromptAgent {
 	t.Helper()
-	return texts.CapPromptAgent{Role: role, Topic: notify.RoleTopicPrefix + treeRoleToken(t, key, role)}
+	return texts.CapPromptAgent{Role: role, Agent: claim.Agent(role), Topic: notify.RoleTopicPrefix + treeRoleToken(t, key, role)}
 }
 
-// capPromptFacts spells out every fact of a cap of 3 at 3 counted rounds.
-func capPromptFacts(key, task string, agents []texts.CapPromptAgent, writer claim.Role) record.CapPrompt {
-	return record.CapPrompt{Issue: key, Task: task, Cap: 3, Counted: 3, Agents: agents, Writers: []claim.Role{writer}}
+func capPromptFacts(key, task string, agents []texts.CapPromptAgent, remedy []claim.Agent, noPlanning bool, finishers []claim.Agent) record.CapPrompt {
+	return record.CapPrompt{Issue: key, Task: task, Cap: 3, Counted: 3, Agents: agents, Remedy: remedy,
+		NoPlanningStep: noPlanning, Finishers: finishers}
 }
 
 func defaultCapPrompt(t *testing.T, key string) record.CapPrompt {
 	t.Helper()
-	agents := []texts.CapPromptAgent{capTopicOf(t, key, claim.RoleImplementer),
+	agents := []texts.CapPromptAgent{capTopicOf(t, key, claim.RolePlanner), capTopicOf(t, key, claim.RoleImplementer),
 		capTopicOf(t, key, claim.RoleTester), capTopicOf(t, key, claim.RoleReviewer)}
-	return capPromptFacts(key, "default", agents, claim.RoleImplementer)
+	return capPromptFacts(key, "default", agents, []claim.Agent{"planner", "tester"}, false, []claim.Agent{"implementer", "tester", "reviewer"})
 }
 
 // promptsTo gives each recipient its own address with the same cap facts.
@@ -55,8 +51,38 @@ func promptsTo(t *testing.T, key string, facts record.CapPrompt, roles ...claim.
 	return prompts
 }
 
+// One agent that works both a planning step and a testing step of the task is one agent: the cap's
+// prompt gives it the architect's choice of remedy once and has it revise the plan once
+// (capRemedy), and an agent of neither step is in neither list. On a task with no planning step the
+// architect revises the plan with the agents of its testing steps.
+func TestTheCapNamesAnAgentOfThePlanningAndTheTestingStepOnce(t *testing.T) {
+	t.Parallel()
+	both := CapAgent{Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), Role: claim.RoleTester, Issue: "LEGION-208",
+		Types: []plan.Type{plan.TypePlanning, plan.TypeTesting}}
+	implementer := CapAgent{Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer)), Role: claim.RoleImplementer, Issue: "LEGION-208",
+		Types: []plan.Type{plan.TypeImplementation}}
+	planned := Walk{Task: "default", Steps: []record.PlanStep{{Type: plan.TypePlanning}, {Type: plan.TypeImplementation}, {Type: plan.TypeTesting}}}
+	remedy, unnamed, noPlanning := capRemedy(planned, []CapAgent{both, implementer})
+	if unnamed || noPlanning || !slices.Equal(remedy, []claim.Agent{"tester"}) {
+		t.Errorf("capRemedy with one planning/testing agent = %v, unnamed %t, no planning %t; want tester once and both flags false", remedy, unnamed, noPlanning)
+	}
+	unplanned := Walk{Task: "default", Steps: []record.PlanStep{{Type: plan.TypeImplementation}, {Type: plan.TypeTesting}}}
+	tester := both
+	tester.Types = []plan.Type{plan.TypeTesting}
+	remedy, unnamed, noPlanning = capRemedy(unplanned, []CapAgent{implementer, tester})
+	if unnamed || !noPlanning || !slices.Equal(remedy, []claim.Agent{"tester"}) {
+		t.Errorf("capRemedy without a planning step = %v, unnamed %t, no planning %t; want tester and the architect fallback", remedy, unnamed, noPlanning)
+	}
+	remedy, unnamed, noPlanning = capRemedy(planned, []CapAgent{implementer, tester})
+	if !unnamed || noPlanning || !slices.Equal(remedy, []claim.Agent{"tester"}) {
+		t.Errorf("capRemedy with an unnamable planning agent = %v, unnamed %t, no planning %t; want tester and only planning_unnamed", remedy, unnamed, noPlanning)
+	}
+}
+
 // assertCapPrompts holds the review round cap's prompts the outbox has queued for key, the rows of
-// their kind (record.OutboxKindCapPrompt), in order, to want.
+// their kind (record.OutboxKindCapPrompt), in order, to want: each row's role and the claim it is
+// published to. Every agent is sent the one text, and that text names the role topic of each agent
+// prompted, so each of them can reach the others on Envoy.
 func assertCapPrompts(t *testing.T, pool *pgxpool.Pool, key string, want []record.CapPrompt) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select payload from outbox
@@ -81,15 +107,16 @@ func assertCapPrompts(t *testing.T, pool *pgxpool.Pool, key string, want []recor
 	}
 }
 
-func assertCapNotice(t *testing.T, pool *pgxpool.Pool, key, task string, conflicts int, prompted, writers []claim.Role) {
+func assertCapNotice(t *testing.T, pool *pgxpool.Pool, key, task string, conflicts int, prompted, remedy []claim.Agent, unnamed, noPlanning bool) {
 	t.Helper()
 	notices := noticesOf(t, pool, key, "pr-blocked")
-	if len(notices) != 1 || notices[0].Issue != key || notices[0].Task != task ||
+	if len(notices) != 1 || notices[0].Issue != key || notices[0].Task != task || notices[0].Role != claim.RoleArchitect ||
 		notices[0].Cap != 3 || notices[0].Counted != 3 || notices[0].ConflictRounds == nil ||
 		*notices[0].ConflictRounds != conflicts || !slices.Equal(notices[0].Prompted, prompted) ||
-		!slices.Equal(notices[0].Writers, writers) || notices[0].Reason != "" {
-		t.Fatalf("pr-blocked notices = %+v, want task %q, cap 3, counted 3, conflicts %d, prompted %v and writers %v",
-			notices, task, conflicts, prompted, writers)
+		!slices.Equal(notices[0].Remedy, remedy) || notices[0].PlanningUnnamed != unnamed || notices[0].NoPlanningStep != noPlanning ||
+		notices[0].Reason != "" {
+		t.Fatalf("pr-blocked notices = %+v, want task %q, cap/count 3, conflicts %d, prompted %v, remedy %v, unnamed %t, no planning %t",
+			notices, task, conflicts, prompted, remedy, unnamed, noPlanning)
 	}
 }
 
@@ -108,26 +135,13 @@ func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []stri
 	return named
 }
 
-// The round that reaches review_round_cap prompts each agent of the task's implementation, testing
-// and review steps, in a row of its own (record.CapPrompt) that the outbox publishes with keep to
-// that agent's role topic, in the move's own transaction, once for each value the cap holds, as the
-// architect's pr-blocked notice goes (recordRound, capAgents, CapPrompt).
-//
-// On the default steps the agents are the implementer, the tester and the reviewer: the planner's
-// step is of the type planning, and the owner's acceptance, of the type review, is the owner's,
-// which the notice tells. Each prompt names the issue, the task, the count and the three role
-// topics, and asks for one list of every open finding and one final patch. The cap's message on
-// the issue names the agents it prompted, and the notice names them (prompted) with the writers.
-// The prompt moves nothing: the issue goes to implementing, and no step is held. The outbox holds
-// no cap prompt but the three, and no role message, so none goes to the architect, whose word is
-// the pr-blocked notice. The fourth request for changes prompts nobody and tells the architect
-// nothing.
+// The cap prompts once, in the phase move's transaction, and still notifies the architect at later counted rounds.
 //
 // A round with an open merge request at the head is a conflict round, and prompts nobody, though
 // the rounds behind it are one short of the cap; the counted round after it reaches the cap and
-// prompts. A deployment's own role of the type testing is prompted as the tester is, and the
-// owner's acceptance is not. A deployment's own role of the type implementation is the agent that
-// records the list and writes the patch, and is not told that it reads that patch.
+// prompts. On a plan with no planner step, the agents of its other steps are prompted: a
+// deployment's own role of the type testing is prompted as the tester is, one of the type
+// implementation as the implementer is, and the owner's acceptance is not.
 func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the third request for changes prompts each agent once, in the move's transaction, and the fourth prompts none", func(t *testing.T) {
@@ -144,7 +158,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		}
 
 		reviewerRequestsChanges(t, pool, engine, "3", headOne)
-		prompts := promptsTo(t, "LEGION-208", defaultCapPrompt(t, "LEGION-208"), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer)
+		prompts := promptsTo(t, "LEGION-208", defaultCapPrompt(t, "LEGION-208"), defaultCapAgents...)
 		assertCapPrompts(t, pool, "LEGION-208", prompts)
 		var all, messages int
 		if err := pool.QueryRow(t.Context(), "select count(*) filter (where kind = $1), count(*) filter (where kind = $2) from outbox",
@@ -163,12 +177,13 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 				prompted, told, moved)
 		}
 
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
-		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
-			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
+		counts := capCounts(3, 3, 0)
+		posted, blocked := capPosts(t, pool)
+		if len(posted) != 1 || !strings.HasPrefix(posted[0], counts) || blocked != 1 {
+			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", posted, blocked, counts)
 		}
-		assertCapNotice(t, pool, "LEGION-208", "", 0,
-			[]claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, []claim.Role{claim.RoleImplementer})
+		assertCapNotice(t, pool, "LEGION-208", "", 0, []claim.Agent{"planner", "implementer", "tester", "reviewer"},
+			[]claim.Agent{"planner", "tester"}, false, false)
 		issue := storedIssue(t, pool, "LEGION-208")
 		if issue.Phase != phase.Implementing || issue.Hold != nil {
 			t.Fatalf("the third request for changes left the issue in %s with hold %+v, want implementing and no hold: the prompt moves nothing and holds no step", issue.Phase, issue.Hold)
@@ -182,9 +197,15 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 		reviewerRequestsChanges(t, pool, engine, "4", headOne)
 		assertCapPrompts(t, pool, "LEGION-208", prompts)
-		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
-			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and the one notice: the cap prompts and tells once for each value it holds",
-				messages, blocked, want)
+		if after, blocked := capPosts(t, pool); !slices.Equal(after, posted) || blocked != 2 {
+			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap prompts and posts once for each value it holds, and tells the architect at each counted round at or above it",
+				after, blocked, posted)
+		}
+		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Role != claim.RoleArchitect ||
+			notices[1].Cap != 3 || notices[1].Counted != 4 || notices[1].ConflictRounds == nil || *notices[1].ConflictRounds != 0 ||
+			len(notices[1].Prompted) != 0 || len(notices[1].Remedy) != 0 ||
+			notices[1].PlanningUnnamed || notices[1].NoPlanningStep || notices[1].Reason != "" {
+			t.Fatalf("pr-blocked notices = %+v, want the fourth round's second notice with no repeated prompt", notices)
 		}
 		if rounds := implementerRounds(t, pool); rounds != 4 {
 			t.Fatalf("the implementer's row counts %d review rounds after the fourth request, want 4", rounds)
@@ -211,10 +232,10 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 		mergesForward(t, pool, engine, conflictedHead, mergedHead, time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
 		reviewerRequestsChanges(t, pool, engine, "2", mergedHead)
-		assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapPrompt(t, "LEGION-208"), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 1 conflict rounds not counted." + capPromptedOnDefault
-		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
-			t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
+		assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapPrompt(t, "LEGION-208"), defaultCapAgents...))
+		counts := capCounts(3, 3, 1)
+		if messages, blocked := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
+			t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
 		}
 	})
 
@@ -237,13 +258,13 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 		topics := []texts.CapPromptAgent{capTopicOf(t, root.Key, claim.RoleImplementer),
 			capTopicOf(t, root.Key, "checker"), capTopicOf(t, root.Key, claim.RoleReviewer)}
-		body := capPromptFacts(root.Key, "a", topics, claim.RoleImplementer)
+		body := capPromptFacts(root.Key, "a", topics, []claim.Agent{"checker"}, true, []claim.Agent{"implementer", "checker", "reviewer"})
 		assertCapPrompts(t, pool, root.Key, promptsTo(t, root.Key, body, claim.RoleImplementer, "checker", claim.RoleReviewer))
-		assertCapNotice(t, pool, root.Key, "a", 0,
-			[]claim.Role{claim.RoleImplementer, "checker", claim.RoleReviewer}, []claim.Role{claim.RoleImplementer})
+		assertCapNotice(t, pool, root.Key, "a", 0, []claim.Agent{"implementer", "checker", "reviewer"},
+			[]claim.Agent{"checker"}, false, true)
 	})
 
-	t.Run("a deployment's own role of the type implementation writes the patch and reads none", func(t *testing.T) {
+	t.Run("a deployment's own role of the type implementation is prompted", func(t *testing.T) {
 		pool := migratedPool(t)
 		// The deployment defines the coder as a role of the type implementation, as a plan of a role
 		// the deployment does not define stops its task at that step (stopLostRole).
@@ -263,9 +284,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		}
 
 		topics := []texts.CapPromptAgent{capTopicOf(t, root.Key, "coder"), capTopicOf(t, root.Key, claim.RoleReviewer)}
-		body := capPromptFacts(root.Key, "a", topics, "coder")
+		body := capPromptFacts(root.Key, "a", topics, nil, true, []claim.Agent{"coder", "reviewer"})
 		assertCapPrompts(t, pool, root.Key, promptsTo(t, root.Key, body, "coder", claim.RoleReviewer))
-		assertCapNotice(t, pool, root.Key, "a", 0,
-			[]claim.Role{"coder", claim.RoleReviewer}, []claim.Role{"coder"})
+		assertCapNotice(t, pool, root.Key, "a", 0, []claim.Agent{"coder", "reviewer"}, nil, false, true)
 	})
 }

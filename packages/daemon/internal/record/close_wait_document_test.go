@@ -96,6 +96,8 @@ func TestCloseWaitDocumentWritesTheSentenceOfEachUnreadCause(t *testing.T) {
 			"no basis of the read names the merge commit " + merge + ". Dispatch said:\n- c-after: not_merged\n- c-subject: no \"subject\""},
 		{"an earlier release's sentence", WaitUnread{Cause: "the read failed: 502 Bad Gateway"}, texts.UnreadReadFailed,
 			"the read failed: 502 Bad Gateway"},
+		{"main's later no-basis sentence", WaitUnread{Cause: "the read has a check whose basis does not count for recorded merge commit " + merge},
+			texts.UnreadNoBasis, "the read has a check whose basis does not count for recorded merge commit " + merge},
 		{"an earlier release's sentence of no word", WaitUnread{Cause: "a read before the newest entry into verifying"},
 			texts.UnreadEarlierRelease, "a read before the newest entry into verifying"},
 	} {
@@ -110,7 +112,7 @@ func TestCloseWaitDocumentWritesTheSentenceOfEachUnreadCause(t *testing.T) {
 			if err := json.Unmarshal(wait, &stored); err != nil {
 				t.Fatal(err)
 			}
-			if stored.Unread.Cause != tc.cause || stored.Unread.Sentence() != tc.sentence {
+			if stored.Unread.Cause != tc.cause || stored.Unread.Sentence() != tc.sentence || !stored.Unread.Since.Equal(since) {
 				t.Fatalf("the unread read decodes as %#v with the sentence %q, want the cause %q and %q", stored.Unread,
 					stored.Unread.Sentence(), tc.cause, tc.sentence)
 			}

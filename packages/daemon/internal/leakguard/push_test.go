@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -154,10 +155,10 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 // A push the rules refuse shows, for each finding, the record, the class, the match and the line
 // it stands on, and the line is the line of the message or of the file: a commit message's third
 // line; two lines a commit of one parent adds past a file's first line, read from its blob, counted
-// in it; a line of a merge's own resolution counted from its combined hunk, past the lines of
-// the parents that the resolution does not hold; and the ref name, a line of its own. Each line is
-// the one git and the engine wrote for a real push, and the message's third line holds the engine
-// to counting a record's lines from 0.
+// in it; a line of a merge's own resolution counted in the merge's file, past a line of the
+// parents' that the resolution keeps; and the ref name, a line of its own. Each line is the one
+// git and the engine wrote for a real push, and the message's third line holds the engine to
+// counting a record's lines from 0.
 func TestPushRefusalShowsMatch(t *testing.T) {
 	const (
 		host  = leakguardtest.RulesHost
@@ -235,8 +236,8 @@ func TestPushRefusalShowsMatch(t *testing.T) {
 				write(t, "notes.md", "the merged first\nsecond\nthird\nfourth\nfifth\n")
 				commit(t, "the merged branch's commit")
 				fixture.Run(repo, "git", "merge", "--quiet", "--no-ff", "--no-commit", "side")
-				// The resolution replaces the second line, which both parents hold: its combined
-				// hunk holds three lines of the parents' before the resolution's own.
+				// The resolution replaces the second line, which both parents hold: it stands at
+				// the merge's file's second line, after the first parent's first.
 				write(t, "notes.md", "the merged first\nthe resolution answers at "+host+"\nthird\nthe side's fourth\nfifth\n")
 				head := commit(t, "the merge")
 				if parents := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(parents)) != 3 {
@@ -1247,7 +1248,7 @@ func TestAFailedGitReadQuotesItsCappedStandardErrorAlone(t *testing.T) {
 	failingGit := func(t *testing.T, script string) *Guard {
 		t.Helper()
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script+"\nexit 1\n"), 0o700); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script+"\nexit 1\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		return New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))})

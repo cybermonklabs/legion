@@ -110,7 +110,7 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 	asked := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		asked[ask.Role]++
-		want := supervise.UpdateTask(podUpdateIssue, ask.Role, podUpdateRound, podUpdatePod, []runtime.DriftItem{{Key: repositoryDriftKey}}, podUpdateRepositoryReason, podUpdateStart.Add(podUpdateGrace))
+		want := supervise.UpdateTask(podUpdateIssue, podUpdateRound, podUpdatePod, []runtime.DriftItem{{Key: repositoryDriftKey}}, podUpdateRepositoryReason, podUpdateStart.Add(podUpdateGrace))
 		want.BuiltFrom, want.Repository = podUpdateRepo, podUpdateCorrectedRepo
 		if ask.Round != podUpdateRound || !reflect.DeepEqual(ask.Record(podUpdateIssue), want) {
 			t.Errorf("the ask to the %s = %+v, want round %s with the record:\n%+v", ask.Role, ask, podUpdateRound, want)

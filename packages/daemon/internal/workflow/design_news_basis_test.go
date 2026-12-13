@@ -108,7 +108,7 @@ func TestNewsOfAFirstVersionOpenOnABasisNamesTheBasisItStandsOn(t *testing.T) {
 	}
 
 	summary := NewsRecord(News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: firstBasisGates(), Documents: newsDocuments(),
-		Members: []NewsMember{{Issue: "LEGION-213", Phase: phase.Planning, State: NewsSentNow, Items: news.Items}}})
+		Members: []NewsMember{{Issue: "LEGION-213", Phase: phase.Planning, Role: "planner", State: NewsSentNow, Items: news.Items}}})
 	t.Logf("the summary:\n%s", taskText(summary))
 	if len(summary.Items) != 1 || summary.Items[0].Version != 5 || summary.Items[0].Taken == nil || *summary.Items[0].Taken != 0 {
 		t.Errorf("the summary's items = %+v, want version 5 as the first approved version, taken 0", summary.Items)

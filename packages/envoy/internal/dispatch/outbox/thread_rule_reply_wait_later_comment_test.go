@@ -11,21 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Nothing else of the issue waits on the edit's copy and the credit's row, a person's later
-// comment above all. The same wait stands on the reply's own copy of a credit: the person's reply
-// in B's thread (B live) names @role:R, whose listener lookup went unanswered, and the outbox
-// cannot read R's claim, so the attempt names no session and no holder, live and within
-// unnamedForwardBound. A's and C's copies of the reply - A and C only the issue's primary document
-// credits - wait in the reply's list for that attempt (creditWaits, destinations.waitForCredits),
-// holding A's and C's keys against the owner's later events (planChains) and owed (owedKeys). The
-// person then writes a comment on the issue, which reaches A and C as the primary document's
-// credits. It would reach neither until the attempt is pinned or passes the bound, and its
-// fallback copy, or the copy of a mention of A in it, would wait behind the reply
-// (model.MentionCopyHolderSQL).
+// Nothing else of the issue waits on a credit's copy of a reply, a person's later comment above
+// all. The person's reply in B's thread (B live) names @role:R, whose listener lookup went
+// unanswered, and the outbox cannot read R's claim, so the attempt names no session and no holder,
+// live and within unnamedForwardBound. A's and C's copies of the reply - A and C only the issue's
+// primary document credits - wait for that attempt outside the reply's list (creditWaits,
+// destinations.waitForCredits), so they hold no key against the owner's later events (planChains)
+// and are not owed (owedKeys). The person then writes a comment on the issue, which reaches A and C
+// as the primary document's credits.
 //
-// This test holds the ruling's words for the reply's own wait: the later comment reaches A and C
-// with no wait for that attempt, and a mention of A in it waits behind nothing. Whether the ruling
-// covers it is the architect's to say.
+// The later comment reaches A and C with no wait for that attempt, and a mention of A in it waits
+// behind nothing (model.MentionCopyHolderSQL): R6 decides whether the session gets the reply's
+// copy, not the order in which it arrives.
 func TestAPersonsLaterCommentReachesACreditWithoutWaitingOnTheReplysCopy(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

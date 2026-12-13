@@ -40,12 +40,18 @@
 -- it stands, and its insert leaves it null. So a carry it makes names no document issue, which
 -- this release reads from the store or from Dispatch after a roll forward, and a registration it
 -- makes over a carried row of the same step on another document keeps that row's old root, which
--- this release then names as the document's issue after a roll forward;
--- docs/kubernetes.md ("Rolling back the release that carries a person's words in the daemon's
--- texts") gives the statement that clears it before that roll forward. This migration adds no key
--- to an outbox payload.
+-- this release then names as the document's issue after a roll forward. If an earlier image
+-- nevertheless ran, stop that project's daemon before the roll forward and run this statement
+-- with <PROJECT> its Dispatch key. It also clears carried rows whose named issue no longer holds
+-- the document: until an approval fills the column again, the text names their document from the
+-- store, else Dispatch at the send, else the bare artifact reference. Other projects keep their
+-- document issues. This migration adds no key to an outbox payload.
+-- update design_gates g set document_issue = null
+-- where split_part(g.issue, '-', 1) = '<PROJECT>'
+--   and not exists (select 1 from design_gates old where old.issue = g.document_issue and old.artifact_id = g.artifact_id);
 --
--- There is no down file: migrations here are forward-only.
+-- This migration carries no way back: earlier images ignore the nullable column, but this
+-- release's queued payloads require a later corrective release rather than an earlier image.
 alter table design_gates add column document_issue text;
 
 update design_gates g set document_issue = registered.issue

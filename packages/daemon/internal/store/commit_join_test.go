@@ -516,6 +516,77 @@ func TestAJoinedHookWaitsForItsOuterOutcome(t *testing.T) {
 	rig.wantHooks(t, 1)
 }
 
+// A joined write's uncertainty hooks (OnCommitOutcomeUnknown) follow its savepoint as its commit
+// hooks do: a join that succeeds keeps them on the open transaction, which runs them once its own
+// commit's outcome is unknown, and a join that fails is rolled back with them cut, so an outer body
+// that swallows its error leaves no uncertainty of that write in the transaction.
+func TestAJoinedWritesUncertaintyHooksFollowItsSavepoint(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	ctx := WithTransactionTracking(context.Background())
+	var unsure, committed joinedHooks
+	hook := func(ctx context.Context, name string) {
+		OnCommitOutcomeUnknown(ctx, unsure.hook(name))
+		OnCommit(ctx, committed.hook(name))
+	}
+	innerFails := errors.New("the inner body fails after its hooks")
+
+	fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommitRefusing)
+	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := insertProbe(ctx, tx, 1); err != nil {
+			return err
+		}
+		hook(ctx, "A")
+		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := insertProbe(ctx, tx, 2); err != nil {
+				return err
+			}
+			hook(ctx, "B")
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := insertProbe(ctx, tx, 3); err != nil {
+				return err
+			}
+			hook(ctx, "C")
+			return innerFails
+		}); !errors.Is(err, innerFails) {
+			t.Errorf("the failing joined Transact = %v, want its body's error", err)
+		}
+		if _, err := insertProbe(ctx, tx, 4); err != nil {
+			return err
+		}
+		hook(ctx, "D")
+		return nil
+	})
+	testdb.Met(t, fired)
+	if !errors.Is(err, ErrCommitOutcomeUnknown) {
+		t.Fatalf("Transact = %v, want %v", err, ErrCommitOutcomeUnknown)
+	}
+	if got := unsure.order(); !slices.Equal(got, []string{"A", "B", "D"}) {
+		t.Fatalf("the uncertainty hooks ran %v, want [A B D]: the failed joined write's hook is cut", got)
+	}
+	if got := committed.order(); len(got) != 0 {
+		t.Fatalf("the commit hooks ran %v before the store said the transaction committed, want none", got)
+	}
+
+	rig.fault.Refuse(false)
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the commit hooks to run once the store says the transaction committed", func() bool {
+		return len(committed.order()) == 3
+	})
+	if got := committed.order(); !slices.Equal(got, []string{"A", "B", "D"}) {
+		t.Fatalf("the commit hooks ran %v, want [A B D]", got)
+	}
+	if got := unsure.order(); !slices.Equal(got, []string{"A", "B", "D"}) {
+		t.Fatalf("once the store answered, the uncertainty hooks had run %v, want still [A B D]", got)
+	}
+	if ids := rig.probeIDs(t); !slices.Equal(ids, []int{1, 2, 4}) {
+		t.Fatalf("committed rows = %v, want [1 2 4]: the failed joined write rolls back alone", ids)
+	}
+}
+
 // idReads is a pool whose transactions count the reads of their own id.
 type idReads struct {
 	pool  TxPool

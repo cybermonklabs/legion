@@ -16,12 +16,14 @@ import (
 // The architect-stalled wake is a controller notice and no architect's. The architect is the
 // role a notice would otherwise go to, and every arm of the wake is a reading that it did not
 // take its work, is not there, or has not moved, so there is nobody inside the tree to tell. The
-// list marks the kind a controller notice, and the validation takes it in a ControllerNotice and
-// refuses it in a Notice. The wake names its arm as a field; a row an older daemon queued names
-// it in its reason, and still validates.
+// list marks it controller-only and classes it a wake. Its arm is a field; legacy prose rows
+// remain readable.
 func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
+	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake", ArchitectStalledNotice, class, classed)
+	}
 	if !texts.IsControllerNotice(ArchitectStalledNotice) {
-		t.Fatalf("the list does not mark the %s kind a controller notice, so a notice of it would be queued to an architect's topic", ArchitectStalledNotice)
+		t.Fatalf("%s is not controller-only", ArchitectStalledNotice)
 	}
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	wake, err := NoticeOf(texts.ArchitectStalledRecord{NoticeHead: texts.NoticeHead{Kind: texts.ArchitectStalled, Issue: "LEGION-208"},

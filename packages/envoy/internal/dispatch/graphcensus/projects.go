@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The project of every node, which a read limited to a project depends on. Each object a project
@@ -156,19 +157,20 @@ var scopedRowsSQL = strings.NewReplacer(
 	"RETIRED_DOCUMENT", retiredDocument("a"),
 ).Replace(scopedRows)
 
-// removableDocument is, for the artifacts row a, whether a removal can take it away: a document
-// of an issue that is not its spec, plays no role and is a document (api's artifactRowIsUntouched
-// refuses every other row, and every release that serves the removal refuses the same ones). Only
-// such a row gives up an address a later row takes again, so only its node can stand for a row
-// before it, and only its node is read by its row's own create event (ownLiveStatement). Every
-// other document - an issue's spec, a plan or a verification document, an image, a file, a
-// project's document, a conversation's file - keeps its address for as long as the store holds it,
-// so a node at that address that is not gone can stand for no other row, and that is enough. Not all of
+// removableDocument is, for the artifacts row a, whether a build's removal can have taken a row
+// away at its address: a document of an issue that is not its spec, plays no role and is a
+// document, the only rows the removal of an untouched document took in the releases before this
+// one, whose delete keeps a document's row and marks it. This build removes no row, but the store
+// holds the addresses of the documents those releases removed, and while a release rolls the
+// build before it still removes such documents, so the rule stays that removal's. Only such a
+// row gives up an address a later row takes again, so only its node can stand for a row before
+// it, and only its node is read by its row's own create event (ownLiveStatement). Every other
+// document - an issue's spec, a plan or a verification document, an image, a file, a project's
+// document, a conversation's file - keeps its address for as long as the store holds it, so a node
+// at that address that is not gone can stand for no other row, and that is enough. Not all of
 // them record an artifact.created of their own either (issue.created records the spec, and a
-// conversation's upload appends no event), so reading them by that event would name them gone
-// for ever. A document a removal is made to take must be added here, in the same change: api's
-// TestEveryDocumentARemovalCanTakeIsReadByItsCreateEvent writes every shape of row the store
-// holds and fails on a shape the removal takes that this reads by the node's state alone, or the reverse.
+// conversation's upload appends no event), so reading them by that event would name them gone for
+// ever.
 func removableDocument(a string) string {
 	return `(` + a + `.issue_key is not null and not ` + a + `.is_primary and ` + a + `.role is null and ` + a + `.kind = 'doc')`
 }
@@ -201,19 +203,21 @@ const (
 
 // orphanKindList is the kinds the census reads the state and the node side of too, as a SQL list:
 // the kinds the backfill writes a node for from their rows (objectKinds) - an issue, a document,
-// an ask and a message - whose rows only their own creates write and only a document's removal
-// deletes. A node of one of them stands while its row does, and the removal of this build
-// states it gone as it deletes the row; a build before this one writes no node, so during a roll
-// or after a rollback it can create a row at an address whose node this build stated gone (gone),
-// or remove a row whose node this build wrote (orphaned). The store census reads both directions
-// for a comment and a block already (projections), so the project census reads them for these
-// alone. A kind added to objectKinds is read every way from that one list.
+// an ask and a message - whose rows only their own creates write and only the removal of a
+// document by a build before the deleted mark deletes. A node of one of them stands while its row
+// does: this build deletes no such row, since its delete of a document keeps the row and marks it,
+// and a build from document nodes until the mark states the node gone as its removal deletes the
+// row. A build before document nodes writes no node, so during a roll or after a rollback it can
+// create a row at an address whose node a later build stated gone (gone), or remove a row whose
+// node this build wrote (orphaned). The store census reads both directions for a comment and a
+// block already (projections), so the project census reads them for these alone. A kind added to
+// objectKinds is read every way from that one list.
 var orphanKindList = func() string {
-	quoted := make([]string, len(objectKinds))
+	kinds := make([]string, len(objectKinds))
 	for index, kind := range objectKinds {
-		quoted[index] = "'" + kind.kind + "'"
+		kinds[index] = kind.kind
 	}
-	return strings.Join(quoted, ", ")
+	return store.QuoteLiterals(kinds)
 }()
 
 // ownLiveStatement is, for the node of a document row a removal can take away, whether the newest
@@ -332,7 +336,7 @@ func (r ProjectKindReport) Findings() int64 {
 // project or between other parties than the row's, how many nodes of an orphan kind not gone no row
 // stands behind, and how many rows have an address past the store's bound, in one statement over
 // q, which the store census runs in its snapshot.
-func ProjectCensus(ctx context.Context, q graphstore.Queryer) ([]ProjectKindReport, error) {
+func ProjectCensus(ctx context.Context, q store.Queryer) ([]ProjectKindReport, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
 		select kind, count(*) filter (where is_row),
 		       count(*) filter (where class = '`+classMissing+`'),
@@ -392,7 +396,7 @@ func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {
 // then states gone (orphanedCure); and none for a node that names another project or
 // other parties than its row, since the backfill walks no node naming either and only a person can
 // tell which of the two is wrong (differsCure).
-func ProjectComplete(ctx context.Context, q graphstore.Queryer) ([]string, error) {
+func ProjectComplete(ctx context.Context, q store.Queryer) ([]string, error) {
 	return projectIncomplete(ctx, q, nil)
 }
 
@@ -410,7 +414,7 @@ const (
 // projectIncomplete is ProjectComplete's read, of at most limit lines in its order when limit is
 // not nil: the store census prints only its first lines (reportedDifferences), and a database an
 // earlier release left without nodes holds every row of it.
-func projectIncomplete(ctx context.Context, q graphstore.Queryer, limit *int) ([]string, error) {
+func projectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]string, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
 		select kind, id, class, refused
 		from classed

@@ -48,7 +48,17 @@
 -- past this release is a roll forward; docs/kubernetes.md ("Rolling back the release that carries
 -- a person's words in the daemon's texts") says why.
 --
--- There is no down file: migrations here are forward-only.
+-- If an earlier image nevertheless ran, stop the daemon of each affected project before the roll
+-- forward and run these statements once for each such project, with <PROJECT> its Dispatch key.
+-- They clear only that project's stale words and authors; a later text then names the act and its
+-- reference without words, and a changes request without an author unless its answer names one.
+-- Other projects keep their words and authors.
+-- update root_asks set person_answer_words = null, person_words = null where split_part(issue, '-', 1) = '<PROJECT>';
+-- update parked_decisions set words = null where split_part(issue, '-', 1) = '<PROJECT>';
+-- update design_gates set told_changes_by = null where split_part(issue, '-', 1) = '<PROJECT>';
+--
+-- This migration carries no way back: an earlier image ignores these nullable columns, but cannot
+-- read this release's queued payloads, so undoing the release requires a later corrective release.
 alter table root_asks add column person_answer_words jsonb;
 alter table root_asks add column person_words jsonb;
 alter table parked_decisions add column words jsonb;

@@ -99,7 +99,7 @@ func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictN
 // otherRoleMessage is the merge-forward message of step to role about b's #45 at ownTaskHeadB,
 // naming testing.
 func otherRoleMessage(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
-	return record.MergeForwardMessage{Role: role, Step: step, Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, PullRequest: 45,
+	return record.MergeForwardMessage{Role: role, Step: step, Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 45,
 		Why: record.ConflictCheckNotGreen}
 }
 

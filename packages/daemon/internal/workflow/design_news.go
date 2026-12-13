@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -109,7 +110,9 @@ func (c NewsChange) to() int {
 }
 
 // NewsMember is one member of a tree as the root architect's summary names it: its key, its phase,
-// what its news is (State), and, for a member owed news, the items its holder is owed whose change
+// the role that works it there (Role, record.Issue.WorkerAt: the role of the phase, and at step the
+// role of the running step, which the plan names), what its news is (State), and, for a member
+// owed news, the items its holder is owed whose change
 // sets are recorded (Items), whether the task that tells it gives it the gate's opening (Opening:
 // its holder row owes the opening, which record.OwedNews owes only while the standing gate is
 // open), and how many items it is owed that the record cannot tell yet (Unnamed), which no item
@@ -122,6 +125,7 @@ func (c NewsChange) to() int {
 type NewsMember struct {
 	Issue     string
 	Phase     phase.Phase
+	Role      claim.Role
 	State     NewsState
 	Items     []NewsChange
 	Opening   bool
@@ -237,6 +241,9 @@ func NewsRecord(news News) texts.DesignNewsRecord {
 		if gate, said := gateAtSend(news); said {
 			rec.Gate, rec.GateStep, rec.GateDocument, rec.GateArtifact, rec.GateVersion, rec.GateApprovedVersion, rec.Merge =
 				gate.Gate, gate.Step, gate.Document, gate.Artifact, gate.Version, gate.ApprovedVersion, gate.Merge
+			if gate.Gate == texts.GateClosed && news.Audience == record.AudienceHolder && news.Phase == phase.Merging {
+				rec.Merge = texts.MergeGoesOn
+			}
 		}
 	}
 	items := newsItems{news: news, rec: &rec}
@@ -269,7 +276,7 @@ func NewsRecord(news News) texts.DesignNewsRecord {
 		// told nothing is told by nobody, and one at admitted, whose phase RoleFor names the
 		// architect's, is never owed news (record.OwedNews), so no row names a holder for it.
 		if told != texts.NewsToldNothing && told != texts.NewsToldNothingYet {
-			row.Holder = string(phase.RoleFor(member.Phase))
+			row.Holder = string(member.Role)
 		}
 		rec.Members = append(rec.Members, row)
 		for _, item := range member.Items {

@@ -22,7 +22,9 @@ import (
 
 // quietTrees is the pass's measure of its trees: how long each tree of the project has been
 // still and whether any claim of it is at work (record.QuietTrees), over the records the pass
-// has already read and one read of the claims of the project (record.Store.ProjectClaims). It
+// has already read and one read of the claims of the trees' member issues (record.TreeMember,
+// record.Store.ProjectClaims): a claim of an issue that is no member moves no tree, so it is not
+// read. It
 // is one query for the whole pass, like the issues and the slots beside it: a pass that judges
 // every tree of the project may make no read per tree. The claims it read are answered beside
 // the measure, so that R6's reading of a claim at work (workingTrees) is taken over the very
@@ -49,7 +51,13 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 	if err != nil {
 		return nil, nil, err
 	}
-	claims, err := a.store.ProjectClaims(ctx, tx, project)
+	members := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if record.TreeMember(issue) {
+			members = append(members, issue.Key)
+		}
+	}
+	claims, err := a.store.ProjectClaims(ctx, tx, project, members)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -154,6 +162,15 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 ) error {
 	if a.stalledTreeNotice <= 0 {
 		return nil
+	}
+	// A nonempty unread line gets one notice period from the daemon's stored
+	// wait start. If there is no stored wait yet, this pass starts one. A line that takes the
+	// order before the reader release, since Dispatch serves no delivery-rank route, moves.
+	if !facts.RankCurrent && !facts.RankFallback && len(line) > 0 {
+		unread := facts.RankState.Unread
+		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
+			return nil
+		}
 	}
 	now := a.now()
 	// Step 1: the reading that costs no query. A root inside the bound here is inside it under
@@ -315,7 +332,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if len(unsent) == 0 {
 		return nil
 	}
-	requests, err := a.store.PullRequestsOf(ctx, tx, keys)
+	requests, err := a.store.PullRequestSetsOf(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
@@ -852,8 +869,9 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. A line whose every entry waits on
-//     another issue, or needs a row while the cap is full, is no movement, and the term
-//     answers false for it.
+//     another issue, needs a row while the cap is full, or has no current rank decision
+//     cannot move through this term, but a line Dispatch serves no delivery-rank route for,
+//     which takes the order before the reader release (record.LineFacts.RankFallback).
 //
 // The slot term is over every issue of the project, and never over the trees the pass is about
 // to tell. An issue of a tree nobody is telling — a tree inside the bound, a tree already
@@ -883,6 +901,9 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		// This holder waits for nothing the daemon knows of: its worker can finish and give
 		// the slot back, so the project's line can move.
 		return true
+	}
+	if !facts.RankCurrent && !facts.RankFallback {
+		return false
 	}
 	for _, entry := range holds.line {
 		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
@@ -947,45 +968,28 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 	return true
 }
 
-// TreeStalledNotice is what a stalled-tree notice tells the project's controller: the root, how
-// long the tree has been quiet (to the minute), and, for each member of the tree
-// (record.TreeMember), the phase its record carries — `held` for a held issue — the role of each
-// running step where that issue stands (record.Issue.RolesAt over record.StandsAt, which is the
-// phase a held issue was held from, and which at step is the role of the running step), whose turn
-// its standing is, each in the member's turns and none where the phase has no role, and its pull
-// request with that pull request's state, each empty where the record holds none. An issue
-// standing at admitted runs no step (record.RunningOf), so it is told as a phase no role works,
-// and an issue standing at accepting names the architect, whose step the owner's acceptance is. A
-// stopped task's step is no running step, and a member held for its stopped task names the role of
-// the step the stop ended all the same: stopped holds that role by the member's key, which the
-// caller reads from the plan rows (record.Store.StoppedStep).
-//
-// The membership is the measure's own and is read from the one predicate, so the notice names
-// exactly the issues whose stillness was measured: a root, whatever its own status says, and
-// every issue under it the workflow still runs. The caller gathers members by that same
-// predicate (tellStalledTrees), so each member it hands over is named here and nothing is
-// tested a second time.
-//
-// The daemon knows the tree has stopped and knows nothing of why, so what it hands over is the
-// facts, never a guess. The pull request is named from the record of its own table (requests,
-// keyed by issue), because the state a stopped tree is most often in is a merged one — the tree
-// whose work landed and whose roles then stopped — which no list of the open pull requests could
-// answer. It tells the controller to read the tree first (texts.TreeStalledFirst) and names what
-// it decides among once it has read the tree (texts.TreeStalledChoices), the step
-// dispatch://INFRA-2560's R5 has the notice give: read the tree and decide.
-func TreeStalledNotice(root string, measure record.TreeQuiet, members []record.Issue, requests map[string]record.PullRequest,
+// TreeStalledNotice names every measured member and the roles of all its running tasks, not
+// only the task at its current phase. A stopped step still needs an owner when no running step
+// names that role. Pull requests come from the durable sets, including already merged work.
+func TreeStalledNotice(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest,
 	stopped map[string]claim.Role,
 ) texts.TreeStalledRecord {
 	stalled := texts.TreeStalledRecord{NoticeHead: texts.NoticeHead{Kind: texts.TreeStalled, Issue: root},
 		QuietFor: measure.Quiet.Round(time.Minute).String(), Members: make([]texts.TreeMember, 0, len(members)),
 		First: texts.TreeStalledFirst, Decide: texts.TreeStalledChoices()}
 	for _, member := range members {
-		named := texts.TreeMember{Key: member.Key, Phase: member.Phase, Turns: member.RolesAt(record.StandsAt(member))}
-		if role, ok := stopped[member.Key]; ok && len(named.Turns) == 0 {
+		named := texts.TreeMember{Key: member.Key, Phase: member.Phase}
+		for _, step := range member.Running {
+			if !slices.Contains(named.Turns, step.Role) {
+				named.Turns = append(named.Turns, step.Role)
+			}
+		}
+		if role, ok := stopped[member.Key]; ok && !slices.Contains(named.Turns, role) {
 			named.Turns = append(named.Turns, role)
 		}
-		if pr, recorded := requests[member.Key]; recorded {
-			named.PullRequest, named.PullRequestState = texts.PullRequestRef(pr.Repo, pr.Number), string(pr.State)
+		for _, pr := range requests[member.Key] {
+			named.PullRequests = append(named.PullRequests, texts.TreePullRequest{
+				PullRequest: texts.PullRequestRef(pr.Repo, pr.Number), State: string(pr.State)})
 		}
 		stalled.Members = append(stalled.Members, named)
 	}

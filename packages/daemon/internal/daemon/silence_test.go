@@ -121,7 +121,7 @@ func (r *podUpdateRig) goesQuiet(role claim.Role) {
 // orphan sweep's tick makes it (reconcileOrphans).
 func (r *podUpdateRig) sweepForSilence() {
 	r.t.Helper()
-	claims, err := r.sup.Claims(r.ctx)
+	claims, err := r.sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 	rig.sweepForSilence()
 
 	want := []record.SuperviseRequest{{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1,
-		Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), ResumeTask: true, NeedsSlot: true}}
+		Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), Entry: silenceEntry, ResumeTask: true, ResendEntry: true, NeedsSlot: true}}
 	if got := rig.starts(); len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("the supervise rows of %s = %+v, want %+v: the worker comes back on one start row carrying its phase's resume task",
 			podUpdateIssue, got, want)
@@ -393,6 +393,9 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 	rig.drain()
 
 	assertPromptedWithItsPhasesTask(t, rig, conn, before)
+	if pending := rig.claimOf(worker).Pending; pending == nil || !pending.PhaseAssignment || pending.PhaseAssignmentEntry != silenceEntry {
+		t.Fatalf("the silence repair left %+v, want a phase assignment of entry %d", pending, silenceEntry)
+	}
 }
 
 // The architect of the issue is the one reader that can act on a worker nothing will prompt, so
@@ -462,7 +465,7 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 			t.Errorf("the notice %+v does not say the daemon wrote the phase's start row at no entry", notices[0])
 		}
 		want := []record.SuperviseRequest{{Op: "start", Tree: podUpdateIssue, Role: claim.RoleImplementer, Generation: 1,
-			Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), ResumeTask: true, NeedsSlot: true}}
+			Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), ResumeTask: true, ResendEntry: true, NeedsSlot: true}}
 		if got := rig.starts(); len(got) != 1 || got[0] != want[0] {
 			t.Fatalf("the supervise rows of %s = %+v, want %+v: a row naming no entry is resumed at none",
 				podUpdateIssue, got, want)
@@ -1151,7 +1154,7 @@ func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceIt
 	conn := rig.workers[worker]
 	before := len(conn.Prompts())
 	// The sweep reads the claims while the worker's report explains nothing.
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -1366,7 +1369,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsItsTaskOnceTheWaitEnds(t 
 	rig.sweepForSilence()
 
 	want := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1,
-		Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), ResumeTask: true, NeedsSlot: true}
+		Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), Entry: silenceEntry, ResumeTask: true, ResendEntry: true, NeedsSlot: true}
 	if got := rig.starts(); len(got) != 1 || got[0] != want {
 		t.Fatalf("the supervise rows of %s once the wait ended = %+v, want %+v: the first sweep after the slot sends the task", podUpdateIssue, got, want)
 	}

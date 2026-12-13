@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ type keyedTask struct {
 // seedKeyed writes version 1 of the owner's plan of key at generation, holding tasks (seedTasks),
 // with the agent of each step named by the base's one rule of a name (record.NameAgents), where
 // each key the steps name holds its own word as its name: so the steps of key k are one agent, k,
-// in every task, and a step with no key is the agent of its own role (record.RoleName). Taking a
+// in every task, and a step with no key is the agent of its own role (claim.RoleAgentName). Taking a
 // key off a step gives that step an agent of its own.
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
@@ -48,7 +49,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			}
 		}
 	}
-	named := record.NameAgents(nil, steps, held)
+	named := record.NameAgents(nil, held, nil, steps)
 	seeded := make([]planTask, len(tasks))
 	for i, task := range tasks {
 		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, state: task.state, place: task.place}
@@ -391,7 +392,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		issue := issueOf(t, pool, engine, root.Key)
-		if step, ok := issue.StepOfAgent("k"); !ok || step.Task != "m" || len(issue.Running) != 1 {
+		if at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Agent == "k" }); at < 0 || issue.Running[at].Task != "m" || len(issue.Running) != 1 {
 			t.Fatalf("the running steps of %s = %+v, want m's alone, of agent k: a's step waits", root.Key, issue.Running)
 		}
 
@@ -426,8 +427,11 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 
 	t.Run("k's completion moves m", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
+		// k's steps are the implementer's, and k is no name of that role, so they run on the
+		// implementer's own claim (record.PlanStep.RunsAsAgent): the step-worker fence takes only the
+		// claim that runs the step, so k's completion comes from that claim.
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
+			Claim: agentClaim(t, root.Key, "implementer"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
 
 		mustTake(t, "k's completion", applyFacts(t, pool, engine)("k-implemented", completed))
 
@@ -522,9 +526,8 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 // free: task w, `implementer:k <second>`, is moved back from its second step to its first, whose
 // agent k does task m's step, so it waits for k; m passes, and w's step starts for k. That start is
 // told word for word what the start of the same move back is told where k was free: the report of
-// the step that sent the work back (under the labels the prompts read: Handoff:, Handoff commit:,
-// Tester's verdict:), the pull request, then the move's own reason, a person's or a review's text,
-// last, and that report once. Each start's entry counts as raised by a move back
+// the step that sent the work back, once, with the head it names, the pull request, and the move's
+// own reason, a person's or a review's text. Each start's entry counts as raised by a move back
 // (record.PhaseRow.EntryMovedBack), from the phase the move left (record.PhaseRow.EntryFrom). Three
 // move backs: a tester's fail, which gives a report and no reason; a review's request for changes,
 // which gives both; and the owner's send-back, which gives a reason alone.
@@ -757,8 +760,9 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
 // under which c stays waiting in (1) and (2)); handOn reading the busy agent off the stored issue
-// (its control: `if _, busy := issue.StepOfAgent(agent); busy {` in internal/workflow/run_end.go,
-// under which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
+// (its control: a check that any running step of the stored issue's Running names agent as its
+// plan agent, RunningStep.Agent, in place of agentBusyIn in internal/workflow/run_end.go, under
+// which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
 // again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
 // map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
 // already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held

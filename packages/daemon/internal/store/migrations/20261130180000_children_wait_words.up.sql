@@ -27,9 +27,12 @@
 -- knows, so it reads every wait and ignores the words, and its writes leave the column as it
 -- stands: a wait it records after a rollback sits on a row that can still hold the words of an
 -- earlier wait, which this release would give the rebuilt task of that wait after a roll forward.
--- docs/kubernetes.md ("Rolling back the release that carries a person's words in the daemon's
--- texts") gives the statement that clears the column before that roll forward. This migration adds
--- no key to an outbox payload.
+-- If an earlier image nevertheless ran, stop that project's daemon before the roll forward and run
+-- this statement with <PROJECT> its Dispatch key. A rebuilt task then gives the wait's cause with
+-- no words, rather than the words of an earlier wait. Other projects keep their held words.
+-- This migration adds no key to an outbox payload.
+-- update issues set children_wait_words = null where split_part(key, '-', 1) = '<PROJECT>';
 --
--- There is no down file: migrations here are forward-only.
+-- This migration carries no way back: earlier images ignore the nullable column, but this
+-- release's queued payloads require a later corrective release rather than an earlier image.
 alter table issues add column children_wait_words jsonb;

@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "identity",
+    srcs = [
+        "identity.go",
+        "registry.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/oidc",
+    ],
+)
+
+go_test(
+    name = "identity_test",
+    srcs = ["registry_test.go"],
+    deps = [
+        ":identity",
+        "//packages/envoy/internal/cipher/exchange",
+    ],
+)

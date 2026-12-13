@@ -32,11 +32,10 @@ import (
 // OutboxKind names one durable side effect.
 type OutboxKind string
 
-// The kinds the outbox's rows carry. The store holds each in the table outbox_kinds, which the
-// outbox's foreign key refers to, so a row of a kind the table does not hold is refused (store
-// migration 20261203030347_outbox_kinds). A new kind's payload type and that type's OutboxKind
-// method go in a file of their own, record/outbox_<kind>.go, rather than after the last type of
-// this file, and its migration inserts its one row into outbox_kinds and rewrites no list. Its
+// The kinds the outbox's rows carry. These constants are the one list of them: the store holds no
+// list of kinds and takes a row of any kind (store migration 20261207062440_drop_outbox_kinds), so a
+// new kind needs no migration. A new kind's payload type and that type's OutboxKind method go in a
+// file of their own, record/outbox_<kind>.go, rather than after the last type of this file. Its
 // constant, its lane's line in laneKinds and its decode case still join the lists in this file.
 const (
 	OutboxKindDispatchStatus   OutboxKind = "dispatch_status"
@@ -124,9 +123,18 @@ const (
 	// whose record shows no merge (MergeHistoryPartial, MergeHistoryNone) merged, for the request
 	// for new work that waits on it (MergeRead).
 	OutboxKindMergeRead OutboxKind = "merge_read"
+	// OutboxKindForwardMergeRead reads one pair through Dispatch outside the fact transaction.
+	OutboxKindForwardMergeRead OutboxKind = "forward_merge_read"
 	// OutboxKindRetroBound is the bound of a retro Legion runs after an issue's close, due
 	// RetroAfterCloseBound after the retro's start (RetroBound): it ends a retro nobody reported.
 	OutboxKindRetroBound OutboxKind = "retro_bound"
+	// OutboxKindPullRequestLinkRead reads from GitHub a pull request that the issue links in
+	// Dispatch, in its own repository (PullRequestLinkRead).
+	OutboxKindPullRequestLinkRead OutboxKind = "pull_request_link_read"
+	// OutboxKindPullRequestBranchRead reads from GitHub the open pull requests on each branch a
+	// task of the issue holds, before the close of the last open pull request of the issue's set
+	// that held its close is decided (PullRequestBranchRead).
+	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
 	// OutboxKindCapPrompt is the review round cap's prompt to one agent of a task (CapPrompt),
 	// which the outbox publishes with keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
@@ -150,7 +158,7 @@ const (
 // which go to a phase worker (hook_prompt), the review round cap's prompt, which goes to each agent
 // of a task (cap_prompt), the message that tells the merger its pull request left the merge queue
 // (merge_queue_removal), the messages of a merge forward, which go to the
-// role asked to merge (MergeForwardAsker) and to the worker of the phase the issue stays in
+// role asked to merge and to the worker of the phase the issue stays in
 // (merge_forward), and an update round's ask, which goes to any role whose process runs in the
 // issue's pod, its architect included (update_ask). It also runs the two reads of GitHub that
 // come before a message: the read before a merge-queue removal's message (merge_queue_read), and
@@ -173,11 +181,15 @@ const (
 // root behind it, and on the board lane it would wait behind a notice that waits as long as its
 // architect holds no role, while the news it sends is owed to every holder of the tree. It also
 // runs the read of an issue's checks for the judge of its close (close_read), a read of Dispatch
-// that writes nothing there and must not wait behind such a notice either, and the read of whether
-// a closed issue's work merged (merge_read), which reads Dispatch and GitHub and applies what it
-// read as a fact, as the close read does. The document that says
-// what the close waits for (close_wait_publish) is a write of the issue's Dispatch row, so it runs
-// on the board lane among the issue's other writes, ahead of the status write of its close.
+// that writes nothing there and must not wait behind such a notice either. The close read also
+// reads GitHub's merged pull request where the issue's merge snapshot is not complete
+// (Merge.Complete), and applies it as a fact. It also runs the read of whether a closed issue's
+// work merged (merge_read), which reads Dispatch and GitHub and applies what it read as a fact, as
+// the close read does. The document that says what the close waits for (close_wait_publish) is a
+// write of the issue's Dispatch row, so it runs on the board lane among the issue's other writes,
+// ahead of the status write of its close.
+// It also runs forward_merge_read, a bounded Dispatch computation that records its answer and
+// starts no role or workflow move.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -213,9 +225,9 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
-	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
+	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
-	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead},
+	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 }
@@ -240,6 +252,26 @@ func LaneKinds(lane OutboxLane) []OutboxKind {
 // than from a list of its own, which a new lane would leave short.
 func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
+}
+
+// roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
+// topic (WaitsForRole).
+var roleWaitKinds = []OutboxKind{
+	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
+	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
+}
+
+// WaitsForRole is whether a row of kind publishes a message to one role's Envoy topic: an
+// architect's notice, a controller's notice, the merger's message that its pull request left the
+// merge queue, a merge forward's message, a hook's words, the end of a phase, a review cap's
+// prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
+// other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
+// that run, a row whose message the listener refused for the message itself (messageRefused,
+// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
+// names every kind the lanes run with its answer, so a kind added to a lane fails it until
+// somebody decides which it is.
+func (k OutboxKind) WaitsForRole() bool {
+	return slices.Contains(roleWaitKinds, k)
 }
 
 // LaneKey names one lane of one issue.
@@ -287,6 +319,7 @@ type pauseHold struct {
 // Design item 8), and the state events (LaneState), since a pause's own claim moves are changes
 // Dispatch observes. A state row carries the bare project key, which the pause's project scope
 // matches, so it runs through the pause only because its kind is none of these.
+// A forward_merge_read also runs through a pause: its fact records an answer and starts no turn.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
@@ -475,7 +508,7 @@ type NoticeKind = texts.Kind
 // that record. Every key is left out when empty, so a notice carries the keys its record set and no
 // other. Kind, Role and Phase stay the first three keys, in that order, since a reader of the
 // card finds them on three lines in a row. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the tester's pass or fail). A
+// worker's own summary and, beside it, the verdict it gave (the tester's, or a deployment role's). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 //
@@ -491,13 +524,23 @@ type Notice struct {
 	Issue string `json:"issue,omitempty"`
 	// To is the phase a phase-finished notice's move went to, and MovedBack says that the move was
 	// the worker's own move back (request_backward_move).
-	To        phase.Phase `json:"to,omitempty"`
-	MovedBack bool        `json:"moved_back,omitempty"`
-	Summary   string      `json:"summary,omitempty"`
-	Verdict   string      `json:"verdict,omitempty"`
-	Version   int         `json:"version,omitempty"`
-	Reason    string      `json:"reason,omitempty"`
-	Topic     string      `json:"topic,omitempty"`
+	To                  phase.Phase             `json:"to,omitempty"`
+	MovedBack           bool                    `json:"moved_back,omitempty"`
+	Summary             string                  `json:"summary,omitempty"`
+	Verdict             string                  `json:"verdict,omitempty"`
+	StepType            string                  `json:"step_type,omitempty"`
+	HeldRole            claim.Role              `json:"held_role,omitempty"`
+	HeldPosition        int                     `json:"held_position,omitempty"`
+	ReturnsRole         claim.Role              `json:"returns_role,omitempty"`
+	ReturnsPosition     int                     `json:"returns_position,omitempty"`
+	ChecksAtPullRequest string                  `json:"checks_at_pull_request,omitempty"`
+	HeldCause           string                  `json:"held_cause,omitempty"`
+	OpenTasks           []string                `json:"open_tasks,omitempty"`
+	ProductionChecks    []texts.WaitProduction  `json:"production_checks,omitempty"`
+	HeldPullRequests    []texts.WaitPullRequest `json:"held_pull_requests,omitempty"`
+	Version             int                     `json:"version,omitempty"`
+	Reason              string                  `json:"reason,omitempty"`
+	Topic               string                  `json:"topic,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -510,10 +553,7 @@ type Notice struct {
 	// deaths are measured against the launch failure limit, as launch failures are. So each
 	// count travels inside the pair that names its own limit, where no reader has to pair them
 	// up, and a notice of anything else costs one absent key rather than seven. Reason is left
-	// to its one value `escalated`, since both agents' texts branch on whether it is there
-	// (skill://legion-controller/references/wakes.md,
-	// skill://legion-architect/references/wake-routing.md); the failure's own sentence is
-	// Failure.Detail.
+	// to its one value `escalated`; the failure's own sentence is Failure.Detail.
 	Failure *NoticeFailure `json:"failure,omitempty"`
 	// Escalation is the architect's own words for the escalation it made, carried by the held
 	// notice of that escalation and by no other kind or reason (validateOutboxPayload): a
@@ -521,10 +561,7 @@ type Notice struct {
 	// architect escalated are what it acts on. It is absent for an escalation whose
 	// retry_or_escalate named no reason, which is every escalation until an architect names one.
 	//
-	// It is a field of its own rather than Reason, which keeps its one value `escalated`
-	// because both agents' texts branch on whether Reason is there at all
-	// (skill://legion-controller/references/wakes.md,
-	// skill://legion-architect/references/wake-routing.md).
+	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
 	Escalation string `json:"escalation,omitempty"`
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
@@ -563,14 +600,31 @@ type Notice struct {
 	// each other: created_at is the database's now() at the start of the fact's transaction
 	// (store/migrations/0004_record.up.sql), while the row is held from the engine's clock later
 	// in that same transaction (workflow's claimReady). A row the pacer let out at its join waited
-	// no turn, and its let-out writes PacedAt as PacedFrom (ReleaseHeldCatchUp), so the commit
-	// that came between the write and the join is not read as a wait.
+	// no turn (PacedTurns 0), and its line names no wait whatever this pair reads, so the commit
+	// that came between the write and the join is not read as a wait; its PacedAt is still the
+	// real let-out moment (ReleaseHeldCatchUp).
 	PacedFrom time.Time `json:"paced_from,omitzero"`
 	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
 	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The
 	// let-out writes it with PacedAt (ReleaseHeldCatchUp), and it goes where PacedAt goes: dropped
 	// at the publish, kept on a re-held copy.
 	PacedTurns int `json:"paced_turns,omitempty"`
+	// PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate are the account of a held catch-up's
+	// wait that a machine's paced launch keeps of its own (supervise.WakeWait): the moment the
+	// pacer estimated for the row's place as it joined
+	// the queue, how many wakes went ahead of it after that join and how many waiting ahead of it
+	// gave their place up, and how long after the moment the limiter reserved for its turn that
+	// turn came (wakepace.Let.Late). The line its wake writes names them beside the moment the
+	// outbox published it (the daemon's wakeRan). The let-out writes them with PacedAt
+	// (ReleaseHeldCatchUp) for a row that waited in the queue, and none of them for a row the
+	// pacer let out at its join, which was given no due time; they go where PacedAt goes: dropped
+	// at the publish, kept on a re-held copy. A release before these fields refuses a row that
+	// carries them (DisallowUnknownFields), so the way back of
+	// 20261205212853_claim_launch_failure_times takes them off every notice.
+	PacedDue       time.Time     `json:"paced_due,omitzero"`
+	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
+	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
+	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
 	// dedupe key (OutboxKey), so the listener's report of a failed forward names the original row,
 	// whichever copy failed (exceptionNotice), and the listener's role lane drops a copy that
@@ -591,10 +645,8 @@ type Notice struct {
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for (INFRA-225),
 	// one it has still to start or one it started that gave its admission slot back for the wait,
-	// with what each still waits on. Only a tick controller
-	// notice carries it, as OpenCapabilities does: the tick is the turn that posts the day's
-	// report, so the controller names each there and takes nothing for it. A tick with nothing
-	// blocked carries none.
+	// with what each still waits on. Only a tick controller notice carries it, as OpenCapabilities
+	// does. A tick with nothing blocked carries none.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Held is every issue of the project the daemon's own record holds in the workflow that
 	// stands in neither the active set nor the waiting line, with the one word for why
@@ -685,6 +737,7 @@ type Notice struct {
 	// runtime's account of that death, which DeathCut says it cut (texts.WorkerDiedRecord).
 	Working     phase.Phase `json:"working,omitempty"`
 	NothingHeld bool        `json:"nothing_held,omitempty"`
+	FailedClaim claim.Token `json:"failed_claim,omitempty"`
 	Look        int         `json:"look,omitempty"`
 	DetailCut   bool        `json:"detail_cut,omitempty"`
 	PodEnd      string      `json:"pod_end,omitempty"`
@@ -743,17 +796,22 @@ type Notice struct {
 	Adopting string      `json:"adopting,omitempty"`
 	Claim    claim.Token `json:"claim,omitempty"`
 	Holder   claim.Token `json:"holder,omitempty"`
+	Turn     bool        `json:"turn,omitempty"`
 	// Hold is what held the issue (a held notice's variant word, which its urgency rule reads),
 	// and what holds the held issue a checks-red notice is of, in the same words.
 	Hold string `json:"hold,omitempty"`
 	// The review round cap (pr-blocked). ConflictRounds is a pointer so a pr-blocked notice keeps
 	// its 0 on the wire: its record names the conflict rounds not counted on every cap
 	// (texts.PRBlockedRecord), and every other notice carries none.
-	Cap            int          `json:"cap,omitempty"`
-	Counted        int          `json:"counted,omitempty"`
-	ConflictRounds *int         `json:"conflict_rounds,omitempty"`
-	Prompted       []claim.Role `json:"prompted,omitempty"`
-	Writers        []claim.Role `json:"writers,omitempty"`
+	Cap             int           `json:"cap,omitempty"`
+	Counted         int           `json:"counted,omitempty"`
+	ConflictRounds  *int          `json:"conflict_rounds,omitempty"`
+	Prompted        []claim.Agent `json:"prompted,omitempty"`
+	Remedy          []claim.Agent `json:"remedy,omitempty"`
+	PlanningUnnamed bool          `json:"planning_unnamed,omitempty"`
+	NoPlanningStep  bool          `json:"no_planning_step,omitempty"`
+	// LegacyWriters accepts queued cap notices; new PRBlockedRecord never emits it.
+	LegacyWriters []claim.Role `json:"writers,omitempty"`
 	// The pull request as owner/name#n (and, on an awaiting-children notice, the pull request of
 	// the review its held words are), and the issues a merged pull request's close, or a held
 	// parent's retro (retro-held), waits for.
@@ -801,8 +859,9 @@ type Notice struct {
 	// What a child's move out of the workflow leaves behind (child-closed, and a child-status of a
 	// child that left): its open pull request and each issue under it that is not done
 	// (texts.LeftBehind).
-	OpenPullRequest string               `json:"open_pull_request,omitempty"`
-	UnderNotDone    []texts.NotDoneIssue `json:"under_not_done,omitempty"`
+	OpenPullRequest  string               `json:"open_pull_request,omitempty"`
+	OpenPullRequests []string             `json:"open_pull_requests,omitempty"`
+	UnderNotDone     []texts.NotDoneIssue `json:"under_not_done,omitempty"`
 	// Why a released child is not recorded (child-release-stalled).
 	Stall         string                  `json:"stall,omitempty"`
 	Ancestor      string                  `json:"ancestor,omitempty"`
@@ -839,6 +898,7 @@ type Notice struct {
 	NotPassed         []texts.CheckConclusion `json:"not_passed,omitempty"`
 	Skipped           []string                `json:"skipped,omitempty"`
 	EachSkippedCheck  string                  `json:"each_skipped_check,omitempty"`
+	Neutral           []string                `json:"neutral,omitempty"`
 	NotPassedStatuses []texts.StatusState     `json:"not_passed_statuses,omitempty"`
 	Passed            *int                    `json:"passed,omitempty"`
 	PassedStatuses    int                     `json:"passed_statuses,omitempty"`
@@ -879,10 +939,12 @@ type Notice struct {
 	// that a project's pause held the pod, that the round read every head of its disk, and when the
 	// daemon can read the disk again where the read failed (what the read found is Changed, Head,
 	// Commits, CommitIDs, MoreCommitIDs and ReadError below).
-	Holds        string `json:"holds,omitempty"`
-	HeldByPause  bool   `json:"held_by_pause,omitempty"`
-	ReadAllHeads bool   `json:"read_all_heads,omitempty"`
-	RetryAfter   string `json:"retry_after,omitempty"`
+	Holds            string         `json:"holds,omitempty"`
+	PullRequestHolds []texts.PRHold `json:"pull_request_holds,omitempty"`
+	NoTaskMoved      bool           `json:"no_task_moved,omitempty"`
+	HeldByPause      bool           `json:"held_by_pause,omitempty"`
+	ReadAllHeads     bool           `json:"read_all_heads,omitempty"`
+	RetryAfter       string         `json:"retry_after,omitempty"`
 	// A start that waits for the issue's pod, built before the start's role or without the slot of
 	// its claim, while something holds that pod (pod-wait-held, texts.PodWaitHeldRecord): the
 	// roles whose start waits, what the pod was built without where the start's fence tells it
@@ -899,11 +961,13 @@ type Notice struct {
 	RoundOpens   *bool                  `json:"round_opens,omitempty"`
 	// The provider errors of a role (provider-errors), and whether the last of those turns ran no
 	// prompt of the daemon's, so that the daemon sends no task again for it.
-	Turns              int    `json:"turns,omitempty"`
-	Model              string `json:"model,omitempty"`
-	HTTPStatus         int    `json:"http_status,omitempty"`
-	Code               string `json:"code,omitempty"`
-	LastTurnUnprompted bool   `json:"last_turn_unprompted,omitempty"`
+	Turns              int      `json:"turns,omitempty"`
+	Model              string   `json:"model,omitempty"`
+	ListedModels       []string `json:"listed_models,omitempty"`
+	NoListedModels     bool     `json:"no_listed_models,omitempty"`
+	HTTPStatus         int      `json:"http_status,omitempty"`
+	Code               string   `json:"code,omitempty"`
+	LastTurnUnprompted bool     `json:"last_turn_unprompted,omitempty"`
 	// A stopped tree (tree-stalled), the step the controller takes first for it
 	// (texts.TreeStalledFirst) and what it decides among then (texts.TreeStalledChoices).
 	QuietFor string             `json:"quiet_for,omitempty"`
@@ -1002,26 +1066,42 @@ type Notice struct {
 	// texts.WorkspaceKeptRecord, texts.WorkspaceTakenRecord): what kept it or took it, the pod, the
 	// update round and its drift, the agent whose launch took it, the work the read of its
 	// workspace found or the read's error, the state of each claim, and where the work went.
-	Keep          string             `json:"keep,omitempty"`
-	TakenBy       string             `json:"taken_by,omitempty"`
-	Pod           string             `json:"pod,omitempty"`
-	Round         string             `json:"round,omitempty"`
-	Drift         string             `json:"drift,omitempty"`
-	BreaksPod     bool               `json:"breaks_pod,omitempty"`
-	VolumeKept    bool               `json:"volume_kept,omitempty"`
-	NotAnswered   []texts.ClaimState `json:"not_answered,omitempty"`
-	Agent         claim.Agent        `json:"agent,omitempty"`
-	Sandbox       string             `json:"sandbox,omitempty"`
-	WithPod       bool               `json:"with_pod,omitempty"`
-	Changed       bool               `json:"changed,omitempty"`
-	Commits       int                `json:"commits,omitempty"`
-	CommitIDs     []string           `json:"commit_ids,omitempty"`
-	MoreCommitIDs int                `json:"more_commit_ids,omitempty"`
-	ReadError     string             `json:"read_error,omitempty"`
-	Claims        []texts.ClaimState `json:"claims,omitempty"`
-	MovedTo       string             `json:"moved_to,omitempty"`
-	MovedToUnread bool               `json:"moved_to_unread,omitempty"`
-	OldWorkspace  string             `json:"old_workspace,omitempty"`
+	Keep                   string                        `json:"keep,omitempty"`
+	TakenBy                string                        `json:"taken_by,omitempty"`
+	Pod                    string                        `json:"pod,omitempty"`
+	Round                  string                        `json:"round,omitempty"`
+	Drift                  string                        `json:"drift,omitempty"`
+	BreaksPod              bool                          `json:"breaks_pod,omitempty"`
+	VolumeKept             bool                          `json:"volume_kept,omitempty"`
+	NotAnswered            []texts.ClaimState            `json:"not_answered,omitempty"`
+	Agent                  claim.Agent                   `json:"agent,omitempty"`
+	Sandbox                string                        `json:"sandbox,omitempty"`
+	WithPod                bool                          `json:"with_pod,omitempty"`
+	Changed                bool                          `json:"changed,omitempty"`
+	Commits                int                           `json:"commits,omitempty"`
+	CommitIDs              []string                      `json:"commit_ids,omitempty"`
+	MoreCommitIDs          int                           `json:"more_commit_ids,omitempty"`
+	ReadError              string                        `json:"read_error,omitempty"`
+	Claims                 []texts.ClaimState            `json:"claims,omitempty"`
+	MovedTo                string                        `json:"moved_to,omitempty"`
+	MovedToUnread          bool                          `json:"moved_to_unread,omitempty"`
+	OldWorkspace           string                        `json:"old_workspace,omitempty"`
+	Confirmed              *texts.PodReleaseConfirmation `json:"confirmed,omitempty"`
+	Operation              string                        `json:"operation,omitempty"`
+	ShimRefused            bool                          `json:"shim_refused,omitempty"`
+	Evidence               []string                      `json:"evidence,omitempty"`
+	KeptHead               string                        `json:"kept_head,omitempty"`
+	KeptCommits            int                           `json:"kept_commits,omitempty"`
+	KeptChanged            bool                          `json:"kept_changed,omitempty"`
+	Case                   string                        `json:"case,omitempty"`
+	PostPause              bool                          `json:"post_pause,omitempty"`
+	PodWaiting             []texts.PodWaiterFacts        `json:"pod_waiting,omitempty"`
+	LimitValue             *int                          `json:"limit_value,omitempty"`
+	AcceptancePullRequests []texts.AcceptancePullRequest `json:"acceptance_pull_requests,omitempty"`
+	Open                   []string                      `json:"open,omitempty"`
+	Fork                   string                        `json:"fork,omitempty"`
+	OtherIssue             string                        `json:"other_issue,omitempty"`
+	Exits                  int                           `json:"exits,omitempty"`
 	// Words names each field of the notice that holds another author's words, by its path
 	// (texts.WordsPaths), with that author and the time.
 	Words map[string]texts.WordsMeta `json:"words,omitempty"`
@@ -1063,15 +1143,18 @@ type Notice struct {
 	// word) through the pull request Through names into the branch ThroughBase names or a later
 	// merge of the branch WaitsFor names, whether the production check follows that path, and that
 	// the issue is a root. The merged pull request is PullRequest above.
-	Base            string `json:"base,omitempty"`
-	DefaultBranch   string `json:"default_branch,omitempty"`
-	AlreadyDone     bool   `json:"already_done,omitempty"`
-	Reaches         string `json:"reaches,omitempty"`
-	Through         string `json:"through,omitempty"`
-	ThroughBase     string `json:"through_base,omitempty"`
-	WaitsFor        string `json:"waits_for,omitempty"`
-	ProductionCheck bool   `json:"production_check,omitempty"`
-	RootIssue       bool   `json:"root_issue,omitempty"`
+	Base                 string `json:"base,omitempty"`
+	DefaultBranch        string `json:"default_branch,omitempty"`
+	AlreadyDone          bool   `json:"already_done,omitempty"`
+	Reaches              string `json:"reaches,omitempty"`
+	Through              string `json:"through,omitempty"`
+	ThroughBase          string `json:"through_base,omitempty"`
+	WaitsFor             string `json:"waits_for,omitempty"`
+	ProductionCheck      bool   `json:"production_check,omitempty"`
+	RootIssue            bool   `json:"root_issue,omitempty"`
+	Linked               bool   `json:"linked,omitempty"`
+	CloseJudgedAgain     bool   `json:"close_judged_again,omitempty"`
+	NoOwnProductionCheck bool   `json:"no_own_production_check,omitempty"`
 	// The close's wait for the checks of the goal and the next changes it starts (texts'
 	// records_close.go): the status a close-waits notice set back, the check, its deciding result
 	// and commit (check-failed, check-unknown, closed-check-failed), how a production check closed and
@@ -1523,19 +1606,18 @@ type CatchUpIssue = texts.CatchUpIssue
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
-// a re-held copy goes under the key of the row it copies, and without ResendOf. The reserved
-// moment and the moment it was reserved from go out with neither: all three are the daemon's own
-// bookkeeping of the row, and what the pacing did says nothing to the architect that reads the
-// notice (the daemon's wakeRan writes it to the log instead). A re-held copy carries only what
-// the publish carried: the daemon's exceptionNotice decodes the listener's report into a notice
-// and puts nothing back, and only the receipt-timeout path restores the paced moments and turns
-// by hand (the daemon's noticeAnswered). Both then validate the copy before queueing it
-// (reholdNotice, through NewOutboxRow), so a field validateOutboxPayload requires for its kind,
-// as it requires CatchUp of a catch-up notice, is stripped here only together with a restore of
-// its own there, or every re-hold of that kind is refused for want of it
-// (record's TestAPublishedNoticeIsStillAValidOutboxPayload).
+// a re-held copy goes under the key of the row it copies, and without ResendOf. The account of
+// the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
+// row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
+// wakeRan writes it to the log instead). A re-held copy carries only what the publish carried:
+// the daemon's exceptionNotice decodes the listener's report into a notice and puts nothing back,
+// and only the receipt-timeout path restores the account by hand (the daemon's noticeAnswered).
+// Both then validate the copy before queueing it (reholdNotice, through NewOutboxRow), so a field
+// validateOutboxPayload requires for its kind, as it requires CatchUp of a catch-up notice, is
+// stripped here only together with a restore of its own there, or every re-hold of that kind is
+// refused for want of it (record's TestAPublishedNoticeIsStillAValidOutboxPayload).
 func (n Notice) Published(id int64) (Notice, string) {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = time.Time{}, time.Time{}, 0
+	n = n.WithPacingOf(Notice{})
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}
@@ -1549,7 +1631,21 @@ func (n Notice) Published(id int64) (Notice, string) {
 // program (internal/notify/publishcapture) both read it here, so they give a notice the same
 // urgency.
 func (n Notice) UrgencyVariant() texts.Variant {
-	return texts.Variant{Role: n.Role, Phase: n.Phase, To: n.To, Change: n.Change, Hold: n.Hold, Head: n.Head}
+	return texts.Variant{Role: n.Role, Phase: n.Phase, To: n.To, Change: n.Change, Hold: n.Hold, Head: n.Head,
+		StepType: n.StepType, Verdict: n.Verdict}
+}
+
+// WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the
+// catch-up out and the moment its hold began, the turns it waited, and the due time its join was
+// given with what moved it (PacedAt, PacedFrom, PacedTurns, PacedDue, PacedPassedBy,
+// PacedLeftAhead, PacedLate). It is the one statement of which fields that account is, for the
+// publish that strips it (Published, from the zero notice) and the re-hold that puts it back on
+// the copy (the daemon's noticeAnswered), so a field added to the account is stripped and carried
+// alike.
+func (n Notice) WithPacingOf(from Notice) Notice {
+	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
+	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
+	return n
 }
 
 // CatchUpHeldAt is the moment a catch-up the wake pacing holds is written at, in its row's
@@ -1625,9 +1721,9 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // of an issue whose tree lingers or has closed. Its issue is where the decision was made, Root the
 // tree's root, Decision what the person did, Ref where in Dispatch, Actor who; a spec decision
 // carries its Version, a changes request its Reason. The controller decides whether the tree runs
-// again (skill://legion-controller/references/parked-decisions.md).
+// again.
 //
-// The daemon tells the controller no notice its skill says to do nothing on (#4065).
+// The daemon tells the controller no notice on which it does nothing.
 // So a root that waits on a person (workflow's enterAwaiting) and a root admission took out
 // of the workflow (admit's releaseUnslotted) are told to nobody: the controller does nothing for
 // the first, and reads the second from the state, a root at `phase: done` whose status is one
@@ -1645,18 +1741,10 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // reached, or has not moved (dispatch://INFRA-2614).
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it, or without the slot of the start's claim (the outbox's
-// roleWaitsForItsPod), where something holds back what would end that wait: the idle rule keeps
-// the pod because a suspension the operator or the controller holds keeps a claim of it (the
-// daemon's releaseUnownedPod, told once per streak of that hold); or no claim records the pod, no
-// update round is open over it and no pause's hold keeps it, so no round can open, and the
-// deployment's idle release is off or a decline of the pod stands (told once per wait by the
-// start's fence). The fields of its record (texts.PodWaitHeldRecord) name the waiting roles, the
-// pod and what it was built without where the fence tells it, what holds the pod, each claim a
-// held suspension keeps with who suspended it and the idle period, or, for a decline, whether an
-// update round opens once it ends, and no Role, which the waiting roles name; a row an older
-// daemon queued names the first waiting role in Role and the rest in Reason. Nothing in it tells
-// anybody to delete the pod, whose disk can hold work a role did not push.
+// that waits for it, without its role or claim slot, or whose launch the runtime refused for an
+// update round. The pod can remain held by a suspension, an old pause, an unavailable idle release,
+// a workspace decline or the project's update-round limit. The record names those facts;
+// nobody is told to delete a disk that can hold unpushed work.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit, or that the
@@ -1708,22 +1796,24 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // Each is the kind of the one list that bears its name (texts/kinds.go), where the list marks it
 // a controller notice.
 const (
-	TriageNotice            NoticeKind = texts.Triage
-	SlotFreeNotice          NoticeKind = texts.SlotFree
-	TodoNotice              NoticeKind = texts.Todo
-	TickNotice              NoticeKind = texts.Tick
-	ParkedDecisionNotice    NoticeKind = texts.KeptDecisionNotice
-	UpdateStalledNotice     NoticeKind = texts.UpdateStalled
-	ProviderErrorsNotice    NoticeKind = texts.ProviderErrors
-	TreeStalledNotice       NoticeKind = texts.TreeStalled
-	ArchitectStalledNotice  NoticeKind = texts.ArchitectStalled
-	PodWaitHeldNotice       NoticeKind = texts.PodWaitHeld
-	MemoryGuardKillNotice   NoticeKind = texts.MemoryGuardKill
-	ProjectPausedNotice     NoticeKind = texts.ProjectPaused
-	ProjectResumedNotice    NoticeKind = texts.ProjectResumed
-	IntakeGaveUpNotice      NoticeKind = texts.IntakeGaveUp
-	ClosedCheckFailedNotice NoticeKind = texts.ClosedCheckFailed
-	ClaimWriteRefusedNotice NoticeKind = texts.ClaimWriteRefused
+	TriageNotice              NoticeKind = texts.Triage
+	SlotFreeNotice            NoticeKind = texts.SlotFree
+	TodoNotice                NoticeKind = texts.Todo
+	TickNotice                NoticeKind = texts.Tick
+	ParkedDecisionNotice      NoticeKind = texts.KeptDecisionNotice
+	UpdateStalledNotice       NoticeKind = texts.UpdateStalled
+	ProviderErrorsNotice      NoticeKind = texts.ProviderErrors
+	TreeStalledNotice         NoticeKind = texts.TreeStalled
+	ArchitectStalledNotice    NoticeKind = texts.ArchitectStalled
+	PodWaitHeldNotice         NoticeKind = texts.PodWaitHeld
+	MemoryGuardKillNotice     NoticeKind = texts.MemoryGuardKill
+	ProjectPausedNotice       NoticeKind = texts.ProjectPaused
+	ProjectResumedNotice      NoticeKind = texts.ProjectResumed
+	IntakeGaveUpNotice        NoticeKind = texts.IntakeGaveUp
+	ClosedCheckFailedNotice   NoticeKind = texts.ClosedCheckFailed
+	ClaimWriteRefusedNotice   NoticeKind = texts.ClaimWriteRefused
+	ArchitectEscalationNotice NoticeKind = texts.ArchitectEscalation
+	StallStoppedNotice        NoticeKind = texts.StallStopped
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -1795,16 +1885,17 @@ type ArchitectStall struct {
 }
 
 // NoticePerClaim is whether one unpublished controller notice of kind stands per claim — the
-// issue and the role that names it — rather than one per project
-// (admit.Admission.wakeController reads it before it queues a wake).
+// issue, the role and the claim that name it (Notice.Claim, none for the role's own claim) —
+// rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
 //
 // Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
 // provider error, and in an outage every claim of the project has a notice of its own to send.
 // It is told at exactly the sixth turn in a row and once for each run (supervise.Claim's
 // ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
 // claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
-// architect and its worker fail their turns in the same outage — so the issue alone is not the
-// key; the role is the rest of it.
+// architect and its worker fail their turns in the same outage, and two claims can hold one role
+// (record.WorkerClaim) — so neither the issue
+// nor the issue and the role is the key: the claim is the rest of it.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an
@@ -1934,24 +2025,13 @@ type SuperviseRequest struct {
 	// entry, where the derivation serves it a task (workflow.Engine.StartArchitect), and the
 	// resume of a root a person answered (workflow.Engine.ResumeAwaitedRoot). The
 	// architect's start names no phase (Phase above), so the outbox holds it to the generation
-	// and the claim's given entry alone. Three more carry the entry the role's row already names
-	// without raising it: the send of an owed entry (workflow's SendOwedEntry), the sweep's start
-	// of a root architect behind its entry (workflow's SendArchitectStart) and the held phase's
-	// retry, which marks it with ResendEntry below. It is zero for every other
-	// operation, and for every start that hands no entry's work at all. Those starts, in full, so
-	// that no other comment need list them: the promotion's architect start of a root the
-	// derivation serves no task (admit's promotion), a child's own architect's plain start
-	// (workflow's gateOpened, which a child's first phase start runs, and reviveArchitect, which
-	// each phase start of a child runs), the roles admission brings back beside a re-admitted
-	// member's phase worker (admit's startMidPhaseMembers), the boot's resume by rule
-	// (workflow's booted), the boot's one-time start of a merger the `awaiting_merge` cutover left
-	// released (workflow's cutoverMergerRepair), the phase's resume task a ready worker level with
-	// the entry its phases row names is given (workflow's readyWorkerTask), the silence repair's
-	// resume task to a silent worker level with that entry (workflow's workerSilent), a production
-	// check's look (workflow's startLook), the pod wake (workflow's wakeRow), the resume of a
-	// cancelled idle release (the daemon's outbox) and a start queued for news of the approved
-	// design alone (News below, the daemon's design_changes reconcile). Each hands its role work
-	// it was already on, or work no phase entry numbers at all.
+	// and the claim's given entry alone. A start may carry the entry its role's row already names
+	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
+	// its entry, a held phase's retry, or a level-entry resume. A level resume uses the entry as
+	// the row's fence and provenance; the delivery itself uses entry zero.
+	// Entry is zero for an operation that hands no numbered entry's work, including a plain
+	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
+	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
@@ -1964,16 +2044,10 @@ type SuperviseRequest struct {
 	// architect start, and is queued on the architect's own issue: the tree root's for its
 	// summary, and the owning architect's for the holder form of a member in accepting.
 	News bool `json:"news,omitempty"`
-	// ResendEntry marks a start that hands the role the work of the entry its phases row already
-	// names rather than a new entry, so the claim's given entry does not decline the task
-	// (supervise.Claim.GivenEntry, the queue's entry test). The held phase's retry, by any route
-	// into it, is that start (workflow.Engine.restart): it raises no entry, and a claim whose
-	// worker confirmed that entry's last task and whose turn then ended holds it as its given one
-	// with no delivery pending, so the entry test alone would drop the retry's own task and
-	// relaunch the worker with no prompt. The outbox row-id guard still holds
-	// (supervise.Claim.DeliveredRows), so a retry of the row itself gives that task no second
-	// time. The phase-entry upgrade stamped it on each owed start whose claim already held an
-	// entry (migrations/20261111225552_phase_entry.up.sql), whoever had queued that start.
+	// ResendEntry marks work of the entry the phases row already names, so the claim's given
+	// entry does not decline it. A held phase's retry and a level-entry resume set it; for the
+	// latter the outbox uses the row's entry as a fence and sends the delivery at entry zero.
+	// The outbox row-id guard prevents a retry of the same row from sending the task twice.
 	ResendEntry bool `json:"resendEntry,omitempty"`
 	// ResumeTask marks Task as the phase's resume task (workflow's Engine.ResumeTask), the one a
 	// re-admitted tree's promotion gives a mid-phase child: a claim that already holds a task for
@@ -2001,6 +2075,12 @@ type SuperviseRequest struct {
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
+	// ReleaseResume marks the resume a cancelled idle release queues for each claim it suspended
+	// (the daemon's releaseResume): a start that brings a role back where it stands, naming no agent.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
+	// back of 20261203131223_step_suspension_and_delivery_agent takes the key off each queued
+	// supervise row.
+	ReleaseResume bool `json:"releaseResume,omitempty"`
 	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
 	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
 	// started whose change is still to write, so what it must bound is the start of a phase that
@@ -2017,7 +2097,7 @@ type SuperviseRequest struct {
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
 	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
-	// the store's PodRecords.WaitsForItsSlot's to say.
+	// the workflow's podBackstopDue's to say, by Issue.HoldsQueued.
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -2048,6 +2128,27 @@ type SuperviseRequest struct {
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
 	FreshSession bool `json:"freshSession,omitempty"`
+	// Readmission names the person's re-admission that produced the start, a move of an issue back
+	// to todo (Readmission, Issue.Readmitted): admission's start of the promoted root's architect
+	// (workflow.Engine.StartPromotedArchitect), every start its return of the tree's mid-phase
+	// members writes (admit's startMidPhaseMembers: each phase worker's,
+	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
+	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
+	// architect and the first step's worker), and each start a person's todo on a held root
+	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
+	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
+	// (ChildrenWait.Readmission, HeldStart.Readmission, WaitedStart.Readmission). Such a start is a
+	// person's retry of its claim, and it starts the hour of the claim's failed launches over
+	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
+	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
+	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
+	// and the claim records it as taken with the reset, so it resets each claim once, however often
+	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
+	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).
+	// A start for any other reason carries none and leaves the hour.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
+	// back of 20261205212853_claim_launch_failure_times takes the key off every supervise row.
+	Readmission *Readmission `json:"readmission,omitempty"`
 	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
 	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
 	// step with no key, or empty, a start that names none. Of a start that names none, of a claim
@@ -2084,11 +2185,10 @@ type SuperviseRequest struct {
 	// the outbox fences it on the open check and its look (the row acts only while the check is
 	// open at that look with the look open) instead of on the generation and the lingering tree.
 	CheckLook int `json:"checkLook,omitempty"`
-	// CheckOpenedAt is the check instance the look belongs to (ProductionCheck.OpenedAt, its ID):
-	// a later merge of the same issue replaces the check and counts its looks from one again, so a
-	// start row of the replaced check's look 1 would otherwise act on the new check's. The outbox
-	// finishes a start without acting when the issue's check is not the one it names; zero names
-	// no instance (a row queued before the field) and is not fenced.
+	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
+	// Each merge's check counts its looks from one. The outbox only starts the look of the
+	// check this row identifies. A zero opening is from a release before the field and
+	// can identify only the newest check at generation zero.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
 	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
 	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the
@@ -2153,11 +2253,13 @@ type SuperviseRequest struct {
 	// StartAt is where a phase worker's start of a next change starts the working copy before the
 	// task reaches its role: the machine asks the role's shim to start the working copy at the
 	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change carries it until the issue's mark says the start at the branch ran in that
-	// generation (Issue.BranchStartedGeneration, workflow's started), and a start that replaces a
-	// start carrying it in the outbox carries it too (Store.EnqueueStart). Every other request
-	// carries none. A release before the field refuses a row that carries it
-	// (DisallowUnknownFields), so the way back of the done-by-checks migration deletes such rows.
+	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
+	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
+	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
+	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
+	// run before merged nothing in the issue's own repository among them.
+	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
+	// back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
 	// WakeDetail is the detail of the wake whose kind WakeKind names: the head and what its
 	// settlement came to, the role token or the session a message was sent to, or the backstop
@@ -2172,16 +2274,42 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
+	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
+	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
+	// launch, carried on the pause's row. The outbox marks the merger's claim for this row before it
+	// runs it (store.MarkClaimSignOff), so the launch it raises waits in the wake pacing's first
+	// queue (supervise.Claim.SignOffMarked); the pause's row marks it only while the issue stands in
+	// merging on the entry of the start it carries on. The validation refuses it on every row but a
+	// `start` of the merger in merging that carries a task and its entry, or a pause's start of the
+	// merger with no phase, no entry and no task. A release before this key refuses a row that
+	// carries it (DisallowUnknownFields), so the way back of store migration
+	// 20261206053940_sign_off_wake takes it off every supervise row.
+	AfterSignOff bool `json:"afterSignOff,omitempty"`
+}
+
+// signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
+// merging with its task and its entry, or the pause's start of the merger (pods.WakePause) with no
+// phase, no entry and no task, which carries on the launch of that start the pause stopped.
+func signOffStart(value SuperviseRequest) bool {
+	if value.Op != "start" || value.Role != claim.RoleMerger {
+		return false
+	}
+	if value.WakeKind == pods.WakePause {
+		return value.Pause > 0 && value.Phase == "" && value.Entry == 0 && value.Task == ""
+	}
+	return value.Phase == phase.Merging && value.Entry > 0 && value.Task != ""
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
-// issue's branch, legion/<KEY>, Base, the branch it merged into, both fetched before the working
-// copy moves to the bookmark, and MergedHead, the final head the issue's last pull request merged,
-// which the start subtracts so that pull request's commits are not read as work the workspace alone
-// holds (runtime.StartAt). MergedHead is optional in the record: a start written while the issue's
-// merge snapshot named no head carries none (workflow's nextChangeStartAt copies Merge.Head), and
-// the start's caller then takes the head the snapshot names at its attempt, else reads it from
-// GitHub (the daemon's startMergedHead).
+// issue's branch, legion/<KEY>, Base, the branch the merge the change's branch starts from merged
+// into, both fetched before the working copy moves to the bookmark, and MergedHead, the final head
+// of that merge, which the start subtracts so that pull request's commits are not read as work the
+// workspace alone holds (runtime.StartAt). A change whose run merged nothing in the issue's own
+// repository has no such merge and carries no StartAt. MergedHead is optional in the record: a start
+// written while the issue's start merge named no head carries none (workflow's nextChangeStartAt
+// copies Issue.NextChangeStart.Head), and the start's caller then takes the head the start merge
+// names at its attempt, else reads it from GitHub (the daemon's startMergedHead).
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`
@@ -2190,11 +2318,37 @@ type StartAt struct {
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 
+// BringsBack says whether the request is a start that brings a role back and hands it nothing: a
+// start that carries no task, no news, no entry, no production check's look and no wake's mark. It
+// is the start a re-admission's promotion writes for each role of a mid-phase member that has run
+// and is not the phase's own (admit's startMidPhaseMembers): the role comes back and is told
+// nothing. Such a start serves no work of the phase it names, which is the phase the member stood
+// in when it was queued, so it is held to that phase alone (Issue.HoldsStart) and not to the role
+// of the step: at the phase step the role is the running step's, and a role that ran another step
+// of the task is never that.
+func (r SuperviseRequest) BringsBack() bool {
+	return r.Op == "start" && r.Phase != "" && r.Task == "" && !r.News && r.Entry == 0 && r.CheckLook == 0 && r.WakeKind == ""
+}
+
+// LevelResume identifies a resume of an entry the claim has already been given. Its row fences
+// the entry, while the delivery carries entry zero.
+func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }
+
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
-// claim carries no claim key, and token otherwise. project is the project's token.
+// claim carries no claim key, and token otherwise. It is the one rule of every row and fact that
+// names a claim beside its role (HookPrompt, MergeForwardMessage, and intake's ClaimReady,
+// ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
+//
+// An issue whose key claim.IsIssueKey refuses has no claim token at all (claim.NewToken refuses
+// its key), so no claim of it is another claim of a role, and its rows name none. Every key
+// Dispatch gives is an issue key; the record holds another only where a test wrote it (workflow's
+// recordsSteps).
 func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
+	if !claim.IsIssueKey(issue) {
+		return "", nil
+	}
 	own, err := claim.NewToken(project, issue, role)
 	if err != nil {
 		return "", err
@@ -2207,17 +2361,23 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim and the one check of its project,
-// the daemon's own token: the record cannot know it at the enqueue, so ClaimOf refuses a named
-// claim of another project before any executor path acts on it.
+// (SuperviseClaimNamed). claim.ResolveSlot is the shared resolution and project check, which
+// refuses a named claim of another project before any executor path acts on it. The record
+// cannot know that project at enqueue. project is the project's token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim == "" {
-		return claim.NewToken(project, issue, r.Role)
+	token, _, err := claim.ResolveSlot(project, issue, r.Role, r.Claim)
+	return token, err
+}
+
+// ClaimOrOwn is the claim a row or fact of role on issue that names named stands for: named, else
+// role's own token (claim.NewToken), which every writer names none of (SuperviseClaimNamed), and
+// which a row or fact written before it named claims stands for as well. project is the project's
+// token.
+func ClaimOrOwn(project, issue string, role claim.Role, named claim.Token) (claim.Token, error) {
+	if named != "" {
+		return named, nil
 	}
-	if p, ok := r.Claim.Project(); !ok || p != project {
-		return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
-	}
-	return r.Claim, nil
+	return claim.NewToken(project, issue, role)
 }
 
 // ClaimIssue is the issue a named claim (SuperviseRequest.Claim) must belong to: the issue its
@@ -2392,12 +2552,14 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // carries it (DisallowUnknownFields), so a rollback waits for such rows to run
 // (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //
-// PodUID, on the suspension a left pod's close queues after its launcher's clean read, is the pod
-// that read found clean (IssueWorkspaceCheck.PodUID): the suspension takes that pod or nothing,
-// read under the runtime's pod lock (internal/daemon's suspendIssue). "" binds no pod. A release
-// before this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for
-// such rows to run too (docs/kubernetes.md, "Rolling back the release that keeps no saved
-// workspace").
+// PodUID, on the suspension a left pod's close queues after its check, is the pod that check's
+// read named, else the pod the check was queued over (IssueWorkspaceCheck.PodUID): the pod a clean
+// read, through a live role or the pod's launcher, found clean, or the pod a person's confirmation
+// let go where no path of it could read the workspace (internal/daemon's checkLeftPodWorkspace).
+// The suspension takes that pod or nothing, read under the runtime's pod lock (internal/daemon's
+// suspendIssue). "" binds no pod. A release before this field refuses a row that carries it
+// (DisallowUnknownFields), so a rollback waits for such rows to run too (docs/kubernetes.md,
+// "Rolling back the release that keeps no saved workspace").
 type IssueSuspend struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
@@ -2448,21 +2610,29 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // a rollback waits for such rows to run (docs/kubernetes.md, "Rolling back the release that keeps
 // no saved workspace").
 //
-// PodUID, on a launcher's row, is the pod the pass read the runtime holding when it queued the
-// check (pods.IdleView.PodUID), "" where it could not say: a read the launcher made of another pod
-// is evidence of that pod alone, and is discarded (internal/daemon's checkIssueWorkspace and
-// checkLeftPodWorkspace), and the teardown and the suspension that a clean read lets through take
-// that pod or nothing (IssueRelease.PodUID, IssueSuspend.PodUID).
+// PodUID, on a launcher's row and on a role's row alike, is the pod the pass read the runtime
+// holding when it queued the check (pods.IdleView.PodUID), "" where it could not say: a read made
+// in another pod, through the launcher, through a role's shim or the fallback reader of a shim that
+// cannot read, is evidence of that pod alone, and is discarded (internal/daemon's
+// checkIssueWorkspace and checkLeftPodWorkspace), and the teardown and the suspension that a clean
+// read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
+// IssueSuspend.PodUID).
 type IssueWorkspaceCheck struct {
-	Tree           string       `json:"tree"`
-	Generation     uint64       `json:"generation"`
-	TreeGeneration uint64       `json:"treeGeneration"`
-	Role           claim.Role   `json:"role"`
-	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
-	TurnStart      time.Time    `json:"turnStart,omitzero"`
-	Launcher       bool         `json:"launcher,omitempty"`
-	Close          bool         `json:"close,omitempty"`
-	PodUID         string       `json:"podUid,omitempty"`
+	Tree           string     `json:"tree"`
+	Generation     uint64     `json:"generation"`
+	TreeGeneration uint64     `json:"treeGeneration"`
+	Role           claim.Role `json:"role"`
+	// Claim is the claim whose shim is asked, the live claim that works the first of the steps the
+	// check reads for (internal/daemon's checkClaim), where it is not Role's own token
+	// (SuperviseClaimNamed). A row that names none asks Role's own claim (ClaimOrOwn), as a row the
+	// release before wrote does. A launcher's row names none, since no claim's shim reads it. A
+	// release before this field refuses a row that carries it (DisallowUnknownFields).
+	Claim      claim.Token  `json:"claim,omitempty"`
+	CloseRoles []claim.Role `json:"closeRoles,omitempty"`
+	TurnStart  time.Time    `json:"turnStart,omitzero"`
+	Launcher   bool         `json:"launcher,omitempty"`
+	Close      bool         `json:"close,omitempty"`
+	PodUID     string       `json:"podUid,omitempty"`
 	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
 	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
 	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
@@ -2493,13 +2663,14 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // workspace held nothing that was not pushed. A new pod of a kept Sandbox mounts the volume the
 // last pod used.
 //
-// PodUID, on the teardown of a release whose launcher reads the workspace first, is the pod that
-// check reads (IssueWorkspaceCheck.PodUID): the teardown takes that pod or nothing, read under the
-// runtime's pod lock, and a pod that took its place since cancels the release (internal/daemon's
-// releaseIssue). "" binds no pod. A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so a rollback waits for such rows to run, an issue_release row behind
-// its check among them (docs/kubernetes.md, "Rolling back the release that keeps no saved
-// workspace").
+// PodUID, on the teardown of a release whose check reads the workspace first, through a live role
+// or the pod's launcher, is the pod that check was queued over (IssueWorkspaceCheck.PodUID): the
+// teardown takes that pod or nothing, read under the runtime's pod lock, whether a clean read or a
+// person's confirmation of a pod no path can read let it through, and a pod that took its place
+// since cancels the release (internal/daemon's releaseIssue). "" binds no pod. A release before
+// this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such
+// rows to run, an issue_release row behind its check among them (docs/kubernetes.md, "Rolling back
+// the release that keeps no saved workspace").
 type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`
@@ -2640,7 +2811,7 @@ func validConflictDelivery(role string, c ConflictDelivery) error {
 // in the order the deployment gates it, empty for a deployment that gates nothing.
 //
 // The row belongs to no issue: its issue column holds Project itself, the bare key, which the
-// same split_part every reader scopes a row by answers. The daemon publishes at every boot and
+// generated project column used by the readers also holds. The daemon publishes at every boot and
 // keeps no record of what it last published, so the route is what decides whether anything
 // changed; a boot whose list matches the stored one writes no row there and appends no event.
 type GatedStepsPublish struct {
@@ -2698,9 +2869,10 @@ type DesignNewsReconcile struct{}
 
 func (DesignNewsReconcile) OutboxKind() OutboxKind { return OutboxKindDesignChanges }
 
-// RoleHoldersPublish writes the session of each Legion role of Issue whose claim holds it
-// (supervise.HoldsRole) onto the issue's Dispatch row (PUT /api/v1/issues/{key}/role-holders),
-// which Dispatch reads to take the role of a result from the session that wrote it. The payload
+// RoleHoldersPublish writes the session of each claim of Issue that holds a Legion role
+// (supervise.HoldsRole) onto the issue's Dispatch row by session (PUT
+// /api/v2/issues/{key}/role-holder-session-set, dispatch.HTTPClient.PutRoleHolders), which
+// Dispatch reads to take the role of a result from the session that wrote it. The payload
 // names the issue alone: the executor reads the set from the claims when the row runs
 // (publishRoleHolders), so a row queued before a claim ended sends the set without it, and two
 // events of one issue never publish a stale set.
@@ -2759,7 +2931,8 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // /api/v1/issues/{key}/steps/{id}): the start of the step, its end, or the report alone of a
 // completion that landed after that end (workflow's reportEndedStep). ID is the record's id, a
 // uuid every write of one run of the step computes, and the row's issue column is the issue. Each
-// other field is a field of the route's body under the same name.
+// other field is a field of the route's body under the same name, but the commits (StartCommit and
+// EndCommit), which Dispatch takes on a route of their own.
 //
 // Dispatch writes each field once and keeps every field a write leaves out, so the writes of one
 // run merge in any order and a write that runs again changes nothing. Every write carries the
@@ -2774,6 +2947,14 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // role was set to. Answers is each model that answered the step's agent, with its calls. A nil
 // Answers says the end does not know them, and a pointer to an empty list is a step with no call.
 // A pointer to a nil list is refused where it is queued (validateOutboxPayload).
+//
+// Profile is written by the end of a step alone too, as Model is: the role profile the launch of
+// the step's agent ran (`legacy` or `rebuilt`), which that launch's claim_launches row names
+// (workflow.StepAgent), so `dispatch steps` reads which roles a run's agent was started on. Nil
+// where the end reads none, a launch of the release before the profile among them: the record
+// names no profile then rather than a guess. The release before decodes a step_record row
+// strictly, so a rollback takes this key off the queued rows (store migration
+// 20261205230000_launch_profile's way back).
 type StepRecord struct {
 	ID         string        `json:"id"`
 	Task       string        `json:"task"`
@@ -2787,11 +2968,17 @@ type StepRecord struct {
 	Model      *string       `json:"model,omitempty"`
 	SetModel   *string       `json:"set_model,omitempty"`
 	Answers    *[]ModelCalls `json:"answers,omitempty"`
+	Profile    *string       `json:"profile,omitempty"`
 	StartedAt  *time.Time    `json:"started_at,omitempty"`
 	EndedAt    *time.Time    `json:"ended_at,omitempty"`
 	Result     *string       `json:"result,omitempty"`
 	ReturnedTo *int          `json:"returned_to,omitempty"`
 	Report     *string       `json:"report,omitempty"`
+	// StartCommit and EndCommit are the commits the run of the step started and ended at. Each is
+	// nil where the write does not name it. The release before decodes strictly, so the way back
+	// of 20261208143936_step_commits takes the two off each queued record.
+	StartCommit *string `json:"startCommit,omitempty"`
+	EndCommit   *string `json:"endCommit,omitempty"`
 	// PlanRating is the rating the retro gave the plan, with its reason: the one write that carries
 	// it is the retro's rating, which Dispatch takes on the record's rating route
 	// (dispatch.HTTPClient.PutStep), and every other write leaves it out. It is embedded, so its two
@@ -2890,28 +3077,33 @@ type IssueBranch struct {
 	// Generation is the issue generation the branch is created for. A row of an earlier generation,
 	// or of a tree that lingers, finishes without acting.
 	Generation uint64 `json:"generation"`
-	// From is where a next change's branch starts: the base the issue's last pull request merged
-	// into and the head that was merged, from the issue's merge snapshot. It is nil for every
-	// generation that is no next change, whose branch is made at the default branch as before. A
-	// next change whose snapshot knows neither carries a From that names neither, which starts at
-	// the recorded default branch and moves no branch GitHub has (the daemon's startBranchAtBase).
+	// From is where a next change's branch starts: the base the merge it starts from merged into
+	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in
+	// the issue's own repository). It is nil for every generation that is no next change, and for a
+	// next change whose run merged nothing in the issue's own repository, whose branch is made at
+	// the default branch as before. A next change whose start merge knows neither carries a From
+	// that names neither, which starts at the recorded default branch and moves no branch GitHub
+	// has (the daemon's startBranchAtBase).
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
 	From *BranchFrom `json:"from,omitempty"`
 }
 
-// BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the issue's
-// last pull request merged into, and MergedHead, the final head that was merged. A field the merge
-// snapshot does not know is empty, and stays so: no reader invents it.
+// BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the merge
+// it starts from merged into, and MergedHead, the final head that was merged
+// (Issue.NextChangeStart). A field that merge does not know is empty, and stays so: no reader
+// invents it.
 type BranchFrom struct {
 	Base       string `json:"base,omitempty"`
 	MergedHead string `json:"mergedHead,omitempty"`
 }
 
 // IssueBranchOf builds an issue's branch row: the row of the issue's generation, with From set
-// from its merge snapshot where that generation is a next change (Issue.NextChange is the
-// generation) and a merge stands, and nil for any other generation. The engine builds the row of
-// every first phase here (workflow's gateOpened), so the first phase of a next change queues a
+// from the merge its next change starts from (Issue.NextChangeStart) where that generation is a
+// next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
+// generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
+// another repository. The engine builds the row of every first phase here (workflow's
+// gateOpened), so the first phase of a next change queues a
 // row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
 // tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
 // re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
@@ -2922,8 +3114,8 @@ type BranchFrom struct {
 // GitHub has (the daemon's issueBranch).
 func IssueBranchOf(issue Issue) IssueBranch {
 	row := IssueBranch{Generation: issue.Generation}
-	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.Merge.Merged() {
-		row.From = &BranchFrom{Base: issue.Merge.Base, MergedHead: issue.Merge.Head}
+	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.NextChangeStart.Merged() {
+		row.From = &BranchFrom{Base: issue.NextChangeStart.Base, MergedHead: issue.NextChangeStart.Head}
 	}
 	return row
 }
@@ -2953,8 +3145,12 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
 // its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
-// carries them back as a fact the judge of the close reads. Generation is the generation the read
-// was queued for. One row stands for an issue at a time.
+// carries them back as a fact the judge of the close reads. Generation is the generation the issue
+// stood at when the row was queued. The read carries back the generation of the issue record when
+// the read begins (the daemon's closeRead), so no reader of this release reads Generation. The
+// field stays because the outbox decodes a payload strictly and refuses an unknown field, so a row
+// an older daemon queued must still decode, and an older daemon tags its read with it. One row
+// stands for an issue at a time.
 type CloseRead struct {
 	Generation uint64 `json:"generation"`
 }
@@ -3109,20 +3305,11 @@ type MergeReadAnswer struct {
 // production any more.
 //
 // Look is the look the check stood at when the wake was named, so a row left over from an earlier
-// look starts nothing; OpenedAt is the check instance it was named for
-// (ProductionCheck.OpenedAt), since a later merge of the same issue replaces the check and counts
-// its looks from one again — zero names no instance and is not fenced. WakeAt is the wake the row
-// was queued for (ProductionCheck.WakeAt, at the microsecond), so a row whose wake the check no
-// longer records, the one a failure between looks moved, starts nothing either; zero, a row a
-// release before this field queued, is not fenced. Reason is what the wake is, for the look's
-// wake and the log: the checking agent's summary on its pending report, or the daemon's words of
-// the retry of a look nobody reported. Every row this release queues says which with exactly one
-// mark (workflow's nameWake): Retry marks the retry (workflow's endLook), whose look names it as
-// a retry (woken_by: retry), and Pending the agent's own wake, whose look gives the reason as the
-// agent's summary whatever words it opens with. A row an earlier release queued carries neither:
-// it is a retry where its reason is word for word that release's sentence of a retry, and
-// otherwise the agent's own wake, as that release's checking role read it (workflow's
-// queuedRetry).
+// look starts nothing. OpenedAt identifies the check; a zero opening can identify only the newest
+// check at generation zero. WakeAt fences the queued wake at microsecond precision, except for a
+// legacy zero wake. Reason carries the requested wake's summary or the daemon's retry reason.
+// Retry and Pending distinguish those causes; a legacy row with neither is classified from that
+// release's exact retry sentence (workflow's queuedRetry).
 type CheckWakeDue struct {
 	Look     int       `json:"look"`
 	OpenedAt time.Time `json:"openedAt,omitzero"`
@@ -3136,9 +3323,9 @@ func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
 // CheckLook is a look's bound: due at the look's wake plus the look bound, it ends look Look of
 // the issue's production check as a pending report would, when the look is still open then.
-// OpenedAt is the check instance the look is of (ProductionCheck.OpenedAt): a later merge of the
-// same issue replaces the check and counts its looks from one again, and a bound row of the
-// replaced check's look must not end the new check's; zero names no instance and is not fenced.
+// OpenedAt identifies the check whose look ends. A look bound from one merge must not end a
+// look of another check just because its number matches. A zero opening can identify only
+// the newest check at generation zero.
 type CheckLook struct {
 	Look     int       `json:"look"`
 	OpenedAt time.Time `json:"openedAt,omitzero"`
@@ -3148,7 +3335,11 @@ func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
 
 // CheckBound is the whole check's bound, due at its bound_at: it starts the check's last look, or
 // defers while a look is open.
-type CheckBound struct{}
+type CheckBound struct {
+	// OpenedAt identifies the check whose whole-check bound is due. A zero opening from the
+	// release before reads as the issue's newest check.
+	OpenedAt time.Time `json:"openedAt,omitzero"`
+}
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
 
@@ -3194,24 +3385,28 @@ func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }
 // so it refuses a row that carries one.
 type PhaseEnded struct {
 	Role     claim.Role           `json:"role"`
+	Claim    claim.Token          `json:"claim,omitempty"`
 	From     phase.Phase          `json:"from"`
 	To       phase.Phase          `json:"to"`
 	Reason   string               `json:"reason"`
 	Project  string               `json:"project,omitempty"`
 	Children []texts.NotDoneIssue `json:"children,omitempty"`
 	// MergeForward is the merge forward the move into awaiting_children dropped while it was still
-	// open and not withdrawn (PullRequest.MergeForward, OpenMergeForward), nil where it dropped none.
+	// open and not withdrawn (PullRequest.MergeForward, OpenMergeForward), nil where it dropped
+	// none, and nil where the claim the row is for is also the claim of the worker on the step of
+	// the role the merge forward was asked of, one agent on both steps, which a role message tells
+	// of it (workflow's awaitChildren).
 	MergeForward *DroppedMergeForward `json:"mergeForward,omitempty"`
 }
 
 // DroppedMergeForward is a merge forward a move into awaiting_children dropped while it was open
 // (PhaseEnded.MergeForward): Head is the head the merge forward was asked of, Base the base branch
 // it was to merge forward onto that head, and Role the role it was asked of (MergeForward.Asked):
-// the implementer, or the merger for an ask made in merging. Its one writer, workflow's
-// awaitChildren, sets Role on every value, and no release before this one wrote a row that carries
-// the type, since such a release refuses a row with `mergeForward` (PhaseEnded). The row's
-// validation refuses a dropped merge forward whose role is neither of the two, so no reader meets
-// an empty role.
+// the agent of the task's implementation step, or the merger for an ask made in merging. Its one
+// writer, workflow's awaitChildren, sets Role on every value, and no release before this one wrote
+// a row that carries the type, since such a release refuses a row with `mergeForward`
+// (PhaseEnded). The row's validation refuses a dropped merge forward whose role no ask goes to
+// (MergeForwardReaches), so no reader meets an empty role.
 type DroppedMergeForward struct {
 	Head string     `json:"head"`
 	Base string     `json:"base"`
@@ -3244,7 +3439,7 @@ func (PhaseEnded) OutboxKind() OutboxKind { return OutboxKindPhaseEnded }
 // of it, finish a merge it began and begin none; where it was asked of another role, write and
 // push nothing more and put what it found on the Dispatch issue — that the issue's next task comes
 // once its children are finished, and that nothing of its own is stopped, are its prompt's
-// (go/worker-common.md).
+// (roles/pod.md).
 func (p PhaseEnded) Record(issue string) texts.PhaseEndedRecord {
 	ended := texts.PhaseEndedRecord{RoleHead: texts.RoleHead{Kind: texts.PhaseEnded, Issue: issue}, Phase: p.From, To: p.To,
 		HeldReason: p.Reason}
@@ -3297,6 +3492,11 @@ type HookPrompt struct {
 	Counts      map[string]int `json:"counts"`
 	PullRequest string         `json:"pullRequest,omitempty"`
 	Prompt      string         `json:"prompt"`
+	// Claim is the claim the prompt is for, the agent that works Role's step in the round the move
+	// opened, where it is not Role's own token (SuperviseClaimNamed). A row that names none, a row
+	// a release before wrote among them, is for Role's own token (ClaimOrOwn). A release before
+	// this field refuses a row that carries it (DisallowUnknownFields).
+	Claim claim.Token `json:"claim,omitempty"`
 }
 
 func (HookPrompt) OutboxKind() OutboxKind { return OutboxKindHookPrompt }
@@ -3378,17 +3578,18 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 // reached a session, so an ask that finished undelivered is lost, not given, and the daemon's
 // sweep writes the claim a new row of this kind at a later tick.
 type UpdateAsk struct {
-	Role       claim.Role `json:"role"`
-	Round      string     `json:"round"`
-	Pod        string     `json:"pod,omitempty"`
-	Images     []string   `json:"images,omitempty"`
-	Settings   []string   `json:"settings,omitempty"`
-	BuiltFrom  string     `json:"builtFrom,omitempty"`
-	Repository string     `json:"repository,omitempty"`
-	Reasons    string     `json:"reasons,omitempty"`
-	BreaksPod  bool       `json:"breaksPod,omitempty"`
-	EndsAt     time.Time  `json:"endsAt,omitzero"`
-	Text       string     `json:"text,omitempty"`
+	Role       claim.Role  `json:"role"`
+	Claim      claim.Token `json:"claim,omitempty"`
+	Round      string      `json:"round"`
+	Pod        string      `json:"pod,omitempty"`
+	Images     []string    `json:"images,omitempty"`
+	Settings   []string    `json:"settings,omitempty"`
+	BuiltFrom  string      `json:"builtFrom,omitempty"`
+	Repository string      `json:"repository,omitempty"`
+	Reasons    string      `json:"reasons,omitempty"`
+	BreaksPod  bool        `json:"breaksPod,omitempty"`
+	EndsAt     time.Time   `json:"endsAt,omitzero"`
+	Text       string      `json:"text,omitempty"`
 }
 
 func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }
@@ -3397,7 +3598,7 @@ func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }
 // (supervise.UpdateTask, whose ask to a role that creates no commit names no push), with the
 // round's facts the row carries and the facts every ask gives.
 func (p UpdateAsk) Record(issue string) texts.UpdateAskRecord {
-	ask := supervise.UpdateTask(issue, p.Role, p.Round, p.Pod, nil, p.Reasons, p.EndsAt)
+	ask := supervise.UpdateTask(issue, p.Round, p.Pod, nil, p.Reasons, p.EndsAt)
 	ask.Images, ask.Settings, ask.BuiltFrom, ask.Repository = p.Images, p.Settings, p.BuiltFrom, p.Repository
 	if p.BreaksPod {
 		ask.BreaksPod = true
@@ -3418,16 +3619,33 @@ func (p UpdateAsk) Record(issue string) texts.UpdateAskRecord {
 // at each of those waits, and a later failed read would hold back a message an earlier read had
 // already decided. A durable row, rather than a read held in memory, is what a restart between the
 // event and the read cannot lose, since the event is acknowledged once its transaction commits.
+// repoOrIssues is the repository a row names, repo, and its issue's, issueRepo, for a row that
+// names none: a payload that names a pull request by its number names its repository since
+// dispatch://INFRA-5910, and the release before read each such row in its issue's repository, so a
+// row it wrote means that one.
+func repoOrIssues(repo, issueRepo string) string {
+	if repo == "" {
+		return issueRepo
+	}
+	return repo
+}
+
 type MergeQueueRead struct {
+	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 }
 
 func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead }
 
+// RepoOf is the repository of the pull request the row reads, for a row of an issue whose
+// repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
+func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
+
 // MergeQueueRemoval tells the issue's merger, on the merger's own role topic, that the pull request
 // left the merge queue at Head. The fact the merge-queue read applies writes it when GitHub did not
-// report the pull request merged (MergeQueueRead). Number is the pull request and Head the head
+// report the pull request merged (MergeQueueRead). Repo and Number are the pull request, its
+// repository "" in a row of the release before, which means the issue's (RepoOf), and Head the head
 // that left the queue. Unread is that no read of GitHub succeeded, so the daemon does not know
 // whether GitHub merged the pull request, and the message says so. GitHub's event names no reason
 // for the removal, so the merger reads the reason on GitHub itself. The row names no role: the
@@ -3444,6 +3662,7 @@ func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead 
 // out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
 // merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
+	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 	Unread bool   `json:"unread,omitempty"`
@@ -3451,12 +3670,10 @@ type MergeQueueRemoval struct {
 
 func (MergeQueueRemoval) OutboxKind() OutboxKind { return OutboxKindMergeQueueRemoval }
 
-// Record is the message for issue's merger, where repo is the repository the record holds the
-// pull request under (PullRequest.Repo): the kind's record, with the pull request as
-// owner/name#n, the head that left the queue, whether no read of GitHub succeeded, and, read or
-// unread, that GitHub's event names no reason for the removal and that the merger reads the pull
-// request and its removals on GitHub (texts.QueueEventReasonNone, texts.QueueReadOnGitHub), which
-// dispatch://INFRA-3274's R1 has the message say.
+// RepoOf preserves the issue repository for a queued row that predates repository identity.
+func (p MergeQueueRemoval) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
+
+// Record keeps the removal's event facts separate from the merger's standing instructions.
 func (p MergeQueueRemoval) Record(issue, repo string) texts.MergeQueueRemovalRecord {
 	return texts.MergeQueueRemovalRecord{
 		RoleHead:    texts.RoleHead{Kind: texts.MergeQueueRemoval, Issue: issue},
@@ -3493,12 +3710,17 @@ func (p MergeQueueRemoval) Record(issue, repo string) texts.MergeQueueRemovalRec
 // restart between the two reads loses nothing, since the first read's fact is acknowledged once
 // its transaction commits.
 type ConflictConfirm struct {
+	Repo        string    `json:"repo,omitempty"`
 	Number      int       `json:"number"`
 	Head        string    `json:"head"`
 	FirstReadAt time.Time `json:"firstReadAt"`
 }
 
 func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfirm }
+
+// RepoOf is the repository of the pull request the row reads again, for a row of an issue whose
+// repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
+func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
@@ -3507,8 +3729,9 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 type MergeForwardStep string
 
 const (
-	// MergeForwardAsk asks the role the daemon asks (MergeForwardAsker), the implementer before
-	// merging and the merger in merging, to merge the base forward onto the head and push.
+	// MergeForwardAsk asks the role the daemon asks, before merging the agent of the task's step
+	// that does its implementation work and in merging the merger, to merge the base forward onto
+	// the head and push (workflow's mergeForward).
 	MergeForwardAsk MergeForwardStep = "ask"
 	// MergeForwardHold tells the worker of the phase the issue stays in, when that is the
 	// planner, the tester, the reviewer, the merger or, at step, the role of the running step, to
@@ -3516,27 +3739,29 @@ const (
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
-	// MergeForwardReview is written by nothing: a forward merge after the reviewer's approval
-	// asks no new review. A stored review row, which asks the reviewer to approve the head a
-	// landed merge left, can still be in the table at deploy. The outbox
+	// MergeForwardReview is written by nothing: the daemon starts no review round for a forward
+	// merge, and the merger merges the head it left as MergedHeadApproval says. A
+	// stored review row, which asks the reviewer to approve the head a landed merge left, can still
+	// be in the table at deploy. The outbox
 	// decodes and validates each row it runs (DecodeOutboxPayload, validateOutboxPayload), and a
 	// payload the decode refuses is a row that retries for ever, so the step stays decodable; and
 	// such a row is delivered as written (Message), because a merger task composed with it waits
 	// for that review's approval.
 	MergeForwardReview MergeForwardStep = "review"
-	// MergeForwardWithdrawn tells the implementer that the merge forward it was asked for is no
-	// longer its work: the merger is asked for the same head (workflow's mergeForward), and one
-	// merge of one head has one asked role at a time.
+	// MergeForwardWithdrawn tells the agent of the task's implementation step (the implementer of
+	// the default steps) that the merge forward it was asked for is no longer its work: the merger
+	// is asked for the same head (workflow's mergeForward), and one merge of one head has one asked
+	// role at a time.
 	MergeForwardWithdrawn MergeForwardStep = "withdrawn"
 )
 
 // mergeForwardRoles is Legion's roles each step of a merge forward may go to: the ask to the
-// implementer or the merger, whose merge it is (MergeForwardAsker, which only in merging names
-// the merger); the hold to a worker of the phase the issue stays in that is neither the role
-// asked, whom the ask tells, nor the architect, whom the checks-red notice tells; the landed to the
-// worker of that phase, the merger included, which in merging made the merge and learns from it
-// to merge the new head once the checks the repository requires pass; the review, which nothing
-// writes, to the reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
+// implementer, or in merging to the merger, whose merge it is; the hold to a worker of the phase
+// the issue stays in that is neither the role asked, whom the ask tells, nor the architect, whom
+// the checks-red notice tells; the landed to the worker of that phase, the merger included, which
+// in merging made the merge and learns from it to merge the new head as MergedHeadApproval says;
+// the review, which nothing writes, to the reviewer; and the withdrawal to the implementer, whose
+// ask the merger's ends. The
 // hold and the landed go to each role that works the head in the
 // workspace every role of the issue shares: the planner, whose step may follow the implementer's,
 // the tester, the reviewer, and the merger, which is held in merging while another role's merge
@@ -3552,11 +3777,13 @@ var mergeForwardRoles = map[MergeForwardStep][]claim.Role{
 // MergeForwardReaches says whether step of a merge forward goes to role (mergeForwardRoles): the
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
 // (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
-// phase-ended message names by the ask. The hold and the landed also go to a role the deployment
-// defines, the worker of a step that runs as step, which reads the head as the tester and the
-// reviewer do.
+// phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
+// to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
+// of the type implementation whose role has another name than implementer (workflow's
+// implementationAgent), which a role's name alone does not tell, and the hold and the landed to the
+// worker of a step that runs as step, which reads the head as the tester and the reviewer do.
 func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
-	if (step == MergeForwardHold || step == MergeForwardLanded) && claim.IsDeploymentRole(role) {
+	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsDeploymentRole(role) {
 		return true
 	}
 	return slices.Contains(mergeForwardRoles[step], role)
@@ -3565,11 +3792,11 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // MergeForwardWorker is the worker of issue at the phase at, the role that works it there
 // (Issue.WorkerAt: the role of its first running step at at, which at step is the role the plan
 // names, or the role phase.RoleFor gives at where no step runs there), and whether step of a merge
-// forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule the workflow
-// addresses the hold and the landed by (workflow's mergeForward, heldWorker, which the start's
-// hold and the completion fence read, and mergeForwardLanded) and a row of either is validated
-// against (validateOutboxPayload): each goes to the worker of the phase it names, and to no other
-// role.
+// forward, a hold or a landed, goes to it
+// (MergeForwardReaches). It is the one rule the workflow addresses the hold and the landed by
+// (workflow's mergeForward, heldWorker, which the start's hold and the completion fence read, and
+// mergeForwardLanded) and a row of either is validated against (validateOutboxPayload): each goes
+// to the worker of the phase it names, and to no other role.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
 	worker := issue.WorkerAt(at)
 	return worker, MergeForwardReaches(step, worker)
@@ -3596,38 +3823,40 @@ func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 }
 
 // MergeForwardOwedAt says whether the role asked names (MergeForward.Asked) still owes the merge
-// while the issue stands at at (StandsAt): the merger's ask while the issue stands in merging,
-// where the merge is its own; the implementer's ask made in implementing while it stands in
-// implementing, which that ask covers alone; the implementer's ask made in any later phase
-// wherever the issue stands, merging included, where the merger is held for it; and never once the
-// implementer was told that the ask is no longer its work (MergeForward.Withdrawn). An ask that
-// records no asked role, which a daemon before cybermonklabs/legion#4979 wrote, reads as the
-// implementer's. An asked role whose claim ended still owes it: the head still conflicts, a worker
-// that goes on at it makes work the merge replaces, and the ready of that role's next launch asks
-// it again (workflow's askAgainAtLaunch).
-func MergeForwardOwedAt(asked MergeForward, at phase.Phase) bool {
+// while issue stands at at (StandsAt): the merger's ask while the issue stands in merging, where
+// the merge is its own; the ask made at the task's implementation step (MergeForward.Own) while
+// the issue stands in the phase it was made in and the role that works the step there
+// (Issue.WorkerAt) is the role asked, which that ask covers alone; any other ask of the
+// implementation step's agent (the implementer, or a role of the type implementation under
+// another name) wherever the issue stands, merging included, where the merger is held for it; and
+// never once that agent was told that the ask is no longer its work (MergeForward.Withdrawn). An
+// ask that records no asked role, which a daemon before cybermonklabs/legion#4979 wrote, reads as
+// the implementer's. An asked role whose claim ended still owes it: the head still conflicts, a
+// worker that goes on at it makes work the merge replaces, and the ready of that role's next
+// launch asks it again (workflow's askAgainAtLaunch).
+func MergeForwardOwedAt(asked MergeForward, issue Issue, at phase.Phase) bool {
 	switch {
 	case asked.Withdrawn:
 		return false
 	case asked.Asked() == claim.RoleMerger:
 		return at == phase.Merging
-	case asked.Phase == phase.Implementing:
-		return at == phase.Implementing
+	case asked.Own:
+		return at == asked.Phase && issue.WorkerAt(at) == asked.Asked()
 	}
 	return true
 }
 
 // OwedMergeForward is the record's open ask of the head pr stands at (OpenMergeForward) while its
-// asked role owes the merge where the issue stands at at (MergeForwardOwedAt), and whether it is.
+// asked role owes the merge where issue stands at at (MergeForwardOwedAt), and whether it is.
 // It is the one rule of whether the merge of that head is owed to a role, which every reader of the
 // ask reads: the workflow's mergeForward, which asks no second role while it is; the hold at each
 // start and the completion fence (MergeForwardHolds); the landed message (mergeForwardLanded); the
 // delivery of each row (leftMergeForwardAt); the ask sent again at the asked role's next launch
 // (askAgainAtLaunch) and to the merger's launch at the move into merging (askMergerAtEntry); and
 // the ask queued at a reopen (askAtReopen).
-func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
+func OwedMergeForward(pr PullRequest, issue Issue, at phase.Phase) (MergeForward, bool) {
 	asked, open := OpenMergeForward(pr)
-	return asked, open && MergeForwardOwedAt(asked, at)
+	return asked, open && MergeForwardOwedAt(asked, issue, at)
 }
 
 // MergeForwardHolds says whether the merge forward pr records (PullRequest.MergeForward) holds
@@ -3637,18 +3866,18 @@ func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 // MergeForwardHold: at step the role of the running step, issue.WorkerAt(step), which the plan names
 // and the phase alone cannot), and role is not the role the ask names (MergeForward.Asked). Such a
 // hold told role to stop writing the workspace, not to complete at the head pr stands at, and to
-// wait for the daemon's landed message (MergeForwardLanded). So an ask of the implementer made
-// after implementing holds the planner, the tester, the reviewer, the merger or the role of the
-// running step of each phase the issue stands in until it lands, whether the ask was made in that
-// phase or carried into it, and an ask that records no asked role, which a daemon before
-// cybermonklabs/legion#4979 wrote, holds them alike. The ask made in implementing holds nobody,
-// since it covers implementing alone, whose worker is the role asked; the merger's ask in merging
-// holds nobody either, since merging's worker is the merger. The
-// role asked is never held: the merge is its own open work, the implementer's in implementing and
-// in retro alike and the merger's in merging, so the ask goes to it and no hold does, and reminding
-// it of that work is what the reminder is for. The architect in accepting is held by nothing, its
-// checks-red notice being what tells it. A nil pr, one that records no ask, one that is not open,
-// an ask that landed and an ask the implementer was told is withdrawn hold nothing.
+// wait for the daemon's landed message (MergeForwardLanded). So an ask of the implementation step's
+// agent made away from that step holds the planner, the tester, the reviewer, the merger or the
+// role of the running step of each phase the issue stands in until it lands, whether the ask was
+// made in that phase or carried into it, and an ask that records no asked role, which a daemon
+// before cybermonklabs/legion#4979 wrote, holds them alike. The ask made at the implementation step
+// (MergeForward.Own) holds nobody, since it covers that step alone, whose worker is the role asked;
+// the merger's ask in merging holds nobody either, since merging's worker is the merger. The role
+// asked is never held: the merge is its own open work, the implementation step's agent's at its
+// step and in retro alike and the merger's in merging, so the ask goes to it and no hold does, and
+// reminding it of that work is what the reminder is for. The architect in accepting is held by
+// nothing, its checks-red notice being what tells it. A nil pr, one that records no ask, one that
+// is not open, an ask that landed and an ask whose agent was told it is withdrawn hold nothing.
 //
 // It is the one rule the daemon holds a role to while a merge forward waits to land
 // (dispatch://INFRA-2746 R1): the hold of each worker a move, a retry, a launch's ready, the
@@ -3662,7 +3891,7 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, at phase.Phase, role claim.
 	if pr == nil {
 		return false
 	}
-	asked, owed := OwedMergeForward(*pr, at)
+	asked, owed := OwedMergeForward(*pr, issue, at)
 	if !owed {
 		return false
 	}
@@ -3696,19 +3925,21 @@ func NewConflictNotice(owner claim.Token, issue string, pr *PullRequest, deliver
 
 // MergeForwardMessage is one message of a merge forward (PullRequest.MergeForward,
 // dispatch://INFRA-4374 R1) to one role of the issue, on that role's own Envoy topic. The daemon
-// acts on a confirmed conflict without moving the issue out of its phase: it asks the implementer,
-// or in merging the merger (MergeForwardAsker, cybermonklabs/legion#4979), to merge Base forward onto
-// Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the phase the
-// issue stays in, where that is another role, to stop writing that workspace while the merge runs
-// (MergeForwardHold). Once a new head lands it tells that worker so (MergeForwardLanded). Where
-// the merger is asked for a head the implementer was asked to merge forward, it tells the
-// implementer that the merge is no longer its work (MergeForwardWithdrawn).
+// acts on a confirmed conflict without moving the issue out of its phase: it asks the agent of the
+// task's implementation step (workflow's implementationAgent: the implementer of the default
+// steps), or in merging the merger, to merge Base
+// forward onto Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the
+// phase the issue stays in, where that is another role, to stop writing that workspace while the
+// merge runs (MergeForwardHold). Once a new head lands it tells that worker so
+// (MergeForwardLanded). Where the merger is asked for a head the agent of the implementation step
+// was asked to merge forward, it tells that agent that the merge is no longer its work
+// (MergeForwardWithdrawn).
 //
 // Role is the recipient, and Step the message (mergeForwardRoles says which role each step goes
 // to). Head is the head that conflicted, Landed the head the merge left ("" before it lands), Base
-// the base branch ("" where the record holds none, PullRequest.Base), Phase the phase the issue
-// stays in, PullRequest the pull request's number, and Why the first of R0's reasons that held
-// (MergeForward.Why), which the ask and the hold state.
+// the base branch (empty where the record holds none), Phase the phase the issue stays in,
+// PullRequest the pull request's number, and Why the first conflict reason that held. Checks
+// names required checks with no pass on the head for ConflictCheckNotGreen, and none otherwise.
 //
 // SentLaunch is carried by an ask the workflow sent again at a launch of the asked role's claim
 // (workflow's askAgain): that launch. An ask queued at a reopen carries the launch after the
@@ -3724,8 +3955,8 @@ func NewConflictNotice(owner claim.Token, issue string, pr *PullRequest, deliver
 // a merge forward is owed").
 //
 // It is a row of its own kind rather than a RoleMessage, because a RoleMessage ends undelivered on
-// a released claim, and a released implementer must still be woken for the merge; its executor
-// follows the merge-queue removal's (MergeQueueRemoval).
+// a released claim, and a released agent of the implementation step must still be woken for the
+// merge; its executor follows the merge-queue removal's (MergeQueueRemoval).
 type MergeForwardMessage struct {
 	Role        claim.Role       `json:"role"`
 	Step        MergeForwardStep `json:"step"`
@@ -3733,16 +3964,23 @@ type MergeForwardMessage struct {
 	Landed      string           `json:"landed,omitempty"`
 	Base        string           `json:"base"`
 	Phase       phase.Phase      `json:"phase"`
+	Repo        string           `json:"repo,omitempty"`
 	PullRequest int              `json:"pullRequest"`
 	Why         ConflictWhy      `json:"why,omitempty"`
+	Checks      []string         `json:"checks,omitempty"`
 	SentLaunch  uint64           `json:"sentLaunch,omitempty"`
+	// Claim is the claim the message is for, the agent that works Role's step when the workflow
+	// writes it, where it is not Role's own token (SuperviseClaimNamed). A row that names none, a
+	// row a release before wrote among them, is for Role's own token (ClaimOrOwn). A release before
+	// this field refuses a row that carries it (DisallowUnknownFields).
+	Claim claim.Token `json:"claim,omitempty"`
 }
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
 
-// knownConflictWhy says whether why is one of R0's reasons (ConflictWhy). validateOutboxPayload
-// refuses a row whose why is none of them, save the empty why of a landed or a review, which
-// states no reason, so no message can go out with a reason its reader's prompt does not name.
+func (p MergeForwardMessage) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
+
+// knownConflictWhy refuses reasons no reader's prompt defines.
 func knownConflictWhy(why ConflictWhy) bool {
 	switch why {
 	case ConflictMergeNext, ConflictRulesUnread, ConflictRequiresCurrent, ConflictCheckNotGreen:
@@ -3769,67 +4007,32 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 	return ""
 }
 
-// Record is what the runner publishes for issue to Role, where repo is the repository the record
-// holds the pull request under (PullRequest.Repo). It is the record of the step's kind, with the
-// pull request as owner/name#n, the head that conflicted, the base where the record holds one, and
-// the phase the issue stays in. The ask and the hold name why the daemon acted; the landed and the
-// review name the head the merge left. The ask goes to the role asked (MergeForwardAsker): the
-// implementer, or in merging the merger, each with the same fields. It
-// also says that the head conflicts with its base, whether or not the record holds the base, and
-// names the issue branch the role asked pushes the merge to (claim.IssueBranch), which
-// dispatch://INFRA-4374's R0 and R1 have it say; it says that two of GitHub's reads found the head
-// conflicting (texts.ConflictReadsConfirmed), the confirmed conflict every ask is made for, as
-// an earlier release's ask said that a second read confirmed it; and an ask whose why is a required check that
-// has not passed says that GitHub runs no check on the head (texts.ChecksOnHeadNone), which R0 has
-// it say. The hold names the role asked, the implementer on every hold: before merging the
-// implementer is the role asked, and the merger is held only behind an ask of the implementer that
-// has not landed (MergeForwardHolds), as an earlier release's hold said that the implementer is asked. The
-// reviewer shares no workspace with the role asked: its $LEGION_WORKSPACE is its own clone of the
-// issue, which the merge does not change, and the daemon starts it again in a clone at the new
-// head before it tells it that head (supervise's ReviewHeadHolds). So the hold of a reviewer alone
-// says so, in the two fields an earlier release's reviewer hold said it by
-// (texts.HoldWorkspaceOwnClone, texts.HoldRelaunchAtNewHead); every other worker's hold has
-// neither, and its workspace is the one it shares with the implementer. The landed names the head
-// the merge left (Landed), and the review, a row an earlier daemon stored
-// (MergeForwardReview), which nothing writes now, names the review it asks for
-// (texts.MergeForwardReviewAsked), which R1 has it ask.
-// What each reader does with its message - the merge in the issue workspace and the push with no
-// handoff and no completion, the stop of every write and of a completion at the old head (the
-// reviewer's stop of its review, and what the relaunch at the new head ends and keeps), the read
-// of what the merge changed (for a merge of the base its remerge diff and the files the base
-// brought in, for any other new head the diff from the old head), the merger's merge of the new
-// head, which needs no new review and waits for the checks the repository requires, and the roles
-// the reviewer tells (the architect in every phase and, beside it, the worker of the phase the
-// issue stands in: the planner in planning, the tester in testing, the implementer in retro, the
-// merger in merging) - is its prompt's (internal/prompts/go/worker-common.md and the prompt of
-// each role). So is which roles share the issue workspace the merge is made in (every role of the
-// issue but the reviewer), which an earlier release's ask said, and what the merger's ask told the merger beside
-// the implementer's: that the merge and its conflict are its own to resolve, and that,
-// once its merge lands, the new head needs no new review and the merger merges it once the checks
-// the repository requires pass (internal/prompts/roles/merger.md).
-//
-// The withdrawal (texts.MergeForwardWithdrawnRecord) names the pull request, the head, the base and
-// the phase the issue stands in. That the merge forward the implementer was asked for is no longer
-// its work - the merger is asked for that head, or the issue moved where the ask no longer stands
-// (workflow's withdrawUnowed) - and that it merges and pushes nothing for that ask, with no handoff
-// and no completion for the message, since the daemon asks the role whose merge it is where the
-// next step needs it, are its prompt's.
-func (p MergeForwardMessage) Record(issue, repo string) any {
+// Record uses the current pull request to retain the asked agent's own-step assignment and
+// task branch. Standing merge, workspace and review instructions belong to the role prompts.
+func (p MergeForwardMessage) Record(issue string, pr PullRequest) any {
 	head := texts.RoleHead{Kind: p.Kind(), Issue: issue}
-	pull := texts.PullRequestRef(repo, p.PullRequest)
+	pull := texts.PullRequestRef(pr.Repo, p.PullRequest)
 	switch p.Step {
 	case MergeForwardAsk:
 		ask := texts.MergeForwardAskRecord{RoleHead: head, PullRequest: pull, Head: p.Head, ConflictsWith: p.Base, HeadConflictsWithBase: true,
-			ConflictReads: texts.ConflictReadsConfirmed, Phase: p.Phase, Why: string(p.Why), PushTo: claim.IssueBranch(issue)}
-		if p.Why == ConflictCheckNotGreen {
-			ask.ChecksOnHead = texts.ChecksOnHeadNone
+			ConflictReads: texts.ConflictReadsConfirmed, Phase: p.Phase, Why: string(p.Why), PushTo: claim.IssueBranch(issue),
+			Checks: p.Checks}
+		if pr.Branch != "" {
+			ask.PushTo = pr.Branch
+		}
+		if pr.MergeForward != nil && pr.MergeForward.Own && pr.MergeForward.Phase == p.Phase {
+			ask.OwnAssignment = true
 		}
 		return ask
 	case MergeForwardHold:
+		asked := claim.RoleImplementer
+		if pr.MergeForward != nil {
+			asked = pr.MergeForward.Asked()
+		}
 		hold := texts.MergeForwardHoldRecord{RoleHead: head, PullRequest: pull, Head: p.Head, ConflictsWith: p.Base, Phase: p.Phase, Why: string(p.Why),
-			Asked: claim.RoleImplementer}
+			Asked: asked, Checks: p.Checks}
 		if p.Role == claim.RoleReviewer {
-			hold.Workspace, hold.Relaunch = texts.HoldWorkspaceOwnClone, texts.HoldRelaunchAtNewHead
+			hold.Workspace, hold.Relaunch = texts.HoldWorkspaceShared, texts.HoldRelaunchAtNewHead
 		}
 		return hold
 	case MergeForwardLanded:
@@ -3855,6 +4058,55 @@ func (p MergeForwardMessage) Tells() claim.Role {
 	}
 	return ""
 }
+
+// PullRequestLinkRead is the daemon's read of a pull request that the row's issue links in Dispatch
+// (PullRequestLink): Repo and Number name it, in its own repository, which need not be the issue's.
+// A link whose pull request the record holds no row of is a link whose read is still owed, and the
+// read is what records it, or what refuses the link (LinkRefusal). It is a durable row rather than
+// a read held in memory for the reason MergeQueueRead is: a restart between the link and its read
+// loses nothing. The daemon's outbox runs it on the role-message lane (LaneRoleMessage).
+//
+// Cleared marks the read a clear of the issue's generation queues (workflow's rereadLinks), which
+// records the pull request only where GitHub shows it open (dispatch://INFRA-5910 D3): a merge or a
+// close the clear deleted is the earlier run's, and does not come back. Every other read, a new
+// link's, a link change's, a refused link's again or an event's of a pull request the record holds
+// no row of, carries none and records what GitHub shows, save a read of a link marked read with
+// nothing recorded (PullRequestLink.ClearedRead), which records nothing of a pull request GitHub
+// shows merged or closed either, and a read of a pull request GitHub merged or closed before the
+// issue's run began, which records nothing of it (D6). The executor carries it onto the read's fact
+// (intake.PullRequestLinkReadDone.Cleared). It is left out where false, so a read that is not a
+// clear's is written as before. No earlier release decodes the kind at all, and the way back of
+// 20261204192929 deletes every row of it, so the key needs no way back of its own.
+type PullRequestLinkRead struct {
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	Cleared bool   `json:"cleared,omitempty"`
+}
+
+func (PullRequestLinkRead) OutboxKind() OutboxKind { return OutboxKindPullRequestLinkRead }
+
+// PullRequestBranchRead is the daemon's read from GitHub, in the row's issue's repository and with
+// the implement App, of the open pull requests on each branch a task of the issue holds there
+// (Branches), as the per-issue read lists a task's branch (dispatch://INFRA-5910 D5). The workflow
+// queues it where Number of Repo, the last open pull request of the issue's set that held its close
+// (a link that holds it, or a task's own pull request), closed without a merge at the issue's
+// generation Generation, and decides nothing of that close in that transaction. It is a durable row
+// for the reason MergeQueueRead is: a restart between the close and the read loses nothing.
+type PullRequestBranchRead struct {
+	// Generation is the issue's generation at the close: the fact of a read queued at another
+	// generation decides nothing.
+	Generation uint64 `json:"generation"`
+	// Repo and Number name the pull request that closed, in its own repository, which need not be
+	// the issue's: a linked pull request is of the set too.
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	// Branches is each branch a task of the issue holds in the issue's repository
+	// (StoredPlan.HoldsBranch), in name order: the issue's own branch for an issue with no plan
+	// rows.
+	Branches []string `json:"branches"`
+}
+
+func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
 
 // retryBackoffDoublings is how many times a row's backoff doubles before it stops at
 // RetryBackoffMost.
@@ -4153,8 +4405,26 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindForwardMergeRead:
+		value := ForwardMergeRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindDesignChanges:
 		value := DesignNewsReconcile{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindPullRequestLinkRead:
+		value := PullRequestLinkRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindPullRequestBranchRead:
+		value := PullRequestBranchRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -4261,6 +4531,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Close && !value.Launcher {
 			return fmt.Errorf("a close's workspace check that stops no role is read by the pod's launcher")
 		}
+		if value.Launcher && value.Claim != "" {
+			return fmt.Errorf("a workspace check the pod's launcher reads is read by no claim's shim, so it names no claim")
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
+		}
 	case IssueRelease:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
@@ -4275,6 +4551,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if texts.IsControllerNotice(value.Kind) {
 			return fmt.Errorf("a %s notice is the controller's alone, so it goes in a controller notice and never to an architect", value.Kind)
+		}
+		if value.Claim != "" && value.Kind != texts.WorkerBackgroundStalled {
+			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
 		}
 		if (value.Kind == texts.CatchUp) != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -4329,10 +4608,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case ControllerNotice:
-		// The controller reads its own kinds and a copy of some of an architect's (a held notice,
-		// a worker-died): a kind of either notice form is one it may be told.
-		if !texts.IsNotice(value.Kind) {
-			return fmt.Errorf("a controller notice of kind %q, which is no notice kind on the list", value.Kind)
+		if _, classed := ControllerNoticeClass(value.Kind); !classed {
+			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
+			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
 		}
 		if value.Kind == ParkedDecisionNotice {
 			if !validDecisionKind(value.Decision) || value.Root == "" || value.Ref == "" || !PersonActor(value.Actor) {
@@ -4463,6 +4746,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			(value.Phase == "") != (value.Role == claim.RoleArchitect)) {
 			return fmt.Errorf("a supervise start for news alone carries no task and no entry, and names the phase of the holder it tells, or none for an architect")
 		}
+		if value.ReleaseResume && (value.Op != "start" || value.Phase != "" || value.Entry != 0 || value.CheckLook != 0 || value.News) {
+			return fmt.Errorf("a supervise release resume names a start with no phase, no entry, no look and no news")
+		}
 		if value.Kept != nil {
 			if value.Op != "start" || value.Task == "" {
 				return fmt.Errorf("only a supervise start with a task names the decisions it kept")
@@ -4498,6 +4784,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
+		}
+		if value.AfterSignOff && !signOffStart(value) {
+			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task and its entry, or a pause's start of that merger with no phase, no entry and no task, is marked so",
+				value.Op, value.Role, value.Phase)
 		}
 	case RoleMessage:
 		if value.Role == "" {
@@ -4607,6 +4897,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
 			return fmt.Errorf("a phase-ended message goes to the worker whose phase ended, never to an architect, which its awaiting-children notice tells; %q is neither", value.Role)
 		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
+		}
 		if value.From == "" || value.From == phase.AwaitingChildren || value.To != phase.AwaitingChildren {
 			return fmt.Errorf("a phase-ended message names the phase that ended and awaiting_children, the phase the parent waits in; it names %q and %q", value.From, value.To)
 		}
@@ -4620,11 +4913,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a phase-ended message that names a dropped merge forward names its head and its base; it names head %q and base %q", dropped.Head, dropped.Base)
 		}
 		// The role is one a merge forward's ask goes to (MergeForwardReaches on MergeForwardAsk),
-		// the role MergeForwardAsker names, which awaitChildren writes on every dropped merge
+		// the role asked (MergeForward.Asked), which awaitChildren writes on every dropped merge
 		// forward (DroppedMergeForward.Role): a row with another role, or none, would address its
 		// message to no role that was asked.
 		if dropped := value.MergeForward; dropped != nil && !MergeForwardReaches(MergeForwardAsk, dropped.Role) {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer or the merger; it names %q", dropped.Role)
+			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines; it names %q", dropped.Role)
 		}
 	case HookPrompt:
 		if value.Hook == "" {
@@ -4632,6 +4925,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
 			return fmt.Errorf("a hook prompt goes to a phase worker of the issue, never to an architect, whose own wake the daemon writes as a notice; %q is neither", value.Role)
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
 		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
@@ -4661,6 +4957,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("an update ask goes to a role whose process runs in the issue's pod, the architect among them; %q is no role", value.Role)
 		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
+		}
 		if value.Round == "" {
 			return fmt.Errorf("an update ask names the round it asks for")
 		}
@@ -4687,12 +4986,20 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.FirstReadAt.IsZero() {
 			return fmt.Errorf("a conflict confirm names when the first read it reads again was made; its read of #%d at %q names no time", value.Number, value.Head)
 		}
+	case ForwardMergeRead:
+		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
+			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
+				value.ID, value.Generation, value.Number, value.Head)
+		}
 	case MergeForwardMessage:
 		if _, known := mergeForwardRoles[value.Step]; !known {
 			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)
 		}
 		if !MergeForwardReaches(value.Step, value.Role) {
-			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer, the merger or a role of the deployment, a review to the reviewer, and a withdrawal to the implementer; a %s to %q is none of these", value.Step, value.Role)
+			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the deployment or the plan defines; a %s to %q is none of these", value.Step, value.Role)
+		}
+		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
 		}
 		// The base is named where the record holds one: a pull request recorded before the daemon
 		// kept the base holds none, and its message names the head and no base, as checks-red does.
@@ -4703,18 +5010,18 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if value.Phase == phase.Step {
 				// A row names no step of the task, so at step the worker it goes to, the role of the
 				// running step (MergeForwardWorker, Issue.WorkerAt), is held only to be a role the
-				// deployment defines, the one kind of role that runs a step there.
+				// deployment or the issue's plan defines, the one kind of role that runs a step there.
 				if !claim.IsDeploymentRole(value.Role) {
-					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment defines; a %s goes to %q", value.Phase, value.Step, value.Role)
+					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment or the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
 			} else if worker, _ := MergeForwardWorker(value.Step, Issue{}, value.Phase); worker != value.Role {
 				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q", value.Step, value.Phase, worker, value.Role)
 			}
 		}
-		// The merger is asked only where MergeForwardAsker names it, in merging. The implementer's ask
-		// is valid in every phase, so a row a daemon before cybermonklabs/legion#4979 queued past the
-		// review still reads.
-		if value.Step == MergeForwardAsk && value.Role == claim.RoleMerger && MergeForwardAsker(value.Phase) != claim.RoleMerger {
+		// The merger is asked only in merging. Another role's ask stays valid in merging: the ask of
+		// the implementation step's agent is owed there too, and a row that sends it again names the
+		// phase the issue stands at (workflow's mergeForwardMessageOf).
+		if value.Step == MergeForwardAsk && value.Role == claim.RoleMerger && value.Phase != phase.Merging {
 			return fmt.Errorf("a merge-forward ask goes to the merger only while the issue stands in merging; this one names %q", value.Phase)
 		}
 		landing := value.Step == MergeForwardLanded || value.Step == MergeForwardReview
@@ -4769,6 +5076,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.SetModel != nil && *value.SetModel != "" && !steprecord.AgentTextHolds(*value.SetModel) {
 			return fmt.Errorf("a step record's set model %q is not an agent's text Dispatch takes", *value.SetModel)
 		}
+		if value.Profile != nil && *value.Profile != "" && !steprecord.AgentTextHolds(*value.Profile) {
+			return fmt.Errorf("a step record's profile %q is not an agent's text Dispatch takes", *value.Profile)
+		}
 		if err := answersHold(value.Answers); err != nil {
 			return err
 		}
@@ -4777,6 +5087,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case PlanRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
+		}
+	case PullRequestLinkRead:
+		if value.Repo == "" || value.Number < 1 {
+			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
+				value.Repo, value.Number)
+		}
+	case PullRequestBranchRead:
+		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
+			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
+				value.Generation, value.Repo, value.Number, value.Branches)
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
@@ -4913,6 +5233,14 @@ const OwnerStepNotice NoticeKind = texts.OwnerStep
 // to a release that holds 20261202160500 (legion-v26.92.0 and later), and the way back of migration
 // 20261202160500 deletes them in a rollback to a release before it.
 const BranchRefusedNotice NoticeKind = texts.BranchRefused
+
+const (
+	PRMergedIntoBaseNotice  NoticeKind = texts.PRMergedIntoBase
+	WorkspaceNoReaderNotice NoticeKind = texts.WorkspaceNoReader
+	CloseWaitStandingNotice NoticeKind = texts.CloseWaitStanding
+	CloseWaitNoResultNotice NoticeKind = texts.CloseWaitNoResult
+	BaseMergedNotice        NoticeKind = texts.BaseMerged
+)
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left
 // that volume still above its low mark, or of the trimmer having switched itself off: the one
@@ -5057,6 +5385,78 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
+// NoticeClass says who acts on a notice. The controller receives wakes and escalations. The
+// daemon's alert route delivers operational alerts outside the controller when it has an alert
+// topic. Without a topic, alerts are logged as undelivered and reach no controller.
+type NoticeClass string
+
+// The three classes of a controller notice.
+const (
+	ClassWake       NoticeClass = "wake"
+	ClassEscalation NoticeClass = "escalation"
+	ClassAlert      NoticeClass = "alert"
+)
+
+// controllerNoticeClasses is the class of each kind a controller notice can carry, one row per
+// kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
+// classes is refused when its row is built or decoded (validateOutboxPayload).
+//
+// A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
+// a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
+// give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
+// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
+// whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
+// daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
+// controller lifts or names to the operator
+// (supervision.tellUpdateStalled), a program of the controller's own that the memory guard ended
+// (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
+// controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
+// after an issue closed by its checks, which the controller routes as it routes any defect
+// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), an issue whose next changes
+// reached a multiple of the round cap, where the controller decides whether the work goes on
+// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
+// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
+// (ArchitectEscalationNotice). An alert is a fault of the deployment
+// that the controller's job does not act on: a refused claim write, a session store that does not
+// answer, a tree root architect's stall whose stop the runtime did not confirm
+// (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
+// stopped short of the step that would free its stuck call (StallStoppedNotice).
+var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+	TriageNotice:              ClassWake,
+	SlotFreeNotice:            ClassWake,
+	TodoNotice:                ClassWake,
+	TickNotice:                ClassWake,
+	ParkedDecisionNotice:      ClassWake,
+	ProjectPausedNotice:       ClassWake,
+	ProjectResumedNotice:      ClassWake,
+	TreeStalledNotice:         ClassWake,
+	PodWaitHeldNotice:         ClassWake,
+	ArchitectStalledNotice:    ClassWake,
+	IntakeGaveUpNotice:        ClassWake,
+	"worker-died":             ClassWake,
+	WorkspaceKeptNotice:       ClassWake,
+	WorkspaceTakenNotice:      ClassWake,
+	WorkspaceNoReaderNotice:   ClassWake,
+	UpdateStalledNotice:       ClassWake,
+	MemoryGuardKillNotice:     ClassWake,
+	ProviderErrorsNotice:      ClassWake,
+	ClosedCheckFailedNotice:   ClassWake,
+	"next-change-count":       ClassWake,
+	"held":                    ClassEscalation,
+	ArchitectEscalationNotice: ClassEscalation,
+	ClaimWriteRefusedNotice:   ClassAlert,
+	"session-store-fault":     ClassAlert,
+	"worker-stalled":          ClassAlert,
+	StallStoppedNotice:        ClassAlert,
+}
+
+// ControllerNoticeClass is kind's class, and false for a kind no row of controllerNoticeClasses
+// classes, which no controller notice may carry.
+func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
+	class, classed := controllerNoticeClasses[kind]
+	return class, classed
+}
+
 // namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
 // or is a claim of another issue, so such a row is never written; a row that names none passes. The
 // claim's project is the executor's to check (SuperviseRequest.ClaimOf).
@@ -5070,7 +5470,7 @@ func namedClaim(named claim.Token, issue string) error {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
 	}
 	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
-		return fmt.Errorf("a supervise row names the claim %q, which is not of the issue %q", named, issue)
+		return fmt.Errorf("a row names the claim %q, which is not of the issue %q", named, issue)
 	}
 	return nil
 }

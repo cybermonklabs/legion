@@ -30,10 +30,11 @@
 # unless LEGION_E2E_KIND names a kind binary, which then makes it on that kind's own default. Its
 # busybox is the copy that file makes too. The pods run the worker image of the checkout's own
 # commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
-# `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which
-# `.github/workflows/worker-image.yaml` publishes for a pull request's head, and fails naming the
-# tag when the registry has none. The image's own `legion` runs the pods' workspace-init, so the
-# image must be built from the commit under proof. That is why
+# `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
+# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
+# makes it before the proof starts), and fails naming the tag when the registry has none. The
+# image's own `legion` runs the pods' workspace-init, so the image must be built from the commit
+# under proof. That is why
 # .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
 # `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
 # branch's head, and never on a label's merge commit, for which no image is built, or the
@@ -243,8 +244,10 @@ begin keep-refs-packed
 # (internal/launcher/gitpack.go). Each pack that lowers the count writes a line of its own.
 jj_refs=$clone/.git/refs/jj
 # jj_loose prints the loose refs under the clone's refs/jj as the launcher counts them (gitpack.go's
-# looseRefsUnder): every regular file whose name does not end in .lock.
-jj_loose() { in_pod find "$jj_refs" -type f ! -name '*.lock'; }
+# looseRefsUnder): every regular file whose name neither begins with a dot nor ends in .lock. git
+# reads no ref of a dot name, so refs/jj/keep/.keep, which the launcher writes before each pack to
+# keep that directory from emptying, is not one.
+jj_loose() { in_pod find "$jj_refs" -type f ! -name '.*' ! -name '*.lock'; }
 # packed_lines prints the lines of the roles container's log that say a pack lowered the count of
 # the clone's refs/jj. They are the launcher's own lines, so no role prefix precedes them.
 packed_lines() {

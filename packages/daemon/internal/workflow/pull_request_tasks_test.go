@@ -128,10 +128,10 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 // request on its own branch (a's #44, b's #45); c is done and keeps its pull request #46 open, on
 // the issue's branch, which it took; z needs all three and waits. The issue stands in reviewing, b's
 // phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
-// the architect, and never to b's reviewer. A person's request for changes on b's pull request
-// returns b to its implementer's step and leaves a testing. A request for changes on c's pull
-// request is recorded on c's row and moves no task. Each fact writes its own pull request's row and
-// leaves the other two as they were.
+// the architect, each message naming a's pull request and head, and never to b's reviewer. A
+// person's request for changes on b's pull request returns b to its implementer's step and leaves
+// a testing. A request for changes on c's pull request is recorded on c's row and moves no task.
+// Each fact writes its own pull request's row and leaves the other two as they were.
 //
 // Each of a and b runs a step of its own role: two tasks whose steps share a role share that
 // role's phases row, which is keyed by the issue and the role.

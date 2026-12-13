@@ -27,6 +27,7 @@ type CISettledRecord struct {
 	NotPassed         []CheckConclusion `json:"not_passed,omitempty"`
 	Skipped           []string          `json:"skipped,omitempty"`
 	EachSkippedCheck  string            `json:"each_skipped_check,omitempty"`
+	Neutral           []string          `json:"neutral,omitempty"`
 	NotPassedStatuses []StatusState     `json:"not_passed_statuses,omitempty"`
 	Passed            int               `json:"passed"`
 	PassedStatuses    int               `json:"passed_statuses,omitempty"`
@@ -40,6 +41,7 @@ const (
 	GateClosed    = "closed"
 	MergeHeld     = "held"
 	MergeReleased = "released"
+	MergeGoesOn   = "goes_on"
 )
 
 // GateMovedRecord is the message that the design gate of the tree opened or closed (workflow's
@@ -87,6 +89,7 @@ type ApprovedRoundStuckRecord struct {
 	NotPassed         []CheckConclusion `json:"not_passed,omitempty"`
 	Skipped           []string          `json:"skipped,omitempty"`
 	EachSkippedCheck  string            `json:"each_skipped_check,omitempty"`
+	Neutral           []string          `json:"neutral,omitempty"`
 	NotPassedStatuses []StatusState     `json:"not_passed_statuses,omitempty"`
 	Passed            int               `json:"passed"`
 	PassedStatuses    int               `json:"passed_statuses,omitempty"`
@@ -126,7 +129,7 @@ type MemoryKillRecord struct {
 
 // MemoryKillHeavyWork is where heavy work runs, which every memory-kill message says
 // (MemoryKillRecord.HeavyWorkRuns): where the deployment's instructions say. That heavy work runs
-// not in the pod is the prompt's (go/architect-common.md, roles/mechanics/headless.md).
+// not in the pod is the prompt's (roles/architect.md, roles/pod.md).
 const MemoryKillHeavyWork = "where_deployment_instructions_say"
 
 // MergeForwardAskRecord is the merge-forward ask to the role asked to merge the base forward
@@ -145,14 +148,10 @@ const MemoryKillHeavyWork = "where_deployment_instructions_say"
 // two reads found the head conflicting (roles/merger.md, #4979), so the count is a field too. What
 // the merger's ask said beside them - that the merge and its conflict are its own, and that, once
 // its merge lands, the new head needs no new review and the merger merges it once the checks the
-// repository requires pass - is the merger's prompt's (go/merger.md).
+// repository requires pass - is the merger's prompt's (roles/merger.md).
 //
-// An ask whose why is that a check the base requires has not passed on the head
-// (record.ConflictCheckNotGreen) also says that GitHub runs no check on that head
-// (ChecksOnHead, ChecksOnHeadNone), so the required check cannot pass on it until a merge lands:
-// R0 of dispatch://INFRA-4374 has the ask say that GitHub runs no required check on it, as an earlier release's
-// ask said for that why ("GitHub runs no checks on a head that conflicts with its base"), and R8
-// of dispatch://INFRA-3686 keeps it as a field.
+// For a required-check-not-green cause, Checks names the required checks with no pass on the head.
+// OwnAssignment says the asked agent's assignment and completion at this phase still stand.
 type MergeForwardAskRecord struct {
 	RoleHead
 	PullRequest           string      `json:"pull_request"`
@@ -162,7 +161,8 @@ type MergeForwardAskRecord struct {
 	ConflictReads         int         `json:"conflict_reads"`
 	Phase                 phase.Phase `json:"phase"`
 	Why                   string      `json:"why"`
-	ChecksOnHead          string      `json:"checks_on_head,omitempty"`
+	Checks                []string    `json:"checks,omitempty"`
+	OwnAssignment         bool        `json:"own_assignment,omitempty"`
 	PushTo                string      `json:"push_to"`
 }
 
@@ -171,30 +171,9 @@ type MergeForwardAskRecord struct {
 // the confirmed conflict every ask is made for (dispatch://INFRA-4374 R2, classify.ConflictRound).
 const ConflictReadsConfirmed = 2
 
-// ChecksOnHeadNone is what a merge-forward ask's checks_on_head says (MergeForwardAskRecord):
-// GitHub runs no check on a head that conflicts with its base.
-const ChecksOnHeadNone = "none"
-
-// MergeForwardHoldRecord is the message to the planner, the tester or the reviewer that holds the
-// phase, or to the merger of an issue that entered merging while the implementer's merge of the
-// head had not landed, that the implementer is asked to merge the base forward
-// (record.MergeForwardMessage, its hold): the facts of the ask, and the role asked to merge the
-// base forward (Asked), which on every hold is the implementer: before merging the implementer is
-// the role asked (record.MergeForwardAsker), and the merger is held only behind an ask of the
-// implementer that has not landed (record.MergeForwardHolds). An earlier release's hold said "The implementer is
-// asked to merge %s forward", and the merger's prompt says that such a message says the
-// implementer is asked (roles/merger.md, #4979), so it is a field. Which roles share the issue's
-// workspace with the implementer is the prompt's (go/worker-common.md).
-//
-// The reviewer shares no workspace with the implementer: it reads from a clone of its own, which
-// the merge does not change, and the daemon starts its process again in a clone at the new head
-// before it tells it that head (supervise's ReviewHeadHolds). An earlier release's hold to the reviewer said so,
-// that it was to stop its review where every other worker was to stop writing the workspace, and
-// that its session was kept while the relaunch ended its process and the jobs of its turn. The
-// reviewer's hold alone carries the two fields that say so: Workspace (HoldWorkspaceOwnClone) and
-// Relaunch (HoldRelaunchAtNewHead), as R8 of dispatch://INFRA-3686 keeps a fact the text gives as a
-// field. That the reviewer stops its review, and what the relaunch ends and keeps, are its
-// prompt's (go/worker-common.md). Every other worker's hold has neither.
+// MergeForwardHoldRecord carries the conflict, the missing passes and the implementation agent
+// asked to merge it. The reviewer shares the workspace too, but its process is relaunched at the
+// recorded new head before the landed message is delivered.
 type MergeForwardHoldRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -203,18 +182,15 @@ type MergeForwardHoldRecord struct {
 	Phase         phase.Phase `json:"phase"`
 	Why           string      `json:"why"`
 	Asked         claim.Role  `json:"asked"`
+	Checks        []string    `json:"checks,omitempty"`
 	Workspace     string      `json:"workspace,omitempty"`
 	Relaunch      string      `json:"relaunch,omitempty"`
 }
 
-// HoldWorkspaceOwnClone is what a merge-forward hold's workspace says (MergeForwardHoldRecord): the
-// reviewer's $LEGION_WORKSPACE is its own clone of the issue, not the issue workspace the
-// implementer merges in, and the merge does not change it.
-const HoldWorkspaceOwnClone = "own_clone"
+// HoldWorkspaceShared names the shared issue workspace the reviewer must preserve before relaunch.
+const HoldWorkspaceShared = "shared"
 
-// HoldRelaunchAtNewHead is what a merge-forward hold's relaunch says (MergeForwardHoldRecord): the
-// daemon starts the reviewer's process again, in a clone at the new head, before it tells the
-// reviewer that head. What the relaunch keeps and ends is the prompt's (go/worker-common.md).
+// HoldRelaunchAtNewHead keeps the reviewer's process fenced to the recorded head.
 const HoldRelaunchAtNewHead = "at_new_head"
 
 // MergeForwardLandedRecord is the message to that same worker that the merge forward landed
@@ -239,7 +215,7 @@ type MergeForwardLandedRecord struct {
 // approve the new head %s by its SHA, with the Legion footer of your review naming that head, or
 // request changes."). dispatch://INFRA-4374's R1 has the reviewer asked to read the merge and
 // approve the new head, and R8 of dispatch://INFRA-3686 keeps the review it asks for as a field
-// (ReviewAsked). That the reviewer reads the merge, and how, is its prompt's (go/reviewer.md).
+// (ReviewAsked). That the reviewer reads the merge, and how, is its prompt's (roles/reviewer.md).
 type MergeForwardReviewRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -304,31 +280,25 @@ func (r HookPromptRecord) Text() (string, error) {
 // dispatch://INFRA-3686's R8 keeps as fields, each as short fixed words: its R2's five steps in
 // its order, push (the branch, push_to), UpdateBackgroundStep (let each subagent and each
 // background job finish, or stop one that cannot end before the round ends, then commit and push
-// what it made), UpdateEvidenceStep (put a scratch file needed as evidence on Dispatch),
-// UpdateAnswerOp (the answer) and UpdateThen (end the turn); its R2's rule for background work
-// that ends after the answer, UpdateLateBackgroundWork (push what it made and answer again with
-// the same round, before that turn ends); UpdateEarlyEnd, when every answer brings the round's
-// end forward, its R1's rule: only once no role is in a turn or reports background work; and
-// UpdateNamedServices, the second of the four things its R2's steps say: a named service that the
-// role started is in no activity report and holds nothing (and goes with the pod, which
-// goes_with_pod says).
-//
-// A role that creates no commit and pushes nothing (the reviewer, supervise's createsNoCommit)
-// is asked the same two steps of background work with no commit and no push in them:
-// UpdateBackgroundStepNoCommit (let each subagent and each background job finish, or stop one that
-// cannot end before the round ends) and UpdateLateBackgroundWorkNoCommit (answer again with the
-// same round, before that turn ends), as an earlier release's ask to such a role said.
+// what it made), UpdateEvidenceStep (put code and scripts on the issue's branch, and logs and
+// evidence files in the storage the deployment names, linked from Dispatch), UpdateAnswerOp (the
+// answer) and UpdateThen (end the turn); its R2's rule for background work that ends after the
+// answer, UpdateLateBackgroundWork (push what it made and answer again with the same round,
+// before that turn ends); UpdateEarlyEnd, when every answer brings the round's end forward, its
+// R1's rule: only once no role is in a turn or reports background work; and UpdateNamedServices,
+// the second of the four things its R2's steps say: a named service that the role started is in
+// no activity report and holds nothing (and goes with the pod, which goes_with_pod says). Every
+// role is asked the same steps. A row an earlier release queued for a role that creates no commit
+// keeps the words that release gave it.
 const (
-	UpdateAnswerOp                   = "ready_for_update"
-	UpdateRestartsIn                 = "same_session"
-	UpdateBackgroundStep             = "finish_or_stop_then_push"
-	UpdateBackgroundStepNoCommit     = "finish_or_stop"
-	UpdateEvidenceStep               = "scratch_files_on_dispatch"
-	UpdateThen                       = "end_turn"
-	UpdateLateBackgroundWork         = "push_and_answer_again"
-	UpdateLateBackgroundWorkNoCommit = "answer_again"
-	UpdateEarlyEnd                   = "when_no_turn_or_background_work"
-	UpdateNamedServices              = "in_no_report_hold_nothing"
+	UpdateAnswerOp           = "ready_for_update"
+	UpdateRestartsIn         = "same_session"
+	UpdateBackgroundStep     = "finish_or_stop_then_push"
+	UpdateEvidenceStep       = "code_on_branch_evidence_in_storage"
+	UpdateThen               = "end_turn"
+	UpdateLateBackgroundWork = "push_and_answer_again"
+	UpdateEarlyEnd           = "when_no_turn_or_background_work"
+	UpdateNamedServices      = "in_no_report_hold_nothing"
 )
 
 // updateGoesWithPod is what goes with the pod when an update round ends, for a pod whose volume
@@ -353,10 +323,8 @@ var updateGoesWithPod = []string{"turn", "subagents", "background_jobs", "named_
 // ends after the answer; every_answer_brings_it_forward says that every answer brings the end
 // forward only once no role is in a turn or reports background work (dispatch://INFRA-4203 R1
 // and R3); and named_services, beside goes_with_pod, says that a named service the role started
-// is in no report and holds nothing (its R2). NewUpdateAsk sets them all. The ask to a role that
-// creates no commit (the reviewer) names no push_to, since that role pushes nothing, and its
-// background_work and late_background_work are the forms with no commit and no push
-// (UpdateBackgroundStepNoCommit, UpdateLateBackgroundWorkNoCommit). breaks_pod says that the round
+// is in no report and holds nothing (its R2). NewUpdateAsk sets them all, the same for every
+// role. breaks_pod says that the round
 // is over a drift that stops each role from working in the pod (runtime.Breaks), so the daemon
 // replaces the pod whatever the read of its workspace finds and tells the issue's architect what
 // it took; a round without it keeps the pod where that read finds work origin does not hold, or
@@ -490,7 +458,7 @@ type PodKeptRecord struct {
 // names no child in a field: its HeldReason is the reason the held start kept, which names the
 // open children in its words, and it carries no Children, MoreChildren or ListChildren. That no
 // task of the worker's follows, that a completion of the phase is refused, what the worker does
-// with its work, and that nothing of its own is stopped are its prompt's (go/worker-common.md).
+// with its work, and that nothing of its own is stopped are its prompt's (roles/pod.md).
 type PhaseEndedRecord struct {
 	RoleHead
 	Phase             phase.Phase    `json:"phase"`
@@ -554,22 +522,33 @@ type ConflictNoticeRecord struct {
 // forward request is open for the head.
 const MergeForwardNone = "none"
 
-// CapPromptRecord is the review round cap's prompt to each agent of a task (workflow's
-// recordRound). It names the issue, the task, the cap and the counted rounds, each prompted
-// agent's role and Envoy topic in step order, and the roles among them of implementation
-// steps (Writers). A deployment's own roles of these types are included. The readers' prompts
-// give the steps for agreeing one list of open findings and closing it with one final patch.
+// CapPromptRecord names each prompted agent and topic, the planning and testing agents that
+// revise the plan, and the implementation, testing and review agents that finish it. A missing
+// planning agent and a task with no planning step are distinct cases for the architect.
 type CapPromptRecord struct {
 	RoleHead
-	Task    string           `json:"task"`
-	Cap     int              `json:"cap"`
-	Counted int              `json:"counted"`
-	Agents  []CapPromptAgent `json:"agents"`
-	Writers []claim.Role     `json:"writers"`
+	Task            string           `json:"task"`
+	Cap             int              `json:"cap"`
+	Counted         int              `json:"counted"`
+	Agents          []CapPromptAgent `json:"agents"`
+	Remedy          []claim.Agent    `json:"remedy"`
+	PlanningUnnamed bool             `json:"planning_unnamed,omitempty"`
+	NoPlanningStep  bool             `json:"no_planning_step,omitempty"`
+	Finishers       []claim.Agent    `json:"finishers"`
 }
 
 // CapPromptAgent is one agent the cap prompted, at the role topic of its step's claim.
 type CapPromptAgent struct {
-	Role  claim.Role `json:"role"`
-	Topic string     `json:"topic"`
+	Role  claim.Role  `json:"role"`
+	Agent claim.Agent `json:"agent"`
+	Topic string      `json:"topic"`
+}
+
+// ClosedTurnRecord ends phase work on a kept turn without ending its retro or production look.
+type ClosedTurnRecord struct {
+	RoleHead
+	Status       string    `json:"status"`
+	By           string    `json:"by,omitempty"`
+	At           time.Time `json:"at,omitzero"`
+	RetroFollows bool      `json:"retro_follows,omitempty"`
 }

@@ -101,17 +101,16 @@ func describeSenderLimit(l *senderLimit) string {
 //
 // The sender is the session a secrets-broker token proved, else the request's trimmed
 // source_session (messageSender): sessionNotBound has already refused a body that names a session
-// the token does not, so a token's session is the sender whether the body names it or not. Two
-// messages are not counted, and both answer nil and nil, as no limit does. One is a message with no
-// sender, which is how the Legion daemon sends its notices (packages/daemon/internal/notify). The
-// other is a message whose source is not agent (contracts.MessageEnvelope writes agent for an absent
-// one), whatever credential the request presented: a secrets-broker token names the sender and does
-// not make the message count. Such a message is another system's delivery, Dispatch's or Envoy's
-// own among them, or a request its caller wrote itself. The Envoy tools send the source agent and
-// give an agent no argument for it, so the limit counts each of their messages that has a sender and
-// is not a security boundary.
+// the token does not. A daemon's own verified token (daemonCaller) identifies no session sender:
+// counting its outbox as one agent's sends would hold back its notices. Messages with no sender
+// and messages whose source is not agent are uncounted too. The Envoy tools send source agent and
+// give an agent no argument for it, so the limit counts their messages and is not a security
+// boundary.
 func (l *senderLimit) take(r *http.Request, item contracts.Envelope) (*senderCharge, *senderRefusal) {
 	if l == nil || item.Source != "agent" {
+		return nil, nil
+	}
+	if daemonCaller(r) {
 		return nil, nil
 	}
 	sender := messageSender(r, item.SourceSession)
@@ -209,7 +208,7 @@ func (c *senderCharge) forgive() {
 }
 
 // published marks the charge by the stream's answer to the route's publish of the message
-// (bus.Client.PublishAckWithin for the send route and bus.Client.PublishAckOn for the topic
+// (bus.Client.PublishAckWithinKeptFor for the send route and bus.Client.PublishAckOn for the topic
 // publish, through publishPastInProcess), the one rule the send route and the topic publish
 // share. A keep for the role's next holder that failed is charged by it too, through keepFailed:
 // every failed keep of a role-marked send (keepRoleSend), and on the publish route only a keep the

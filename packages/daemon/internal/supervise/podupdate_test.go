@@ -892,24 +892,8 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	}
 }
 
-// The ask states each fact of the round as a field (dispatch://INFRA-2981 R4): the round's id, the
-// branch to push to, the op that answers it, the moment the round ends in UTC, that every answer
-// brings that moment forward only when no role is in a turn or reports background work
-// (dispatch://INFRA-4203 R1, which its R3 has every_answer_brings_it_forward say) and that no
-// answer delays it, that only the role's own push keeps its work, what goes with the pod then —
-// each subagent, each background job and each named service that still runs among it — and that
-// the process starts again in the same session while its next task waits. It states as a field
-// too the step of the role's background work before it answers (dispatch://INFRA-4203 R2's step
-// 2, which dispatch://INFRA-3686's R8 keeps as a field: "a fact or a step that it has the text
-// give stays as a field"). The drift is named by the image's short digest and by each setting's
-// key, the account among them, and never by a value: a round of a new image and 30 changed
-// settings names the digest's first 12 hexadecimal characters and the 30 keys, and its fields
-// hold neither the whole digest nor any setting's value (dispatch://INFRA-321 R5). A round an
-// older daemon opened recorded the drift as text alone, and its ask names that text as one field.
-// The reviewer creates no commit and pushes nothing, so its ask names no branch to push to, and
-// its two fields of background work, before the answer and after it, ask no commit and no push
-// (finish_or_stop, answer_again), as an earlier release's ask to the reviewer said: "1. You create no commit,
-// so you push nothing." A round whose drift does not break the pod names no breaks_pod.
+// The update card states round facts without exposing setting values. Every role follows the
+// same preservation procedure; evidence locations come from the deployment, not the card.
 func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 	drift := runtime.DriftReasons{{
@@ -928,7 +912,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	}
 	items, reasons := drift.Items(), drift.Texts()
 
-	ask := UpdateTask("LEGION-209", claim.RoleImplementer, testRound, testRoundPod, items, strings.Join(reasons, ", "), endsAt)
+	ask := UpdateTask("LEGION-209", testRound, testRoundPod, items, strings.Join(reasons, ", "), endsAt)
 
 	if ask.Kind != texts.UpdateAsk || ask.Issue != "LEGION-209" || ask.Round != testRound || ask.Pod != testRoundPod {
 		t.Errorf("the ask is of kind %q, issue %q, round %q, pod %q; want update-ask, LEGION-209, %s, %s",
@@ -946,11 +930,11 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	if !ask.EndsAt.Equal(endsAt) || ask.EndsAt.Location() != time.UTC {
 		t.Errorf("the ask ends at %v, want %v in UTC", ask.EndsAt, endsAt.UTC())
 	}
-	if ask.PushTo != "legion/LEGION-209" || ask.BackgroundWork != "finish_or_stop_then_push" || ask.Evidence != "scratch_files_on_dispatch" ||
+	if ask.PushTo != "legion/LEGION-209" || ask.BackgroundWork != "finish_or_stop_then_push" || ask.Evidence != "code_on_branch_evidence_in_storage" ||
 		ask.Answer != "ready_for_update" || ask.Then != "end_turn" || ask.LateBackgroundWork != "push_and_answer_again" ||
 		ask.EveryAnswerBringsItForward != "when_no_turn_or_background_work" || !ask.NoAnswerDelaysIt || !ask.KeptByPushOnly ||
 		ask.Restart != "same_session" || !ask.NextTaskHeld {
-		t.Errorf("the ask states %+v, want the push to legion/LEGION-209, the background work finished or stopped and then pushed, a scratch file needed as evidence put on Dispatch, the ready_for_update op, the turn ended, late background work pushed and answered again, every answer bringing the end forward only when no turn or background work runs, no answer delaying it, only the push keeping work, the same session and the next task held", ask)
+		t.Errorf("the ask omits preservation facts: %+v", ask)
 	}
 	if ask.BreaksPod {
 		t.Errorf("the ask of a round whose drift breaks nothing names breaks_pod: true: %+v", ask)
@@ -968,19 +952,10 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 		}
 	}
 
-	older := UpdateTask("LEGION-209", claim.RoleImplementer, testRound, testRoundPod, nil, `image "sha256:1"`, endsAt)
+	older := UpdateTask("LEGION-209", testRound, testRoundPod, nil, `image "sha256:1"`, endsAt)
 	if older.Reasons != `image "sha256:1"` || len(older.Images) != 0 || len(older.Settings) != 0 {
 		t.Errorf("the ask of a round an older daemon opened names images %q, settings %q and reasons %q; want its text as the reasons alone",
 			older.Images, older.Settings, older.Reasons)
-	}
-
-	reviewer := UpdateTask("LEGION-209", claim.RoleReviewer, testRound, testRoundPod, items, strings.Join(reasons, ", "), endsAt)
-	if reviewer.PushTo != "" || reviewer.BackgroundWork != "finish_or_stop" || reviewer.LateBackgroundWork != "answer_again" {
-		t.Errorf("the reviewer's ask names the push %q, the background work %q and the late background work %q; want no push and the two steps with no commit, finish_or_stop and answer_again",
-			reviewer.PushTo, reviewer.BackgroundWork, reviewer.LateBackgroundWork)
-	}
-	if reviewer.Answer != ask.Answer || reviewer.Evidence != ask.Evidence || reviewer.Then != ask.Then || !slices.Equal(reviewer.GoesWithPod, ask.GoesWithPod) {
-		t.Errorf("the reviewer's ask states %+v, want every other step of the implementer's %+v", reviewer, ask)
 	}
 }
 
@@ -994,8 +969,8 @@ func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
 	reasons := runtime.BreakingDrift + "account default, now legion-worker"
 	for _, ask := range []texts.UpdateAskRecord{
-		UpdateTask("LEGION-209", claim.RoleImplementer, testRound, testRoundPod, []runtime.DriftItem{{Key: "account"}}, reasons, endsAt),
-		UpdateTask("LEGION-209", claim.RoleImplementer, testRound, testRoundPod, nil, reasons, endsAt),
+		UpdateTask("LEGION-209", testRound, testRoundPod, []runtime.DriftItem{{Key: "account"}}, reasons, endsAt),
+		UpdateTask("LEGION-209", testRound, testRoundPod, nil, reasons, endsAt),
 	} {
 		if ask.Round != testRound || !ask.BreaksPod || !ask.KeptByPushOnly {
 			t.Errorf("the ask of a round that breaks the pod is %+v, want its round, breaks_pod: true and only the push keeping work", ask)
@@ -1706,7 +1681,10 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 // is gone by the time the end is posted — this round replaced it, or something else did — so the
 // worker comes back on a new session and a new disk, where the launch is what starts it, and a
 // task telling it to continue would lift the ask's "start no new work" over a workspace that
-// holds none of its work.
+// holds none of its work. The older daemon's ask here was confirmed by the restart's question on a
+// turn that named no delivery, so that confirmation rests on no result and waits for one; with
+// none, the bound takes the ask back and the send drops it, as it drops every older daemon's ask,
+// so nothing is queued and nothing is sent.
 func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -1718,6 +1696,7 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
+	h.advance(pastARestartsBound)
 
 	h.wantRound("")
 	h.wantPrompts(1)

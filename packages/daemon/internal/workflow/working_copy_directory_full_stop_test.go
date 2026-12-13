@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -35,7 +34,9 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 		nowLine = "Working copy: branch legion/LEGION-208, directory " + root + "zeta/tools/LEGION-208."
 	)
 	engine := stepEngine(nil)
-	engine.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository, _ claim.Role) string { return root + repo.String() + "/" + key }
+	engine.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
+		return root + repo.String() + "/" + key
+	}
 	composed := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Title: "root", Phase: phase.Reviewing}
 	left, moved := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
 	oldFields := workingCopyFieldsOf(t, composed.Key, engine.cfg.WorkspaceDir, left)
@@ -55,7 +56,7 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 		// continue line, and which a send may leave as kept.
 		earlier bool
 	}{
-		{name: "a start", kept: task(composed, at, record.PhaseRow{}, nil, PhaseMove{})},
+		{name: "a start", kept: composedTask(t, composed, at, record.PhaseRow{}, nil, PhaseMove{})},
 		{name: "a resume", kept: taskText(PhaseResume(composed, at))},
 		{name: "a task that opens with the prose line", prose: true,
 			kept: oldLine + "\nContinue root. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."},
@@ -72,16 +73,16 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 			if len(tc.kept) < from+len(old) || tc.kept[from:from+len(old)] != old {
 				t.Fatalf("the kept task %q, want it to name %q at byte %d: the case's own premise", tc.kept, old, from)
 			}
-			if same := engine.WorkingCopyAtSend(tc.kept, composed.Key, left, claim.RoleReviewer); same != tc.kept {
-				t.Errorf("the task sent with no correction = %q,\nwant it as it was composed, %q: the working copy names the directory the process works already", same, tc.kept)
+			if same := engine.WorkingCopyAtSend(tc.kept, composed.Key, left); same != tc.kept {
+				t.Errorf("the task sent with no correction = %q,\nwant it as it was composed, %q: the line names the directory the process works already", same, tc.kept)
 			}
 			whole := tc.kept[:from] + now + tc.kept[from+len(old):]
-			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, moved, claim.RoleReviewer)
+			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, moved)
 			if sent != whole && (!tc.earlier || sent != tc.kept) {
 				t.Errorf("the task sent after the correction = %q,\nwant %q: the working copy of zeta/tools in the daemon's line or fields and every other byte as composed", sent, whole)
 			}
-			if again := engine.WorkingCopyAtSend(sent, composed.Key, moved, claim.RoleReviewer); again != sent {
-				t.Errorf("the same task sent a second time = %q,\nwant it as the first send left it, %q: a send of a working copy that already names the process's directory changes nothing", again, sent)
+			if again := engine.WorkingCopyAtSend(sent, composed.Key, moved); again != sent {
+				t.Errorf("the same task sent a second time = %q,\nwant it as the first send left it, %q: a send of a line that already names the process's directory changes nothing", again, sent)
 			}
 		})
 	}

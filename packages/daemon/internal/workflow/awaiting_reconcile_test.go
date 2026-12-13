@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -417,6 +418,37 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 		DocumentVersion: 13, GateOpen: new(false), GateArmed: new(true), Reason: &texts.Words{Text: "split it"}}
 	if !reflect.DeepEqual(control, wantControl) {
 		t.Fatalf("control resume task\n%+v\nwant\n%+v: no approval followed, the gate is closed at version 13", control, wantControl)
+	}
+}
+
+// The open gate's resume carries the design-approved wake even for a rebuilt architect.
+func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
+	t.Parallel()
+	answered := time.Date(2026, 11, 11, 20, 31, 58, 0, time.UTC)
+	approved := 13
+	waiting := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q", Since: record.EventMark{Seq: 8}}
+	open := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 13, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 23}}
+	closed := open
+	closed.LatestVersion = 14
+	steps := []record.DesignStep{record.DesignStepSpec}
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		wake bool
+	}{
+		{name: "the gate open", gate: open, wake: true},
+		{name: "the gate closed by a newer version", gate: closed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gates := specGates(tc.gate)
+			task := resumeTaskFor("LEGION-208", waiting, steps, gates, nil)
+			if strings.Contains(task, texts.DesignApprovedWake) != tc.wake {
+				t.Fatalf("the resume %q carries the design-approved wake %t, want %t", task, !tc.wake, tc.wake)
+			}
+			if open := readTaskOf(t, task).fields["gate_open"]; open != strconv.FormatBool(tc.wake) {
+				t.Fatalf("the resume names gate_open %q, want %t", open, tc.wake)
+			}
+		})
 	}
 }
 

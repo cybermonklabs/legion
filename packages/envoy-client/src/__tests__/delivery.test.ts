@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import {
   controllerToken,
@@ -8,21 +8,32 @@ import {
   isLegionRole,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
+  readDispatchPayload,
+  ReferencesPublishedEventPayloadSchema,
   roleToken,
   roleTopic,
+  WrittenAskRewriteEventPayloadSchema,
 } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode, encode } from "@toon-format/toon";
-import { keyedLayer } from "../../test/keyed-layer";
+import { captured } from "../../test/approval-readers";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
   INBOUND_CARD_MAX_BYTES,
   postDeliveryReply,
   renderInbound,
+  type RenderInboundResult,
   senderLabel,
 } from "../delivery";
 import { type ReadBlock, splitWordsBlocks } from "../words-block";
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchWriteUnsettledError,
+  writeStillRunning,
+} from "../dispatch-http";
 import { objectChainPastTheEncoder } from "./deep-json";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
@@ -74,7 +85,15 @@ function dispatchEvent(
     notify = true,
     quiet,
     createdAt = "2026-09-09T00:00:00Z",
-  }: { notify?: boolean; quiet?: boolean; createdAt?: string } = {}
+    issueKey = "DSP-1",
+    seq = 7,
+  }: {
+    notify?: boolean;
+    quiet?: boolean;
+    createdAt?: string;
+    issueKey?: string | null;
+    seq?: number;
+  } = {}
 ): string {
   return JSON.stringify(
     envelope({
@@ -85,8 +104,8 @@ function dispatchEvent(
       payload_summary: "Dispatch update",
       payload: JSON.stringify({
         id: 1,
-        issue_key: "DSP-1",
-        seq: 7,
+        issue_key: issueKey,
+        seq,
         type,
         actor: eventActor,
         notify,
@@ -833,6 +852,65 @@ describe("renderInbound dispatch events", () => {
       server.stop(true);
     }
   });
+
+  // The listener's delivery path and an agent's turn wait on a reply, so it ends at its own minute
+  // even where Dispatch says it is still running it, rather than at the end of the run Dispatch may
+  // still be making of it. It ends as still running, under its one key; where only silence put it
+  // in that wait, Dispatch may not hold it at all, and the error says that it may be running.
+  test.each([false, true])(
+    "a delivery reply ends at its named minute, after silence alone: %s",
+    async (silent) => {
+      jest.useFakeTimers();
+      const otherFetch = globalThis.fetch;
+      const keys: string[] = [];
+      globalThis.fetch = Object.assign(
+        keyedLayer(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+          return silent ? hang(init?.signal) : keyInFlight();
+        }),
+        { preconnect: otherFetch.preconnect }
+      ) as typeof fetch;
+      try {
+        const started = performance.now();
+        let ended: { at: number; error?: unknown } | undefined;
+        const reply = postDeliveryReply(
+          { url: "http://dispatch.test", credential: bearerCredential(REPLY_TOKEN) },
+          reader,
+          {
+            resource: "message",
+            id: "message-1",
+            attempt: 1,
+            mode: "btw",
+            replyPath: "/api/v1/messages/message-1/reply",
+            replyFields: {},
+            issueKey: null,
+            body: "status?",
+          },
+          { body: "green" }
+        ).then(
+          () => {
+            ended = { at: performance.now() - started };
+          },
+          (error: unknown) => {
+            ended = { at: performance.now() - started, error };
+          }
+        );
+        await turnsUntil("the reply to end at its named minute", () => ended !== undefined, {
+          each: () => jest.advanceTimersByTime(1_000),
+        });
+        await reply;
+
+        expect(ended?.at).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        expect(ended?.error).toBeInstanceOf(DispatchWriteUnsettledError);
+        expect(writeStillRunning(ended?.error)).toBe(true);
+        expect(ended?.error).toMatchObject({ key: keys[0], running: { told: !silent } });
+      } finally {
+        globalThis.fetch = otherFetch;
+        jest.useRealTimers();
+      }
+    }
+  );
 
   test("renders an issue-less targeted BTW with a reply address and an issue-less reply hint", () => {
     const frame = JSON.parse(targetedDispatchPayload) as {
@@ -2315,6 +2393,28 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test("a canonical body replaces the carried body even when the event did not mark it cut", () => {
+    for (const cut of [false, true]) {
+      const raw = dispatchEvent("comment.created", {
+        ...comment,
+        body: "The event's older words.",
+        ...(cut ? { body_truncated: true } : {}),
+      });
+      const rendered = renderInbound(raw, reader, undefined, {
+        body: "The words Dispatch holds now.",
+        edited_at: "2026-09-09T00:02:00Z",
+      });
+      const card = cardOf(rendered.content);
+      expect(rendered.skip).toBe(false);
+      expect(rendered.cutItem).toBeUndefined();
+      expect(card.blocks).toEqual([
+        { tag: "body", name: "body", text: "The words Dispatch holds now." },
+      ]);
+      expect(rendered.content).toContain('edited_at: "2026-09-09T00:02:00Z"');
+      expect(rendered.content).not.toContain("The event's older words.");
+    }
+  });
+
   test("surfaces the comment id before the body, and the message id, in rendered dispatch payloads", () => {
     const commentContent = renderInbound(
       dispatchEvent("comment.created", { ...comment }),
@@ -2444,7 +2544,7 @@ describe("renderInbound dispatch events", () => {
   });
 
   // The one thing `envoy_subscribe notifications.dispatch.issue.<KEY>.>` is for
-  // (skills/dispatch/SKILL.md): a session following an issue hears what the agents on it do.
+  // (skills/using-dispatch/SKILL.md): a session following an issue hears what the agents on it do.
   // Every such event carries notify false, because notify asks whether to wake the issue's route
   // and claimant, so a reader that skipped on notify saw none of them.
   test("shows an agent's comment on the issue topic it subscribed to", () => {
@@ -3686,6 +3786,14 @@ describe("what a card carries", () => {
     readonly once: readonly string[];
   }
 
+  interface FactsCase {
+    readonly label: string;
+    readonly rendered: RenderInboundResult;
+    readonly expected:
+      | { readonly skip: true }
+      | { readonly skip: false; readonly fields: Readonly<Record<string, unknown>> };
+  }
+
   /** The event types of the contract's `DispatchEvent` union, read from its source as the outbox's
    *  Go test reads them (`dispatchEventTypes`,
    *  packages/envoy/internal/dispatch/outbox/expects_reply_never_false_test.go): the one module of
@@ -3916,7 +4024,7 @@ describe("what a card carries", () => {
       eventActor: Readonly<Record<string, unknown>> = person
     ) => renderInbound(dispatchEvent(type, payload, eventActor, { createdAt: at }), reader).content;
     const dispatchCards: {
-      readonly [Type in EventType]: string | readonly [WordsCase, ...WordsCase[]];
+      readonly [Type in EventType]: string | FactsCase | readonly [WordsCase, ...WordsCase[]];
     } = {
       "project.created": "the project's row: its key, its name and its settings",
       "project.updated": "the project's row: its key, its name and its settings",
@@ -3945,6 +4053,77 @@ describe("what a card carries", () => {
       "artifact.created": "the document's row: its name and its versions",
       "artifact.renamed": "the document's row: its name and its versions",
       "artifact.removed": "the document's row: its name and its versions",
+      "artifact.restored": {
+        label: "a restored document carries its live row, not its document text",
+        rendered: renderInbound(
+          dispatchEvent(
+            "artifact.restored",
+            {
+              artifact: {
+                id: "a3e9ef1c-d395-4cc5-a199-83e7a38a3f43",
+                issue_key: "DSP-1",
+                project: "DSP",
+                session_id: null,
+                slug: "restored-note",
+                name: "restored-note.md",
+                kind: "doc",
+                primary: false,
+                created_by: { kind: "session", id: sender },
+                created_at: "2026-11-13T20:00:00Z",
+                versions: null,
+              },
+            },
+            person,
+            { createdAt: "2026-11-14T20:18:00Z", quiet: false }
+          ),
+          reader
+        ),
+        expected: {
+          skip: false,
+          fields: {
+            dispatch: {
+              owner: "DSP-1",
+              type: "artifact.restored",
+              actor: person,
+              payload: {
+                artifact: {
+                  id: "a3e9ef1c-d395-4cc5-a199-83e7a38a3f43",
+                  issue_key: "DSP-1",
+                  project: "DSP",
+                  slug: "restored-note",
+                  name: "restored-note.md",
+                  kind: "doc",
+                  created_by: { kind: "session", id: sender },
+                  created_at: "2026-11-13T20:00:00Z",
+                },
+              },
+            },
+          },
+        },
+      },
+      "references.published": {
+        label: "an ownerless late index publication is quiet even on a followed topic",
+        rendered: renderInbound(
+          dispatchEvent(
+            "references.published",
+            ReferencesPublishedEventPayloadSchema.parse({
+              artifact_id: "a3e9ef1c-d395-4cc5-a199-83e7a38a3f43",
+              version: 3,
+              version_event_id: 42,
+            }),
+            { kind: "system", id: "block-index" },
+            {
+              createdAt: "2026-11-14T20:19:00Z",
+              issueKey: null,
+              seq: 0,
+              notify: false,
+              quiet: true,
+            }
+          ),
+          reader
+        ),
+        expected: { skip: true },
+      },
       "document.retired":
         "the retired document's row and superseded approval, with the conversion's fixed reason",
       "artifact.version": "the version's number and the summary that names it, and the diff",
@@ -4010,6 +4189,63 @@ describe("what a card carries", () => {
       "ask.edited": "the ask, named by the head of its question, with no answer or reason",
       "ask.handed_back": "the ask, named by the head of its question, with no answer or reason",
       "ask.asked_of": "the ask, named by the head of its question, with no answer or reason",
+      "ask.rewriting": {
+        label: "a person's running Rewrite keeps its original wording off session cards",
+        rendered: renderInbound(
+          dispatchEvent(
+            "ask.rewriting",
+            WrittenAskRewriteEventPayloadSchema.parse({
+              id: "ask-1",
+              issue_key: "DSP-1",
+              artifact_id: null,
+              scope_artifact_id: "a3e9ef1c-d395-4cc5-a199-83e7a38a3f43",
+              rewrite: {
+                state: "rewriting",
+                by: "person",
+                at: "2026-11-14T20:20:00Z",
+                original: {
+                  body: "Which transport?\nKeep </body> in these original words.",
+                  options: [{ id: "json", label: "JSON API" }],
+                  multiple: false,
+                },
+              },
+            }),
+            person,
+            { createdAt: "2026-11-14T20:20:00Z", notify: false, quiet: true }
+          ),
+          reader
+        ),
+        expected: { skip: true },
+      },
+      "ask.rewrite_failed": {
+        label: "Dispatch's failed Rewrite reason is quiet bookkeeping, not a person's reply",
+        rendered: renderInbound(
+          dispatchEvent(
+            "ask.rewrite_failed",
+            WrittenAskRewriteEventPayloadSchema.parse({
+              id: "ask-1",
+              issue_key: "DSP-1",
+              artifact_id: null,
+              scope_artifact_id: "a3e9ef1c-d395-4cc5-a199-83e7a38a3f43",
+              rewrite: {
+                state: "failed",
+                by: "person",
+                at: "2026-11-14T20:21:00Z",
+                original: {
+                  body: "Which transport?\nKeep </body> in these original words.",
+                  options: [{ id: "json", label: "JSON API" }],
+                  multiple: false,
+                },
+                reason: "The rewrite changed an option id.\nThe original wording was kept.",
+              },
+            }),
+            { kind: "system", id: "dispatch-reviewer" },
+            { createdAt: "2026-11-14T20:21:00Z", notify: false, quiet: true }
+          ),
+          reader
+        ),
+        expected: { skip: true },
+      },
       "ask.answered": [
         {
           label: "an ask's answer with its options and its previous answer",
@@ -4375,6 +4611,23 @@ describe("what a card carries", () => {
     ).toEqual([]);
     for (const [type, row] of Object.entries(dispatchCards)) {
       if (typeof row === "string") continue;
+      if ("rendered" in row) {
+        const payload = row.rendered.envelope?.payload;
+        if (payload === undefined) throw new Error(`${row.label}: the event has no payload`);
+        const frame = readDispatchPayload(JSON.parse(payload));
+        if (frame.kind !== "event") throw new Error(`${row.label}: the event did not decode`);
+        expect(frame.event.type, row.label).toBe(type);
+        expect(row.rendered.envelope, row.label).toBeDefined();
+        expect(row.rendered.skip, row.label).toBe(row.expected.skip);
+        if (row.expected.skip) {
+          expect(row.rendered.content, row.label).toBe("");
+        } else {
+          const card = cardOf(row.rendered.content);
+          expect(card.envoy, row.label).toMatchObject(row.expected.fields);
+          expect(card.blocks, row.label).toEqual([]);
+        }
+        continue;
+      }
       for (const card of row) {
         // Each card is of its row's type, so each type that carries words has a card of its own.
         expect(
@@ -4897,5 +5150,79 @@ describe("what a card carries", () => {
       expect.arrayContaining(["catch-up", "tick", "ci-settled", "update-ask", "hook-prompt"])
     );
     expect(keptDecisions).toBe(2);
+  });
+});
+
+// The shared renderer reads a Dispatch frame through readDispatchPayload (T8 of the approval
+// reader inventory, `packages/contracts/src/approval-readers.test.ts`), whose event payload takes
+// every member. Three review events Dispatch's own event log answered
+// (`packages/contracts/fixtures/approval-readers/events.json`), `own_approved`, `carried_approved`
+// and `changes_requested`, each carried here in an envelope, render as a card on their issue, and
+// so does each with carried_from_version on its payload: a null one states nothing and leaves the
+// card as it was, and the carried approval's source version shows beside the reason that tells it
+// from the person's own approval.
+describe("the review events Dispatch's event log answered", () => {
+  const events = captured("events.json") as Record<string, Record<string, unknown>>;
+  const carriedReason =
+    "Carried forward from the approval of version 1: this version's text is that version's, unchanged.";
+
+  /** `event` as an Envoy envelope on its issue's subject carries it. */
+  function frame(event: Record<string, unknown>): string {
+    return JSON.stringify(
+      envelope({
+        event_id: `dispatch-${String(event.id)}`,
+        source: "dispatch",
+        source_event_id: String(event.id),
+        topic: legacyDispatchIssueSubject("READER-1", String(event.type)),
+        payload_summary: "Dispatch update",
+        payload: JSON.stringify(event),
+      })
+    );
+  }
+
+  /** Whether the renderer skips `raw`, and the Dispatch part of its card. */
+  function card(raw: string) {
+    const rendered = renderInbound(raw, reader);
+    const decoded = decode(rendered.content) as {
+      envoy: { dispatch: Record<string, unknown> & { payload: Record<string, unknown> } };
+    };
+    return { skip: rendered.skip, dispatch: decoded.envoy.dispatch };
+  }
+
+  test("baseline own and carried review frames stay readable", () => {
+    for (const [scenario, provenance] of [
+      ["own_approved", null],
+      ["carried_approved", 1],
+      ["changes_requested", null],
+    ] as const) {
+      const event = events[scenario];
+      if (event === undefined) throw new Error(`no ${scenario} event was captured`);
+      const payload = event.payload as Record<string, unknown>;
+      const baseline = card(frame(event));
+      expect(baseline.skip, scenario).toBe(false);
+      expect(baseline.dispatch, scenario).toMatchObject({
+        owner: "READER-1",
+        type: event.type,
+        payload: { name: payload.name, version: payload.version },
+      });
+      if (scenario === "carried_approved") {
+        expect(baseline.dispatch.payload.reason).toBe(carriedReason);
+      }
+
+      const withProvenance = {
+        ...event,
+        payload: { ...payload, carried_from_version: provenance },
+      };
+      const carried = card(frame(withProvenance));
+      expect(carried.skip, scenario).toBe(false);
+      expect(carried.dispatch, scenario).toEqual(
+        provenance === null
+          ? baseline.dispatch
+          : {
+              ...baseline.dispatch,
+              payload: { ...baseline.dispatch.payload, carried_from_version: provenance },
+            }
+      );
+    }
   });
 });

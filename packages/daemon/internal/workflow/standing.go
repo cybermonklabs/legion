@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -27,8 +28,10 @@ import (
 // reader's part and no other value in its place. A package outside this one gets a value of it
 // from WorkingCopy or StandingOf alone.
 type Standing struct {
-	facts texts.Standing
-	text  *texts.Words
+	facts            texts.Standing
+	text             *texts.Words
+	pullRequest      string
+	pullRequestState string
 }
 
 // Facts is the daemon's part of the standing, the fields a task states: for a reader that holds a
@@ -37,21 +40,16 @@ func (s Standing) Facts() texts.Standing { return s.facts }
 
 // WorkingCopy is the standing of a start of an issue with no plan rows, its working copy alone:
 // the issue's branch (claim.IssueBranch), which its workspace's bookmark names, and the directory
-// dir gives the issue's key on the repository its record holds for the worker of the issue's phase
-// (Config.WorkspaceDir, given RoleFor of issue.Phase: the reviewer's own clone for the reviewer,
-// the issue's workspace for every other role), none where dir is nil or gives none, or the record
-// holds no repository or one that does not parse: no launch of such a record reaches the runtime
-// (the daemon's workerSpawnSpec refuses it), so it has no directory to name. The task that holds
-// the issue's own branch is told these fields too, and a task on a branch of its own the fields of
-// its own working copy (taskWorkingCopy).
-//
+// dir gives the issue's key on the repository its record holds, shared by every role. Where the
+// record holds no valid repository or dir gives none, the standing names only the branch.
+// A task on a branch of its own names that task's working copy (taskWorkingCopy).
 // The working copy a task is composed with is the record's at the composing, and the task is kept
 // as composed (record.PhaseRow.EntryTask, the claim's pending delivery) and sent later. So every
 // send writes the working copy again for the process the task goes to (Engine.WorkingCopyAtSend),
-// from the repository that process was launched on (supervise's Claim.WorkingRepository) and its
-// role, and the two are the one writer's words (workingCopyAt): a correction of the issue's repository
+// from the repository that process was launched on (supervise's Claim.WorkingRepository),
+// by the same writer (workingCopyAt): a correction of the issue's repository
 // (record.Store.CorrectIssueRepository) moves the record at once and the process only at its next
-// launch, so the role is told the workspace it is in, and its next launch moves the directory.
+// launch, so the recipient is told the workspace it is in, and its next launch moves the directory.
 func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 	return workingCopyOf(issue, issue.Key, dir)
 }
@@ -61,11 +59,9 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 // for the branch of a task of its own that branch, legion/<KEY>.<part>, with the directory dir
 // gives the name of that task's working copy, <KEY>.<part> (workingCopyName), on the repository
 // the issue's record holds: the directory the runtime places that working copy at, beside the
-// issue's in the same directory of workspaces (workspace.Location), for the reviewer too, since the
-// reviewer's adoption of a task's branch takes that task's working copy in the issue's clone and
-// nothing is built on the reviewer's own clone. A branch of another issue, or of no task, is
-// refused, naming it: no task's row holds one, since record.Store.AssignTaskBranch gives each task
-// a name of its own issue's.
+// issue's in the same directory of workspaces (workspace.Location), for every role, the reviewer
+// included. A branch of another issue, or of no task, is refused: record.Store.AssignTaskBranch
+// gives each task a name of its own issue's.
 func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return WorkingCopy(issue, dir), nil
@@ -77,16 +73,14 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 	return workingCopyOf(issue, name, dir), nil
 }
 
-// workingCopyOf is the standing whose working copy names issue's working copy name
-// (workingCopyName) under the directory dir gives the worker of issue's phase (RoleFor) on the
-// repository issue's record holds, and the branch alone where the record holds no repository or
-// one that does not parse (WorkingCopy).
+// workingCopyOf names the working copy on the issue's recorded repository, or the branch alone
+// when that repository cannot be parsed.
 func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
-		return Standing{facts: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
+		return Standing{facts: workingCopyAt(name, ghrepo.Repository{}, nil)}
 	}
-	return Standing{facts: workingCopyAt(name, repo, RoleFor(issue.Phase), dir)}
+	return Standing{facts: workingCopyAt(name, repo, dir)}
 }
 
 // workingCopyName is the name of the working copy of the issue key on branch, which the working
@@ -106,18 +100,15 @@ func workingCopyName(key, branch string) (string, bool) {
 	return name, true
 }
 
-// WorkspaceDir is the directory the runtime starts role's process of the issue key in, when it
-// works repo (Config.WorkspaceDir), "" where it names none.
-type WorkspaceDir func(key string, repo ghrepo.Repository, role claim.Role) string
+// WorkspaceDir is the directory the runtime gives an issue working copy by repository and key
+// (Config.WorkspaceDir), "" where it names none.
+type WorkspaceDir func(key string, repo ghrepo.Repository) string
 
-// workingCopyAt is the working copy of the working copy name (workingCopyName: an issue key, or a
-// task's <KEY>.<part>) under the directory dir gives role's process of that name on repo, and the
-// branch alone where dir is nil or gives none: the one writer of the working copy, for a composing
-// (WorkingCopy, taskWorkingCopy) and for a send (Engine.WorkingCopyAtSend).
-func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) texts.Standing {
+// workingCopyAt is the working copy name's branch and directory, shared by every role.
+func workingCopyAt(name string, repo ghrepo.Repository, dir WorkspaceDir) texts.Standing {
 	at := texts.Standing{Branch: claim.IssueBranch(name)}
 	if dir != nil {
-		at.Directory = dir(name, repo, role)
+		at.Directory = dir(name, repo)
 	}
 	return at
 }
@@ -125,10 +116,9 @@ func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir Wor
 // WorkingCopyAtSend is task, a worker's task as this package composed it (task, PhaseResume) and
 // as it is kept until its send, with the working copy of the issue key written again from repo,
 // the repository the process the task goes to works (the daemon's workingCopy), the zero
-// Repository for a launch that named none, and role, that process's role: the working copy the
-// task names (keptWorkingCopy), the issue's own or, for a task on a branch of its own, that task's,
-// never the issue's in its place, under the directory this engine names (Config.WorkspaceDir) for
-// that role's process of that working copy on that repository, the zero one included, in the place
+// Repository for a launch that named none: the working copy the task names (keptWorkingCopy),
+// the issue's own or, for a task on a branch of its own, that task's, never the issue's in its
+// place, under the directory this engine names (Config.WorkspaceDir) on that repository, in place
 // of the one the task holds. Every other byte of the task is sent as it was kept. It is the one
 // place a kept task's working copy is found and replaced, and the daemon asks it at every send of
 // a worker's task (supervise's Deps.WorkingCopy).
@@ -136,9 +126,9 @@ func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir Wor
 // (workingCopyFields); a task an earlier release composed holds it as a line of prose
 // (workingCopyLine). A task in which neither is found is answered as it is: a task a release before
 // that line composed holds none, and so is a task whose working copy is already the one repo gives.
-func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository, role claim.Role) string {
+func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
 	name := keptWorkingCopy(task, key)
-	at := workingCopyAt(name, repo, role, e.cfg.WorkspaceDir)
+	at := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
 	if texts.Drawn(task) {
 		return workingCopyFields(task, at)
 	}
@@ -646,7 +636,81 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, worke
 			}
 		}
 	}
-	return standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return Standing{}, err
+	}
+	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	if err != nil {
+		return Standing{}, err
+	}
+	if pr != nil && pr.Number != 0 {
+		at.pullRequest = pullRequestRef(*pr)
+		at.pullRequestState = string(pr.State)
+	}
+	if worksLinks(s) {
+		pulls, err := e.issuePullRequests(ctx, tx, s.issue, pr)
+		if err != nil {
+			return Standing{}, err
+		}
+		at.facts.LinkedPullRequests = linkedPullRequestFacts(issue, pulls)
+		at.facts.NoOwnPullRequest = at.pullRequest == "" && len(at.facts.LinkedPullRequests) > 0
+	}
+	return at, nil
+}
+
+// linkedPullRequestFacts names each open linked pull request and each holding link whose row
+// cannot be read. Merging additionally names whether approval stands at each open head.
+func linkedPullRequestFacts(issue record.Issue, pulls scopedPulls) []texts.LinkedPullRequest {
+	var named []texts.LinkedPullRequest
+	for _, linked := range pulls.scoped {
+		item := texts.LinkedPullRequest{PullRequest: pullRequestRef(linked), Head: linked.HeadSHA}
+		if issue.Phase == phase.Merging {
+			approved := approvalStands(linked)
+			item.Approval = &approved
+		}
+		named = append(named, item)
+	}
+	for _, held := range pulls.holding {
+		named = append(named, texts.LinkedPullRequest{PullRequest: prName(held.link.Repo, held.link.Number), Hold: string(held.hold())})
+	}
+	return named
+}
+
+func approvalStands(pr record.PullRequest) bool {
+	d := pr.ReviewDecision
+	return d != nil && d.State == "approved" && classify.ApprovalStands(pr, d.Head)
+}
+
+// acceptancePart names each open pull request of the issue's set at its head, own first, and
+// every link holding the close whose row cannot be read.
+func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]texts.AcceptancePullRequest, error) {
+	set, err := e.pullRequestSet(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	at := func(pr record.PullRequest) texts.AcceptancePullRequest {
+		return texts.AcceptancePullRequest{PullRequest: pullRequestRef(pr), Head: pr.HeadSHA, Linked: pr.Linked}
+	}
+	var named []texts.AcceptancePullRequest
+	if own != nil && own.State == record.PullRequestOpen {
+		named = append(named, at(*own))
+	}
+	for _, pr := range set {
+		if pr.State == record.PullRequestOpen && (own == nil || !e.samePullRequest(pr, *own)) {
+			named = append(named, at(pr))
+		}
+	}
+	for _, held := range holds {
+		if held.row == nil {
+			named = append(named, texts.AcceptancePullRequest{PullRequest: prName(held.link.Repo, held.link.Number), Linked: true, Hold: string(held.hold())})
+		}
+	}
+	return named, nil
 }
 
 // standingText is standingPart's standing for the worker of issue's phase, from the walk w of its

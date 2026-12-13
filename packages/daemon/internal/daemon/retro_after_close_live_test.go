@@ -2,17 +2,16 @@
 
 // The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
-// check after a merge, and the retro of an open issue whose pull request merged sends its findings
-// to the tree's root architect the same way. Each retro's agent gets one task after the close,
-// whose fields say the issue is closed (`retro: after_close`) and where a finding goes
-// (`findings_to`), which the worker prompt reads as the retro moving it nowhere and the retro
-// skill's steps that move work back not applying; it completes with a plan rating, which the
-// daemon takes and the Dispatch stand-in records beside the retro's row; the issue's status stays
-// as the close left it; and an issue whose last run had its retro, or that Legion never started,
-// gets none.
-// scripts/e2e/retro-after-close.sh builds this driver with `-tags e2e` and owns the nats-server
-// and the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
-// whole-daemon live proof.
+// check after a merge. The retro task of an open issue whose pull request merged names
+// report_defect for an unmet requirement and omits the root architect's role topic.
+// After the close, each retro's agent gets one task. The task says that the issue is closed,
+// that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
+// and where a finding goes. The retro completes with a plan
+// rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
+// issue's status stays as the close left it; and an issue whose last run had its retro, or that
+// Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
+// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against, through the run
+// lib/live-daemon-proof.sh makes around every whole-daemon live proof.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // whole-daemon harness (startDaemonLogging). Facts enter only by the transports production has: the
@@ -47,7 +46,7 @@
 // row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
 // branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
 // (dispatch_board_test.go), which the script's negative control lays over main with it
-// (scripts/e2e/README.md, "retro-after-close.sh").
+// (scripts/e2e/docs/retro-after-close.md).
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
@@ -554,10 +553,10 @@ func (r *retroLive) closedInRetro() {
 	r.note("read back: no second retro task came, the retro row ended passed with the plan rating, and %s stays done", c)
 }
 
-// merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
-// while the issue is open, carries `phase: retro`, `findings_to` naming the test root's architect's
-// role topic, and no `retro` case; the retro completes; the child reaches merging with its merge
-// made, closes on its checks, and no retro task follows that close.
+// merged-early: a seventh child's pull request merges before its merging phase. While the issue
+// is open, its retro task names report_defect and omits the root architect's role topic. The retro
+// completes, the child reaches merging with its merge made, closes on its checks, and no retro
+// task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -569,11 +568,10 @@ func (r *retroLive) mergedEarly() {
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()
 	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
-	if fields := testfield.Fields(retro.Message); !isPhaseTask(retro.Message, phase.Retro) || fields["findings_to"] != topic || fields["retro"] != "" {
-		r.fail("%s's retro phase task names phase %q, findings_to %q and retro %q, want the retro, %s and no no-phase retro case: %s",
-			c, fields["phase"], fields["findings_to"], fields["retro"], topic, firstLine(retro.Message))
+	if fields := testfield.Fields(retro.Message); !isPhaseTask(retro.Message, phase.Retro) || fields["findings_to"] != "" || fields["retro"] != "" || strings.Contains(retro.Message, topic) {
+		r.fail("%s's open retro task has fields %v, want phase retro with no closed-retro case or root architect destination: %s", c, fields, firstLine(retro.Message))
 	}
-	r.note("read back: %s's retro task, while it is open, names %s as findings_to and no retro case", c, topic)
+	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
 	implementer.completeRetroInPhase(4)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)
@@ -1561,8 +1559,9 @@ func (r *retroLive) token(issue string, role claim.Role) claim.Token {
 
 // publishIssue publishes Dispatch's issue.updated event of key at status under parent ("" for
 // none), blocked_by blockers, on the next sequence, as actor's move makes one, and answers its event
-// id. The event stands for a write already on Dispatch's board, so the board shows it first, and
-// Dispatch's reads of key answer its links (linkedDispatch). A root carries the Legion label.
+// id, dispatch-<id>. The event stands for a write already on Dispatch's board, so the board shows
+// it first and stores the event (publishDispatch), and Dispatch's reads of key answer its links
+// (linkedDispatch). A root carries the Legion label.
 func (r *retroLive) publishIssue(actor map[string]string, key, status, parent string, blockers []string, handed bool) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)
@@ -1582,14 +1581,10 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": seq, "issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": issue,
 	})
-	if err != nil {
-		r.fail("encode the Dispatch event: %v", err)
-	}
-	return r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, seq), string(payload))
 }
 
 // person is a person's move of key to status from the Dispatch dashboard.
@@ -1827,7 +1822,7 @@ func (r *retroLive) publishReviewBy(number int, author, footer string) {
 	if err != nil {
 		r.fail("encode the review: %v", err)
 	}
-	r.publish(fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
+	r.publish(fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
 }
 
 // signOff is the test root's architect answering in a turn of its own and signing off issue, a

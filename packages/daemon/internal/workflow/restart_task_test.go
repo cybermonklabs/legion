@@ -331,8 +331,8 @@ func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing
 	if len(starts) != 1 {
 		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the gate's start, which was never sent", starts)
 	}
-	if start := starts[0]; start.Phase != phase.Step || start.Entry != 2 || !strings.Contains(start.Task, restartedBy) {
-		t.Fatalf("the critic's start after the todo = %+v, want the restart's: a start of step at entry 2 whose task holds %q", start, restartedBy)
+	if start := starts[0]; start.Phase != phase.Step || start.Entry != 2 || readTaskOf(t, start.Task).fields["restarted"] != RestartedByTodo {
+		t.Fatalf("the critic's start after the todo = %+v, want a start of step at entry 2 restarted by todo", start)
 	}
 }
 

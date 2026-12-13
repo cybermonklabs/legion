@@ -187,6 +187,10 @@ func (b *goldenBuild) notices(r goldenRendering) {
 			Adopting: adopting, Claim: waiting, Holder: reporting},
 			goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "work", []string{"subagent", "async-job"}[:r.n],
 				"reported_at", r.at(-400), "adopting", adopting, "claim", string(waiting), "holder", string(reporting)))
+		b.notice(r, "adopting-turn", arch, texts.WorkerBackgroundStalledRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkerBackgroundStalled, Issue: issue.Key},
+			Role: claim.RoleTester, Phase: issue.Phase, StoodFor: (400 * time.Minute).String(), Adopting: adopting, Claim: waiting, Holder: reporting, Turn: true},
+			goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "stood_for", (400*time.Minute).String(),
+				"adopting", adopting, "claim", string(waiting), "holder", string(reporting), "turn", true))
 	}
 
 	// held: a carried hold, a failure's, and an escalation with the architect's words.
@@ -225,26 +229,22 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	// (dispatch://INFRA-1442's R5).
 	b.notice(r, "cap-no-conflict", arch, workflow.PRBlockedNotice(issue.Key, "", 5+r.n, 5+r.n, 0, record.CapPrompt{}),
 		goldenWant("issue", issue.Key, "cap", 5+r.n, "counted", 5+r.n, "conflict_rounds", 0))
-	// A cap that prompted the agents of the task (workflow.CapPrompt, as recordRound builds the
-	// prompt the notice is built from), which the notice names in the order of the steps (prompted)
-	// with those of them that record the list and close it with one final patch (writers): the
-	// agents of the default steps in one rendering, and in the other a task with two steps of the
-	// type implementation, a role the deployment defines among them (goldenCapTasks). Where the
-	// agent of the task's implementation step could not be named, the cap prompts the others and
-	// the notice names no writer.
 	one, two, none := goldenCapTasks(r)
 	for _, c := range []struct {
-		variant string
-		steps   []goldenCapStep
+		variant     string
+		steps, plan []goldenCapStep
 	}{
-		{"cap-prompted", [][]goldenCapStep{one, two}[r.n-1]},
-		{"cap-prompted-no-writer", none},
+		{"cap-prompted", [][]goldenCapStep{one, two}[r.n-1], [][]goldenCapStep{one, two}[r.n-1]},
+		{"cap-planning-unnamed", none, one},
+		{"cap-no-planning-step", none, none},
 	} {
-		prompt := workflow.CapPrompt(issue.Key, blockedTask, 3+r.n, 3+r.n, b.capAgents(r, issue.Key, c.steps))
+		prompt := workflow.CapPrompt(issue.Key, goldenCapWalk(blockedTask, c.plan), 3+r.n, 3+r.n, b.capAgents(r, issue.Key, c.steps))
 		want := goldenWant("issue", issue.Key, "task", blockedTask, "cap", 3+r.n, "counted", 3+r.n, "conflict_rounds", r.n,
-			"prompted", goldenCapRoles(c.steps, ""))
-		if writers := goldenCapRoles(c.steps, stepplan.TypeImplementation); len(writers) > 0 {
-			want["writers"] = strings.Join(writers, ",")
+			"prompted", goldenCapRoles(c.steps, ""), "remedy", goldenCapRoles(c.steps, stepplan.TypePlanning, stepplan.TypeTesting))
+		if c.variant == "cap-planning-unnamed" {
+			want["planning_unnamed"] = "true"
+		} else if c.variant == "cap-no-planning-step" {
+			want["no_planning_step"] = "true"
 		}
 		b.notice(r, c.variant, arch, workflow.PRBlockedNotice(issue.Key, blockedTask, 3+r.n, 3+r.n, r.n, prompt), want)
 	}
@@ -964,9 +964,9 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 	// decline of a read that failed, of a pod built without both.
 	{
 		names := [][]string{{"checker"}, {"critic", "linter"}}[r.n-1]
-		waiting := make([]claim.Role, len(names))
+		waiting := make([]podWaiter, len(names))
 		for i, name := range names {
-			waiting[i] = claim.Role(name)
+			waiting[i] = podWaiter{role: claim.Role(name), slot: claim.Agent(name), lack: startLack{PodLack: runtime.PodLack{Role: true}}}
 		}
 		operator, controller := claim.RoleImplementer, claim.RoleTester
 		if r.n == 2 {
@@ -984,7 +984,7 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 				"suspended[1].role", controller, "suspended[1].state", string(supervise.StateSuspended),
 				"suspended[1].suspended_by", string(supervise.SuspendedByController), "idle_minutes", idle))
 		pod := "pod-" + r.id("pod-wait/pod")
-		role, slot := waiting[0], claim.Agent(names[0]+"-2")
+		role, slot := waiting[0].role, claim.Agent(names[0]+"-2")
 		b.notice(r, "no-idle-release", ctl, podWaitWithNoReleaseNotice(r.key(246), pod, role, claim.Agent(role), runtime.PodLack{Role: true}),
 			goldenWant("issue", r.key(246), "waiting_roles", names[0], "holds", texts.PodHeldNoIdleRelease, "pod", pod, "lacks_role", names[0]))
 		b.notice(r, "unpushed-work", ctl, podWaitDeclinedNotice(r.key(247), pod, role, slot, runtime.PodLack{Slot: true}, workflow.IdleHoldUnownedUnpushedWork),
@@ -1199,32 +1199,34 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 				"pull_request", texts.PullRequestRef(r.repo, 1200+r.n)))
 	}
 
-	// cap-prompt, as recordRound queues it for each agent of the task (workflow.CapPrompt), read
-	// back from its row and published as its record (record.CapPrompt.Record, the outbox's
-	// capPrompt), at the urgency the list gives its reader, for each task of goldenCapTasks: the
-	// default steps, whose implementer writes the patch; two steps of the type implementation, a
-	// role the deployment defines among them, where either writes it; and an implementation step
-	// whose agent the cap could not name, so the prompt names no writer.
 	{
 		capped := r.key(261)
 		task := "task-" + r.words("cap/task", 4)
 		one, two, none := goldenCapTasks(r)
 		for _, c := range []struct {
-			variant string
-			reader  claim.Role
-			steps   []goldenCapStep
+			variant     string
+			reader      claim.Role
+			steps, plan []goldenCapStep
 		}{
-			{"one-writer", []claim.Role{claim.RoleImplementer, claim.RoleTester}[r.n-1], one},
-			{"two-writers", []claim.Role{claim.RoleReviewer, claim.RoleImplementer}[r.n-1], two},
-			{"no-writer-named", []claim.Role{claim.RoleTester, claim.RoleReviewer}[r.n-1], none},
+			{"default", []claim.Role{claim.RoleImplementer, claim.RoleTester}[r.n-1], one, one},
+			{"two-implementation", []claim.Role{claim.RoleReviewer, claim.RoleImplementer}[r.n-1], two, two},
+			{"planning-unnamed", []claim.Role{claim.RoleTester, claim.RoleReviewer}[r.n-1], none, one},
+			{"no-planning-step", []claim.Role{claim.RoleReviewer, claim.RoleTester}[r.n-1], none, none},
 		} {
-			prompt := workflow.CapPrompt(capped, task, 3+r.n, 4+r.n, b.capAgents(r, capped, c.steps))
+			prompt := workflow.CapPrompt(capped, goldenCapWalk(task, c.plan), 3+r.n, 4+r.n, b.capAgents(r, capped, c.steps))
 			prompt.Role, prompt.Claim = c.reader, r.token(b.t, capped, c.reader)
 			queued := queuedPayload(b.t, capped, prompt)
 			want := goldenWant("issue", capped, "task", task, "cap", 3+r.n, "counted", 4+r.n, "agents#", len(c.steps),
-				"writers", goldenCapRoles(c.steps, stepplan.TypeImplementation))
+				"remedy", goldenCapRoles(c.steps, stepplan.TypePlanning, stepplan.TypeTesting),
+				"finishers", goldenCapRoles(c.steps, stepplan.TypeImplementation, stepplan.TypeTesting, stepplan.TypeReview))
+			if c.variant == "planning-unnamed" {
+				want["planning_unnamed"] = "true"
+			} else if c.variant == "no-planning-step" {
+				want["no_planning_step"] = "true"
+			}
 			for i, step := range c.steps {
 				want[fmt.Sprintf("agents[%d].role", i)] = string(step.role)
+				want[fmt.Sprintf("agents[%d].agent", i)] = string(step.role)
 				want[fmt.Sprintf("agents[%d].topic", i)] = "notifications.role." + string(r.token(b.t, capped, step.role))
 			}
 			b.published(r, texts.CapPrompt, c.variant, c.reader, capped, queued.Record(), texts.UrgencyOf(texts.CapPrompt, c.reader, texts.Variant{}), want)
@@ -1238,20 +1240,19 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		drift := goldenDrift(r)
 		endsAt := r.at(45)
 		reader := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1]
-		ask := supervise.UpdateTask(issue, reader, round, pod, drift, r.words("ask/reasons", 50), endsAt)
-		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: reader, Round: round, Pod: pod, Images: ask.Images, Settings: ask.Settings,
+		ask := supervise.UpdateTask(issue, round, pod, drift, r.words("ask/reasons", 50), endsAt)
+		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: reader, Claim: r.token(b.t, issue, reader), Round: round, Pod: pod, Images: ask.Images, Settings: ask.Settings,
 			Reasons: ask.Reasons, EndsAt: ask.EndsAt})
 		b.published(r, texts.UpdateAsk, "drift", reader, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, reader, texts.Variant{}),
 			goldenWant("issue", issue, "round", round, "pod", pod, "images", texts.ShortDigest(drift[0].Image), "settings#", 30,
-				"ends_at", endsAt, "push_to", claim.IssueBranch(issue)))
+				"ends_at", endsAt))
 	}
-	// update-ask to the reviewer, which creates no commit: its ask names no branch to push to, and
-	// its steps of background work ask no commit or push (supervise.UpdateTask's reviewer form).
+	// The reviewer receives the same preservation facts as every role.
 	{
 		round, pod := "round-"+r.id("ask-reviewer/round"), "pod-"+r.id("ask-reviewer/pod")
 		endsAt := r.at(50)
-		ask := supervise.UpdateTask(issue, claim.RoleReviewer, round, pod, goldenDrift(r)[:1], "", endsAt)
-		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: claim.RoleReviewer, Round: round, Pod: pod, Images: ask.Images, EndsAt: ask.EndsAt})
+		ask := supervise.UpdateTask(issue, round, pod, goldenDrift(r)[:1], "", endsAt)
+		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: claim.RoleReviewer, Claim: r.token(b.t, issue, claim.RoleReviewer), Round: round, Pod: pod, Images: ask.Images, EndsAt: ask.EndsAt})
 		b.published(r, texts.UpdateAsk, "reviewer", claim.RoleReviewer, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, claim.RoleReviewer, texts.Variant{}),
 			goldenWant("issue", issue, "round", round, "pod", pod, "images", ask.Images, "ends_at", endsAt))
 	}
@@ -1263,8 +1264,8 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		round, pod := "round-"+r.id("ask-repository/round"), "pod-"+r.id("ask-repository/pod")
 		endsAt := r.at(55)
 		builtFrom, now := "acme/"+r.sha("ask-repository/built")[:12], "zeta/"+r.sha("ask-repository/now")[:12]
-		ask := supervise.UpdateTask(issue, claim.RoleImplementer, round, pod, []runtime.DriftItem{{Key: "repository"}}, runtime.BreakingDrift+"repository "+builtFrom+", now "+now, endsAt)
-		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: claim.RoleImplementer, Round: round, Pod: pod, Settings: ask.Settings, BuiltFrom: builtFrom, Repository: now,
+		ask := supervise.UpdateTask(issue, round, pod, []runtime.DriftItem{{Key: "repository"}}, runtime.BreakingDrift+"repository "+builtFrom+", now "+now, endsAt)
+		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: claim.RoleImplementer, Claim: r.token(b.t, issue, claim.RoleImplementer), Round: round, Pod: pod, Settings: ask.Settings, BuiltFrom: builtFrom, Repository: now,
 			EndsAt: ask.EndsAt, BreaksPod: ask.BreaksPod})
 		b.published(r, texts.UpdateAsk, "repository", claim.RoleImplementer, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, claim.RoleImplementer, texts.Variant{}),
 			goldenWant("issue", issue, "round", round, "pod", pod, "settings", ask.Settings, "built_from", builtFrom, "repository", now, "breaks_pod", true, "ends_at", endsAt))
@@ -1318,8 +1319,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", phase.Merging, "why", record.ConflictMergeNext,
 				"conflict_reads", texts.ConflictReadsConfirmed))
 		worker := phase.RoleFor(at)
-		// The hold of a worker that shares the issue workspace, and the hold of the reviewer, which
-		// reads from a clone of its own and carries the two fields that say so (workspace, relaunch).
+		// Every worker, including the reviewer, shares the issue workspace.
 		held := []phase.Phase{phase.Testing, phase.Planning}[r.n-1]
 		holder := phase.RoleFor(held)
 		hold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: holder, Step: record.MergeForwardHold, Head: head, Base: base,
@@ -1327,6 +1327,18 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		b.published(r, texts.MergeForwardHold, "hold", holder, issue, hold.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardHold, holder, texts.Variant{Phase: held}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", held, "why", why))
+		for _, step := range []record.MergeForwardStep{record.MergeForwardAsk, record.MergeForwardHold} {
+			reader, kind := claim.RoleImplementer, texts.MergeForwardAsk
+			if step == record.MergeForwardHold {
+				reader, kind = holder, texts.MergeForwardHold
+			}
+			checks := []string{r.words("forward/check-a", 20), r.words("forward/check-b", 25)}
+			row := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: reader, Step: step, Head: head, Base: base,
+				Phase: held, PullRequest: number, Why: record.ConflictCheckNotGreen, Checks: checks})
+			b.published(r, kind, "required-checks", reader, issue, row.Record(issue, pull), texts.UrgencyOf(kind, reader, texts.Variant{Phase: held}),
+				goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", held,
+					"why", record.ConflictCheckNotGreen, "checks#", len(checks), "checks[0]", checks[0], "checks[1]", checks[1]))
+		}
 		reviewerHold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: head, Base: base,
 			Phase: phase.Reviewing, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardHold, "hold-reviewer", claim.RoleReviewer, issue, reviewerHold.Record(issue, pull),
@@ -1397,15 +1409,10 @@ type goldenCapStep struct {
 	typ  stepplan.Type
 }
 
-// goldenCapTasks are the steps of three tasks whose agents the review round cap prompts, by who
-// writes the patch: the default steps, whose implementer writes it (one); two steps of the type
-// implementation, the second of a role the deployment defines, either of whose agents writes it
-// (two); and the default steps whose implementer's claim the cap could not name, so it prompts the
-// tester and the reviewer and names no writer (none).
 func goldenCapTasks(r goldenRendering) (one, two, none []goldenCapStep) {
 	deployed := claim.Role([]string{"porter", "welder"}[r.n-1])
-	one = []goldenCapStep{{claim.RoleImplementer, stepplan.TypeImplementation}, {claim.RoleTester, stepplan.TypeTesting}, {claim.RoleReviewer, stepplan.TypeReview}}
-	two = []goldenCapStep{{claim.RoleImplementer, stepplan.TypeImplementation}, {deployed, stepplan.TypeImplementation}, {claim.RoleReviewer, stepplan.TypeReview}}
+	one = []goldenCapStep{{claim.RolePlanner, stepplan.TypePlanning}, {claim.RoleImplementer, stepplan.TypeImplementation}, {claim.RoleTester, stepplan.TypeTesting}, {claim.RoleReviewer, stepplan.TypeReview}}
+	two = []goldenCapStep{{claim.RolePlanner, stepplan.TypePlanning}, {claim.RoleImplementer, stepplan.TypeImplementation}, {deployed, stepplan.TypeImplementation}, {claim.RoleReviewer, stepplan.TypeReview}}
 	return one, two, one[1:]
 }
 
@@ -1416,21 +1423,27 @@ func (b *goldenBuild) capAgents(r goldenRendering, issue string, steps []goldenC
 	b.t.Helper()
 	agents := make([]workflow.CapAgent, len(steps))
 	for i, step := range steps {
-		agents[i] = workflow.CapAgent{Role: step.role, Claim: r.token(b.t, issue, step.role), Issue: issue, Type: step.typ}
+		agents[i] = workflow.CapAgent{Role: step.role, Claim: r.token(b.t, issue, step.role), Issue: issue, Types: []stepplan.Type{step.typ}}
 	}
 	return agents
 }
 
-// goldenCapRoles is the role of each of steps, in their order, of the type typ, or of any type
-// where typ is "": the agents a cap prompted, or those of them that write the patch.
-func goldenCapRoles(steps []goldenCapStep, typ stepplan.Type) []string {
+func goldenCapRoles(steps []goldenCapStep, types ...stepplan.Type) []string {
 	var roles []string
 	for _, step := range steps {
-		if typ == "" || step.typ == typ {
+		if len(types) == 0 || slices.Contains(types, step.typ) || slices.Contains(types, "") {
 			roles = append(roles, string(step.role))
 		}
 	}
 	return roles
+}
+
+func goldenCapWalk(task string, steps []goldenCapStep) workflow.Walk {
+	walk := workflow.Walk{Task: task}
+	for _, step := range steps {
+		walk.Steps = append(walk.Steps, record.PlanStep{Role: string(step.role), Type: step.typ})
+	}
+	return walk
 }
 
 // catchUps adds the catch-up of a root's architect and of a child's own architect, each over

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    The keyed-write layer's claim, answer-storing and release statements in
+    `internal/dispatch/api` now take their `keyedBookkeeping` deadline from the server's clock
+    (`Deps.Clock`), as the keyed handler's run bound already does. On a test's fake clock each
+    statement waits for a held row while the clock stands still, and ends without its write once the
+    clock reaches the deadline. A server built with no `Deps.Clock` keeps the real clock, so the bound
+    is the same ten seconds as before, and a client that goes away still does not end this work. The
+    lease renewal, a drained repeat's read of its key and the recovery-point read of an unjudged
+    `KEY_IN_FLIGHT` answer keep the process's clock.
+time: 2026-12-08T11:14:05.33952282Z
+custom:
+    Issue: pr7999

@@ -26,15 +26,14 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 // A forgotten session is posted on the issue and told to its architect, and the controller is told
 // nothing: the worker is running, so nothing is held, and the architect is the one who acts on the
 // report. A copy to the controller would only tell it what the architect already hears (#4065).
-// Its cause decides the words of the message and the notice's kind and fields. A session no store
-// holds is told as lost, as it always was: a session-lost notice of the role and the phase with
-// the runtime's account (detail). One the pod's launcher could not look up by its id, and Oh My Pi
-// did not resume by that id, is told as forgotten, with that reason in the message, and nothing
-// says it was lost (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect
-// hears, since the outbox publishes each notice as `<kind> on <issue>`, so it is a
-// session-forgotten notice of the role and the phase that names the session forgotten and carries
-// no detail, and no notice row says lost. What each kind means, the fresh agent among it, is its
-// reader's prompt's.
+// Its cause decides the words and the notice kind. A session no store holds is told as lost, as it
+// always was. One the pod's launcher could not look up by its id, and Oh My Pi did not resume by
+// that id, is told as forgotten, with that reason, and nothing says it was lost
+// (dispatch://INFRA-4108 R3). One the runtime did not resume because its kept pod cannot show its
+// Oh My Pi takes --resume-in-cwd is told as forgotten too, with that reason and that any task the
+// claim holds goes to the fresh agent, and nothing says it was lost: the store still holds it. The
+// notice's kind is part of what the architect hears, since the outbox publishes each notice as
+// `<kind> on <issue>`.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
@@ -46,7 +45,7 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 		denies []string
 		// session is the session the notice names as a field of its own, and detail what its
 		// detail holds; "" is a notice with none.
-		session, detail string
+		session, detail, cause, lookup string
 	}{
 		{
 			name: "gone",
@@ -72,6 +71,23 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			},
 			denies:  []string{"lost", "no session store"},
 			session: session,
+			lookup:  texts.LookupFailed,
+		},
+		{
+			name: "resume-directory-unknown",
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "resume-directory-unknown", Session: session,
+				Detail: "the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd"},
+			kind: texts.SessionForgotten,
+			says: []string{
+				session,
+				"The tester of LEGION-209 did not resume the session it recorded",
+				"cannot show that its Oh My Pi takes --resume-in-cwd",
+				"The daemon deleted nothing of that session or of the workspace",
+				"any task the claim holds goes to that agent",
+			},
+			denies:  []string{"lost", "no session store"},
+			session: session,
+			cause:   "resume-directory-unknown",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -108,8 +124,10 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			}
 			told := noticesOfKind(t, pool, "LEGION-209", row.kind)
 			if len(told) != 1 || told[0].Role != claim.RoleTester || told[0].Phase != phase.Testing || told[0].Reason != "" ||
-				told[0].Session != row.session || (told[0].Detail == "") != (row.detail == "") || !strings.Contains(told[0].Detail, row.detail) {
-				t.Errorf("the architect was told %+v, want one %s of the tester in testing naming the session %q and a detail holding %q", told, row.kind, row.session, row.detail)
+				told[0].Session != row.session || (told[0].Detail == "") != (row.detail == "") || !strings.Contains(told[0].Detail, row.detail) ||
+				told[0].Cause != row.cause || told[0].LauncherLookup != row.lookup || told[0].ResumedByID {
+				t.Errorf("the architect was told %+v, want one %s of the tester in testing, session %q, detail holding %q, cause %q and lookup %q",
+					told, row.kind, row.session, row.detail, row.cause, row.lookup)
 			}
 			if got := controllerNoticesOn(t, pool, "LEGION-209"); len(got) != 0 {
 				t.Errorf("the controller was told %v, want nothing: a %s notice is its architect's", got, row.kind)

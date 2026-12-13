@@ -32,10 +32,18 @@ type Entry struct {
 	Record any
 	// Readers are the roles that read the kind's text. The slice is shared: do not change it.
 	Readers []claim.Role
+	// DeploymentReaders includes deployment- and plan-defined phase roles. Agent keys change
+	// the addressed claim, not the reader's role.
+	DeploymentReaders bool
 	// Urgency is the kind's urgency rule for a reader and the variant of the text. It is nil
 	// for a task, which always starts a turn. A nil rule on a notice or a role message gives
 	// Med.
 	Urgency func(reader claim.Role, v Variant) Urgency
+}
+
+// Reads includes both named built-in readers and the roles supplied by a deployment or plan.
+func (e Entry) Reads(role claim.Role) bool {
+	return slices.Contains(e.Readers, role) || e.DeploymentReaders && claim.IsDeploymentRole(role)
 }
 
 // The reader sets that the entries of the list name.
@@ -49,7 +57,7 @@ var (
 	toMergeForwardAskers     = []claim.Role{claim.RoleImplementer, claim.RoleMerger}
 	toHoldingWorkers         = []claim.Role{claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	toCheckRoles             = []claim.Role{claim.RoleImplementer, claim.RoleTester}
-	toTaskAgents             = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+	toTaskAgents             = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	toPhaseWorkers           = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	toHeldPhaseWorkers       = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	toPodRoles               = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}

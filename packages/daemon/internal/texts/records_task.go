@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -20,10 +21,8 @@ import (
 // its words stays word for word (dispatch://INFRA-3686/spec R8).
 const DesignApprovedWake = "this resume is your design-approved wake"
 
-// ControllerStartMessage is the controller's first prompt at every start (the daemon's
-// controllerKeeper). The controller's skill names it by its words, so it stays word for word
-// (dispatch://INFRA-3686/spec R8).
-const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
+// ControllerStartMessage is fixed by the controller's startup contract.
+const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // The words of the act that answered a root's wait (RootResumeRecord.Act), as record.Answer
 // names them, and the word of an act that none of them names. ActBasisEnded is the end of a
@@ -85,7 +84,7 @@ const (
 // reference dispatch://INFRA-3686's R1 has a cut text carry. A merger's task at the head that a
 // merge forward left names the base the merge brought forward (MergedForward) and that head
 // (Landed); that the merger merges that head once the checks the repository requires pass, with no
-// new review, is the merger's prompt's (go/merger.md).
+// new review, is the merger's prompt's (roles/merger.md).
 // A retry names who retried (architect, operator, or a
 // todo written on the held issue), and the architect's own words go in the reason block. A retry
 // of a review round that nothing on its way ends names the round's cause (StuckRound, a
@@ -126,24 +125,26 @@ const (
 // names each reason the change carries, whatever its kind (ChangeReasons, workflow's
 // carriedByChange). Each names its id, its kind, the check it is about where it names one, and
 // what it says in its text block, by its author at the time it was reported. That the worker's
-// work takes each is its prompt's (go/worker-common.md).
+// work takes each is its prompt's (roles/pod.md).
 type PhaseAssignmentRecord struct {
 	TaskHead
-	Title  string      `json:"title"`
-	Phase  phase.Phase `json:"phase"`
-	ViewOf string      `json:"view_of,omitempty"`
+	Title            string      `json:"title"`
+	Phase            phase.Phase `json:"phase"`
+	ViewOf           string      `json:"view_of,omitempty"`
+	PullRequest      string      `json:"pull_request,omitempty"`
+	PullRequestState string      `json:"pull_request_state,omitempty"`
 	Standing
-	Retro                string            `json:"retro,omitempty"`
-	Closer               string            `json:"closer,omitempty"`
-	FindingsTo           string            `json:"findings_to,omitempty"`
-	HandoffPhase         string            `json:"handoff_phase,omitempty"`
-	HandoffVersion       int               `json:"handoff_version,omitempty"`
-	HandoffCommit        string            `json:"handoff_commit,omitempty"`
-	TesterVerdict        string            `json:"tester_verdict,omitempty"`
-	ReportStep           int               `json:"report_step,omitempty"`
-	ReportRole           string            `json:"report_role,omitempty"`
-	ReportVerdict        string            `json:"report_verdict,omitempty"`
-	PullRequest          string            `json:"pull_request,omitempty"`
+	Retro          string `json:"retro,omitempty"`
+	Closer         string `json:"closer,omitempty"`
+	FindingsTo     string `json:"findings_to,omitempty"`
+	HandoffPhase   string `json:"handoff_phase,omitempty"`
+	HandoffVersion int    `json:"handoff_version,omitempty"`
+	HandoffCommit  string `json:"handoff_commit,omitempty"`
+	TesterVerdict  string `json:"tester_verdict,omitempty"`
+	ReportStep     int    `json:"report_step,omitempty"`
+	ReportRole     string `json:"report_role,omitempty"`
+	ReportVerdict  string `json:"report_verdict,omitempty"`
+	*Readmission
 	EarlierReleaseReport string            `json:"earlier_release_report,omitempty"`
 	MovedBackFrom        phase.Phase       `json:"moved_back_from,omitempty"`
 	ReviewedHead         string            `json:"reviewed_head,omitempty"`
@@ -159,6 +160,7 @@ type PhaseAssignmentRecord struct {
 	NotPassed            []CheckConclusion `json:"not_passed,omitempty"`
 	Skipped              []string          `json:"skipped,omitempty"`
 	EachSkippedCheck     string            `json:"each_skipped_check,omitempty"`
+	Neutral              []string          `json:"neutral,omitempty"`
 	NotPassedStatuses    []StatusState     `json:"not_passed_statuses,omitempty"`
 	Passed               *int              `json:"passed,omitempty"`
 	PassedStatuses       int               `json:"passed_statuses,omitempty"`
@@ -169,6 +171,8 @@ type PhaseAssignmentRecord struct {
 	CarriedDefects       []ChangeReason    `json:"carried_defects,omitempty"`
 	ChangeReasons        []ChangeReason    `json:"change_reasons,omitempty"`
 	HeldStart            phase.Phase       `json:"held_start,omitempty"`
+	HeldRole             claim.Role        `json:"held_role,omitempty"`
+	HeldPosition         int               `json:"held_position,omitempty"`
 	HeldReason           string            `json:"held_reason,omitempty"`
 	HeldWords            *Words            `json:"held_words"`
 	Reason               *Words            `json:"reason"`
@@ -207,8 +211,8 @@ type ChangeReason struct {
 // both name (workflow's standingPart), since a worker resumed in a fresh session has no earlier
 // task to read it from. Every start names its working copy: the issue's branch, which its
 // workspace's bookmark names (claim.IssueBranch), and the directory the runtime starts the worker
-// in, where it gives one: the issue's workspace, and for the reviewer its own clone of the issue
-// (workflow's WorkingCopy, given the role of the issue's phase). An issue with plan rows also
+// in, where it gives one: the issue's workspace or the task working copy, shared by every role
+// (workflow's WorkingCopy). An issue with plan rows also
 // names its one task (the plan task's
 // id) and the task's steps, each as its plan writes it, in the order they run, each at its place
 // from 1; Legion runs its retro and its merge after them. A step's worker names its place in the
@@ -218,12 +222,29 @@ type ChangeReason struct {
 // issue with no plan rows names the working copy alone, and a task with no task field is such an
 // issue's.
 type Standing struct {
-	Branch    string       `json:"branch,omitempty"`
-	Directory string       `json:"directory,omitempty"`
-	Task      string       `json:"task,omitempty"`
-	Step      int          `json:"step,omitempty"`
-	Steps     []string     `json:"steps,omitempty"`
-	Reported  []StepReport `json:"reported,omitempty"`
+	Branch             string              `json:"branch,omitempty"`
+	Directory          string              `json:"directory,omitempty"`
+	Task               string              `json:"task,omitempty"`
+	Step               int                 `json:"step,omitempty"`
+	Steps              []string            `json:"steps,omitempty"`
+	Reported           []StepReport        `json:"reported,omitempty"`
+	LinkedPullRequests []LinkedPullRequest `json:"linked_pull_requests,omitempty"`
+	NoOwnPullRequest   bool                `json:"no_own_pull_request,omitempty"`
+}
+
+// LinkedPullRequest names an open linked pull request or a link whose unresolved hold matters.
+// Approval is present only where the merging task knows whether the recorded approval stands.
+type LinkedPullRequest struct {
+	PullRequest string `json:"pull_request"`
+	Head        string `json:"head"`
+	Approval    *bool  `json:"approval"`
+	Hold        string `json:"hold"`
+}
+
+// Readmission identifies the person's todo that a resumed start serves.
+type Readmission struct {
+	Root string `json:"readmitted_issue,omitempty"`
+	Seq  int64  `json:"readmitted_seq,omitempty"`
 }
 
 // StepReport is one step before a worker's step that reported: its place in the task, its role
@@ -243,9 +264,11 @@ type StepReport struct {
 // the task_text block, as a phase assignment names them.
 type PhaseResumeRecord struct {
 	TaskHead
-	Title  string      `json:"title"`
-	Phase  phase.Phase `json:"phase"`
-	ViewOf string      `json:"view_of,omitempty"`
+	Title            string      `json:"title"`
+	Phase            phase.Phase `json:"phase"`
+	ViewOf           string      `json:"view_of,omitempty"`
+	PullRequest      string      `json:"pull_request,omitempty"`
+	PullRequestState string      `json:"pull_request_state,omitempty"`
 	Standing
 	TaskText *Words `json:"task_text"`
 }
@@ -282,7 +305,7 @@ type PhaseResumeRecord struct {
 // it did (ActBasisEnded), then each that came after the act that answered. ActOnBasis says that a
 // changes request of the document the review was of (ActDocument, which is not the step in
 // question's where the two differ) was followed by an ancestor's approval that opened that step;
-// the root architect's prompt (go/architect-root.md) says what that means for the review. A step
+// the root architect's prompt (roles/architect-root.md) says what that means for the review. A step
 // that an ancestor's approval opened and that stands open on another ancestor's approval now,
 // because a registration on another basis came between the answer and the send, keeps Basis opened
 // and the approval that opened it in BasisDocument and BasisVersion, and names the approval it
@@ -298,7 +321,7 @@ type PhaseResumeRecord struct {
 // step with no gate, as a question asked before any step of the gate
 // was registered has, names no gate state: GateOpen is nil, as an earlier release's resume wrote no gate
 // sentence for it, and so is GateArmed, but on an approval (ActApproved). An approval of such a
-// step names GateArmed all the same; the root architect's prompt (go/architect-root.md) says what
+// step names GateArmed all the same; the root architect's prompt (roles/architect-root.md) says what
 // GateArmed means for whether a person approved. A document an approval, a changes request or a
 // version answered the wait on is that document too, but where ActDocument names another.
 // LaterChangesVersion is a changes request made after the wait began that did not answer it, made
@@ -400,9 +423,12 @@ const (
 // LookCheck is one check of the issue's Verification document a look runs (CheckLookRecord.Checks):
 // its block id, when it runs, as the document says it, and where its result is recorded (ResultAt).
 type LookCheck struct {
-	Check    string `json:"check"`
-	When     string `json:"when"`
-	ResultAt string `json:"result_at"`
+	Check             string `json:"check"`
+	When              string `json:"when"`
+	ResultAt          string `json:"result_at"`
+	Repository        string `json:"repository"`
+	ResultBasis       string `json:"result_basis"`
+	NoApplicableMerge bool   `json:"no_applicable_merge"`
 }
 
 // LookIDKey is the key of the field that gives a look's id in a look's task (the json key of
@@ -420,8 +446,8 @@ const LookIDKey = "look_id"
 // the rule of every look's verdict (NotMetRequirement and UnobservedRequirement, the Look words)
 // and, beside it on the last look alone, the rest of that look's rule (Pending and Unreported, the
 // LastLook words), the pull request, the merge commit (absent where the record holds none), each
-// check the look runs with where its result is recorded (Checks), or that the newest read of the
-// Verification document names none (NoChecks), and the check's bound with the
+// check the look runs with where its result is recorded (Checks), that a decoded read names none
+// (NoChecks), or that the read is unusable (UnreadChecks), and the check's bound with the
 // time it comes due (LastLook, the check's bound_at). The last look starts at that time, or, while
 // a look is still open then, a look's bound later each time (workflow's checkBound), so LastLook
 // is when the bound comes due rather than when the last look starts. The bound is in whole days
@@ -454,6 +480,9 @@ type CheckLookRecord struct {
 	MergeCommit           string      `json:"merge_commit,omitempty"`
 	Checks                []LookCheck `json:"checks,omitempty"`
 	NoChecks              bool        `json:"no_checks,omitempty"`
+	UnreadChecks          *Words      `json:"unread_checks"`
+	FreshReadAsked        bool        `json:"fresh_read_asked,omitempty"`
+	ProductionTarget      string      `json:"production_target,omitempty"`
 	BoundDays             int         `json:"bound_days,omitempty"`
 	BoundDuration         string      `json:"bound_duration,omitempty"`
 	LastLook              time.Time   `json:"last_look,omitzero"`
@@ -507,7 +536,7 @@ const (
 // architect decomposes the tree, what the root's own first phase waits for (such as gate, slot,
 // children and blockers), and whether nothing else starts the tree. What a merged root does next,
 // and who closes a root whose merge went into another issue's branch, is the root architect's
-// prompt's (go/architect-root.md).
+// prompt's (roles/architect-root.md).
 type ArchitectStartRecord struct {
 	TaskHead
 	Shape              string          `json:"shape"`
@@ -709,6 +738,7 @@ type PodWakeRecord struct {
 	NotPassed               []CheckConclusion `json:"not_passed,omitempty"`
 	Skipped                 []string          `json:"skipped,omitempty"`
 	EachSkippedCheck        string            `json:"each_skipped_check,omitempty"`
+	Neutral                 []string          `json:"neutral,omitempty"`
 	NotPassedStatuses       []StatusState     `json:"not_passed_statuses,omitempty"`
 	Passed                  *int              `json:"passed,omitempty"`
 	PassedStatuses          int               `json:"passed_statuses,omitempty"`
@@ -730,6 +760,8 @@ type PodWakeRecord struct {
 	FollowedMayComeFirst    bool              `json:"followed_may_come_first,omitempty"`
 	ArmedFor                string            `json:"armed_for,omitempty"`
 	Detail                  string            `json:"detail,omitempty"`
+	RetroAfterClose         bool              `json:"retro_after_close,omitempty"`
+	RetroWithinHours        int               `json:"retro_within_hours,omitempty"`
 	StoppedBy               string            `json:"stopped_by"`
 }
 
@@ -741,6 +773,7 @@ const (
 	StoppedByRelease          = "release"
 	StoppedByPause            = "pause"
 	StoppedByCancelledRelease = "release_cancelled"
+	StoppedByWorkflowLeft     = "workflow_left"
 )
 
 // ControllerStartRecord is the controller's start message. It has no field: its text is

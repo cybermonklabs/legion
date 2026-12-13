@@ -929,3 +929,64 @@ type mainDecisionMark struct {
 	Decision string    `json:"decision,omitempty"`
 	Actor    string    `json:"actor,omitempty"`
 }
+
+func TestAssignmentRendersReadmissionAndMixedLinkedPullRequests(t *testing.T) {
+	approved := true
+	assignment := PhaseAssignmentRecord{
+		TaskHead: TaskHead{Kind: PhaseAssignment, Issue: "ACME-2"}, Title: "Ship", Phase: phase.Merging,
+		Readmission: &Readmission{Root: "ACME-1", Seq: 17}, PullRequest: "acme/widgets#41", PullRequestState: "merged",
+		Standing: Standing{LinkedPullRequests: []LinkedPullRequest{
+			{PullRequest: "acme/deploy#7", Head: "c0de", Approval: &approved},
+			{PullRequest: "acme/infra#8", Hold: "unreadable"},
+		}},
+	}
+	text, err := Render(assignment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"readmitted_issue: ACME-1", "readmitted_seq: 17", "pull_request_state: merged",
+		"linked_pull_requests[2]{pull_request,head,approval,hold}:", "acme/deploy#7", "acme/infra#8", "unreadable"} {
+		if !strings.Contains(text, field) {
+			t.Errorf("assignment omitted %q:\n%s", field, text)
+		}
+	}
+	resume := PhaseResumeRecord{TaskHead: TaskHead{Kind: PhaseResume, Issue: assignment.TaskHead.Issue},
+		Title: assignment.Title, Phase: assignment.Phase, PullRequest: assignment.PullRequest,
+		PullRequestState: assignment.PullRequestState, Standing: assignment.Standing}
+	for _, record := range []any{assignment, resume} {
+		rendered, err := Render(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own, linked := strings.Index(rendered, "pull_request: acme/widgets#41"), strings.Index(rendered, "linked_pull_requests[")
+		if own < 0 || linked < 0 || own >= linked {
+			t.Errorf("%T does not name its own pull request before linked pull requests:\n%s", record, rendered)
+		}
+	}
+	assignment.Readmission = nil
+	without, err := Render(assignment)
+	if err != nil || strings.Contains(without, "readmitted_") {
+		t.Fatalf("assignment without readmission = %q, %v", without, err)
+	}
+}
+
+func TestLookRendersScopedChecksAndAnUnusableReadSeparately(t *testing.T) {
+	look := CheckLookRecord{Issue: "ACME-2", Title: "Ship", Kind: CheckLook, Look: 2, WokenBy: WokenByMerge,
+		MergeCommit: "old", ProductionTarget: "new", FreshReadAsked: true,
+		UnreadChecks: &Words{Text: "the read failed: 502 BAD_GATEWAY", By: ByDaemon}}
+	text, err := Render(look)
+	if err != nil || !strings.Contains(text, "production_target: new") || !strings.Contains(text, "fresh_read_asked: true") ||
+		!strings.Contains(text, `<unread_checks by="daemon">`) || strings.Contains(text, "no_checks:") {
+		t.Fatalf("unusable read = %q, %v", text, err)
+	}
+	look.UnreadChecks, look.FreshReadAsked = nil, false
+	look.Checks = []LookCheck{
+		{Check: "after", When: "after_merge", ResultAt: ResultAtMergeBranch, ResultBasis: "new"},
+		{Check: "scoped", When: "default_branch", ResultAt: ResultAtLiveBuild, Repository: "acme/deploy", NoApplicableMerge: true},
+	}
+	text, err = Render(look)
+	if err != nil || !strings.Contains(text, "checks[2]{check,when,result_at,repository,result_basis,no_applicable_merge}:") ||
+		!strings.Contains(text, "acme/deploy") || strings.Contains(text, "unread_checks") {
+		t.Fatalf("scoped checks = %q, %v", text, err)
+	}
+}

@@ -36,8 +36,11 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 			want["waiting_for[0]"] = beneath[0]
 			want["waiting_for[1]"] = beneath[1]
 		}
-		b.notice(r, tc.name, arch, workflow.CloseWaitsEntered(issue.Key, pull, tc.beneath), want)
+		b.notice(r, tc.name, arch, workflow.CloseWaitsEntered(issue.Key, pull, "", tc.beneath), want)
 	}
+	newest := texts.PullRequestRef(r.repo, 450+r.n)
+	b.notice(r, "event-not-newest", arch, workflow.CloseWaitsEntered(issue.Key, pull, newest, nil),
+		goldenWant("issue", issue.Key, "pull_request", pull, "checks_at_pull_request", newest, "status", "testing"))
 	for _, session := range []string{"", "ses-" + r.id("close/session")} {
 		variant := "set-back"
 		want := goldenWant("issue", issue.Key, "set_back", "done")
@@ -45,8 +48,12 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 			variant = "set-back-session"
 			want["session"] = session
 		}
-		b.notice(r, variant, arch, workflow.CloseWaitsSetBack(issue.Key, session), want)
+		b.notice(r, variant, arch, workflow.CloseWaitsSetBack(issue.Key, session, "", "", nil), want)
 	}
+	openTasks := []string{"task-" + r.words("close/open-a", 6), "task-" + r.words("close/open-b", 6)}
+	b.notice(r, "set-back-held", arch, workflow.CloseWaitsSetBack(issue.Key, "", "in_progress", texts.CloseHeldUnfinishedTasks, openTasks),
+		goldenWant("issue", issue.Key, "set_back", "done", "status", "in_progress", "held_cause", texts.CloseHeldUnfinishedTasks,
+			"open_tasks", openTasks, "open_tasks[0]", openTasks[0], "open_tasks[1]", openTasks[1]))
 	b.notice(r, "deciding-result", arch, workflow.CheckFailedNotice(issue.Key, check,
 		record.CloseWait{Checks: []record.CheckWait{{Check: check, Result: result, Commit: commit}}}),
 		goldenWant("issue", issue.Key, "check", check, "result", result, "commit", commit))
@@ -107,7 +114,7 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 			move.Carried, move.Changing, field = nil, reasons, "change_reasons"
 		}
 		b.task(r, variant, claim.RoleImplementer, issue.Key,
-			workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil, move),
+			must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil, move)),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase,
 				field+"[0].id", reasons[0].ID, field+"[0].kind", "defect", field+"[0].check", check,
 				field+"[0].text", reasons[0].Text, field+"[0].text@by", claim.RoleTester, field+"[0].text@at", r.at(80),
@@ -169,6 +176,8 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 		"earlier-cause": texts.UnreadReadFailed}
 	for _, variant := range []string{"open", "closed", "lingering", "earlier-cause"} {
 		next := r.at(83)
+		opened, nextOther, openedOther := r.at(81), r.at(84), r.at(82)
+		otherCommit := r.sha("close/other-commit")
 		unread := unreads[variant]
 		unread.Since = r.at(80)
 		stored := record.StoredWait{
@@ -177,7 +186,10 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			Beneath:      []record.WaitIssue{{Key: r.key(403), Status: "testing", Since: r.at(82)}},
 			OpenChildren: []record.WaitIssue{{Key: r.key(404), Status: "todo", Since: r.at(83)}},
 			Checks:       []record.WaitCheck{{ID: check, Answer: "no", Reason: "no_result", Since: r.at(84)}},
-			Production:   &record.WaitProduction{Generation: issue.Generation, MergeSHA: commit, State: "open", NextLookAt: &next, Since: r.at(85)},
+			ProductionChecks: []record.WaitProduction{
+				{Generation: issue.Generation, MergeSHA: commit, State: "open", OpenedAt: &opened, NextLookAt: &next, Since: r.at(85)},
+				{Generation: issue.Generation, MergeSHA: otherCommit, State: "open", OpenedAt: &openedOther, NextLookAt: &nextOther, Since: r.at(86)}},
+			PullRequests: []record.WaitPullRequest{{Repo: r.repo, Number: 470 + r.n, Hold: record.PullRequestHoldOpen, Since: r.at(87)}},
 			Defects: []record.WaitReason{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Check: check, Role: defect.Role, Since: defect.ReportedAt},
 				{ID: request.ID, Kind: request.Kind, Text: request.Text, Role: request.Role, Since: request.ReportedAt}},
 		}
@@ -186,7 +198,13 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			"beneath[0].key", r.key(403), "beneath[0].status", "testing", "beneath[0].since", r.at(82),
 			"open_children[0].key", r.key(404), "open_children[0].status", "todo", "open_children[0].since", r.at(83),
 			"no_pass[0].check", check, "no_pass[0].answer", "no", "no_pass[0].reason", "no_result", "no_pass[0].since", r.at(84),
-			"production.generation", issue.Generation, "production.merge_commit", commit, "production.since", r.at(85),
+			"production_checks#", 2, "production_checks[0].generation", issue.Generation, "production_checks[0].merge_commit", commit,
+			"production_checks[0].since", r.at(85), "production_checks[0].opened_at", opened,
+			"production_checks[1].generation", issue.Generation, "production_checks[1].merge_commit", otherCommit,
+			"production_checks[1].since", r.at(86), "production_checks[1].opened_at", openedOther, "production_checks[1].state", "open",
+			"production_checks[1].next_look_at", nextOther, "held_pull_requests#", 1,
+			"held_pull_requests[0].pull_request", texts.PullRequestRef(r.repo, 470+r.n), "held_pull_requests[0].hold", "open",
+			"held_pull_requests[0].since", r.at(87),
 			"reasons[0].id", defect.ID, "reasons[0].kind", "defect", "reasons[0].check", check,
 			"reasons[0].text", defect.Text, "reasons[0].since", defect.ReportedAt,
 			"words.reasons[0].text.by", claim.RoleTester, "words.reasons[0].text.at", defect.ReportedAt,
@@ -207,12 +225,12 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			want["unread.earlier_cause"] = strconv.Quote(earlier)
 		}
 		if variant == "closed" {
-			stored.Production.State, stored.Production.Outcome, stored.Production.NextLookAt = "not_run", record.CheckNotRun, nil
-			want["production.outcome"] = "not_run"
+			stored.ProductionChecks[0].State, stored.ProductionChecks[0].Outcome, stored.ProductionChecks[0].NextLookAt = "not_run", record.CheckNotRun, nil
+			want["production_checks[0].outcome"] = "not_run"
 		} else {
-			want["production.next_look_at"] = goldenWant("at", next)["at"]
+			want["production_checks[0].next_look_at"] = goldenWant("at", next)["at"]
 		}
-		want["production.state"] = stored.Production.State
+		want["production_checks[0].state"] = stored.ProductionChecks[0].State
 		if variant == "lingering" {
 			want["tree_lingers"] = "true"
 		}

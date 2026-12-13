@@ -69,6 +69,10 @@
 -- named, a kind of step, retro or merge, a step at its place from 1 and a retro or a merge at 0
 -- (workflow's stepOf, and the rule Dispatch's route holds a record's place to), and a count that
 -- starts at 0.
+--
+-- It carries no way back of its own: its tables and its function stay at a rollback, since an
+-- earlier release names none of them in a statement, and the way back of its release, which
+-- records each step, is the one 20261117064152_step_starts_roll_forward carries.
 create table step_starts (
   issue text not null,
   task text not null check (task <> ''),

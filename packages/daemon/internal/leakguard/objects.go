@@ -110,13 +110,10 @@ func (g *Guard) blobRecords(batch *blobBatch, blob string, emit func(Record) err
 }
 
 // treeRecords hands emit the records of a tree a push publishes, which a ref can be at and a tag
-// chain can end at: the tree is read as a root commit's files are, each path it holds a file or a
-// submodule at (Guard.addedPaths), then each line of each text file, blank ones aside, within the
-// bound a commit's file is read in (Guard.fileLines).
+// chain can end at: the tree is read as a root commit's files are (Guard.fileLines), each path it
+// holds a file or a submodule at, each just before the lines of its file, and each line of each
+// text file, blank ones aside, within the bound a commit's file is read in.
 func (g *Guard) treeRecords(ctx context.Context, dir, tree string, emit func(Record) error) error {
-	if err := g.addedPaths(ctx, dir, tree, 0, emit); err != nil {
-		return err
-	}
 	return g.fileLines(ctx, dir, "tree", tree, 0, emit)
 }
 

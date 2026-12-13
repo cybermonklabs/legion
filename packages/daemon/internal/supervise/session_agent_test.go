@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -181,7 +182,10 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 // the claim records the lost session as another agent's than the new one
 // (AbandonedSession.OfAnotherAgent), which the abandoned-session note tells (of_another_agent),
 // and the first task names that session. The fault: the lost session was recorded with no agent,
-// so the new agent was told, in its first task, that a session of its own was lost.
+// so the new agent was told, in its first task, that a session of its own was lost. The start for
+// the new agent is the workflow's retry (RequestRetry, which names the work it starts), which
+// leaves the hour of the claim's failed launches (Claim.LaunchFailureTimes), so it comes after
+// that hour.
 func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	t.Parallel()
 	c := byIDClaim(StateRetired, 3)
@@ -197,6 +201,7 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 		t.Fatalf("the failed claim abandoned %q, records session %q of agent %q; want %s abandoned, no session, and %s's",
 			got.Abandoned.Session, got.Session, got.SessionAgent, idSession, stepAgentA)
 	}
+	r.advance(time.Hour)
 	from := len(r.rt.Calls())
 
 	r.must(RequestRetry{Claim: testToken, Start: StartWork{Agent: keyAgentB}})

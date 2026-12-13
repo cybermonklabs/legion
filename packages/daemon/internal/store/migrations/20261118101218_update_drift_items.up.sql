@@ -32,5 +32,7 @@
 -- docs/kubernetes.md ("Rolling back the release that carries a person's words in the daemon's
 -- texts") says of this release.
 --
--- There is no down file: migrations here are forward-only.
+-- This migration carries no way back: earlier images ignore the nullable column, and the round
+-- fence prevents stale items from being attributed to a later round after a roll forward. The
+-- release's queued payloads still require a later corrective release rather than an earlier image.
 alter table claims add column update_drift jsonb;

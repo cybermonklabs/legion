@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -113,10 +114,12 @@ func introspector(sessions ...*session) func(context.Context, string) (oauthwire
 }
 
 // platformToken is a service's platform identity token as the stub ServiceToken reads it: the
-// account it names, whether that is a Google account, and its life.
+// account it names, the name of the issuer that signed it ("" for a Google token and for the one
+// issuer of a bare BROKER_K8S_OIDC_ISSUER URL), and its life.
 type platformToken struct {
 	account        string
 	google         bool
+	issuer         string
 	issued, expiry time.Time
 }
 
@@ -131,7 +134,7 @@ func serviceTokens(tokens map[string]platformToken) func(context.Context, string
 		if token.google {
 			account = identity.Account{Kind: google.Kind, Address: token.account}
 		}
-		return identity.Caller{Account: account, IssuedAt: token.issued, Expiry: token.expiry}, nil
+		return identity.Caller{Account: account, Issuer: token.issuer, IssuedAt: token.issued, Expiry: token.expiry}, nil
 	}
 }
 
@@ -354,6 +357,25 @@ func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
 	}
 }
 
+// The topology service's platform token, from the account its topology entry lists, sent with the
+// CONNECT user service (natscred.ServiceUser), is answered with exactly natsgrant.Topology(),
+// named topology/<account>, expiring with its token. The entry is listed beside exampleServices'
+// own, as config.ParseNATSServices reads topology/-/*=<account>: no machine id, every project.
+func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const topologyAccount = "system:serviceaccount:envoy:topology"
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true},
+	)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"topology-token": {account: topologyAccount, issued: now, expiry: now.Add(50 * time.Minute)},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as
@@ -444,7 +466,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
 		t.Run(string(kind), func(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
-			services, err := config.ParseNATSServices(text)
+			services, err := config.ParseNATSServices(text, boot.Settings{})
 			require.NoError(t, err)
 			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
@@ -481,7 +503,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
 	} {
 		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry)
+			services, err := config.ParseNATSServices(test.entry, boot.Settings{})
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
 			require.NoError(t, err)
@@ -511,7 +533,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
 	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
-	services, err := config.ParseNATSServices(text)
+	services, err := config.ParseNATSServices(text, boot.Settings{})
 	require.NoError(t, err)
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
@@ -851,12 +873,13 @@ var (
 // client a decision admits - a session, a listed service, the hold's probe - is refused
 // hold_unknown while the row is unknown, naming nothing but that, and is decided as before while it
 // is known, held included (refusing them under held is a later task's). A decision reads the row
-// once, and only for a client it would otherwise admit: a client with no credential or an unlisted
-// one costs the broker's Postgres nothing.
+// once, and only for a client it would otherwise admit: a client with no credential, an unlisted
+// one, and the operator's account's token from an issuer its entry does not name, which is another
+// ServiceAccount and refused as unlisted, cost the broker's Postgres nothing.
 //
 // It fails when the operator is refused for the hold (the unknown row's operator line), when a
-// client other than the operator is admitted while the row is unknown, or when the operator's user
-// outlives 10 minutes.
+// client other than the operator is admitted while the row is unknown, when the operator's user
+// outlives 10 minutes, or when the operator's account is admitted from another issuer.
 func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -868,6 +891,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		"listener-token":       {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 		"probe-token":          {account: probeAccount, issued: now, expiry: now.Add(time.Hour)},
 		"unlisted-token":       {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
+		"other-operator-token": {account: operatorAccount, issuer: "other", issued: now, expiry: now.Add(time.Hour)},
 	}
 	stub := &holdStub{}
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now },
@@ -924,12 +948,16 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				require.Equal(t, "hold_unknown: the NATS writer hold cannot be read", refused.Reason)
 				require.ErrorIs(t, refused.Cause, errNoHoldRow, "the reporter's line does not say why")
 			}
-			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), {UserNkey: "UUSER", ServerID: "NSERVER"}} {
+			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), serviceRequest("other-operator-token"), {UserNkey: "UUSER", ServerID: "NSERVER"}} {
 				before := stub.called()
 				_, err := Decide(t.Context(), deps, holdServices, refusedFirst)
 				require.Error(t, err)
 				require.Zero(t, stub.called()-before, "a client refused before its grant read the hold row")
 			}
+			_, err := Decide(t.Context(), deps, holdServices, serviceRequest("other-operator-token"))
+			var refused *Refusal
+			require.True(t, errors.As(err, &refused), "the operator's account was admitted from an issuer its entry does not name")
+			require.Equal(t, labelServiceNotListed, refused.Label)
 		})
 	}
 }

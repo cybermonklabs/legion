@@ -4,9 +4,6 @@ import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 
-/** The Retry of a failed read's line, the one control the line draws. */
-export const FAILED_READ_RETRY = "[data-failed-read] button";
-
 /**
  * What a failed read's line calls as it leaves the page with the focus in it: the box the stage
  * draws its slot in (`StageBox`, `stage.tsx`) - a view's, in `ViewStage`, and the outline's -

@@ -1,0 +1,9 @@
+# keep
+filegroup(
+    name = "word_boundary_cases",
+    srcs = ["testdata/in-front.json"],
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/envoy-client:__pkg__",
+    ],
+)

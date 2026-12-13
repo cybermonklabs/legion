@@ -167,6 +167,7 @@ func waitingRootFor(t *testing.T, ownRequest bool) (*pgxpool.Pool, *Admission, s
 // (Admission.HoldForCatchUp), so the person's approval comes before the resume, the opening sends
 // no notice, and the resume names the ancestor's version 4 as the basis.
 func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// ownRequest is a root waiting on its own approval request (requestWaitingRoot), whose

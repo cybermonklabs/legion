@@ -175,16 +175,12 @@ type renderedNews struct {
 // reference stays. A start passes nil and reads no Dispatch (newsForStart): every send of the task
 // renders it again and names its documents then.
 //
-// A reviewer's task that ends with the daemon's two sentences of its review round says so by a
-// fact (roundNamed: record.SuperviseRequest.RoundNamed at a start, supervise.Delivery.RoundNamed at
-// a send), and those two stay the last two of the text the reviewer is sent, which is where its
-// prompt reads them, the news records put before them (beforeRound).
+// Round sentences stay after all news records because review prompts read them at the end.
 func renderNews(sent newsAtSend, carried record.DeliveryNews, encoded []byte, roundNamed bool,
 	issueOf func(artifact string) (string, bool)) (renderedNews, error) {
 	records := make([]string, len(sent.news))
 	namedTrees := map[string]bool{}
 	for i, news := range sent.news {
-		// The news of one tree shares that tree's documents (newsTree.documents), named once.
 		if issueOf != nil && !namedTrees[news.Tree] {
 			workflow.NameNewsDocuments(news.Documents, issueOf)
 			namedTrees[news.Tree] = true
@@ -637,7 +633,7 @@ type memberDraft struct {
 // named by none, and counted (workflow.NewsMember.Unnamed), so a member owed only the opening is
 // told apart from one owed news the daemon cannot name yet.
 func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
-	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, State: m.state, Architect: m.architect, Back: m.back}
+	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, Role: m.issue.WorkerAt(m.issue.Phase), State: m.state, Architect: m.architect, Back: m.back}
 	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.openingOwed) == settleRaise {
 		member.State = workflow.NewsWorkUnchanged
 		return member
@@ -730,11 +726,11 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 }
 
 // moveBackOf is the phases a move back of issue, standing in accepting, reaches, read from the
-// line of its task (workflow.MoveBackTargets over workflow.LineOf), which the answer of its news
-// names. It is the one reader of them for both forms that name that answer, the holder form and
-// the root architect's line for a member it answers itself. A line that holds no accepting, or no
-// phase before it that a move back reaches, is an error, so no news goes out with an answer that
-// names no move back.
+// steps of its task before the acceptance (workflow.MoveBackTargets over workflow.LineOf),
+// which the answer of its news names. It is the one reader of them for both forms that name that
+// answer, the holder form and the root architect's line for a member it answers itself. A task
+// whose line holds no step before an acceptance is an error, so no news goes out with an answer
+// that names no move back.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]phase.Phase, error) {
 	line, err := workflow.LineOf(ctx, records, tx, issue)
 	if err != nil {

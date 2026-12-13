@@ -17,9 +17,9 @@ import (
 
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
 // kind, the sentence an earlier release sent, as the Go literal of its builder, with a format
-// verb (%s, %[1]s or %d, and … stand for any text), and the readers, joined by commas: a role,
-// where "architect" stands for the root's architect and a child's alike, or "architect (root)" or
-// "architect (child)" for one of them, whose prompts are composed apart.
+// verb (%s, %[1]s or %d, and … stand for any text), and the readers, joined by commas: a built-in
+// or deployment role, where "architect" stands for the root's architect and a child's alike,
+// or "architect (root)" or "architect (child)" for their separately composed prompts.
 type goldenStep struct {
 	kind     texts.Kind
 	sentence string
@@ -41,7 +41,7 @@ const goldenWorkspaceAfterRelease = "The idle release does not take a pod whose 
 // goldenUnpushedCommits is the command that lists every commit on a working copy or a bookmark
 // that origin does not hold, of which idle-release-declined and pod-kept name the first by id and
 // count the others (more_commit_ids). The command is the same in every text of the two kinds, so
-// it is a step that their readers' prompts give (go/architect-common.md, go/worker-common.md). It is
+// it is a step that every issue role's roles/pod.md part gives. It is
 // built from workspace.WorkRevset, the work that the read counts, so its rows of goldenSteps
 // change with the revset, and the reviewer reads those prompts against the command of each row.
 const goldenUnpushedCommits = "jj log -r '" + workspace.WorkRevset + "' --no-graph"
@@ -49,7 +49,7 @@ const goldenUnpushedCommits = "jj log -r '" + workspace.WorkRevset + "' --no-gra
 // goldenOtherProjectChild is what an earlier release's children-first, awaiting-children,
 // retro-held and pr-blocked notices said of a child of another project
 // (workflow/engine.go:otherProjectChild), a step the architect's prompt gives
-// (go/architect-common.md).
+// (roles/architect.md).
 const goldenOtherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
@@ -59,6 +59,20 @@ const goldenOtherProjectChild = "A child of another project is not yours to rele
 // its kind is on the list and goes to each reader the row names.
 // TestNoGoldenSampleHoldsASentenceTakenOutOfAText holds the daemon's own output to the table: no
 // golden sample says the sentence of a row.
+//
+// Every path below is under internal/prompts/. Read each row against its reader's composed
+// Working with Legion section, including a repository role in mode: replace. Issue roles on
+// both tmux and Kubernetes compose roles/pod.md, as do deployment- and plan-defined steps;
+// configured built-in steps keep their own role protocol too. The controller never composes pod.
+// Shared assignment, resume, recovery, wake, update, CI, gate, news, hook, cap, memory, workspace,
+// phase-ended and merge-forward rows are in roles/pod.md. Retro decoding is there too so a reused
+// custom implementation agent receives it. CheckLook rows are in roles/implementer.md and
+// roles/tester.md; ApprovedRoundStuck and MergeForwardReview rows in roles/reviewer.md;
+// MergeQueueRemoval rows in roles/merger.md. Other architect rows are in roles/architect.md,
+// composed by root, child and sub-owner alike. ArchitectStart, RootResume and KeptDecisions rows
+// are in roles/architect-root.md; the root's CatchUp and DesignNews also use that part.
+// Controller rows, including recovery and the plugin's turn-ended row, are in roles/controller.md.
+// No test reads those passages: the reviewer checks the actions and conditions in each composition.
 var goldenSteps = []goldenStep{
 	{texts.CloseWaits, "Read what the close waits for in close-wait.md and in legion state.", "architect"},
 	{texts.CloseWaits, "Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md.", "architect"},
@@ -73,7 +87,6 @@ var goldenSteps = []goldenStep{
 	{texts.BranchStartNote, "Merge %s into %s before you start this task.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, "This return carries these defects of the change, which your work takes:", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, "This next change carries these reasons, which its work takes:", "planner, implementer, tester, reviewer, merger"},
-	{texts.CheckLook, "Run each check below in production, and record each result with dispatch result.", "tester, implementer"},
 	{texts.CheckLook, "Check %s, when %s: record its result at %s.", "tester, implementer"},
 	{texts.CheckLook, "Report pass once each check above has a result that passes at its commit.", "tester, implementer"},
 	{texts.CheckLook, "Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result.", "tester, implementer"},
@@ -90,8 +103,6 @@ var goldenSteps = []goldenStep{
 	{texts.NextChange, "It waits in the admission line for a slot.", "architect"},
 	{texts.PhaseAssignment, " Handoff: %s version %d (dispatch handoff-read --issue %s --phase %s --version %d).", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, "Continue %s. Issue: %s. Phase: %s.", "planner, implementer, tester, reviewer, merger"},
-	{texts.PhaseAssignment, " Head %s is the merge of %s forward that landed after the review, and the reviewer is asked to read it: merge head %s only once the reviewer's approval of it is on the pull request.", "merger"},
-	{texts.PhaseAssignment, " Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.", "merger"},
 	{texts.PhaseAssignment, "the reviewer completed its round on pull request #%d with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round", "reviewer"},
 	{texts.PhaseAssignment, "; a review that would otherwise have decided this round was set aside - ", "reviewer"},
 	{texts.PhaseAssignment, ", from an account with write access to the repository or from the reviewer's own session as the review App (…), and a COMMENT decides nothing", "reviewer"},
@@ -108,18 +119,8 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, "Do what the deployment instructions say to reach production and read whether production carries the merge. ", "implementer"},
 	{texts.CheckLook, "Where it does, drive the changed path and observe each requirement of the issue that only the deploy can show, read from the spec version that bound the review, each as the requirement names it: observing something else is never that requirement observed. ", "tester"},
 	{texts.CheckLook, "Where it does, drive the changed path and observe each requirement of the issue that only the deploy can show, read from the spec version that bound the review, each as the requirement names it: observing something else is never that requirement observed. ", "implementer"},
-	{texts.CheckLook, "pass only once you drove the changed path in production and observed every one of those requirements, and recorded the issue's after_merge check with dispatch result at the merge commit, its observed naming each requirement and what you saw of it and what woke this look, and put the line that command prints in the pull request body; ", "tester"},
-	{texts.CheckLook, "pass only once you drove the changed path in production and observed every one of those requirements, and recorded the issue's after_merge check with dispatch result at the merge commit, its observed naming each requirement and what you saw of it and what woke this look, and put the line that command prints in the pull request body; ", "implementer"},
 	{texts.CheckLook, " Report pending when production does not carry the merge yet, or carries it with one of those requirements still unobserved and a look still to follow, the summary naming what is missing and what you will look for next, with no result recorded and the pull request body saying the check is still open on the merge commit.", "tester"},
 	{texts.CheckLook, " Report pending when production does not carry the merge yet, or carries it with one of those requirements still unobserved and a look still to follow, the summary naming what is missing and what you will look for next, with no result recorded and the pull request body saying the check is still open on the merge commit.", "implementer"},
-	{texts.CheckLook, "fail for a defect, never an issue you file (skill://legion-worker/references/findings.md), …; record the after_merge check as a fail with dispatch result at the merge commit, and name the message or the ask in its observed, in the line you put in the pull request body and in the summary.", "tester"},
-	{texts.CheckLook, "record the after_merge check as a fail with dispatch result at the merge commit, and name the message or the ask in its observed, in the line you put in the pull request body and in the summary.", "tester"},
-	{texts.CheckLook, "fail for a defect, never an issue you file (skill://legion-worker/references/findings.md), …; record the after_merge check as a fail with dispatch result at the merge commit, and name the message or the ask in its observed, in the line you put in the pull request body and in the summary.", "implementer"},
-	{texts.CheckLook, "record the after_merge check as a fail with dispatch result at the merge commit, and name the message or the ask in its observed, in the line you put in the pull request body and in the summary.", "implementer"},
-	{texts.CheckLook, "and a requirement observed as not met, or still unobserved when no look follows this one, whether or not production carries the merge, is a defect", "tester"},
-	{texts.CheckLook, "and a requirement observed as not met, or still unobserved when no look follows this one, whether or not production carries the merge, is a defect", "implementer"},
-	{texts.CheckLook, " Report pending only for an issue with none of those requirements, the summary naming what you could not drive, with no result recorded.", "tester"},
-	{texts.CheckLook, " Report pending only for an issue with none of those requirements, the summary naming what you could not drive, with no result recorded.", "implementer"},
 	{texts.CheckLook, " This last look's pending carries no wake_at and closes the check as not run: before reporting it, write on the pull request why the check did not run within the bound.", "tester"},
 	{texts.CheckLook, " This last look's pending carries no wake_at and closes the check as not run: before reporting it, write on the pull request why the check did not run within the bound.", "implementer"},
 	{texts.CheckLook, "At that report the daemon stops this process and keeps this session, and your next look resumes it with a task naming the summary you gave as what woke it.", "tester"},
@@ -344,12 +345,6 @@ var goldenSteps = []goldenStep{
 	{texts.ChildrenFirst, "%s is blocked_by %s, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off", "architect"},
 	{texts.ChildrenFirst, "Each one must be released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %s, to another parent or to none; %s starts its own first phase when the last of them has. ", "architect"},
 	{texts.ChildrenFirst, "A released child, a held one included, stays under %s, because this wait ends when that child leaves the workflow. ", "architect"},
-	{texts.ChildrenFirst, "Move out from under %s only a child you have not released and that should not run now. ", "architect"},
-	{texts.ChildrenFirst, "Move it under another issue you own (the root's architect owns every issue of the tree, a child's architect its own issue and the issues under it) that has started a phase and has not reached accepting, and never under an issue it waits on. ", "architect"},
-	{texts.ChildrenFirst, "After the move, have the person on your tree's root asked when that child's work should run or stop: the root's architect asks with dispatch ask, and a child's architect sends the question to the architect above it. ", "architect"},
-	{texts.ChildrenFirst, "Release it when they say to run it; when they say to stop it, close it, or move it to icebox under the rule when they say its work should wait, citing their answer. ", "architect"},
-	{texts.ChildrenFirst, "Until they answer, sign off neither the issue you moved it under nor any issue above it that you accept. ", "architect"},
-	{texts.ChildrenFirst, "Where you own no such issue to move the child under, have the person asked the same way.", "architect"},
 	{texts.CarriedGateOpened, "; any child waiting on it starts", "architect (root)"},
 	{texts.ChildNotRecorded, " Set its repository to one of the project's (dispatch issue-update --repo owner/name), then release it again.", "architect"},
 	{texts.ChildNotRecorded, " Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name), then release it again.", "architect"},
@@ -366,7 +361,6 @@ var goldenSteps = []goldenStep{
 	{texts.ChildReleaseStalled, " If %s is still not recorded when the daemon recovers %s, the daemon tells the architect that owns %s, or the tree root's architect if %s is not recorded in this tree then.", "architect"},
 	{texts.ChildReleaseStalled, "GitHub answered for %s again (both role Apps' installation reads, and the read of its name and default branch), and the daemon recovered its issues from Dispatch's listing, but these children a release_children released while it was unread are still not recorded", "architect"},
 	{texts.ChildReleaseStalled, "%s (its parent %s is recorded now: release %s again)", "architect"},
-	{texts.WorkerDied, "%s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %s's next phase start", "architect"},
 	{texts.WorkerDied, "%s's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. To stop it, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, move %s to backlog", "architect"},
 	{texts.WorkerDied, "%s's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again", "architect"},
 	{texts.WorkerDied, " It is the owner of %s's acceptance, which only it is told, so the daemon starts it again now. To stop it, move %s to backlog.", "controller"},
@@ -508,9 +502,6 @@ var goldenSteps = []goldenStep{
 	{texts.CISettled, "; a skipped check ran nothing on this head", "architect"},
 	{texts.CISettled, "; a skipped check ran nothing on this head", "reviewer"},
 	{texts.GateMoved, "and every step the deployment gates now stands open, so the design you are working to is the approved one. A merge the closed gate held is released.", "planner, implementer, tester, reviewer"},
-	{texts.GateMoved, "so the design you are working to may change. Your phase goes on; the merge waits until every gated step stands open again.", "planner, implementer, tester, reviewer"},
-	{texts.GateMoved, "so the design you are working to may change. Your phase goes on; the merge waits until every gated step stands open again.", "merger"},
-	{texts.GateMoved, "so the design you are working to may change. Your phase goes on; the merge waits until every gated step stands open again.", "architect (root)"},
 	{texts.GateMoved, "and every step the deployment gates now stands open, so the design you are working to is the approved one. A merge the closed gate held is released.", "merger"},
 	{texts.GateMoved, "and every step the deployment gates now stands open, so the design you are working to is the approved one. A merge the closed gate held is released.", "architect (root)"},
 	{texts.GateMoved, "The design gate of %s opened: a person approved version %d of its %s document (%s), ", "planner, implementer, tester, reviewer, merger"},
@@ -521,7 +512,6 @@ var goldenSteps = []goldenStep{
 	{texts.DesignNews, "The design gate of %s opened: a person approved version %d of its %s document (%s), ", "planner, implementer, tester, reviewer, merger"},
 	{texts.DesignNews, "The design gate of %s closed: version %d of its %s document (%s) is with its reviewer, ", "planner, implementer, tester, reviewer, merger"},
 	{texts.DesignNews, "and every step the deployment gates now stands open, so the design you are working to is the approved one. A merge the closed gate held is released.", "merger"},
-	{texts.DesignNews, "so the design you are working to may change. Your phase goes on; the merge waits until every gated step stands open again.", "merger"},
 	{texts.DesignNews, "since version %d, which %s last took", "planner, implementer, tester, reviewer, merger"},
 	{texts.DesignNews, "the first version a person approved; %s took none before it", "planner, implementer, tester, reviewer, merger"},
 	{texts.DesignNews, "since a version the daemon could not read", "planner, implementer, tester, reviewer, merger"},
@@ -631,23 +621,18 @@ var goldenSteps = []goldenStep{
 	{texts.MergeForwardAsk, "A check that %s requires has not passed on this head, and GitHub runs no checks on a head that conflicts with its base.", "implementer, merger"},
 	{texts.MergeForwardAsk, " Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue shares that one workspace.", "implementer"},
 	{texts.MergeForwardAsk, " Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue shares that one workspace.", "merger"},
-	{texts.MergeForwardAsk, " Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue but the reviewer, which reads from a clone of its own, shares that one workspace.", "implementer"},
-	{texts.MergeForwardAsk, " Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue but the reviewer, which reads from a clone of its own, shares that one workspace.", "merger"},
 	{texts.MergeForwardAsk, " Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch.", "implementer"},
 	{texts.MergeForwardAsk, " Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch.", "merger"},
 	{texts.MergeForwardAsk, " Write no handoff and make no completion for this forward merge.", "implementer"},
 	{texts.MergeForwardAsk, " Write no handoff and make no completion for this forward merge.", "merger"},
 	{texts.MergeForwardAsk, " Your own assignment in implementing stands, and so does its completion.", "implementer"},
 	{texts.MergeForwardAsk, " The merge and its conflict are yours to resolve, as your role says.", "merger"},
-	{texts.MergeForwardAsk, " When your merge lands, the daemon asks the reviewer to read it and approve the new head, where your task has a reviewer step.", "merger"},
-	{texts.MergeForwardAsk, " When your merge lands, the new head needs no new review: merge it once the checks that the repository requires pass.", "merger"},
 	{texts.MergeForwardHold, " The implementer is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", "tester, reviewer, merger"},
 	{texts.MergeForwardHold, " Stop writing the workspace now.", "tester, reviewer, merger"},
 	{texts.MergeForwardHold, " Do not merge the pull request, and do not put it in the merge queue.", "merger"},
 	{texts.MergeForwardHold, " Do not complete your phase at head %s. Complete it at the new head that the daemon names.", "tester, reviewer, merger"},
-	{texts.MergeForwardHold, " Keep your session and the jobs of your turn. The daemon tells you the new head when it lands.", "tester, reviewer, merger"},
+	{texts.MergeForwardHold, " Keep your session and the jobs of your turn. The daemon tells you the new head when it lands.", "tester, merger"},
 	{texts.MergeForwardHold, " A result you recorded at head %s stays a result of head %s.", "tester, reviewer, merger"},
-	{texts.MergeForwardHold, " The implementer is asked to merge %s forward in the issue workspace. Your $LEGION_WORKSPACE is your own clone of the issue, not that workspace, and the merge does not change it. Before the daemon tells you the new head, it starts your process again in a clone at that head.", "reviewer"},
 	{texts.MergeForwardHold, " Stop your review now.", "reviewer"},
 	{texts.MergeForwardHold, " Your session is kept. The relaunch at the new head ends this process and the jobs of your turn.", "reviewer"},
 	{texts.MergeForwardHold, "The next step of the issue is the merge, and GitHub cannot merge a head that conflicts with its base.", "tester, reviewer, merger"},
@@ -656,15 +641,11 @@ var goldenSteps = []goldenStep{
 	{texts.MergeForwardHold, "A check that %s requires has not passed on this head, and GitHub runs no checks on a head that conflicts with its base.", "tester, reviewer, merger"},
 	{texts.MergeForwardLanded, " Read what changed since the old head: for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict, and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.", "tester, reviewer, merger"},
 	{texts.MergeForwardLanded, " Then go on with your work at the new head.", "tester, reviewer, merger"},
-	{texts.MergeForwardLanded, " Merge the pull request or put it in the merge queue at head %s only once the reviewer's approval of that head is on the pull request.", "merger"},
-	{texts.MergeForwardLanded, " Merge the pull request or put it in the merge queue at head %s once the checks that the repository requires pass. It needs no new review.", "merger"},
 	{texts.ConflictNotice, "Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward request is open.", "architect, planner, implementer, tester, reviewer, merger"},
 	{texts.MergeForwardReview, " Read what the merge changed since the old head: for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict, and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.", "reviewer"},
 	{texts.MergeForwardReview, " Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes.", "reviewer"},
 	{texts.MergeForwardReview, " Write no handoff and make no completion for this review.", "reviewer"},
 	{texts.MergeForwardReview, " Then tell %s.", "reviewer"},
-	{texts.UpdateAsk, "2. If you need a scratch file as evidence, put it on Dispatch.", "planner, implementer, tester, reviewer, merger"},
-	{texts.UpdateAsk, "2. If you need a scratch file as evidence, put it on Dispatch.", "architect"},
 	{texts.UpdateAsk, "These things go with the pod when the round ends:", "planner, implementer, tester, reviewer, merger"},
 	{texts.UpdateAsk, "These things go with the pod when the round ends:", "architect"},
 	{texts.UpdateAsk, "Do not start new work now.", "planner, implementer, tester, reviewer, merger"},
@@ -683,8 +664,6 @@ var goldenSteps = []goldenStep{
 	{texts.UpdateAsk, "Stop one that cannot finish before %[2]s.", "architect"},
 	{texts.UpdateAsk, "Then commit and push what it made.", "planner, implementer, tester, reviewer, merger"},
 	{texts.UpdateAsk, "Then commit and push what it made.", "architect"},
-	{texts.UpdateAsk, "3. If you need a scratch file as evidence, put it on Dispatch.", "planner, implementer, tester, reviewer, merger"},
-	{texts.UpdateAsk, "3. If you need a scratch file as evidence, put it on Dispatch.", "architect"},
 	{texts.UpdateAsk, "5. End your turn.", "planner, implementer, tester, reviewer, merger"},
 	{texts.UpdateAsk, "5. End your turn.", "architect"},
 	{texts.UpdateAsk, "If a subagent or a background job finishes after you answer, commit and push what it made.", "planner, implementer, tester, reviewer, merger"},
@@ -710,7 +689,6 @@ var goldenSteps = []goldenStep{
 	{texts.VolumeNearFull, ": it made no reading of the volume", "architect"},
 	{texts.VolumeNearFull, "; it stopped because %q", "architect"},
 	{texts.VolumeNearFull, "; %d older faults are left out of this report", "architect"},
-	{texts.UpdateAsk, "1. You create no commit, so you push nothing.", "reviewer"},
 	{texts.PlanNotTaken, " To run a plan it did not take, give it again with register_plan as your own.", "architect"},
 	{texts.PlanNotTaken, "%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", "architect"},
 	{texts.RetroHeld, "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying.", "architect"},
@@ -727,12 +705,6 @@ var goldenSteps = []goldenStep{
 	// literals joined).
 	{texts.CheckLook, " A pending report also carries wake_at, an RFC 3339 time: when you want your next look. ", "tester"},
 	{texts.CheckLook, " A pending report also carries wake_at, an RFC 3339 time: when you want your next look. ", "implementer"},
-	{texts.CheckLook, "a defect with a clear fix goes to the controller topic your Legion addressing line names, with its evidence posted as a comment on the controller's report issue; ", "tester"},
-	{texts.CheckLook, "a defect with a clear fix goes to the controller topic your Legion addressing line names, with its evidence posted as a comment on the controller's report issue; ", "implementer"},
-	{texts.CheckLook, "a defect that needs a decision is a dispatch ask on that report issue, whose reference you then publish to the controller topic.", "tester"},
-	{texts.CheckLook, "a defect that needs a decision is a dispatch ask on that report issue, whose reference you then publish to the controller topic.", "implementer"},
-	{texts.CheckLook, " Either names this issue, the pull request, the merge commit, what you drove and what failed; ", "tester"},
-	{texts.CheckLook, " Either names this issue, the pull request, the merge commit, what you drove and what failed; ", "implementer"},
 	{texts.CheckLook, "Then report with the legion tool's handoff_complete and a verdict, committing nothing: ", "tester"},
 	{texts.CheckLook, "Then report with the legion tool's handoff_complete and a verdict, committing nothing: ", "implementer"},
 	{texts.UpdateAsk, "This message can arrive while you are in a turn.", "planner, implementer, tester, reviewer, merger"},
@@ -793,12 +765,10 @@ var goldenSteps = []goldenStep{
 	{texts.AwaitingChildren, "is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.", "architect"},
 	{texts.AwaitingChildren, ", as %s unless its pull request merged meanwhile", "architect"},
 	{texts.AwaitingChildren, " The wait ends when no child under %s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %s to an issue outside its tree or to no parent.", "architect"},
-	{texts.AwaitingChildren, " Then %s goes back to the start it held by itself%s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %s runs on its head merged with the tip of the pull request's base branch.", "architect"},
 	{texts.AwaitingChildren, " It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%s).", "architect"},
 	{texts.AwaitingChildren, "%s left awaiting_children: no Dispatch child of it is open now, and %s, so it is back in %s with no forward merge. It waits on your sign_off, as an issue in %s does.", "architect"},
 	{texts.AwaitingChildren, "its walk holds no step between the implementer's and %s", "architect"},
 	{texts.ChildrenMerged, "These Dispatch children of %s merged during the wait: %s", "planner, implementer, tester, reviewer"},
-	{texts.PhaseAssignment, "%s goes back from awaiting_children now that no Dispatch child of it is open, and starts %s, since no round before the wait %s on a base that carries its children's merges. The held start of %s was for this: %s", "tester, reviewer"},
 	{texts.PhaseEnded, "the daemon ended your %s phase, and the issue is in %s now: it waits on its open Dispatch children, and no task of yours follows.", "planner, implementer, tester, reviewer"},
 	{texts.PhaseEnded, " A completion of %s is refused (HANDOFF_NOT_CURRENT_PHASE).", "planner, implementer, tester, reviewer"},
 	{texts.PhaseEnded, "Commit and push what you have to the issue's branch, and do no more work on %s.", "planner, implementer, tester, reviewer"},
@@ -1000,14 +970,12 @@ var goldenSteps = []goldenStep{
 	// fields of their records: the retro of no phase in each of its cases
 	// (workflow/retro.go:retroBesideMergeTask, retroMergedTask, retroStackedMergeTask; the case
 	// after the close is the row above), whose case and closer the task names in `retro` and
-	// `closer`, and whose steps the worker prompt's retro paragraph gives (go/worker-common.md); the
-	// review round cap's prompt to each agent of a task's implementation, testing and review steps
-	// (workflow/review.go:capPrompt), whose facts it names and whose steps the workers' prompt gives
-	// (go/worker-common.md); the sentence the pr-blocked notice took from the cap's message
-	// (workflow/review.go:capPrompted), which it names in `prompted` and `writers`; and the
+	// `closer`, and whose steps the shared retro row gives (roles/pod.md); the
+	// review round cap's prompt to each agent of a task's planning, implementation, testing and review
+	// steps (workflow/review.go:capPrompt), whose facts it names and whose remedy roles/pod.md gives;
 	// retro-held notice's hold and start rule (workflow/retro_hold.go:retroHeldNotice,
 	// intake/facts.go:HeldParentWaitsBefore, HeldParentRetroStarts), which it names in `before`,
-	// and whose start rule the architect's prompt gives (go/architect-common.md).
+	// and whose start rule the architect's prompt gives (roles/architect.md).
 	{texts.PhaseAssignment, " This issue is not closed: the merger merges its pull request beside this retro. ", "implementer"},
 	{texts.PhaseAssignment, "The retro moves the issue nowhere and holds neither the merge nor the close.", "implementer"},
 	{texts.PhaseAssignment, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, " +
@@ -1016,17 +984,82 @@ var goldenSteps = []goldenStep{
 	{texts.PhaseAssignment, " This issue is not closed: its pull request merged into another issue's branch, and it stays in merging until %s The retro moves the issue nowhere.", "implementer"},
 	{texts.PhaseAssignment, "a person writes done: `close_root` refuses it once its phase has started.", "implementer"},
 	{texts.PhaseAssignment, "a person or its architect writes done.", "implementer"},
-	{texts.CapPrompt, "Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. ", "implementer, tester, reviewer"},
-	{texts.CapPrompt, "Then %s records that list on %s and closes it with one final patch, and every other agent reads that patch against the list. ", "implementer, tester, reviewer"},
-	{texts.CapPrompt, "the agent of the task's implementation step", "implementer, tester, reviewer"},
-	{texts.CapPrompt, "An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round. ", "implementer, tester, reviewer"},
-	{texts.CapPrompt, "This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.", "implementer, tester, reviewer"},
-	{texts.PRBlocked, " Legion prompted %s%s to agree on one list of every finding still open, which %s records on the issue and closes with one final patch.", "architect"},
 	{texts.RetroHeld, "%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s.", "architect"},
 	{texts.RetroHeld, "%[1]s moved back from merging, and Legion holds it before %[4]s while %[2]s.", "architect"},
 	{texts.RetroHeld, "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open.", "architect"},
+	{texts.PodWake, "A requirement a retro finds unmet is yours to put to the person as one decision; one that another open child of the same parent carries is pending and goes to no one.", "architect (root)"},
+	{texts.ClosedTurn, "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn.", "planner, implementer, tester, reviewer, merger"},
+	{texts.ClosedTurn, "This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it.", "planner, implementer, tester, reviewer, merger"},
+	{texts.ArchitectStart, "Each open child under it that is not released yet waits for its plan and its release, which you give in this turn, as your role says, so do not wait for that phase.", "architect (root)"},
+	{texts.DesignApproved, "You now own this work: your goal is to deliver it as fast as you can without compromising the spec's goals.", "architect (root)"},
+	{texts.RootResume, "You now own this work: your goal is to deliver it as fast as you can without compromising the spec's goals.", "architect (root)"},
+	{texts.PRBlocked, "The work is not converging: load skill://legion-stalled-work and diagnose why before you act.", "architect"},
+	{texts.CapPrompt, "The task has no planner step, so the architect, who writes its plan, takes the planner's part.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "The architect writes a revised plan that applies its choice of remedy and answers every finding.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "The architect gives its choice of remedy to %s.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "With it, %s writes a revised plan that answers every finding.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "With it, %s agree on Envoy a revised plan that answers every finding.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "Then the agents of the task's implementation, testing and review steps finish it together on Envoy, in place of another review round.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "Then %s finishes it on Envoy, in place of another review round.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "Then %s finish it together on Envoy, in place of another review round.", "planner, implementer, tester, reviewer"},
+	{texts.CapPrompt, "This prompt moves no phase and holds no step.", "planner, implementer, tester, reviewer"},
+	// Main's workspace_check.go:noReaderArchitectSteps/noReaderControllerSteps and shared helpers.
+	// roles/architect.md and roles/controller.md retain the three cases, daily reread and confirmation.
+	{texts.WorkspaceNoReader, "Ask no person whether the pod may go.", "architect"},
+	{texts.WorkspaceNoReader, "Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", "architect, controller"},
+	{texts.WorkspaceNoReader, "If no such role runs, ask the project's controller to resume one.", "architect"},
+	{texts.WorkspaceNoReader, "Ask it with the `legion` tool's `escalate`.", "architect"},
+	{texts.WorkspaceNoReader, "Ask a person only after a later read finds that work gone.", "architect"},
+	{texts.WorkspaceNoReader, "The shim of that role then reads the workspace.", "architect"},
+	{texts.WorkspaceNoReader, "Ask a person whether the pod may go, in one dispatch ask on the root issue of the tree.", "architect"},
+	{texts.WorkspaceNoReader, "If an architect is above you in the tree, open no ask.", "architect"},
+	{texts.WorkspaceNoReader, "Send the question to that architect.", "architect"},
+	{texts.WorkspaceNoReader, "On `Done`, tell the controller with the `legion` tool's `escalate`.", "architect"},
+	{texts.WorkspaceNoReader, "Make `Pod release answered` the reason's first line.", "architect"},
+	{texts.WorkspaceNoReader, "Name issue %s, pod %s and the reference of the ask on its next lines.", "architect"},
+	{texts.WorkspaceNoReader, "On `Can't`, tell nobody.", "architect"},
+	{texts.WorkspaceNoReader, "Do not confirm the release yourself.", "architect"},
+	{texts.WorkspaceNoReader, "Do not delete the pod or its Sandbox.", "architect, controller"},
+	{texts.WorkspaceNoReader, "Ask nobody for a confirmation.", "controller"},
+	{texts.WorkspaceNoReader, "If no such role runs, start one with resume_agent first.", "controller"},
+	{texts.WorkspaceNoReader, "Ask no person yet.", "controller"},
+	{texts.WorkspaceNoReader, "Start one suspended role of %s, other than the reviewer, with resume_agent.", "controller"},
+	{texts.WorkspaceNoReader, "Once the turn of that role ends and the pod is idle, read %s.", "controller"},
+	{texts.WorkspaceNoReader, "If the pod went, or a later read found work, ask nobody.", "controller"},
+	{texts.WorkspaceNoReader, "Wait until its lastEvidence records a refusal of a role shim.", "controller"},
+	{texts.WorkspaceNoReader, "Then ask the person yourself, in one dispatch ask on the root issue of the tree.", "controller"},
+	{texts.WorkspaceNoReader, "If no such role can start in this pod, ask the person in the same way now, but quote the failed read from this notice.", "controller"},
+	{texts.WorkspaceNoReader, "If its architectNotice.outcome starts with `not delivered`, ask the person yourself, in one dispatch ask on the root issue of the tree.", "controller"},
+	{texts.WorkspaceNoReader, "If its architectNotice.outcome then starts with `not delivered`, and you have opened no ask about pod %s, ask the person yourself as above.", "controller"},
+	{texts.WorkspaceNoReader, "Start its question with `Pod release of %s`.", "architect, controller"},
+	{texts.WorkspaceNoReader, "Name pod %s in the question.", "architect, controller"},
+	{texts.WorkspaceNoReader, "Quote %s in the question.", "architect, controller"},
+	{texts.WorkspaceNoReader, "Say that a deletion of the disk can lose work that nobody can trace.", "architect, controller"},
+	{texts.WorkspaceNoReader, "Say that “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md keeps that work first.", "architect, controller"},
+	{texts.WorkspaceNoReader, "Give it the option `Done: the workspace of the pod may go, with the work that roles write in it until the daemon releases it`.", "architect, controller"},
+	{texts.WorkspaceNoReader, "Give it the option `Can't: the pod stays`.", "architect, controller"},
+	{texts.WorkspaceNoReader, "While the pod stays, name pod %s, issue %s and any ask about the pod in the day's report.", "controller"},
+	{texts.WorkspaceNoReader, "When you write that report, read its observation again.", "controller"},
+	{texts.WorkspaceNoReader, "Confirm only after a person answers `Done` on an ask that names pod %s.", "controller"},
+	{texts.WorkspaceNoReader, "Confirm only while no role of %s is in a turn.", "controller"},
+	{texts.WorkspaceNoReader, "To confirm, call confirm_pod_release with issue %s, pod_uid %s, reason, confirmed_by and source.", "controller"},
+	{texts.WorkspaceNoReader, "Set confirmed_by to the person that the By: line of the answer names.", "controller"},
+	{texts.WorkspaceNoReader, "Set source to the reference of the ask.", "controller"},
+	{texts.WorkspaceNoReader, "`Can't`, or a request to keep the pod, is no confirmation.", "controller"},
+	{texts.WorkspaceNoReader, "After that, confirm again only on a `Done` that covers the work written since.", "controller"},
+	{texts.UpdateAsk, "3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.", "architect, planner, implementer, tester, reviewer, merger"},
+	{texts.PhaseAssignment, "an approval stands at its head, so merge it too", "merger"},
+	{texts.PhaseAssignment, "no approval stands at its head, so do not merge it", "merger"},
+	{texts.PhaseResume, "an approval stands at its head, so merge it too", "merger"},
+	{texts.PhaseResume, "no approval stands at its head, so do not merge it", "merger"},
+	{texts.PhaseAssignment, "Continue %s. Issue: %s. Phase: %s.", "custom-worker"},
+	{texts.UpdateAsk, "Do not start new work now.", "custom-worker"},
+	{texts.CapPrompt, "This prompt moves no phase and holds no step.", "custom-worker"},
+	// Main's close_wait.go:architectsDoneSetBack; roles/architect.md's close-waits row.
+	{texts.CloseWaits, "Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it.", "architect"},
+	{texts.CloseWaits, "Its pull request merged, but it stays held with its task stopped: %s. Write done on it again once that has changed, or a person closes it.", "architect"},
 }
 
 // The check c-daemon-texts-are-facts, fourth test: no golden sample holds a sentence that this
@@ -1107,7 +1140,7 @@ func goldenStepRowProblems(steps []goldenStep) []string {
 		}
 		for _, reader := range strings.Split(step.readers, ",") {
 			role := goldenReaderRole(strings.TrimSpace(reader))
-			if !slices.Contains(entry.Readers, role) {
+			if !entry.Reads(role) {
 				problems = append(problems, string(step.kind)+" step "+strconv.Quote(step.sentence)+" is the "+string(role)+
 					"'s, which the list does not give "+string(step.kind)+": the reader does not get the text, so the row is stale")
 			}

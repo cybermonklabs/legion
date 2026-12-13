@@ -23,6 +23,7 @@ import { ARM_ON_PRESS, holdHandOff, pressIsArmedOwn, useFocusPlace } from "./foc
 import { ROW_MARKER } from "./row-marker";
 import {
   focusListStop,
+  type LandingTarget,
   type MarkedList as MarkedListModel,
   type MarkedPlace,
   SELECTION_BAR_TOP_PROPERTY,
@@ -1308,6 +1309,7 @@ function PlacedList({
   count,
   dismissals = false,
   drawRow,
+  drawTarget,
   fit,
   head = null,
   headings = [],
@@ -1324,6 +1326,7 @@ function PlacedList({
   dismissals?: boolean;
   /** Draws a listed, undrawn row and lands on its mark once drawn (`MarkedList`'s `drawRow`). */
   drawRow?: (id: string, onLand?: (mark: HTMLElement) => void) => () => void;
+  drawTarget?: LandingTarget["draw"];
   fit?: () => void;
   head?: Element | null;
   headings?: readonly string[];
@@ -1384,7 +1387,10 @@ function PlacedList({
           landAtPlace.land(
             to === undefined
               ? undefined
-              : () => list.current?.querySelector<HTMLElement>(`[data-row="${to}"]`) ?? null
+              : Object.assign(
+                  () => list.current?.querySelector<HTMLElement>(`[data-row="${to}"]`) ?? null,
+                  { draw: drawTarget }
+                )
           )
             ? null
             : focusListStop(list.current)
@@ -1454,6 +1460,58 @@ test("a landing on a row the list draws a frame later holds the focus on the lis
     laidOut();
   }
 });
+
+test.each([false, true])(
+  "a named undrawn target is requested, focused when drawn, and cancelled if the reader moves (cancel=%s)",
+  async (cancel) => {
+    const user = userEvent.setup();
+    const laidOut = layRowsOut("[data-row]", 9);
+    let complete: ((row: HTMLElement) => void) | undefined;
+    let cancelled = 0;
+    const drawTarget: LandingTarget["draw"] = (land) => {
+      complete = land;
+      return () => {
+        cancelled += 1;
+      };
+    };
+    const placed = (count: number) => (
+      <>
+        <button type="button">Elsewhere</button>
+        <PlacedList
+          count={count}
+          drawTarget={drawTarget}
+          last="CORE-13"
+          listed={PLACED_KEYS}
+          to="CORE-14"
+          undrawn={["CORE-14"]}
+        />
+      </>
+    );
+    const view = render(placed(1));
+    try {
+      pressInBar("Dismiss");
+      view.rerender(placed(0));
+      const list = screen.getByRole("list", { name: "Rows" });
+      expect(list).toHaveFocus();
+      expect(complete).toBeDefined();
+      if (cancel) {
+        await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+        expect(cancelled).toBe(1);
+      }
+      const target = document.createElement("li");
+      target.dataset.row = "CORE-14";
+      target.tabIndex = -1;
+      act(() => {
+        list.append(target);
+        complete?.(target);
+      });
+      expect(cancel ? screen.getByRole("button", { name: "Elsewhere" }) : target).toHaveFocus();
+    } finally {
+      view.unmount();
+      laidOut();
+    }
+  }
+);
 
 // The park is the hand-off's own move of the focus, so the landing still comes after it, from the
 // mark the park put the focus on. Here the press moves the row marked last, as the Inbox's Snooze
@@ -3365,6 +3423,62 @@ test("a landing while the bar stays scrolls a cut mark wholly above the desktop 
     expect(landed.mark[1]).toBeCloseTo(144.5);
   }
 });
+
+// A centred bar beside the checkbox covers nothing, even where it overlaps the wide owning row.
+// Neither the window nor a clipping box scrolls the small mark or its tall row.
+test.each([
+  ["the window", false],
+  ["a scroll box", true],
+] as const)(
+  "Select all keeps the small checkbox focused without scrolling its wide row in %s when the bar is beside the checkbox",
+  async (_placement, inBox) => {
+    const restoreWidth = windowWidth(inBox ? 1440 : 1000);
+    const scroll = layRowsOutWithScroll("[data-row]", 4);
+    const view = render(<PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} selectAll />);
+    const moves = watchMoves();
+    try {
+      const list = screen.getByRole("list", { name: "Rows" });
+      const mark = rowBox("CORE-11");
+      const row = mark.closest("li") as HTMLElement;
+      // Happy-dom lays nothing out. Keep the existing helper's vertical window scroll and add
+      // the box's own scroll, a wide tall row, and its small mark at the leading edge.
+      row.getBoundingClientRect = () => {
+        const drawn = Element.prototype.getBoundingClientRect.call(row);
+        return new DOMRect(0, drawn.top - list.scrollTop, 800, 1000);
+      };
+      mark.getBoundingClientRect = () =>
+        new DOMRect(24, row.getBoundingClientRect().top + 84, 16, 16);
+      if (inBox) {
+        list.style.overflowX = "auto";
+        list.style.overflowY = "auto";
+        list.getBoundingClientRect = () => new DOMRect(0, 100, 800, 600);
+      }
+      const bar = screen.getByRole("toolbar", { name: "Selected rows" });
+      bar.getBoundingClientRect = () => new DOMRect(272, 692, 455, 60);
+      expect(mark.getBoundingClientRect().right).toBeLessThan(272);
+      expect(row.getBoundingClientRect().right).toBeGreaterThan(272);
+      expect(mark.getBoundingClientRect().bottom).toBe(700);
+      pressInBar("Select all");
+      view.rerender(<PlacedList count={20} last="CORE-11" listed={PLACED_KEYS} />);
+      // Include the landing's existing second read after the commit.
+      await Promise.resolve();
+      expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBe(bar);
+      expect(mark).toHaveFocus();
+      expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
+      expect(moves.scrolled).toEqual([]);
+      expect(mark.getBoundingClientRect().bottom).toBe(700);
+      expect(mark.getBoundingClientRect().top).toBe(684);
+      expect(row.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
+      expect(list.scrollTop).toBe(0);
+      expect(scroll.scrolls()).toEqual([]);
+    } finally {
+      moves.restore();
+      view.unmount();
+      scroll.restore();
+      restoreWidth();
+    }
+  }
+);
 
 // A landing reads only the host's own bar (`MarkedList`'s `bar`): its top edge where it stays
 // under the mark, and nothing where it stands beside the mark or has gone (the architect's rule,

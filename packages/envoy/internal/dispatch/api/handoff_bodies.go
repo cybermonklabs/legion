@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies answers: the bodies of the
@@ -25,14 +25,14 @@ type handoffBodies struct {
 	Left []string `json:"left"`
 }
 
-// handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
+// handoffBody is one id the answer answered: the handoff's body, the text as stored, or null
 // for an id that is no handoff of the issue the path names. For a caller that asked for the
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
 // and nil where they would take the answer past its limit (getHandoffBodies).
 type handoffBody struct {
-	ID         string                       `json:"id"`
-	Body       *string                      `json:"body"`
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	ID         string                              `json:"id"`
+	Body       *string                             `json:"body"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to

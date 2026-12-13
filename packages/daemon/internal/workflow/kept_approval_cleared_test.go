@@ -236,9 +236,10 @@ func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 		closed.ApprovedVersion == nil || *closed.ApprovedVersion != 7 {
 		t.Fatalf("the gate after the digest of version 9 = %#v, want it closed and told closed on the approval of 7", closed)
 	}
-	if task, _ := KeptDecisionsTask(KeptGates{root.Key: {record.DesignStepSpec: closed}}, engine.cfg.Steps, root.Key,
-		record.KeptDecisions{KeptApproval: pair}); !strings.HasSuffix(task, "\nlatest: 9") {
-		t.Fatalf("the task over the gate after the digest of version 9 = %q, want the pair, had its row stayed, named at version 9", task)
+	task, kept := KeptDecisionsTask(KeptGates{root.Key: {record.DesignStepSpec: closed}}, engine.cfg.Steps, root.Key,
+		record.KeptDecisions{KeptApproval: pair})
+	if kept.KeptApproval != pair || readTaskOf(t, task).fields["latest"] != "9" {
+		t.Fatalf("task over the closed gate = %q, kept %+v; want latest 9 and the stored pair %+v", task, kept.KeptApproval, pair)
 	}
 	compose("after the digest of version 9 told the step closed")
 }

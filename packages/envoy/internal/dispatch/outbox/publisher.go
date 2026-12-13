@@ -35,10 +35,6 @@ const (
 	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
 	documentTopicPrefix = dispatchTopicPrefix + "document."
-	// maxCommentThreadDepth bounds the reply_to walks in loadRootCommentAuthors and
-	// loadCommentRecipients so a malformed cycle (comments.reply_to has no acyclicity constraint)
-	// cannot spin the recursive query and stall the outbox scan.
-	maxCommentThreadDepth = 32
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention whose send is still undecided - a session route's own copy
 	// (destinations.leftToMention), or a role route's copy, which waits on every mention of the
@@ -1191,30 +1187,19 @@ func readDestinations(ctx context.Context, deps Deps, event *batchEvent, look lo
 	event.incomplete = errors.As(event.resolveErr, &unanswered)
 }
 
-// destinations collects an event's destinations, each subject once: a subject an earlier route
-// already reaches is not added again, and neither is one a fallback row owns
-// (mentionDeliveries.held), which the fallback pass publishes or settles (publishFallbackCopies).
-// comment is the new comment whose mention attempts a settle or a hold of one of its copies writes
-// through, and delivered the destinations the event reached, or NATS refused for good, before
-// this read (batchEvent.delivered). mentions is what the event's mentions did (a new comment's
-// alone), and mentionPending whether a session's copy was held back for a mention still being
-// sent (leftTo), or waits for one (waitForCredits). waitingCredits are the subjects of sessions
-// only a document credits whose copies of a new comment, or of a comment's edit, wait for a
-// mention of the comment outside the list and hold nothing (creditWaits), which the list reads
-// last (end), and heldCredits the sessions only a document credits whose copies are held as
-// credits' rows instead (creditHeldAsARow), which are held last as well (holdCreditRow). failed
-// holds the settles and the holds of held-back copies that failed, which end no list: each backs
-// the event off once the destinations the list does name are sent (err).
+// destinations separates selection from mention effects, so a write answer cannot settle an
+// attempt or change a fallback copy. Each subject is selected once, excluding copies already
+// owned by the fallback pass. Credits wait outside the list until the other routes have selected
+// their copies, so a credit rule cannot hold back a thread's own delivery.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
-	comment        mentionComment
+	actions        []mentionAction
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
 	waitingCredits []string
 	heldCredits    []string
-	failed         []error
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1341,17 +1326,8 @@ func (d *destinations) holdForCredits(sessionIDs []string) {
 	d.heldCredits = append(d.heldCredits, sessionIDs...)
 }
 
-// holdCreditRow records the comment_fallback_copies row of the copy of the comment bound for
-// sessionID's own topic, a credit's row (holdForCredits): keyed by the target of an @role:
-// mention of the comment, which is what marks the row as a credit's for the pass that decides it
-// (mentionDeliveries.creditTarget, fallbackCopy.creditOf, decideFallbackCopy). It holds none
-// where this event reached that topic already, where the list reaches it, and where a row owns
-// it. The row is written beside the reading as leftTo writes the rows it holds, so that the edit
-// of the comment read in the same batch waits for it within unnamedForwardBound
-// (mentionDeliveries.unsettled, mentionDeliveries.editCreditCopyOf), and marked a credit's there
-// (mentionDeliveries.creditRows), so that the reading says of the row what the store does. An
-// insert that fails leaves the copy out of the list and backs the event off, so it is read again,
-// as a held-back copy's does (destinations.leftTo).
+// holdCreditRow plans the credit's fallback row only when no route already gives the session a
+// copy. eventDestinations commits it before selecting again; write answers perform no effects.
 func (d *destinations) holdCreditRow(sessionID string) {
 	subject := contracts.LegacyAgentSubject(sessionID)
 	if _, reached := d.delivered[subject]; reached {
@@ -1363,27 +1339,14 @@ func (d *destinations) holdCreditRow(sessionID string) {
 	if _, owned := d.mentions.held[subject]; owned {
 		return
 	}
-	if err := d.comment.holdFallbackCopy(targetMentions, d.mentions.creditTarget(), subject); err != nil {
-		d.failed = append(d.failed, err)
-		return
-	}
-	d.mentions.held[subject] = struct{}{}
-	d.mentions.unsettled[subject] = struct{}{}
-	d.mentions.creditRows[subject] = struct{}{}
-}
-
-// err joins cause, the lookup or the route failure that ended the list, with the settles and the
-// holds of held-back copies that failed (destinations.failed): each of those backs the event off
-// once the destinations the list names are sent, and holds none of them back.
-func (d *destinations) err(cause error) error {
-	if len(d.failed) == 0 {
-		return cause
-	}
-	return errors.Join(append([]error{cause}, d.failed...)...)
+	d.planMention(mentionAction{
+		effect: mentionHoldCredit, outcomes: mentionOutcomes{kind: targetMentions},
+		key: d.mentions.creditTarget(), destination: subject,
+	})
 }
 
 // end ends the list, with cause where a lookup or a route ended it, and answers the error
-// eventDestinations returns beside the reading (err). It marks whether a copy of the event waits
+// eventDestinations returns beside the reading. It marks whether a copy of the event waits
 // on a mention, which every copy of a credit that waits outside the list (waitingCredits) is,
 // unless the event reached that session already, the list names it, or a fallback row owns its
 // copy (mentionDeliveries.held): each of those gives the session its copy by a rule of its own.
@@ -1401,7 +1364,7 @@ func (d *destinations) end(cause error) error {
 	for _, sessionID := range d.heldCredits {
 		d.holdCreditRow(sessionID)
 	}
-	return d.err(cause)
+	return cause
 }
 
 // eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
@@ -1409,33 +1372,51 @@ func (d *destinations) end(cause error) error {
 // owner's route, its claimant route, its primary document's sessions and its author routes, then
 // its follower routes, the agents and roles an answer's text names (addAnswerParties) and the
 // previous claimant's notice. It answers the whole reading: the list,
-// and whether a session's copy was held back for a mention still being sent (destinations.leftTo),
-// one that waits in the list for a mention (destination.waiting), or a credit's copy, of a new
-// comment or of its edit, that waits outside it (destinations.waitForCredits). A session a mention
-// already delivered the comment to is no destination of it, and the batch sends it nothing: that
-// delivery is recorded under the attempt's own receipt (deliveredGraph). The mention deliveries of
-// a new comment that names a mention at all (payloadHasMentions) are read before anything else, so
-// a lookup of them that fails leaves the event with no destination. Any other lookup that fails,
-// or a route that does not parse, ends the list there: the destinations before it are returned
-// with the error, which backs the event off once they are sent. So a recipient read the batch has
-// no answer for (unansweredRecipients) still lets the owner topic, the route and the claimant go
-// first. A settle or a hold of a held-back copy that failed ends no list and is returned with the
-// whole of it (destinations.err).
-//
-// A comment.delivery receipt of an attempt that failed reopens the credit's row that attempt's
-// session holds of the comment, where the pass settled it having published nothing
-// (reopenOnReceipt), and is published to its owner's topic as every receipt is.
-//
-// ctx and deps are what such a settle, hold or reopening runs on (mentionComment): the batch's
-// context and its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so
-// it makes none of them.
+// and whether a session's copy waits for a mention, in the list or outside it
+// (destinations.waitForCredits). A delivered mention owns its copy; a credit's row that sent
+// nothing gives way when another route reaches its session. Selection plans those effects, and
+// this function commits them and selects again. A lookup failure ends the list there; an effect
+// failure backs the event off after the destinations selected before it have been sent.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
+	var attempted []mentionAction
+	var failures []error
+	for {
+		selected, err := selectEventDestinations(item, look)
+		performed := false
+		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
+		for _, action := range selected.actions {
+			repeated := false
+			for _, prior := range attempted {
+				repeated = repeated || action.same(prior)
+			}
+			if repeated {
+				continue
+			}
+			performed = true
+			attempted = append(attempted, action)
+			if actionErr := action.apply(comment, selected.mentions); actionErr != nil {
+				failures = append(failures, actionErr)
+			}
+		}
+		if !performed {
+			if len(failures) == 0 {
+				return selected, err
+			}
+			return selected, errors.Join(err, errors.Join(failures...))
+		}
+		// A sender may have claimed the attempt while settlement waited on its owner.
+		// Select again from the state the transaction actually committed.
+	}
+}
+
+// selectEventDestinations reads routing and attempt state without settling attempts or keeping
+// fallback copies. The publisher executes actions and selects again. Write answers do neither.
+func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		d.comment = mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
 		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 			return d, err
 		}
@@ -1464,51 +1445,34 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	reopenOnReceipt(ctx, deps, event, look, d)
+	if err := reopenOnReceipt(event, look, d); err != nil {
+		return d, d.end(err)
+	}
 	return d, d.end(nil)
 }
 
-// reopenOnReceipt reads the comment.delivery receipt event, which the API's sender appends in the
-// transaction that settles a mention's attempt (settleDeliveryAttempt in internal/dispatch/api),
-// and the outbox's own settle of an abandoned one (mentionComment.settleAbandoned): where the
-// attempt failed pinned to a session, and that session's credit's row of the comment settled with
-// nothing sent while every mention of the comment naming that session failed
-// (mentionDeliveries.reopensCreditRowOf), it reopens that row (mentionComment.reopenCreditRow).
-// The fallback pass publishes a reopened row under the failed mention's key (decideFallbackCopy),
-// unless the comment was deleted, when the withdrawal check refuses it (fallbackCopyWithdrawn).
-// That is the Retry's road to a session a document credits alone, which the
-// credits filter left out of the comment (creditFilter): a person's Retry of an @role: mention
-// re-resolves the role and may be pinned to that session long after the comment's event was
-// published and the pass settled the session's row with nothing sent, nothing having named the
-// session then (mentionDeliveries.creditCopyOf). Its failure brings the session the comment by
-// the row a first attempt's failure past its lease publishes, R6 of dispatch://INFRA-3686 naming
-// both: a session the reply names, whose mention failed, still gets the copy.
-//
-// The comment's mentions are the batch's one reading of them (lookup.mentionDeliveries), which the
-// first pass asks for the receipt's comment as it does for a new comment's. A read that fails, and
-// a reopening that fails, back the receipt off once its owner's topic is sent, so it is read again,
-// as a held-back copy's settle or hold does (destinations.failed): a failed read never leaves the
-// session's copy unsent in silence.
-func reopenOnReceipt(ctx context.Context, deps Deps, event model.Event, look lookup, d *destinations) {
+// reopenOnReceipt lets a failed mention's receipt reopen a credit row that published nothing.
+// A retried role mention may have named its session after the original event settled that row.
+// The publisher performs the reopening; selection for a write answer only reads the attempts.
+func reopenOnReceipt(event model.Event, look lookup, d *destinations) error {
 	if event.Type != "comment.delivery" || payloadString(event.Payload, "state") != "failed" {
-		return
+		return nil
 	}
 	commentID, sessionID := payloadString(event.Payload, "comment_id"), payloadString(event.Payload, "session_id")
 	if commentID == "" || sessionID == "" {
-		return
+		return nil
 	}
 	reading, err := look.mentionDeliveries(commentID)
 	if err != nil {
-		d.failed = append(d.failed, err)
-		return
+		return err
 	}
-	if !reading.reopensCreditRowOf(sessionID) {
-		return
+	if reading.reopensCreditRowOf(sessionID) {
+		d.planMention(mentionAction{
+			effect: mentionReopenCredit, commentID: commentID,
+			destination: contracts.LegacyAgentSubject(sessionID),
+		})
 	}
-	comment := mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
-	if err := comment.reopenCreditRow(contracts.LegacyAgentSubject(sessionID)); err != nil {
-		d.failed = append(d.failed, err)
-	}
+	return nil
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
@@ -1618,19 +1582,25 @@ func payloadPreviousClaimSession(payload any) string {
 // (model.AskEditEventPayload.Quiet: a version move of an approval request that an earlier version
 // already moved since it was opened or last handed back, or a settlement's move that keeps the
 // request waiting on the human because the new version, which a settlement wrote, holds byte for
-// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower. The event's
-// own actor is skipped, and a follower whose own mention of a new comment delivers it is left to
-// that mention (destinations.addSession, the mention rule); a follower whose mention failed gets
-// this copy instead. Only the reply's creation is left to the mention; its edit, delete,
-// resolution and reopening reach every follower. A topic the route already reaches is not added twice.
+// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower, and neither
+// does a quiet ask.resolved (model.AskEventPayload.Quiet: on a closed issue, a document's delete or
+// restore rewriting the resolution of an ask the close left closed, which was closed before the
+// event and stays closed after it). While a release rolls, a process of the build before this one
+// does not know that mark: when it publishes such an ask.resolved from the outbox, it marks the
+// envelope `quiet: false` (envelope) and sends the event to the ask's followers, and the stored
+// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and a
+// follower whose own mention of a new comment delivers it is left to that mention
+// (destinations.addSession, the mention rule); a follower whose mention failed gets this copy
+// instead. Only the reply's creation is left to the mention; its edit, delete, resolution and
+// reopening reach every follower. A topic the route already reaches is not added twice.
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {
-	case "ask.edited":
+	case "ask.edited", "ask.resolved":
 		if !payloadBool(event.Payload, "quiet") {
 			askID = payloadString(event.Payload, "id")
 		}
-	case "ask.answered", "ask.handed_back", "ask.resolved":
+	case "ask.answered", "ask.handed_back":
 		askID = payloadString(event.Payload, "id")
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
 		askID = payloadString(event.Payload, "ask_id")

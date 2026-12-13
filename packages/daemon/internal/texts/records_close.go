@@ -11,7 +11,7 @@ import (
 // waits in verifying for the checks of its goal (workflow's close_wait.go, defects.go and
 // next_change.go), of the next changes that wait starts, and of the branch and the working copy of
 // such a change (the daemon's outbox). What the architect does on each is its prompt's
-// (go/architect-common.md, "When the close waits for the checks"), and what the close waits for
+// (roles/architect.md, "When the close waits for the checks"), and what the close waits for
 // is close-wait.md, which the daemon writes on the issue. No release before
 // legion-v26.106.0 decodes any of these kinds, so block A of the done-by-checks migration's way
 // back deletes their unsent rows. A row of one of these kinds that legion-v26.106.0 or
@@ -116,6 +116,13 @@ type WaitProduction struct {
 	Outcome     string    `json:"outcome,omitempty"`
 	NextLookAt  time.Time `json:"next_look_at,omitzero"`
 	Since       time.Time `json:"since"`
+	OpenedAt    time.Time `json:"opened_at,omitzero"`
+}
+
+type WaitPullRequest struct {
+	PullRequest string    `json:"pull_request"`
+	Hold        string    `json:"hold"`
+	Since       time.Time `json:"since"`
 }
 
 // CloseWaitsRecord is the notice that an issue's close waits in verifying for the checks of its
@@ -129,12 +136,24 @@ type WaitProduction struct {
 // child as its issue. Where the close waits is close-wait.md and `legion state`.
 type CloseWaitsRecord struct {
 	NoticeHead
-	PullRequest string   `json:"pull_request,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	WaitingFor  []string `json:"waiting_for,omitempty"`
-	SetBack     string   `json:"set_back,omitempty"`
-	Session     string   `json:"session,omitempty"`
+	PullRequest         string   `json:"pull_request,omitempty"`
+	Status              string   `json:"status,omitempty"`
+	WaitingFor          []string `json:"waiting_for,omitempty"`
+	SetBack             string   `json:"set_back,omitempty"`
+	Session             string   `json:"session,omitempty"`
+	ChecksAtPullRequest string   `json:"checks_at_pull_request,omitempty"`
+	HeldCause           string   `json:"held_cause,omitempty"`
+	OpenTasks           []string `json:"open_tasks,omitempty"`
 }
+
+const (
+	CloseHeldOwningArchitect    = "owning-architect-required"
+	CloseHeldNextChangeUnmerged = "next-change-unmerged"
+	CloseHeldMergeUnrecorded    = "merge-unrecorded"
+	CloseHeldUnfinishedTasks    = "unfinished-tasks"
+	CloseHeldBootLinks          = "boot-links-pending"
+	CloseHeldPullRequests       = "pull-requests-hold-close"
+)
 
 // CheckFailedRecord is the notice that Dispatch computes a check of an issue waiting in verifying
 // as failed after its merge (workflow's tellAtOnce, CheckFailedNotice): the check's block id, and
@@ -191,15 +210,17 @@ type ChecksUnapprovedRecord struct {
 // way out, and the rest of the wait, are close-wait.md's.
 type CloseWaitStandingRecord struct {
 	NoticeHead
-	Unread       *WaitUnread          `json:"unread,omitempty"`
-	Unapproved   *WaitUnapproved      `json:"unapproved,omitempty"`
-	Beneath      []WaitIssue          `json:"beneath,omitempty"`
-	OpenChildren []WaitIssue          `json:"open_children,omitempty"`
-	NoPass       []CheckAnswer        `json:"no_pass,omitempty"`
-	Production   *WaitProduction      `json:"production,omitempty"`
-	Reasons      []NoticeReason       `json:"reasons,omitempty"`
-	TreeLingers  bool                 `json:"tree_lingers,omitempty"`
-	Words        map[string]WordsMeta `json:"words,omitempty"`
+	Unread           *WaitUnread          `json:"unread,omitempty"`
+	Unapproved       *WaitUnapproved      `json:"unapproved,omitempty"`
+	Beneath          []WaitIssue          `json:"beneath,omitempty"`
+	OpenChildren     []WaitIssue          `json:"open_children,omitempty"`
+	NoPass           []CheckAnswer        `json:"no_pass,omitempty"`
+	Production       *WaitProduction      `json:"production,omitempty"`
+	ProductionChecks []WaitProduction     `json:"production_checks,omitempty"`
+	PullRequests     []WaitPullRequest    `json:"held_pull_requests,omitempty"`
+	Reasons          []NoticeReason       `json:"reasons,omitempty"`
+	TreeLingers      bool                 `json:"tree_lingers,omitempty"`
+	Words            map[string]WordsMeta `json:"words,omitempty"`
 }
 
 // DefectReportedRecord is the notice that a role other than the architect reported a defect of

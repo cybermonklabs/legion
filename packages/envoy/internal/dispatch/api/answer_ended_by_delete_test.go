@@ -181,6 +181,17 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{"name": name, "content": "# Ledger\n\nkilo lima mike oscar\n", "precondition": uploadBase(t, handler, document.ID)}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
 		}},
+		{route: "PUT /api/v2/comments/{id}/body", write: func(t *testing.T, _, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			comment := createThreadComment(t, handler, holder.Key, map[string]any{"body": "A census comment's first words."}, "alice")
+			_, etag := commentBodyRead(t, handler, comment.ID)
+			return func(key string) *httptest.ResponseRecorder {
+				request := commentBodyPutRequest(t, comment.ID, "alice", []string{etag}, map[string]any{"body": "A census comment saved over the body read, " + phrase + "."})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
+			}, withdrawCreated(t, "/api/v1/comments/")
+		}},
 		{route: "POST /api/v1/issues/{key}/comments", recovered: true, carries: true, write: func(t *testing.T, _, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+holder.Key+"/comments", map[string]any{"body": "A census comment, " + phrase + "."}),
 				withdrawCreated(t, "/api/v1/comments/")
@@ -375,7 +386,8 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 // under that ETag. It answers 200 with a new ETag and no part of the deleted text, never 304. The
 // references read carries a document version an accept named after a suggestion's body, of a
 // document on another issue than the one whose references they are, which the delete renames;
-// the comment lists and the activity feed carry the post itself.
+// the comment lists and the activity feed carry the post itself, and the comment body read the
+// body the delete clears, under the revision the delete's index moves.
 func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -424,6 +436,10 @@ func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) 
 			issue := createProjectIssue(t, handler, "TEST", "A feed of its own", "golf hotel india")
 			comment := createThreadComment(t, handler, issue, map[string]any{"body": "A logged comment, " + phrase + "."}, "alice")
 			return "/api/v1/issues/" + issue + "/events", func() { deleteThreadComment(t, handler, comment.ID, "alice") }
+		}},
+		{"GET /api/v2/comments/{id}/body", func(t *testing.T, _, phrase string) (string, func()) {
+			comment := createThreadComment(t, handler, holder.Key, map[string]any{"body": "An edited comment's words, " + phrase + "."}, "alice")
+			return "/api/v2/comments/" + comment.ID + "/body", func() { deleteThreadComment(t, handler, comment.ID, "alice") }
 		}},
 	}
 	read := func(target, etag string) *httptest.ResponseRecorder {
@@ -750,6 +766,8 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 			[]string{document}, []string{document + "@1", document + "@2"}},
 		{"an upload", `{"artifact":{"id":"` + document + `","versions":[{"number":3}]},"version":{"number":3,"summary":"Named"}}`,
 			[]string{document}, []string{document + "@3"}},
+		{"a comment's body", `{"id":"` + comment + `","body":"The comment's words.","indexed":true,"blocks":[{"id":"b1","from":0,"to":20,"text":"The comment's words."}]}`,
+			[]string{comment}, nil},
 		{"the markdown round trip", `{"markdown":"See dispatch://TEST-1/comment/` + comment + ` for the reason.\n"}`, nil, nil},
 	} {
 		t.Run(row.shape, func(t *testing.T) {

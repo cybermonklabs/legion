@@ -50,6 +50,7 @@ func slotsReadingFields(r record.SlotsReading) texts.SlotsReading {
 // compared with the state's own over the same records: one reading read two ways, so neither
 // answer is copied from the other.
 func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
+	t.Parallel()
 	const slotCap = 4
 	pool := migratedPool(t)
 	steps := config.DesignGate("").Steps()
@@ -90,6 +91,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	// A root waiting for its tree to be opened, ranked below ACME-1 and above the other three
 	// holders, while the cap is full.
 	seedWaitingForProject(t, pool, acmeProject, "ACME-4", "b")
+	seedFixtureRank(t, pool, admission)
 
 	tick(t, pool, admission, "tick-slots")
 
@@ -103,7 +105,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		Stopped:           record.StateCount{Count: 1},
 		Person:            record.StateCount{Count: 1, Oldest: &personSince},
 		Idle:              record.StateCount{Count: 2, Oldest: &fixedNow},
-		BelowFirstWaiting: record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
+		BelowFirstWaiting: &record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
 	}}
 	if got, wanted := slotsReadingSaid(t, notice.Slots.SlotsReading), slotsReadingSaid(t, slotsReadingFields(want)); got != wanted {
 		t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)
@@ -124,7 +126,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	// The state's own reading over the same records, read through internal/projection.
 	var stated *record.SlotsReading
 	inTx(t, pool, func(tx pgx.Tx) {
-		claims, err := records.ClaimsTx(context.Background(), tx)
+		claims, err := records.EveryClaimOfProjectTx(context.Background(), tx, acmeProjectToken(t))
 		if err != nil {
 			t.Fatalf("read the claims: %v", err)
 		}
@@ -159,7 +161,7 @@ type unreadHolderClaims struct {
 	reads int
 }
 
-func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _ string) ([]record.HolderClaim, error) {
+func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _, _ string) ([]record.HolderClaim, error) {
 	s.reads++
 	var quotient int
 	if err := tx.QueryRow(ctx, "select 1/0").Scan(&quotient); err != nil {
@@ -175,6 +177,7 @@ func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _ stri
 // — and its fact commits. Its notice carries no slots reading, which the payload validator takes
 // on a tick, and the daemon logs the failure with its error in place of the reading's line.
 func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -193,6 +196,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	seedWaiting(t, pool, "LEGION-211", "B")
 	seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
 	seedWaiting(t, pool, "LEGION-212", "D")
+	seedFixtureRank(t, pool, admission)
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
 		t.Fatalf("the tick whose slots reading failed = %v, want its fact to commit as it would without the reading", err)

@@ -12,9 +12,9 @@ import {
   LedgerStateSchema,
   ledgerIdentity,
 } from "@legion/envoy-client/delivery-ledger";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import { z } from "zod";
-import { customEntries } from "./custom-entries";
 
 /** The custom type of every card the extension shows the session. */
 const ENVOY_MESSAGE = "envoy-message";

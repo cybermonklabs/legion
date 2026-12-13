@@ -23,6 +23,19 @@
 -- implementing. After a rollback that release runs on the check this file writes, since it has no
 -- migration of its own left to apply, and a list without phase_ended would refuse the first such
 -- row it queues (SQLSTATE 23514), and the transaction of the move that queued it with it.
+--
+-- There is no down file. The release before cannot run a row of the two new kinds, which no lane of
+-- it takes, or clear the two columns, which it never names. So the way back, the one transaction
+-- that closes this header (migrations.WayBack), run with the project's daemon stopped and before
+-- its earlier image starts, deletes the rows of both kinds and clears both columns. Run it once
+-- for each project that rolls back, with <PROJECT> its key; other projects keep their rows. The
+-- comments after this file's statements say what that costs and give the roll-forward's statement.
+--
+-- begin;
+-- delete from outbox where kind in ('conflict_confirm', 'merge_forward') and split_part(issue, '-', 1) = '<PROJECT>';
+-- update pull_requests set conflict_read = null, merge_forward = null
+--   where (conflict_read is not null or merge_forward is not null) and split_part(issue, '-', 1) = '<PROJECT>';
+-- commit;
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',
@@ -57,16 +70,8 @@ alter table pull_requests add column conflict_read jsonb, add column merge_forwa
 -- writes (record's pullRequestColumns and PutPullRequest), so it neither reads nor writes these
 -- two, and the check above takes every kind it queues. What it cannot do is run a row of the two
 -- new kinds, which no lane of it takes, or clear the two columns, which it never names. So the way
--- back is the one transaction below, run with this release's daemon stopped and before the release
--- before starts:
---
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   delete from outbox where kind in ('conflict_confirm', 'merge_forward');
---   update pull_requests set conflict_read = null, merge_forward = null
---     where conflict_read is not null or merge_forward is not null;
---   commit;
---   SQL
+-- back, the transaction that closes this file's header (migrations.WayBack), deletes the rows of
+-- both kinds and clears both columns.
 --
 -- The delete costs each first read its second read and each role one message about one merge
 -- forward; the release before reads mergeability its own way and acts on a conflict at its first
@@ -74,8 +79,9 @@ alter table pull_requests add column conflict_read jsonb, add column merge_forwa
 -- touching either column, so by the roll-forward a first read or an ask it left standing would
 -- name a head and a phase that its own moves have overtaken.
 --
--- The roll-forward after such a rollback takes one statement of its own, run with the release
--- before stopped and before this release starts. That release queues phase_ended rows again, and
--- this file, whose version the database still records, does not run again to delete them:
+-- The roll-forward after such a rollback takes one statement of its own, run with that project's
+-- earlier daemon stopped and before this release starts, with <PROJECT> the same key. That release
+-- queues phase_ended rows again, and this file, whose version the database still records, does
+-- not run again to delete them:
 --
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 -c "delete from outbox where kind = 'phase_ended'"
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 -c "delete from outbox where kind = 'phase_ended' and split_part(issue, '-', 1) = '<PROJECT>'"

@@ -57,7 +57,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	if err != nil {
 		return fmt.Errorf("read the conflict notice for %s: %w", row.Issue, err)
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: role,
+	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, summary: noticeSummary(texts.ConflictNotice, row.Issue),
 		payload: drawn, urgency: message.Urgency, attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",

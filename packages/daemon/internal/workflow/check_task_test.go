@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
@@ -32,7 +34,7 @@ func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 			t.Fatalf("the look (last %t) names the check opened at %s and the look id %q, want %s and %q", last, look.CheckOpenedAt, look.LookID,
 				opened.Format(time.RFC3339Nano), checkTaskLookID)
 		}
-		task := checkTask(issue, check, wakeMerge, "merge-43", last, nil)
+		task := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, "", "")
 		read := readTaskOf(t, task)
 		if value := read.fields["check_opened_at"]; value != "2026-10-19T06:00:00.123456Z" {
 			t.Fatalf("wire identity = %q, want RFC3339 with its microseconds", value)
@@ -99,7 +101,7 @@ func checkTaskFor(cause, detail string, last bool) (texts.CheckLookRecord, strin
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 		OpenedAt: checkOpened, BoundAt: checkOpened.Add(14 * 24 * time.Hour), Looks: 2, Role: claim.RoleTester, LookID: checkTaskLookID}
-	return CheckLook(issue, check, cause, detail, last, nil), checkTask(issue, check, cause, detail, last, nil)
+	return CheckLook(issue, check, cause, detail, last, nil), checkTask(issue, check, checkTaskLookID, cause, detail, last, nil, "", "")
 }
 
 // The task tells the checking agent what woke this look, and nothing else does: the session may be
@@ -164,7 +166,7 @@ func TestTheCheckTaskNamesTheFactsOfItsLook(t *testing.T) {
 		}
 	}
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
-	unknown := checkTask(issue, record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, Looks: 1}, wakeMerge, "", false, nil)
+	unknown := checkTask(issue, record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, Looks: 1}, checkTaskLookID, wakeMerge, "", false, nil, "", "")
 	if read := readTaskOf(t, unknown); read.fields["merge_commit"] != "" || strings.Contains(unknown, "merge_commit") {
 		t.Fatalf("the look of a check whose record holds no merge commit = %q, want no merge commit named", unknown)
 	}
@@ -279,6 +281,84 @@ func TestTheTaskOfTheLastLookKeepsNoPendingForAMergeProductionDoesNotCarry(t *te
 		}
 		if _, before := checkTaskFor(tc.cause, tc.detail, false); strings.Contains(before, "closes the check as not run") {
 			t.Errorf("the task of a look before the last, woken by %s, says its pending closes the check as not run, but only the last look's pending closes it: %q", tc.name, before)
+		}
+	}
+}
+
+// A look's checks come from the issue's newest read of its Verification document (lookChecksOf),
+// and a read that holds no answer to read is told apart from an answer that names no check a look
+// runs. No read stored, a read that failed and an answer that does not decode each name why, as
+// the close's wait does (unreadCause, which adds " since the merge" to no read), and an empty
+// answer, which the store refuses to hold (record.Postgres.PutCheckRead), reads as one that does
+// not decode. A decoded answer names no cause, whether it lists a check a look runs (an
+// after_merge or default_branch check that names no ci_check) or none.
+func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T) {
+	t.Parallel()
+	answer := func(checks ...dispatch.CheckBlock) json.RawMessage {
+		encoded, err := json.Marshal(answerOf("LEGION-209", nil, checks...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	read := func(failure string, answer json.RawMessage) *record.CheckRead {
+		return &record.CheckRead{Issue: "LEGION-209", Generation: 3, ReadAt: checkOpened, Failure: failure, Answer: answer, RecordedAt: checkOpened}
+	}
+	after := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}
+	branch := dispatch.CheckBlock{BlockID: "c-branch", ArtifactID: "verification", When: dispatch.CheckDefaultBranch}
+	before := dispatch.CheckBlock{BlockID: "c-before", ArtifactID: "verification", When: dispatch.CheckBeforeMerge}
+	ci := dispatch.CheckBlock{BlockID: "c-after-ci", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CICheck: "deploy"}
+	for _, tc := range []struct {
+		name   string
+		read   *record.CheckRead
+		checks []dispatch.CheckBlock
+		unread string
+	}{
+		{name: "no read", unread: "no read of the checks"},
+		{name: "a read that failed", read: read("502 BAD_GATEWAY", nil), unread: "the read failed: 502 BAD_GATEWAY"},
+		{name: "an answer that does not decode", read: read("", json.RawMessage(`{"results": {"checks": 7}}`)), unread: "the read's answer does not decode"},
+		{name: "an empty answer", read: read("", nil), unread: "the read's answer does not decode"},
+		{name: "an answer whose checks are each before_merge or CI's", read: read("", answer(before, ci))},
+		{name: "an answer with an after_merge and a default_branch check", read: read("", answer(before, after, ci, branch)),
+			checks: []dispatch.CheckBlock{after, branch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checks, unread, _ := lookChecksOf(tc.read)
+			if unread != tc.unread || !reflect.DeepEqual(checks, tc.checks) {
+				t.Fatalf("the look's checks of %s = %+v, unread %q; want %+v, unread %q", tc.name, checks, unread, tc.checks, tc.unread)
+			}
+		})
+	}
+}
+
+func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
+	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
+		OpenedAt: checkOpened, Looks: 2, LookID: checkTaskLookID}
+	after := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}
+	for _, last := range []bool{false, true} {
+		empty := CheckLookWithRead(issue, check, wakeMerge, "merge-43", last, nil, "", "")
+		if !empty.NoChecks || empty.UnreadChecks != nil || empty.FreshReadAsked || len(empty.Checks) != 0 {
+			t.Fatalf("the empty decoded read (last %t) = %+v, want no_checks and no unread cause or listed check", last, empty)
+		}
+		listed := CheckLookWithRead(issue, check, wakeMerge, "merge-43", last, []dispatch.CheckBlock{after}, "", "")
+		want := []texts.LookCheck{{Check: "c-after", When: dispatch.CheckAfterMerge, ResultAt: texts.ResultAtMergeBranch, ResultBasis: "merge-43"}}
+		if listed.NoChecks || listed.UnreadChecks != nil || listed.FreshReadAsked || !reflect.DeepEqual(listed.Checks, want) {
+			t.Fatalf("the listed decoded read (last %t) = %+v, want the check %+v and no unread cause", last, listed, want)
+		}
+		for _, unread := range []string{"no read of the checks", "the read failed: 502 BAD_GATEWAY", "the read's answer does not decode"} {
+			look := CheckLookWithRead(issue, check, wakeMerge, "merge-43", last, nil, unread, "")
+			if look.NoChecks || len(look.Checks) != 0 || !look.FreshReadAsked || look.UnreadChecks == nil || look.UnreadChecks.Text != unread {
+				t.Fatalf("the unread look (last %t) = %+v, want unread_checks %q and a fresh read asked, not no_checks", last, look, unread)
+			}
+			read := readTaskOf(t, checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, unread, ""))
+			if read.fields["no_checks"] != "" || read.fields["fresh_read_asked"] != "true" {
+				t.Fatalf("the unread task names %v, want a fresh read asked and no no_checks", read.fields)
+			}
+			if block := read.block(t, "unread_checks"); block.text != unread {
+				t.Fatalf("the unread task's cause = %+v, want %q", block, unread)
+			}
 		}
 	}
 }

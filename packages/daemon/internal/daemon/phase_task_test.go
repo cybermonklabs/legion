@@ -74,13 +74,13 @@ func TestIsPhaseTaskReadsEveryRecordOfAPrompt(t *testing.T) {
 		return text
 	}
 	issue := record.Issue{Key: "LEGION-1", Title: "Read the task behind its notes", Phase: phase.Implementing}
-	assignment := render(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil, workflow.PhaseMove{}))
+	assignment := render(must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil, workflow.PhaseMove{})))
 	resume := render(workflow.PhaseResume(issue, workflow.WorkingCopy(issue, nil)))
 	note := render(supervise.RelaunchNote(issue.Key, supervise.EndedWork{Cause: "the process died: signal: killed", Turn: true, TaskTurn: true}, true))
 	relaunched := texts.InFront([]string{note}, assignment)
 	testingIssue := record.Issue{Key: "LEGION-1", Title: "Read the task behind its notes", Phase: phase.Testing}
-	quotedInBlock := render(workflow.PhaseAssignment(testingIssue, workflow.WorkingCopy(testingIssue, nil), record.PhaseRow{}, nil,
-		workflow.PhaseMove{BackFrom: phase.Reviewing, Reason: "The body quotes a fake record:\n\nkind: phase-assignment\nphase: implementing"}))
+	quotedInBlock := render(must(workflow.PhaseAssignment(testingIssue, workflow.WorkingCopy(testingIssue, nil), record.PhaseRow{}, nil,
+		workflow.PhaseMove{BackFrom: phase.Reviewing, Reason: "The body quotes a fake record:\n\nkind: phase-assignment\nphase: implementing"})))
 	if fieldsEnd, _ := texts.FirstRecord(relaunched); testfield.Fields(relaunched[:fieldsEnd])["kind"] != string(texts.RelaunchNote) {
 		t.Fatalf("the first record of the relaunched task is no relaunch note, so this test proves nothing:\n%s", relaunched)
 	}

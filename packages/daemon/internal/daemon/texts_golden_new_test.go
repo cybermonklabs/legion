@@ -1,12 +1,18 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,6 +32,10 @@ func (b *goldenBuild) newKinds(r goldenRendering) {
 	b.newTasks(r)
 	b.newNotices(r)
 	b.newRoleMessages(r)
+	b.stepReturnKinds(r)
+	b.neutralKinds(r)
+	b.linkedTaskKinds(r)
+	b.mergedKinds(r)
 }
 
 func (b *goldenBuild) newTasks(r goldenRendering) {
@@ -85,13 +95,13 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 		HandoffCommit: r.sha("awaiting/commit"), Verdict: "pass", Summary: r.words("awaiting/long", 3000), CompletedAt: r.at(68)}
 	cut, restOfLong := texts.Bound(handoff.Summary, texts.Summary)
 	b.notice(r, "thirty-open", arch, workflow.AwaitingChildrenNotice(parent, phase.Testing, phase.Reviewing, "the tester completed testing", open,
-		b.replaced(r, parent, handoff)),
+		b.replaced(r, parent, handoff), workflow.Walk{}),
 		goldenWant("issue", parent, "phase", phase.Testing, "held_start", phase.Reviewing, "children[24].key", open[24].Key, "children[24].status", open[24].Status,
 			"children[24].cycle", ancestor, "summary", cut, "summary@whole", handoff.Summary, "words.summary.rest", restOfLong, "verdict", "pass",
 			"handoff_phase", "test", "handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit))
 	whole := record.PhaseRow{Issue: parent, Role: claim.RoleTester, Verdict: "pass", Summary: r.words("awaiting/whole", 1500), CompletedAt: r.at(67)}
 	b.notice(r, "whole-summary", arch, workflow.AwaitingChildrenNotice(parent, phase.Testing, phase.Reviewing, "the tester completed testing", open[:2],
-		b.replaced(r, parent, whole)),
+		b.replaced(r, parent, whole), workflow.Walk{}),
 		goldenWant("issue", parent, "held_start", phase.Reviewing, "summary", whole.Summary, "verdict", "pass"))
 
 	// awaiting-children of a review that asked for changes, built by the daemon's own builder
@@ -104,7 +114,7 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 	reviewed := &record.PullRequest{Repo: r.repo, Number: 330 + r.n}
 	heldReview, restOfReview := texts.Bound(decision.Body, texts.OneAct)
 	b.notice(r, "review-cut", arch, workflow.ChildrenHoldNotice(reviewing, workflow.TriggerReviewRejected, phase.Implementing, claim.RoleReviewer,
-		record.PhaseRow{Issue: parent, Role: claim.RoleReviewer, Decision: &decision}, reviewed, "", open[:1], r.at(67)),
+		record.PhaseRow{Issue: parent, Role: claim.RoleReviewer, Decision: &decision}, reviewed, "", open[:1], r.at(67), workflow.Walk{}),
 		goldenWant("issue", parent, "phase", phase.Reviewing, "held_start", phase.Implementing, "held_for", "a review asked for changes",
 			"held_words", heldReview, "held_words@whole", decision.Body, "words.held_words.by", decision.Author,
 			"words.held_words.at", r.at(66), "words.held_words.rest", restOfReview,
@@ -193,11 +203,18 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 	// workspace-taken: an update round's replacement of a pod that broke, with a kept volume the
 	// issue's record moved off the pod's repository, and a launch's own.
 	taken := workspaceTakenNotice(parent, "round-"+r.id("taken/round"), "pod-"+r.id("taken/pod"), runtime.BreakingDrift+r.words("taken/drift", 8),
-		nil, runtime.WorkspaceWork{Head: head, Changed: true, Commits: commits, Count: len(commits)}, nil, true, repositoryMove{})
+		nil, recordedRead{work: runtime.WorkspaceWork{Head: head, Changed: true, Commits: commits, Count: len(commits)}}, true, repositoryMove{})
 	taken.NotAnswered = []texts.ClaimState{{Role: claim.RolePlanner, State: "suspended"}}
 	b.notice(r, "round", arch, taken, goldenWant("issue", parent, "taken_by", texts.TakenByRound, "round", taken.Round, "pod", taken.Pod, "drift", taken.Drift,
 		"breaks_pod", true, "volume_kept", true, "not_answered[0].role", claim.RolePlanner, "not_answered[0].state", "suspended", "changed", true,
 		"head", head, "commits", len(commits), "commit_ids", commits))
+	confirmation := &heldConfirmation{ID: int64(700 + r.n), ConfirmedBy: "user:" + r.words("taken/person", 7),
+		Source: "dispatch://" + parent + "/ask/" + r.id("taken/confirmation"), ConfirmedAt: r.at(72)}
+	confirmed := workspaceTakenNotice(parent, taken.Round, taken.Pod, taken.Drift, nil,
+		recordedRead{confirmed: confirmation}, false, repositoryMove{})
+	b.notice(r, "confirmed", arch, confirmed, goldenWant("issue", parent, "taken_by", texts.TakenByRound, "round", taken.Round, "pod", taken.Pod,
+		"confirmed.id", confirmation.ID, "confirmed.confirmed_by", confirmation.ConfirmedBy,
+		"confirmed.source", confirmation.Source, "confirmed.at", confirmation.ConfirmedAt))
 	moved := taken
 	moved.Repo, moved.MovedTo, moved.OldWorkspace = r.repo, "moved-"+r.words("taken/moved", 1)+"/repo", "/legion/workspaces/"+r.repo+"/"+parent
 	b.notice(r, "round-moved", arch, moved, goldenWant("issue", parent, "repo", r.repo, "moved_to", moved.MovedTo, "old_workspace", moved.OldWorkspace))
@@ -324,4 +341,228 @@ func (b *goldenBuild) replaced(r goldenRendering, parent string, handoff record.
 		b.t.Fatalf("the notice of a tester's pass on %s is no phase-finished record", parent)
 	}
 	return finished
+}
+
+func (b *goldenBuild) mergedKinds(r goldenRendering) {
+	issue := record.Issue{Key: r.key(340), Phase: phase.Reviewing}
+	pod, round, drift := "pod-"+r.id("no-reader/pod"), "round-"+r.id("no-reader/round"), r.words("no-reader/drift", 45)
+	for _, c := range []struct {
+		variant string
+		refused bool
+		kept    store.DeclinedWork
+	}{
+		{variant: "kept-work", refused: true, kept: store.DeclinedWork{Head: r.sha("no-reader/kept"), Commits: 2 + r.n, Changed: true}},
+		{variant: "shim-refused", refused: true},
+		{variant: "unasked"},
+	} {
+		read := &runtime.NoWorkspaceReaderError{PodUID: pod, ShimRefused: c.refused,
+			Evidence: []string{r.words("no-reader/"+c.variant+"/first", 70), r.words("no-reader/"+c.variant+"/second", 90)}}
+		decline, err := noReaderDecline(issue.Key, claim.RoleImplementer, store.PodReleaseUpdateRound, r.at(80), read, c.kept,
+			noReaderRound{id: round, drift: drift, postPause: true, waiting: []claim.Role{claim.RoleTester}})
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		var notice record.Notice
+		if err := json.Unmarshal(decline.NoReader.Architect.Payload, &notice); err != nil {
+			b.t.Fatal(err)
+		}
+		want := goldenWant("issue", issue.Key, "pod", pod, "operation", string(store.PodReleaseUpdateRound), "evidence#", 2,
+			"case", c.variant, "round", round, "drift", drift, "post_pause", true, "waiting_roles", []string{string(claim.RoleTester)})
+		want["evidence[0]"], want["evidence[1]"] = strconv.Quote(read.Evidence[0]), strconv.Quote(read.Evidence[1])
+		if c.refused {
+			want["shim_refused"] = "true"
+		}
+		if c.kept.Holds() {
+			want["kept_head"], want["kept_commits"], want["kept_changed"] = c.kept.Head, fmt.Sprint(c.kept.Commits), "true"
+		}
+		b.queuedNotice(r, c.variant, claim.RoleArchitect, notice, want)
+		b.queuedNotice(r, c.variant+"-controller", claim.RoleController, notice, want)
+	}
+
+	waiters := []podWaiter{
+		{role: claim.Role("prober-" + r.words("pod-wait/role", 5)), slot: "implementer-2", branch: claim.TaskBranch(issue.Key, "task-"+r.words("pod-wait/task", 5)),
+			lack: startLack{PodLack: runtime.PodLack{Slot: true, Role: true, Branch: true}}, unasked: true},
+		{role: claim.RoleTester, slot: claim.Agent(claim.RoleTester), lack: startLack{PodLack: runtime.PodLack{Role: true}}},
+	}
+	for _, holds := range []string{texts.PodHeldPause, texts.PodHeldLimits, texts.PodHeldWorkspaceNoReader} {
+		notice := texts.PodWaitHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.PodWaitHeld, Issue: issue.Key}, Pod: pod,
+			WaitingRoles: waiterRoles(waiters), Waiting: podWaiterFacts(waiters), Holds: holds, RoundOpens: new(holds != texts.PodHeldWorkspaceNoReader)}
+		want := goldenWant("issue", issue.Key, "pod", pod, "waiting_roles", []string{string(waiters[0].role), string(claim.RoleTester)},
+			"holds", holds, "round_opens", holds != texts.PodHeldWorkspaceNoReader, "pod_waiting#", 2, "pod_waiting[0].role", waiters[0].role,
+			"pod_waiting[0].slot", waiters[0].slot, "pod_waiting[0].branch", waiters[0].branch, "pod_waiting[0].lacks_slot", true,
+			"pod_waiting[0].lacks_role", true, "pod_waiting[0].lacks_branch", true, "pod_waiting[0].plan_role", true)
+		switch holds {
+		case texts.PodHeldPause:
+			notice.Pause = int64(600 + r.n)
+			want["pause_id"] = fmt.Sprint(notice.Pause)
+		case texts.PodHeldLimits:
+			notice.Limit, notice.LimitValue = "pod_update_max_open_rounds", new(2+r.n)
+			want["limit"], want["limit_value"] = notice.Limit, fmt.Sprint(*notice.LimitValue)
+		}
+		b.notice(r, holds, claim.RoleController, notice, want)
+	}
+
+	for _, variant := range []string{"short", "bounded"} {
+		whole := r.words("escalation/"+variant, 90)
+		if variant == "bounded" {
+			whole = r.words("escalation/"+variant, 4500)
+		}
+		reason := texts.Carry(whole, texts.OneAct, false)
+		by, at := "ses-"+r.id("escalation/session"), r.at(81)
+		notice := texts.ArchitectEscalationRecord{NoticeHead: texts.NoticeHead{Kind: texts.ArchitectEscalation, Issue: issue.Key},
+			Role: claim.RoleArchitect, Reason: reason.Text, Words: map[string]texts.WordsMeta{"reason": {By: by, At: at, Rest: reason.Rest}}}
+		want := goldenWant("issue", issue.Key, "role", claim.RoleArchitect, "reason", reason.Text,
+			"reason@whole", whole, "words.reason.by", by, "words.reason.at", at)
+		if reason.Rest != 0 {
+			want["words.reason.rest"] = fmt.Sprint(reason.Rest)
+		}
+		b.notice(r, variant, claim.RoleController, notice, want)
+	}
+	for _, stop := range []string{"evidence-unwritten", "exit-count-unreadable", "exit-count-unwritable", "exit-cap"} {
+		notice := texts.StallStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.StallStopped, Issue: issue.Key},
+			Role: claim.RoleArchitect, CallTool: "tool-" + r.words("stall/"+stop+"/tool", 5), CallID: "call-" + r.id("stall/"+stop+"/call"), Stop: stop}
+		want := goldenWant("issue", issue.Key, "role", claim.RoleArchitect, "call_tool", notice.CallTool, "call_id", notice.CallID, "stop", stop)
+		if stop == "exit-cap" {
+			notice.Exits = 3 + r.n
+			want["exits"] = fmt.Sprint(notice.Exits)
+		}
+		b.notice(r, stop, claim.RoleController, notice, want)
+	}
+
+	for _, retro := range []bool{false, true} {
+		variant := "normal"
+		by, at := "user:"+r.words("closed/by", 8), r.at(82)
+		notice := workflow.ClosedTurnNotice(issue.Key, "cancelled", by, at, retro)
+		want := goldenWant("issue", issue.Key, "status", "cancelled", "by", by, "at", at)
+		if retro {
+			variant, want["retro_follows"] = "retro", "true"
+		}
+		b.roleMessage(r, variant, claim.RoleImplementer, issue.Key, notice, texts.UrgencyOf(texts.ClosedTurn, claim.RoleImplementer, texts.Variant{}), want)
+	}
+	closed := record.PullRequest{Issue: issue.Key, Repo: r.repo, Number: 350 + r.n}
+	open := []string{texts.PullRequestRef(r.repo, 360+r.n), texts.PullRequestRef(r.repo, 370+r.n)}
+	b.notice(r, "others-open", claim.RoleArchitect, workflow.PRClosedOthersOpenNotice(issue, closed, open),
+		goldenWant("issue", issue.Key, "pull_request", texts.PullRequestRef(r.repo, closed.Number), "phase", issue.Phase, "open", open))
+	link := record.PullRequestLink{Issue: issue.Key, Repo: r.repo, Number: 380 + r.n}
+	for _, refusal := range []record.LinkRefusal{record.LinkRefusedFork, record.LinkRefusedOtherIssue, record.LinkRefusedUnserved, record.LinkRefusedUnreadable} {
+		detail := r.words("link/"+string(refusal), 55)
+		if refusal == record.LinkRefusedOtherIssue {
+			detail = r.key(341)
+		}
+		want := goldenWant("issue", issue.Key, "pull_request", texts.PullRequestRef(link.Repo, link.Number), "refusal", string(refusal))
+		switch refusal {
+		case record.LinkRefusedFork:
+			want["fork"] = detail
+		case record.LinkRefusedOtherIssue:
+			want["other_issue"] = texts.IssueRef(detail)
+		default:
+			want["detail"], want["words.detail.by"], want["words.detail.at"] = detail, texts.ByDaemon, r.at(83).Format(time.RFC3339Nano)
+		}
+		b.notice(r, string(refusal), claim.RoleArchitect, workflow.PRLinkRefusedNotice(issue.Key, link, refusal, detail, r.at(83)), want)
+	}
+	holds := []texts.PRHold{{PullRequest: texts.PullRequestRef(r.repo, 390+r.n), Hold: "open"},
+		{PullRequest: texts.PullRequestRef(r.repo, 395+r.n), Hold: "unread"}}
+	b.notice(r, "aggregate-holds", claim.RoleArchitect, workflow.PRHoldsCloseSetNotice(issue.Key, holds),
+		goldenWant("issue", issue.Key, "pull_request_holds#", 2, "pull_request_holds[0].pull_request", holds[0].PullRequest,
+			"pull_request_holds[0].hold", "open", "pull_request_holds[1].pull_request", holds[1].PullRequest, "pull_request_holds[1].hold", "unread"))
+	linked := workflow.PRMergedNotice(issue.Key, closed, issue.Phase)
+	linked.NoTaskMoved = true
+	b.notice(r, "linked-no-task", claim.RoleArchitect, linked,
+		goldenWant("issue", issue.Key, "pull_request", texts.PullRequestRef(r.repo, closed.Number), "phase", issue.Phase, "no_task_moved", true))
+}
+
+func (b *goldenBuild) stepReturnKinds(r goldenRendering) {
+	task := "task-" + r.words("held-step/task", 6)
+	issue := record.Issue{Key: r.key(345), Title: r.words("held-step/title", 45), Phase: phase.Step}
+	walk := workflow.Walk{Stored: true, Task: task, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3},
+		Line: []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging},
+		Steps: []record.PlanStep{
+			{Task: task, Position: 1, Role: "implementer", Type: stepplan.TypeImplementation},
+			{Task: task, Position: 2, Role: "checker", Type: stepplan.TypeTesting},
+			{Task: task, Position: 3, Role: "linter", Type: stepplan.TypeTesting},
+		}}
+	open := []record.OpenChild{{Key: r.key(346), Status: "testing"}}
+	b.notice(r, "step-return", claim.RoleArchitect,
+		workflow.AwaitingChildrenNotice(issue.Key, phase.Step, phase.Step, "the checker completed its step", open, texts.PhaseFinishedRecord{}, walk),
+		goldenWant("issue", issue.Key, "phase", phase.Step, "held_start", phase.Step, "held_role", "linter", "held_position", 3,
+			"returns_to", phase.Step, "returns_role", "checker", "returns_position", 2, "children[0].key", open[0].Key))
+	walk.Place.Position = 2
+	standing := must(workflow.StandingOf(issue, nil, walk, nil))
+	b.task(r, "held-step-return", "checker", issue.Key,
+		must(workflow.PhaseAssignment(issue, standing, record.PhaseRow{}, nil,
+			workflow.PhaseMove{HeldStart: phase.Step, HeldRole: "linter", HeldPosition: 3, HeldReason: "open children"})),
+		goldenWant("issue", issue.Key, "title", issue.Title, "phase", phase.Step, "task", task, "step", 2, "steps#", 3,
+			"steps", []string{"implementer", "checker", "linter"}, "held_start", phase.Step, "held_role", "linter",
+			"held_position", 3, "held_reason", "open children"))
+}
+
+func (b *goldenBuild) neutralKinds(r goldenRendering) {
+	issue := record.Issue{Key: r.key(350), Title: r.words("neutral/title", 40), Phase: phase.Reviewing}
+	head := r.sha("neutral/head")
+	a, z := "a-"+r.words("neutral/first", 12), "z-"+r.words("neutral/second", 12)
+	failed, skipped, status := r.words("neutral/failed", 16), r.words("neutral/skipped", 16), r.words("neutral/status", 16)
+	pr := record.PullRequest{Repo: r.repo, Number: 500 + r.n, HeadSHA: head, CheckedHead: head, MergeState: record.MergeStateBlocked,
+		CheckRuns: []record.AttemptRun{
+			{Name: a, ID: 1, Head: head, Conclusion: record.RunSucceeded, GitHubConclusion: "neutral"},
+			{Name: z, ID: 2, Head: head, Conclusion: record.RunSucceeded, GitHubConclusion: "neutral"},
+			{Name: r.words("neutral/success", 16), ID: 3, Head: head, Conclusion: record.RunSucceeded, GitHubConclusion: "success"},
+			{Name: skipped, ID: 4, Head: head, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"},
+			{Name: failed, ID: 5, Head: head, Conclusion: record.RunFailed, GitHubConclusion: "failure"},
+		},
+		Statuses: []record.CommitStatus{
+			{Context: status, State: record.CommitStatusFailure, Head: head},
+			{Context: r.words("neutral/status-pass", 16), State: record.CommitStatusSuccess, Head: head},
+		}}
+	want := func() map[string]string {
+		return goldenWant("issue", issue.Key, "pull_request", texts.PullRequestRef(r.repo, pr.Number), "head", head,
+			"neutral#", 2, "neutral[0]", a, "neutral[1]", z, "passed", 1,
+			"skipped#", 1, "skipped[0]", skipped, "each_skipped_check", texts.RanNothing,
+			"not_passed#", 1, "not_passed[0].check", failed, "not_passed[0].conclusion", "failure",
+			"not_passed_statuses#", 1, "not_passed_statuses[0].context", status, "not_passed_statuses[0].state", "failure",
+			"passed_statuses", 1, "list_passed", texts.ListPassed(r.repo, pr.Number))
+	}
+	settled := want()
+	settled["phase"] = string(phase.Reviewing)
+	b.roleMessage(r, "named-neutral", claim.RoleReviewer, issue.Key, workflow.CISettledMessage(issue.Key, pr, phase.Reviewing),
+		texts.UrgencyOf(texts.CISettled, claim.RoleReviewer, texts.Variant{Phase: phase.Reviewing}), settled)
+	wake := workflow.SettlementWake(issue.Key, phase.Reviewing, r.repo, intake.PullRequestChecks{
+		Repo: r.repo, Number: pr.Number, HeadSHA: head, CheckRuns: pr.CheckRuns, Statuses: pr.Statuses})
+	wakeWant := want()
+	wakeWant["wake"], wakeWant["phase"] = pods.WakeChecks, string(phase.Reviewing)
+	b.task(r, "named-neutral", claim.RoleReviewer, issue.Key, wake, wakeWant)
+	stuck := workflow.ReviewStuckNotice(issue.Key, pr, texts.CauseMergeState, texts.StuckByMergeState, "", "", "")
+	stuckWant := want()
+	stuckWant["role"], stuckWant["phase"], stuckWant["cause"], stuckWant["merge_state"] =
+		string(claim.RoleReviewer), string(phase.Reviewing), texts.CauseMergeState, string(pr.MergeState)
+	b.notice(r, "named-neutral", claim.RoleArchitect, stuck, stuckWant)
+	approvedWant := want()
+	approvedWant["merge_state"] = string(pr.MergeState)
+	b.roleMessage(r, "named-neutral", claim.RoleReviewer, issue.Key, workflow.ApprovedRoundStuckMessage(issue.Key, pr),
+		texts.UrgencyOf(texts.ApprovedRoundStuck, claim.RoleReviewer, texts.Variant{}), approvedWant)
+	taskWant := want()
+	taskWant["title"], taskWant["phase"], taskWant["retried"], taskWant["stuck_round"], taskWant["merge_state"] =
+		issue.Title, string(issue.Phase), workflow.RetriedByArchitect, texts.CauseMergeState, string(pr.MergeState)
+	b.task(r, "named-neutral", claim.RoleReviewer, issue.Key,
+		must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, &pr,
+			workflow.PhaseMove{Retried: workflow.RetriedByArchitect, Stuck: &workflow.StuckRound{Cause: texts.CauseMergeState, Head: head, MergeState: string(pr.MergeState)}})), taskWant)
+}
+
+func (b *goldenBuild) linkedTaskKinds(r goldenRendering) {
+	issue := record.Issue{Key: r.key(355), Title: r.words("linked-task/title", 45), Phase: phase.Merging}
+	linked := []texts.LinkedPullRequest{
+		{PullRequest: texts.PullRequestRef(r.repo, 550+r.n), Head: r.sha("linked-task/head"), Approval: new(true)},
+		{PullRequest: texts.PullRequestRef(r.repo, 560+r.n), Hold: "unread"},
+	}
+	standing := workflow.WorkingCopy(issue, nil)
+	assignment := must(workflow.PhaseAssignment(issue, standing, record.PhaseRow{}, nil, workflow.PhaseMove{}))
+	resume := workflow.PhaseResume(issue, standing)
+	assignment.LinkedPullRequests, assignment.NoOwnPullRequest = linked, true
+	resume.LinkedPullRequests, resume.NoOwnPullRequest = linked, true
+	for _, rec := range []any{assignment, resume} {
+		b.task(r, "linked-pull-requests", claim.RoleMerger, issue.Key, rec,
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "branch", claim.IssueBranch(issue.Key),
+				"no_own_pull_request", true, "linked_pull_requests#", 2, "linked_pull_requests[0].pull_request", linked[0].PullRequest,
+				"linked_pull_requests[0].head", linked[0].Head, "linked_pull_requests[0].approval", true,
+				"linked_pull_requests[1].pull_request", linked[1].PullRequest, "linked_pull_requests[1].hold", "unread"))
+	}
 }

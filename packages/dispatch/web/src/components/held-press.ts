@@ -11,7 +11,7 @@
  */
 import { useEffect, useState } from "react";
 
-import { holdHandOff } from "./focus-place";
+import { holdHandOff, type WritePress } from "./focus-place";
 
 /**
  * What a button spreads onto itself to be held while it cannot be pressed - its write is out,
@@ -53,14 +53,12 @@ export function heldField(held: boolean): {
  * itself, as the Inbox does a row's snooze (`useAskSnoozeWrites`) and its Assign to me
  * (`AskAssignWritesProvider`), lets go of the row in the answer's own commit, while this hold is
  * still on. The hold keeps the armed hand-off of the press that started the write live while it
- * is on (`holdHandOff`): it is begun as the commit that first draws `pending` runs its effects,
- * of the press armed then, the one that started the write, and stays on that press however the
- * reader presses again while the write is out. So where the press was armed at a component's root
- * (`armOnPress`), that component's hand-off reads the going of what the press held as the
- * press's doing (`causedByReader`), as the selection bar's does when its Snooze lands. With
- * nothing armed, the hold arms nothing.
+ * is on (`holdHandOff`). For a write that captured its press, the hold uses that press. Otherwise
+ * it uses the press armed when the first commit drawing `pending` runs its effects.
+ * A hand-off armed at a component's root (`armOnPress`) can then attribute a removal to that
+ * press (`causedByReader`). With nothing armed, the hold arms nothing.
  */
-export function useHeldThroughAnswer(pending: boolean): boolean {
+export function useHeldThroughAnswer(pending: boolean, press?: WritePress): boolean {
   const [answering, setAnswering] = useState(false);
   useEffect(() => {
     if (!pending) return;
@@ -68,6 +66,6 @@ export function useHeldThroughAnswer(pending: boolean): boolean {
     return () => setAnswering(false);
   }, [pending]);
   const held = pending || answering;
-  useEffect(() => (held ? holdHandOff() : undefined), [held]);
+  useEffect(() => (held ? holdHandOff(press) : undefined), [held, press]);
   return held;
 }

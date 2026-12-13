@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -61,12 +62,12 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	// testDispatchProject; the release reads what its children wait on from the same rows. The
 	// handlers are the daemon's own, in its order (daemon/workflow.go): the mirror writes what each
 	// observation says an issue waits on before the engine behind it judges that issue.
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admission}, Dispatch: statuses,
-	}).Handler
+	})
 	approved := 1
 	h.recordIssue(record.Issue{Key: adoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: adoptionTree, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "A"})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -100,10 +101,11 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 // apply applies fact through both handlers, as the daemon's intake does.
 func (a *adoptionHarness) apply(id string, fact intake.Fact) {
 	a.t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), a.store.Pool(), "test", id, fact,
-		blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), a.store.Pool(), "test", id, fact, a.rankHandlers...); err != nil {
 		a.t.Fatalf("apply %s: %v", id, err)
 	}
+	settleOwedPasses(a.t, a.store.Pool(), a.rankHandlers...)
+	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
 }
 
 // observe applies one Dispatch event of key under no parent or parent.
@@ -118,11 +120,22 @@ func (a *adoptionHarness) shows(key, status, parent string, seq int64, handed bo
 	a.statuses.issues[key] = dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: seq}
 }
 
-// release is the architect's wave release of keys, answered: a caller holds a refusal to its code
+// release is the architect's wave release of keys, answered, with the owed passes and rank asks it
+// leaves settled after it, as harness.request settles them: a caller holds a refusal to its code
 // with refused.
 func (a *adoptionHarness) release(keys ...string) *httptest.ResponseRecorder {
 	a.t.Helper()
-	return a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(a.t), "issues": keys}, nil)
+	recorder := a.releaseUnsettled(keys...)
+	settleOwedPasses(a.t, a.store.Pool(), a.rankHandlers...)
+	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
+	return recorder
+}
+
+// releaseUnsettled is release with nothing settled after it (harness.requestUnsettled), so a caller
+// reads what the request alone did.
+func (a *adoptionHarness) releaseUnsettled(keys ...string) *httptest.ResponseRecorder {
+	a.t.Helper()
+	return a.requestUnsettled(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(a.t), "issues": keys}, nil)
 }
 
 // assertTheArchitectsBacklogStands is the architect of adoptionTree writing backlog on key in
@@ -535,7 +548,9 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			t.Fatalf("slots before the release = %d, want only %s's, leaving one of two free", a.count(`select count(*) from slots`), adoptionTree)
 		}
 
-		if message := refused(t, a.release(adoptable, fresh, unadoptable), http.StatusConflict, "CHILD_NOT_ADOPTABLE"); !strings.Contains(message, unadoptable) {
+		// Only the request is under test: an independent owed pass may promote this root later.
+		answer := a.releaseUnsettled(adoptable, fresh, unadoptable)
+		if message := refused(t, answer, http.StatusConflict, "CHILD_NOT_ADOPTABLE"); !strings.Contains(message, unadoptable) {
 			t.Fatalf("release of the wave says %q, want it to name %s", message, unadoptable)
 		}
 		if got := a.record(adoptable); !reflect.DeepEqual(got, before) {
@@ -579,7 +594,9 @@ func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	}
 	var response WaveReleaseResponse
 	decodeInto(t, recorder, &response)
-	want := WaveReleaseResponse{Released: []string{member}, Started: []string{member}, Held: []HeldChild{}}
+	// The release accepts the whole wave. The new line needs a rank decision before
+	// its member starts, which the harness supplies after the response is written.
+	want := WaveReleaseResponse{Released: []string{member}, Started: []string{}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answer = %#v, want %#v: the whole wave is accepted", response, want)
 	}

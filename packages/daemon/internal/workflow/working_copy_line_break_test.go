@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -42,11 +41,13 @@ func TestASendWritesTheWorkingCopyFieldsUpToTheirLineBreak(t *testing.T) {
 	)
 	type dir = WorkspaceDir
 	under := func(root string) dir {
-		return func(key string, repo ghrepo.Repository, _ claim.Role) string { return root + repo.String() + "/" + key }
+		return func(key string, repo ghrepo.Repository) string {
+			return root + repo.String() + "/" + key
+		}
 	}
 	// endsWithAFullStop places a workspace in a directory that holds full stops, none followed by a
 	// space, and ends with one, so the directory's own full stop stands right before the line break.
-	endsWithAFullStop := func(key string, repo ghrepo.Repository, _ claim.Role) string {
+	endsWithAFullStop := func(key string, repo ghrepo.Repository) string {
 		return "/srv/legion.v2/" + repo.String() + "/" + key + "."
 	}
 	// fields is the working copy fields of key naming the directory where gives on repo, and
@@ -57,7 +58,7 @@ func TestASendWritesTheWorkingCopyFieldsUpToTheirLineBreak(t *testing.T) {
 		if where == nil {
 			return "Working copy: branch legion/" + key + "."
 		}
-		return "Working copy: branch legion/" + key + ", directory " + where(key, repo, claim.RoleReviewer) + "."
+		return "Working copy: branch legion/" + key + ", directory " + where(key, repo) + "."
 	}
 	composed := record.Issue{Key: key, Repo: "acme/widgets", Title: "root", Phase: phase.Reviewing}
 	left, moved := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
@@ -84,19 +85,19 @@ func TestASendWritesTheWorkingCopyFieldsUpToTheirLineBreak(t *testing.T) {
 		asKept bool
 	}{
 		{name: "a directory that holds a full stop, a space and the words of a continue line",
-			kept:     task(composed, standing(under(continueRoot)), record.PhaseRow{}, &record.PullRequest{Number: 42}, PhaseMove{}),
+			kept:     composedTask(t, composed, standing(under(continueRoot)), record.PhaseRow{}, &record.PullRequest{Number: 42}, PhaseMove{}),
 			composed: fields(under(continueRoot), left), send: under(continueRoot)},
 		{name: "a directory that holds a full stop and a space, in a resume that carries news after it",
 			kept:     taskText(PhaseResume(composed, standing(under(fullStopRoot)))) + "\n\nThe approved spec moved from version 4 to 5.",
 			composed: fields(under(fullStopRoot), left), send: under(fullStopRoot)},
 		{name: "a directory that ends with a full stop, so its own stands right before the line break",
-			kept:     task(composed, standing(endsWithAFullStop), record.PhaseRow{}, nil, asked),
+			kept:     composedTask(t, composed, standing(endsWithAFullStop), record.PhaseRow{}, nil, asked),
 			composed: fields(endsWithAFullStop, left), send: endsWithAFullStop},
 		{name: "a runtime whose directories changed between the composing and the send",
 			kept:     taskText(PhaseResume(composed, standing(under(fullStopRoot)))),
 			composed: fields(under(fullStopRoot), left), send: under(plainRoot)},
 		{name: "fields composed with the branch alone, sent where the runtime names a directory",
-			kept:     task(composed, standing(nil), record.PhaseRow{}, &record.PullRequest{Number: 42}, PhaseMove{}),
+			kept:     composedTask(t, composed, standing(nil), record.PhaseRow{}, &record.PullRequest{Number: 42}, PhaseMove{}),
 			composed: fields(nil, left), send: under(fullStopRoot)},
 		{name: "a task that opens with the prose line and holds no line break", prose: true,
 			kept:     line(under(plainRoot), left) + " Continue root. Issue: LEGION-208. Phase: reviewing." + resume,
@@ -145,15 +146,15 @@ func TestASendWritesTheWorkingCopyFieldsUpToTheirLineBreak(t *testing.T) {
 				}
 				return tc.kept[:at] + sent + tc.kept[at+len(tc.composed):]
 			}
-			if got := engine.WorkingCopyAtSend(tc.kept, key, left, claim.RoleReviewer); got != want(left) {
-				t.Errorf("the task sent with no correction = %q,\nwant %q: the working copy the send's runtime gives acme/widgets, whole, and every other byte as composed", got, want(left))
+			if got := engine.WorkingCopyAtSend(tc.kept, key, left); got != want(left) {
+				t.Errorf("the task sent with no correction = %q,\nwant %q: the line the send's runtime gives acme/widgets, whole, and every other byte as composed", got, want(left))
 			}
-			sent := engine.WorkingCopyAtSend(tc.kept, key, moved, claim.RoleReviewer)
+			sent := engine.WorkingCopyAtSend(tc.kept, key, moved)
 			if sent != want(moved) {
 				t.Errorf("the task sent after the correction = %q,\nwant %q: the working copy the send's runtime gives zeta/tools, whole, and every other byte as composed", sent, want(moved))
 			}
-			if again := engine.WorkingCopyAtSend(sent, key, moved, claim.RoleReviewer); again != sent {
-				t.Errorf("the same task sent a second time = %q,\nwant it as the first send left it, %q: a send of a working copy that already names the process's directory changes nothing", again, sent)
+			if again := engine.WorkingCopyAtSend(sent, key, moved); again != sent {
+				t.Errorf("the same task sent a second time = %q,\nwant it as the first send left it, %q: a send of a line that already names the process's directory changes nothing", again, sent)
 			}
 		})
 	}

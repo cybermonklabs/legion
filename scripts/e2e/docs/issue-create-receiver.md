@@ -1,0 +1,124 @@
+# issue-create-receiver.sh
+
+This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
+Only the external identity providers are local fixtures.
+No trusted identity header, stub introspection answer, shared agent credential or hand-written token row supplies a probe's authority.
+
+## Run on a build runner
+
+Do not run this proof in an issue pod.
+Use Linux with Go from `packages/envoy/go.mod`, the repository's Bun version, Git, tar, patch, Python 3, libpq and a loopback PostgreSQL server with pgvector.
+The database login must create and drop databases.
+The shell entry point checks the loopback host before starting a process.
+`TMPDIR` may be omitted on a hosted runner, where `RUNNER_TEMP` supplies its scratch directory.
+
+```sh
+cd /path/to/checkout
+export TMPDIR=/path/to/private/scratch
+export LEGION_TEST_PG_DSN='postgres://<user>:<password>@127.0.0.1:<port>/<database>?sslmode=disable'
+export ISSUE_CREATE_EVIDENCE_DIR=/path/to/results/issue-create-receiver
+bash scripts/e2e/issue-create-receiver.sh
+```
+
+The script builds the pre-migration producer, the receiver, the broker and one Go driver.
+It reuses that driver, producer and broker binary for the baseline and all five controls.
+The hosted runner's 120-minute outer limit accommodates compilation and all six cases, each independently bounded by `-test.timeout 12m`.
+Go uses `GOCACHE` and `GOMODCACHE` when supplied, otherwise caches below `TMPDIR`.
+Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
+No container, deployed service or outside credential is needed.
+
+`BASE_COMMIT` selects the compatible producer; the script's default is the commit before this receiver's migration.
+That binary must support the real consent and personal-token APIs but must not carry migration `20261211035406`.
+The driver reads the actual migration table before and after the upgrade and refuses a producer that already applied it.
+`BASE_BIN`, `DISPATCH_BIN` and `BROKER_BIN` can supply existing executables instead of building those programs.
+The controls still build their own Dispatch binary from this checkout's sources.
+
+For prebuilt binaries, the build commands are:
+
+```sh
+cd /path/to/checkout
+# The producer tree is an archive of BASE_COMMIT, not a checkout changed by the proof.
+go -C /path/to/producer/packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-base ./cmd/dispatch
+go -C packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-head ./cmd/dispatch
+go -C packages/envoy build -buildvcs=false -o /path/to/bin/broker ./cmd/cipherd
+BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROKER_BIN=/path/to/bin/broker \
+  bash scripts/e2e/issue-create-receiver.sh
+```
+
+`--baseline-only` runs the matrix without source controls and explicitly does not report the whole approved check.
+
+## Credentials and operations
+
+`TestIssueCreateReceiverLive` uses `storetest.Empty` and `startDispatchProcessWith`, the same socket-holding process helper the two-build suite uses.
+An older real server migrates the empty database first.
+The fixture signs a browser in through `/auth/start`, a local OIDC provider and `/auth/callback`.
+The actual `dispatch login --device --scope person,p0` command then obtains a separate credential through the broker's real device grant and Dispatch's real consent lookup and approval routes.
+Broker introspection must report exactly `person` and `p0`, without `approve` or `issue-create`.
+All person create probes use this consented credential, never the browser's complete model scope set.
+Safe `whoami` reads record the browser, consented CLI, p0-only personal token and issue-pod identities and scope sets.
+They must identify the same person, and the consented CLI credential must hold exactly `person` and `p0`.
+
+The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens` on the older server.
+This is intentional: that API requires `person` and `approve`, whereas a consented CLI sign-in cannot hold `approve`.
+The API creates all five old writing-token scope sets: empty, `person`, `person` plus `approve`, `p0` alone, and all three old scopes.
+The p0-only token is the personal-token create probe.
+No setup statement inserts or updates `agent_tokens`.
+
+The local Kubernetes issuer supplies projected tokens for an unmarked issue-pod account and a separate registrar.
+The real broker checks the registrar's account, the pod-bound token, its session registration and the role key's thumbprint.
+The role then exchanges its projected token through the production client.
+Broker introspection must report no OAuth scope.
+The supplied role or session label alone gives no authority.
+
+The receiver and broker are both restarted for unset, `off`, `on` and `yes`.
+Every started receiver handles each credential over direct HTTP v1, direct HTTP v2 and an actual spawned `dispatch issue --external` command.
+Each path has a root and a child operation, for 54 matrix creates.
+Every operation is followed by an issue-list read, including unexpected successes in a mutation run.
+The recorder reports the actual CLI HTTP response without changing its credential or DPoP proof.
+The direct HTTP calls target the backend socket, with DPoP proofs for the configured canonical origin, as Dispatch's production verifier permits.
+Refusals must be 403 `ISSUE_CREATE_SCOPE_REQUIRED`, name `issue-create`, and leave the issue list and durable issue, parent-link, graph-node, graph-tuple, external-link and event counts unchanged.
+Successes must be 201 and add exactly one issue with the requested parent.
+The invalid `yes` boot must exit nonzero within 15 seconds, name `DISPATCH_ISSUE_CREATE_SCOPE` and never log that it is serving.
+
+Before the upgrade and after it, the driver reads every `agent_tokens` row's id, name and scopes, with no filter.
+The two complete arrays must match.
+Neither probe setup nor baseline execution grants `issue-create`.
+
+## Controls
+
+Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes one production decision in a private source copy.
+The script restores that copy before applying the next patch.
+A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
+A build failure, missing assertion, skip or harness error does not count.
+
+| Patch | Required failed assertion |
+| --- | --- |
+| `v1-only` | `ASSERT on-p0-only-v2-root FAIL` |
+| `owner` | `ASSERT on-p0-only-v1-root FAIL` |
+| `unknown-off` | `ASSERT yes-refuses-before-serving: startup did not terminate within 15s` |
+| `no-person` | `ASSERT on-person-v1-root FAIL` |
+| `backfill` | `ASSERT migration-preserves-every-token-scope: before and after differ` |
+
+The v1-only patch is literal: it moves the refusal into the v1 handler, with no invented external bypass.
+The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.
+The evidence retains the actual CLI refusals rather than manufacturing a second bypass.
+The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v1/issues`.
+`--external` adds the body's `external` member; it selects no different HTTP route.
+
+## Evidence and cleanup
+
+`ISSUE_CREATE_EVIDENCE_DIR` contains the baseline and control logs, complete before/after scope reads and credential-checked process output for every boot.
+Each create's record includes its status, error code, whether the refusal names the scope, durable counts and the issue list after that operation.
+The script prints the exact failed assertion for each control.
+It records no credential, cookie, private key, token-mint body or secret-bearing configuration.
+
+Private scratch is separate from the artifact directory, mode 0700, with secret files mode 0600.
+The Go driver sends configuration on stdin, and the CLI reads its own private login and token files.
+Raw child diagnostics are withheld on failure too.
+Before exporting process logs, the driver checks token/key shapes and the actual private credential inventory.
+A failed credential-safety check withholds that output and fails the run.
+The shell removes its exact private scratch directory on success or failure, after process cleanup.
+A force-killed runner still needs its normal scratch-volume teardown.
+
+No runtime pass or mutation result follows from adding this driver.
+A result requires the baseline and all five behavioral controls to run on the receiver head.

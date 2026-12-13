@@ -406,6 +406,55 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "See https://dispatch.test/issues/CORE-1/asks/22222222-2222-4222-8222-222222222222#b-b3 here.",
     refs: ["dispatch://CORE-1/ask/22222222-2222-4222-8222-222222222222#b-b3"],
   },
+  // A node the store addresses by its own id, with no issue key in the address: an interaction,
+  // a lens, a risk, a constraint and a recorded result by the uuid the store writes, a lens kind
+  // by its slug, and a finding as a block of its lens, which records no revision of it. A result
+  // is a check_results row, not a part_of tuple. The dashboard has no page for any of these nodes.
+  // No renderer links one.
+  {
+    body: "Ran dispatch://interaction/7c1e0000-0000-4000-8000-000000000001 and dispatch://lens/7c1e0000-0000-4000-8000-000000000002.",
+    refs: [
+      "dispatch://interaction/7c1e0000-0000-4000-8000-000000000001",
+      "dispatch://lens/7c1e0000-0000-4000-8000-000000000002",
+    ],
+    links: [],
+  },
+  {
+    body: "**dispatch://risk/7c1e0000-0000-4000-8000-000000000003** (dispatch://constraint/7c1e0000-0000-4000-8000-000000000004)",
+    refs: [
+      "dispatch://risk/7c1e0000-0000-4000-8000-000000000003",
+      "dispatch://constraint/7c1e0000-0000-4000-8000-000000000004",
+    ],
+    links: [],
+  },
+  {
+    body: "Recorded in dispatch://result/7c1e0000-0000-4000-8000-000000000005.",
+    refs: ["dispatch://result/7c1e0000-0000-4000-8000-000000000005"],
+    links: [],
+  },
+  {
+    body: "Of the kind dispatch://lens_kind/pre-mortem.",
+    refs: ["dispatch://lens_kind/pre-mortem"],
+    links: [],
+  },
+  {
+    body: "Found in dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-f%c3%a9-1.",
+    refs: ["dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-f%C3%A9-1"],
+    links: [],
+  },
+  {
+    body: "See `dispatch://lens/7c1e0000-0000-4000-8000-000000000002` here.",
+    refs: ["dispatch://lens/7c1e0000-0000-4000-8000-000000000002"],
+    links: [],
+    inCode: ["dispatch://lens/7c1e0000-0000-4000-8000-000000000002"],
+  },
+  // None of these: a pinned finding, a uuid in capitals or written short, anything after the
+  // uuid, a lens kind written in capitals or with an underscore, a block of a risk, an issue key
+  // in front of the kind, and no id at all.
+  {
+    body: "Not one: dispatch://lens/7c1e0000-0000-4000-8000-000000000002#b-x@v1, dispatch://lens/7C1E0000-0000-4000-8000-000000000002, dispatch://lens/7c1e0000, dispatch://risk/7c1e0000-0000-4000-8000-000000000003/x, dispatch://lens_kind/Pre-mortem, dispatch://lens_kind/pre_mortem, dispatch://risk/7c1e0000-0000-4000-8000-000000000003#b-x, dispatch://result/7c1e0000-0000-4000-8000-000000000005#b-x, dispatch://CORE-1/lens/7c1e0000-0000-4000-8000-000000000002 and dispatch://interaction/ here.",
+    refs: [],
+  },
   // No block: an empty id, another fragment, a versioned document, an issue, an id that is not
   // UTF-8 or decodes to a control character.
   { body: "dispatch://CORE-1/spec#b-", refs: [] },
@@ -740,6 +789,38 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     questions: QUESTIONS,
     refs: [],
   },
+  // A text that starts with a byte order mark starts past it, as a reader of the whole text drops
+  // the mark: a key or a `#id` right after the mark stands at the text's start. A second mark is
+  // text, so a key or a `#id` right after two marks stands against it and is none, though the issue
+  // and the question it would name exist.
+  {
+    body: "\uFEFFCORE-1 is next, then #q2.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: ["dispatch://CORE-1", QUESTIONS.q2],
+    grammar: true,
+  },
+  {
+    body: "\uFEFF#q2 first, then CORE-1.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: [QUESTIONS.q2, "dispatch://CORE-1"],
+    grammar: true,
+  },
+  {
+    body: "\uFEFF\uFEFFCORE-1 is next, then #q2.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: [QUESTIONS.q2],
+    grammar: true,
+  },
+  {
+    body: "\uFEFF\uFEFF#q2 first, then CORE-1.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: ["dispatch://CORE-1"],
+    grammar: true,
+  },
   { body: "See dispatch://CORE-1/ask/2a7f1c90 here.", items: ITEMS, refs: [ASK], grammar: true },
   {
     body: "See dispatch://CORE-1/ask/2a7f1c90-1f4e here.",
@@ -933,7 +1014,7 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * against the server origin `https://dispatch.test`, or the row's `origin` where it names one.
  * Three readers are tested against it - the dashboard's one reader and resolver for text (what
  * its composer's reference pills, its rendered markdown, its unfurl cards and its document
- * editors share), those renderers (what they link), and the Go reader `text.Mentions`,
+ * editors share), those renderers (what they link), and the Go reader `mentions.Mentions`,
  * which writes the reference graph, through its JSON copy in
  * `packages/envoy/internal/dispatch/text/testdata` - so neither where a reference ends nor what
  * it names can change on one side only.
@@ -944,28 +1025,33 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * opened; the sentence punctuation, emphasis and strikethrough delimiters and unbalanced closing
  * parenthesis after it are dropped. External URLs cite nothing, and neither does a reference whose
  * target id, as the server stores the edge to it, is past MAX_REFERENCE_TARGET_BYTES. A block
- * reference is its document's, ask's, comment's or issue message's reference, `#b-` and the block
- * id as `encodeBlockId` writes it (readers take any percent-encoding; an id past
+ * reference is its document's, ask's, comment's, issue message's or lens's reference, `#b-` and
+ * the block id as `encodeBlockId` writes it (readers take any percent-encoding; an id past
  * MAX_BLOCK_ID_BYTES names nothing), optionally pinned to version N of the document, or to
  * revision N of the comment or of the ask's parts, by a trailing `@v<N>` (a message records no
- * revisions, so a pinned message block names nothing); each `refs` entry for one is written that
- * canonical way. An issue's address reads as the issue with nothing after its key, with a
- * trailing slash and nothing after it, and with a tab of its page whose route is the tab itself
- * after it (`PLAIN_ISSUE_TABS`, and the conversation: `log` or `conversation` in a reference,
- * `conversation` in the dashboard's path), so `dispatch://CORE-1/`, `dispatch://CORE-1/plan` and
- * `https://dispatch.test/issues/CORE-1/plan` each cite `dispatch://CORE-1`; a document's page
- * reads the same at `artifacts/<slug>` and at `artifact/<slug>`.
+ * revisions and a lens records no revision of its findings, so a pinned block of either names
+ * nothing); each `refs` entry for one is written that canonical way. An issue's address reads as
+ * the issue with nothing after its key, with a trailing slash and nothing after it, and with a tab
+ * of its page whose route is the tab itself after it (`PLAIN_ISSUE_TABS`, and the conversation:
+ * `log` or `conversation` in a reference, `conversation` in the dashboard's path), so
+ * `dispatch://CORE-1/`, `dispatch://CORE-1/plan` and `https://dispatch.test/issues/CORE-1/plan`
+ * each cite `dispatch://CORE-1`; a document's page reads the same at `artifacts/<slug>` and at
+ * `artifact/<slug>`. A node the store addresses by its own id carries no issue key:
+ * `dispatch://<kind>/<uuid>` for an interaction, a lens, a risk, a constraint and a result, the uuid in
+ * lowercase as the store writes it, and `dispatch://lens_kind/<slug>` for a lens kind.
  *
  * A text also cites what it writes bare: an issue key (`CORE-12`) that names an existing issue,
  * as `dispatch://CORE-12`, and `#` with the id of a question block of the text's document, as
- * that question's ask. Either stands alone: after the start of the text, whitespace (or a
- * numeric reference to whitespace, such as the `&#32;` stored markdown writes a space at a
- * mark's edge as), or one of ( [ " ' * _ > ` ~ |. A key ends at the end of the text or at a
- * character that is not a letter, a digit, `-`, `/`, `#` or `@`, and the sentence punctuation
- * and delimiters `.` `,` `:` `;` `_` `*` `~` end it only when no letter or digit follows them. A
- * `#id` is `#` and the longest run of `[A-Za-z0-9_-]`, or that run without its trailing `_` and
- * `-` where no question holds the whole run; the `{#id …}` an `:::ask` declares its question
- * with is no candidate.
+ * that question's ask. Either stands alone: at the start of the text, past the one byte order
+ * mark (U+FEFF) the text may start with, which a reader of the whole text drops; after whitespace
+ * (or a numeric reference to whitespace, such as the `&#32;` stored markdown writes a space at a
+ * mark's edge as); or after one of ( [ " ' * _ > ` ~ |. A second byte order mark is text, so a
+ * candidate right after two byte order marks stands alone nowhere. A key ends at the end of the
+ * text or at a character that is not a letter, a digit, `-`, `/`, `#` or `@`, and the sentence
+ * punctuation and delimiters `.` `,` `:` `;` `_` `*` `~` end it only when no letter or digit
+ * follows them. A `#id` is `#` and the longest run of `[A-Za-z0-9_-]`, or that run without its
+ * trailing `_` and `-` where no question holds the whole run; the `{#id …}` an `:::ask` declares
+ * its question with is no candidate.
  *
  * The id a reference names may be a prefix of the id it means: a hex digit and seven or more of
  * `[0-9a-f-]` after it, read without case. Where one id of `items` starts with it, the reference
@@ -980,11 +1066,12 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * a code span, the three `inCode` names - is read and indexed as every other is and names
  * nobody: a party written there is delivered to no one, where the same party written as a
  * worded link's address is the ordinary mention and is delivered to. Each of the three is read
- * inside the containers the body holds, as CommonMark reads it: a fence or an indented block
- * written in a block quote or a list item is code there, and the indentation an ordinary nested
- * item carries is that item's own text. Those rows, and the edges of each of the three rules,
- * are `CODE_CONTEXT` (`dispatch-text-references-code.ts`): the two deciders of where code
- * begins and ends are held to them, and to nothing either language keeps on its own.
+ * inside the containers the body holds, as CommonMark reads it, and from the text's start past
+ * the byte order mark it may start with: a fence or an indented block written in a block quote or
+ * a list item, or on the line behind that byte order mark, is code there, and the indentation an
+ * ordinary nested item carries is that item's own text. Those rows, and the edges of each of the
+ * three rules, are `CODE_CONTEXT` (`dispatch-text-references-code.ts`): the two deciders of where
+ * code begins and ends are held to them, and to nothing either language keeps on its own.
  */
 export const DISPATCH_TEXT_REFERENCES: readonly DispatchTextReferenceRow[] = [
   ...WRITTEN,

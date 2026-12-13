@@ -42,7 +42,7 @@ func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTri
 	}
 	read := func(when string) []runtime.DriftItem {
 		t.Helper()
-		claims, err := store.Claims(ctx)
+		claims, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatalf("%s: read the claims: %v", when, err)
 		}
@@ -55,7 +55,7 @@ func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTri
 		t.Fatalf("after the migration the older round's claim reads the items %+v, want none: that round recorded its text alone", got)
 	}
 
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTri
 	if _, err := store.Pool().Exec(ctx, `update claims set update_round = $1`, other); err != nil {
 		t.Fatalf("move the claim to another round, as an older daemon's write does: %v", err)
 	}
-	claims, err = store.Claims(ctx)
+	claims, err = everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,5 +94,11 @@ func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTri
 	}
 	if !cleared {
 		t.Fatal("a claim written in no round holds update_drift, want null")
+	}
+	if _, err := store.Pool().Exec(ctx, `update claims set update_drift = '{"items":"not a list"}'::jsonb`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := everyStoredClaim(ctx, store); err == nil || !strings.Contains(err.Error(), "decode its update round's drift") {
+		t.Fatalf("read invalid stored drift = %v, want a drift decode error", err)
 	}
 }

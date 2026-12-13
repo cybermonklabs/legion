@@ -461,6 +461,9 @@ func TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) 
 		t.Fatalf("the list holds %s as a %q (listed %t), want a controller notice, so a notice of it is never queued to an architect's topic",
 			IntakeGaveUpNotice, entry.Form, listed)
 	}
+	if class, classed := ControllerNoticeClass(IntakeGaveUpNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake", IntakeGaveUpNotice, class, classed)
+	}
 	if !slices.Equal(entry.Readers, []claim.Role{claim.RoleController}) {
 		t.Fatalf("the list gives %s the readers %v, want the controller alone: an architect would be told a give-up meant for the controller",
 			IntakeGaveUpNotice, entry.Readers)

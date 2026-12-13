@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,12 +54,12 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 	}{
 		{name: "a resting root in the workflow", at: phase.Implementing, status: "in_progress", want: restingTask},
 		{name: "a resting root in the workflow beside the approval kept", at: phase.Implementing, status: "in_progress", approval: approval,
-			want: approvalTask + "\n\n" + restingTask, kept: true},
+			want: restingTask, kept: true},
 		{name: "a resting root that is done", at: phase.Done, status: "done", want: ""},
 		{name: "a resting root in the workflow, the task of an entry", at: phase.Implementing, status: "in_progress", entry: 2,
 			want: restingTask + "\n\n" + firstAct},
 		{name: "a resting root in the workflow beside the approval kept, the task of an entry", at: phase.Implementing, status: "in_progress",
-			approval: approval, entry: 2, want: approvalTask + "\n\n" + restingTask + "\n\n" + firstAct, kept: true},
+			approval: approval, entry: 2, want: restingTask + "\n\n" + firstAct, kept: true},
 		{name: "a resting root that is done, the task of an entry", at: phase.Done, status: "done", entry: 2, want: firstAct},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,6 +84,17 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 				supervise.Delivery{ID: "outbox-71", Task: "a person decided on the tree", Kept: named, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("narrow the held task: %v", err)
+			}
+			if tc.kept {
+				var got record.KeptDecisions
+				if err := json.Unmarshal(kept, &got); err != nil || got.KeptApproval != tc.approval {
+					t.Fatalf("kept approval = %s (%v), want %+v", kept, err, tc.approval)
+				}
+				notice, remaining, found := strings.Cut(task, "\n\n")
+				if !found || notice != approvalTask {
+					t.Fatalf("task does not start with the kept approval record %q: %q", approvalTask, task)
+				}
+				task = remaining
 			}
 			if task != tc.want || (kept != nil) != tc.kept {
 				t.Fatalf("the narrowed task = %q naming %s, want %q naming something = %t", task, kept, tc.want, tc.kept)

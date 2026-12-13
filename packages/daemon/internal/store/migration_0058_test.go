@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -43,5 +44,27 @@ func TestTheCatchUpCursorIsNullForIssuesRecordedBeforeIt(t *testing.T) {
 	}
 	if _, err := store.Pool().Exec(ctx, `update issues set caught_up_seq = -1 where key = 'LEGION-300'`); err == nil || !strings.Contains(err.Error(), "constraint") {
 		t.Fatalf("a negative cursor = %v, want a constraint to refuse it", err)
+	}
+}
+
+func TestTheCatchUpCursorWayBackClearsOnlyTheProjectThatRanAnEarlierDaemon(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, caught_up_seq) values
+		('ACME-1', 'ACME-1', 'ACME', 'rolled back', 'admitted', 1, 'todo', 'A', 42, 42),
+		('OTHER-1', 'OTHER-1', 'OTHER', 'stayed current', 'admitted', 1, 'todo', 'B', 42, 42)`); err != nil {
+		t.Fatal(err)
+	}
+	block := strings.ReplaceAll(wayBackOf(t, 58, "the catch-up cursor"), "<PROJECT>", "ACME")
+	for range 2 {
+		if _, err := st.Pool().Exec(ctx, block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := rowsAsText(t, st, `select key || ' ' || coalesce(caught_up_seq::text, 'none') from issues order by key`)
+	if want := []string{"ACME-1 none", "OTHER-1 42"}; !slices.Equal(got, want) {
+		t.Fatalf("cursors after the project's way back = %v, want %v", got, want)
 	}
 }

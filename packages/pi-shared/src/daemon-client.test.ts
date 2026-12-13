@@ -272,6 +272,78 @@ test("activity posts the claim wire's report and accepts only the empty 204", as
   await expect(talkative.activity(report)).rejects.toBeInstanceOf(LegionDaemonContractError);
 });
 
+test("activity accepts only the daemon's retired-claim refusal as an ended claim", async () => {
+  const report = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+    activity: {
+      at: "2026-11-01T12:00:00.000Z",
+      backgroundWork: { running: false, kinds: [] },
+      phase: { nextReminderAt: null },
+    },
+  };
+  const answer = (status: number, code: string) =>
+    createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json({ code, error: "the claim is retired" }, { status })).fetch,
+    });
+  await expect(answer(409, "CLAIM_RETIRED").activity(report)).resolves.toBeUndefined();
+  await expect(answer(403, "CLAIM_RETIRED").activity(report)).rejects.toBeInstanceOf(
+    LegionDaemonApiError
+  );
+  await expect(answer(409, "OTHER").activity(report)).rejects.toBeInstanceOf(LegionDaemonApiError);
+  const badSecret = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => Response.json({ error: "Invalid session secret" }, { status: 403 })).fetch,
+  });
+  await expect(badSecret.activity(report)).rejects.toBeInstanceOf(LegionDaemonApiError);
+  for (const body of ['{"code":"CLAIM_RETIRED"}', '{"code":"CLAIM_RETIRED","error":""}', "{"]) {
+    const malformed = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => new Response(body, { status: 409 })).fetch,
+    });
+    await expect(malformed.activity(report)).rejects.toBeInstanceOf(LegionDaemonApiError);
+  }
+});
+
+test("turn outcome accepts only the retired-claim refusal without inventing an outcome", async () => {
+  const report = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+    generation: 1,
+    sequence: 1,
+    outcome: "clean" as const,
+  };
+  const answer = (status: number, body: string) =>
+    createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => new Response(body, { status })).fetch,
+    });
+  await expect(
+    answer(409, '{"code":"CLAIM_RETIRED","error":"the claim is retired"}').turnOutcome(report)
+  ).resolves.toBeUndefined();
+  for (const [status, body] of [
+    [403, '{"code":"CLAIM_RETIRED","error":"the claim is retired"}'],
+    [403, '{"error":"Invalid session secret"}'],
+    [409, '{"code":"OTHER","error":"the claim is retired"}'],
+    [409, '{"code":"CLAIM_RETIRED"}'],
+    [409, '{"code":"CLAIM_RETIRED","error":""}'],
+    [409, "{"],
+  ] as const) {
+    await expect(answer(status, body).turnOutcome(report)).rejects.toBeInstanceOf(
+      LegionDaemonApiError
+    );
+  }
+  await expect(answer(200, '{"refusedRun":2,"failed":false}').turnOutcome(report)).resolves.toEqual(
+    {
+      refusedRun: 2,
+      failed: false,
+    }
+  );
+});
+
 test("owed posts the claim's question and reads the daemon's answer through its contract", async () => {
   const owed = daemonFixture("owed.json");
   const { fetch, requests } = daemon(() => Response.json(owed));
@@ -480,6 +552,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly suspendAgent: (body: object) => Promise<unknown>;
     readonly resumeAgent: (body: object) => Promise<unknown>;
     readonly issuePodUpdate: (body: object) => Promise<unknown>;
+    readonly podReleaseConfirmation: (body: object) => Promise<unknown>;
     readonly projectPause: (body: object) => Promise<unknown>;
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
@@ -586,6 +659,22 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/issues/pod-update",
       { grantId: "grant-208", issue: "LEGION-209" },
       "issue-pod-update.json",
+    ],
+    // The controller's confirm_pod_release: a person's confirmation that the workspace of an issue
+    // pod no path can read may go, with the person and the reference to their answer. The daemon
+    // answers the issue's records, the confirmation among them.
+    [
+      "podReleaseConfirmation",
+      "/legion/v1/issues/pod-release-confirmation",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        podUid: "pod-a",
+        reason: "The person answered the ask and lets the workspace go.",
+        confirmedBy: "a person",
+        source: "dispatch://ACME-1115/ask/7",
+      },
+      "pod-release-confirmation.json",
     ],
     // The controller's pause and resume name no project: the daemon pauses its own. Each
     // answers the pause as the daemon's golden wrote it, the resume with how many held rows it

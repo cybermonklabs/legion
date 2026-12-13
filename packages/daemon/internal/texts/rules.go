@@ -71,6 +71,12 @@ func phaseFinishedUrgency(reader claim.Role, v Variant) Urgency {
 		return Low
 	case v.To == "", v.To == phase.Accepting:
 		return Med
+	case v.Phase == phase.Step && (v.StepType == "implementation" || v.StepType == "testing"):
+		return Low
+	case v.Phase == phase.Step && v.StepType == "review" && v.Verdict == "fail":
+		return Low
+	case v.Phase == phase.Step && v.StepType != "":
+		return Med
 	case v.Role == claim.RoleImplementer, v.Role == claim.RoleTester, v.Role == claim.RoleMerger:
 		return Low
 	case v.Role == claim.RoleReviewer && v.To == phase.Implementing:

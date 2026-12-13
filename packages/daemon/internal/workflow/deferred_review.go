@@ -19,7 +19,7 @@ func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.Pha
 	if e.cfg.ReadMergeState == nil || issue.Phase != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
-	_, owed := record.OwedMergeForward(*pr, issue.Phase)
+	_, owed := record.OwedMergeForward(*pr, issue, issue.Phase)
 	return !owed
 }
 
@@ -53,12 +53,14 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 }
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
-// merge request takes the notice's place. A lingering tree leaves the notice pending.
-func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, by string) error {
+// merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
+// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope).
+func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
+	issue := s.issue
 	if !record.InWorkflow(issue) {
 		return nil
 	}
-	if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+	if _, owed := record.OwedMergeForward(*pr, issue, issue.Phase); owed {
 		return e.clearDeferredReview(ctx, tx, row)
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -67,29 +69,37 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, row, pr, e.reviewRound(issue, row, pr), by)
-}
-
-// tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (workerClaim), which
-// the architect asks the decision on.
-func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, r round, by string) error {
-	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
 		return err
 	}
-	// The head that was approved, for a round whose approval is of other code, and for a
-	// person's approval the head the reviewer completed at; the reason the daemon set a review
-	// aside, for a round no review decided.
-	var approved, setAside string
-	switch {
-	case r.cause == stuckApprovedOtherCode:
-		approved = row.Decision.Head
-	case row.Decision != nil:
-		setAside = row.Decision.Refused
+	return e.tellStuckReview(ctx, tx, issue, row, pr, e.reviewRound(issue, row, pulls), by)
+}
+
+// tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
+// whose topic is the claim of the reviewer step's worker, absent where no reviewer claim exists.
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, r round, by string) error {
+	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
+	if err != nil {
+		return err
 	}
-	stuck := ReviewStuckNotice(issue.Key, *pr, r.cause.word(), by, notify.RoleTopicPrefix+string(reviewer), approved, setAside)
-	if r.cause == stuckApprovedOtherCode && row.Decision.Person {
+	decision := r.decisionOf(row)
+	if r.other != nil {
+		pr = r.other
+	}
+	var approved, setAside, topic string
+	if reviewer != "" {
+		topic = notify.RoleTopicPrefix + string(reviewer)
+	}
+	if decision != nil {
+		if r.cause == stuckApprovedOtherCode {
+			approved = decision.Head
+		} else {
+			setAside = decision.Refused
+		}
+	}
+	stuck := ReviewStuckNotice(issue.Key, *pr, r.cause.word(), by, topic, approved, setAside)
+	if r.cause == stuckApprovedOtherCode && decision != nil && decision.Person {
 		stuck.ApprovedByPerson, stuck.CompletedAt = true, completedAt(row)
 	}
 	return e.notice(ctx, tx, issue.Key, stuck)
@@ -119,24 +129,35 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	pulls, err := e.store.PullRequestsOf(ctx, tx, keys)
-	if err != nil {
-		return err
-	}
 	byKey := make(map[string]*record.Issue, len(issues))
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
 	}
 	for _, row := range due {
 		issue := byKey[row.Issue]
-		pr := pulls[row.Issue]
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, &pr) == nil {
+		var pr *record.PullRequest
+		if issue != nil && row.Decision != nil && row.Decision.DeferredStuck != nil {
+			waiting := row.Decision.DeferredStuck
+			var readErr error
+			pr, readErr = e.store.PullRequestRowByNumber(ctx, tx, waiting.Repo, waiting.Number)
+			if readErr != nil {
+				return readErr
+			}
+			if pr != nil && pr.Issue != issue.Key {
+				pr = nil
+			}
+		}
+		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, pr) == nil {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, texts.StuckByWaitExpired); err != nil {
+		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
+		if err != nil {
+			return err
+		}
+		if err := e.finishDeferredReview(ctx, tx, s, row, pr, texts.StuckByWaitExpired); err != nil {
 			return err
 		}
 	}

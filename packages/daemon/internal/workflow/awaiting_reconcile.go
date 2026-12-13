@@ -24,7 +24,7 @@ import (
 // awaiting_person, or, when a person already acted after its wait would begin, gives its
 // architect the resume task where it stands. It also answers each root waiting on a person whose
 // design gate is open (answerOpenGates). It reads only the record, so the same record gives the
-// same decision, and admission calls it on every pass (Admission.promoteHolds): a guard that
+// same decision, and admission calls it on every pass (admit.operation.promoteHolds): a guard that
 // clears on any path — a member leaving, a claim released, the label put back, the architect's
 // start taken — is seen at the next fact. issues is the caller's snapshot of project's records
 // (admission's LiveIssues, which names the project), and held names each root the caller still
@@ -709,9 +709,10 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 // ResumeAwaitedRootTask is the resume task of root key's architect for the wait waiting it
 // answers, as tx reads the record now: the root's gates, from which the step in question is taken
 // (stepInQuestion) under steps, the design-gate steps the deployment gates (none is the gate off),
-// and the root's ask mirror rows. The daemon's rootTask renders it at each send of the task
-// ResumeAwaitedRoot queued, and ResumeAwaitedRoot renders it once for the entry it raises; the
-// reads are here so that every caller reads the rows the same way.
+// and the root's ask mirror rows (resumeTaskFor). The daemon's rootTask renders it at each send
+// of the task ResumeAwaitedRoot
+// queued, and ResumeAwaitedRoot renders it once for the entry it raises; the reads are here so that
+// every caller reads the rows the same way.
 func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, key string, waiting record.Awaiting, steps []record.DesignStep) (string, error) {
 	gates, err := store.GatesOf(ctx, tx, key)
 	if err != nil {
@@ -721,7 +722,15 @@ func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, k
 	if err != nil {
 		return "", err
 	}
-	return resumeTask(key, waiting, stepInQuestion(steps, gates), gates, asks[key], len(steps) > 0), nil
+	return resumeTaskFor(key, waiting, steps, gates, asks[key]), nil
+}
+
+// resumeTaskFor is the root architect's resume task from the gates and asks the caller read.
+// An open gate carries the design-approved wake marker (texts.DesignApprovedWake).
+func resumeTaskFor(key string, waiting record.Awaiting, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate,
+	asks []record.RootAsk) string {
+	step := stepInQuestion(steps, gates)
+	return resumeTask(key, waiting, step, gates, asks, len(steps) > 0)
 }
 
 // stepInQuestion is the step a resume speaks of (resumeTask): the step the person was asked about

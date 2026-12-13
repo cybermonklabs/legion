@@ -69,6 +69,18 @@ var goldenRoleAgents = claim.Roles
 // or a field added to a record, fails TestEveryKindWithAnotherAuthorsWordsNamesTheirAct until it
 // has a row here, and every sample of the golden file is held to its row (goldenWordsProblems).
 var goldenWords = []goldenWordsOf{
+	{kind: texts.ArchitectEscalation, fields: []goldenWordsField{
+		{path: "reason", act: "the reporting architect's request to the controller", bound: texts.OneAct,
+			whyNoRef: "the escalation route has no separate event item; the reporting session's transcript holds the call"}},
+	},
+	{kind: texts.PRLinkRefused, fields: []goldenWordsField{
+		{path: "detail", act: "the daemon's diagnostic from its read of the linked pull request",
+			why: "this diagnostic is not a person's act and is carried whole with the daemon as its author"}},
+	},
+	{kind: texts.PRHoldsClose, fields: []goldenWordsField{
+		{path: "detail", act: "the daemon's diagnostic from its read of the linked pull request",
+			why: "this diagnostic is not a person's act and is carried whole with the daemon as its author"}},
+	},
 	// A reason's text is cut at R1's bound, and the issue's close-wait.md holds it whole under the
 	// reason's kind and id (record's writeWaitReason).
 	{kind: texts.CloseWaitStanding, fields: []goldenWordsField{

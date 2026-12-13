@@ -24,6 +24,12 @@
 -- cause with no words at its return, as the release before told it. It adds no check and changes no
 -- outbox kind.
 --
+-- If an earlier image nevertheless ran with the column left standing, stop that project's daemon
+-- before the roll forward and run this statement with <PROJECT> its Dispatch key. A rebuilt task
+-- then gives the start's cause with no words, rather than those of an earlier start. Other projects
+-- keep their held words.
+-- update plan_tasks set children_wait_words = null where split_part(issue, '-', 1) = '<PROJECT>';
+--
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
 -- with every daemon of the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1:

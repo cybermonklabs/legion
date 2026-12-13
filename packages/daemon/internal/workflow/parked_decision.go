@@ -16,14 +16,13 @@ import (
 
 // relayParkedDecision hands a person's answer, resolution or reply on ask of key to the one rule
 // for a decision nobody in its tree hears (record.RelayParkedDecision), and logs one line for what
-// became of it: relayed to the project's controller, which decides whether the tree runs again
-// (skill://legion-controller/references/parked-decisions.md); kept alone for the next architect
-// start of a root that waits for its slot, whose tree already runs again; not relayed, for a
-// session's write on a parked tree or on a root waiting for its slot, or for a lingering root
-// someone moved back into the workflow. A decision on a tree that runs, which hears it itself, and
-// an ask of an issue Legion does not record log nothing: that is every ordinary ask. The writes are
-// in the event's own transaction, which ApplyFact keys by the Dispatch event's id, so a replay
-// writes none of them again.
+// became of it: relayed to the project's controller, which decides whether the tree runs again;
+// kept alone for the next architect start of a root that waits for its slot, whose tree already
+// runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
+// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
+// runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
+// every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
+// Dispatch event's id, so a replay writes none of them again.
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := e.treeRoot(ctx, tx, key)
 	if err != nil || root == nil {
@@ -574,7 +573,11 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 // hand-over to a session the owner-step did not reach queues one owner-step with the whole task,
 // and none while an owner-step of the run is queued.
 func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []string, now time.Time) error {
-	launches, err := e.store.ArchitectLaunches(ctx, tx, trees)
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	launches, err := e.store.ArchitectLaunches(ctx, tx, project, trees)
 	if err != nil {
 		return err
 	}

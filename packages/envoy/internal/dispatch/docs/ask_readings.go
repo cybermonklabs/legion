@@ -27,7 +27,7 @@ type askReading struct {
 func askReadings(tree *pmdoc.Node) []askReading {
 	var found []askReading
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			found = append(found, closingReadings(node)...)
 		}
 		return true
@@ -41,10 +41,10 @@ func closingReadings(ask *pmdoc.Node) []askReading {
 	if len(admitted) == 0 {
 		return nil
 	}
-	id, _ := ask.Attrs[pmdoc.BlockIDAttr].(string)
+	id := ask.ID()
 	readings := make([]askReading, len(admitted))
 	for index, reading := range admitted {
-		readingID, _ := reading.Attrs[pmdoc.BlockIDAttr].(string)
+		readingID := reading.ID()
 		readings[index] = askReading{ask: id, reading: readingID, kind: reading.Type}
 	}
 	return readings
@@ -233,7 +233,7 @@ func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID str
 	var blockIDs []string
 	var blocks []askBlock
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		before := len(introduced)
@@ -245,7 +245,7 @@ func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID str
 		if len(introduced) == before {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		blockIDs = append(blockIDs, id)
 		// A block the parse cannot read is a copy of nothing (askBlock.asks): it shows its own
 		// row's ask or none.
@@ -303,10 +303,10 @@ func readingShownAsks(ctx context.Context, tx pgx.Tx, artifactID string, tree *p
 	}
 	var blocks []askBlock
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, want := wanted[id]; want {
 			if block, err := parseAskBlock(node); err == nil {
 				blocks = append(blocks, block)

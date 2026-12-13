@@ -63,14 +63,16 @@ func seedSettlingRound(t *testing.T, pool *pgxpool.Pool) {
 // settledCI is what a ci-settled message of a settlement at head names of its checks and its
 // commit statuses: the head it settled at, where it is not head (head), the checks that did not
 // pass (notPassed), the checks GitHub skipped (skipped, beside which the message says once that a
-// skipped check ran nothing), the statuses that did not pass (statuses), the count of the checks
-// that passed (passed) and the count of the statuses that passed (passedStatuses).
+// skipped check ran nothing), the checks that concluded neutral (neutral), the statuses that did
+// not pass (statuses), the count of the checks that passed (passed) and the count of the statuses
+// that passed (passedStatuses).
 type settledCI struct {
 	head           string
 	passed         int
 	passedStatuses int
 	notPassed      []texts.CheckConclusion
 	skipped        []string
+	neutral        []string
 	statuses       []texts.StatusState
 }
 
@@ -86,7 +88,7 @@ func statusesTold(t *testing.T, roles []claim.Role, at phase.Phase, settled sett
 	told := settledTold(t, roles, at, head, settled.passed, settled.notPassed...)
 	for i := range told {
 		rec := told[i].Record.(texts.CISettledRecord)
-		rec.Skipped, rec.NotPassedStatuses, rec.PassedStatuses = settled.skipped, settled.statuses, settled.passedStatuses
+		rec.Skipped, rec.Neutral, rec.NotPassedStatuses, rec.PassedStatuses = settled.skipped, settled.neutral, settled.statuses, settled.passedStatuses
 		if len(settled.skipped) > 0 {
 			rec.EachSkippedCheck = texts.RanNothing
 		}

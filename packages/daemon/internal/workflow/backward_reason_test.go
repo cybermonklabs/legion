@@ -129,11 +129,11 @@ func TestABackwardReasonIsMeasuredAsItsPost(t *testing.T) {
 	if err := dispatchbody.Check(reason); err != nil {
 		t.Fatalf("the reason alone = %v, want Dispatch taking it", err)
 	}
-	if code, _ := backwardReasonRefusal(phase.Testing, phase.Implementing, reason); code != "BACKWARD_REASON_TOO_LONG" {
+	if code, _ := backwardReasonRefusal(phase.Testing, phase.Implementing, claim.RoleTester, reason); code != "BACKWARD_REASON_TOO_LONG" {
 		t.Fatalf("the reason's post refuses as %q, want BACKWARD_REASON_TOO_LONG", code)
 	}
 	shorter := strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks-1), "\n\n")
-	if code, why := backwardReasonRefusal(phase.Testing, phase.Implementing, shorter); code != "" {
+	if code, why := backwardReasonRefusal(phase.Testing, phase.Implementing, claim.RoleTester, shorter); code != "" {
 		t.Fatalf("a reason one block shorter refuses as %q (%s), want it taken", code, why)
 	}
 }
@@ -191,16 +191,20 @@ func TestBackwardMoveOfReadsTheMoveTheAskerAndTheWordsOfEveryBackwardReason(t *t
 			{".", "."},
 			{"", ""},
 		} {
-			text := backwardMoveReason(from, to, reason.given)
+			text := backwardMoveReason(from, to, phase.RoleFor(from), reason.given)
 			want := AskedMove{From: from, To: to, Asker: phase.RoleFor(from), Words: reason.words}
 			if move, asked := BackwardMoveOf(text); !asked || move != want {
 				t.Errorf("%s: BackwardMoveOf(%q) = %+v, %v; want %+v", pair, text, move, asked, want)
 			}
 		}
 	}
+	custom := "Legion moved this issue from step back to implementing at the checker's request: the build is broken."
+	if got, asked := BackwardMoveOf(custom); !asked || got != (AskedMove{From: phase.Step, To: phase.Implementing, Asker: "checker", Words: "the build is broken"}) {
+		t.Errorf("BackwardMoveOf(%q) = %+v, %t, want the checker's move from step to implementing", custom, got, asked)
+	}
 	for _, line := range []string{"", "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted.",
 		intake.CloseRoot{Reason: "the human decided no change."}.Message(),
-		backwardMoveReason(phase.Admitted, phase.Planning, "replan")} {
+		backwardMoveReason(phase.Admitted, phase.Planning, claim.RoleArchitect, "replan")} {
 		if move, asked := BackwardMoveOf(line); asked {
 			t.Errorf("BackwardMoveOf(%q) = %+v, want no move: the line opens with no sentence of a move back the daemon counts", line, move)
 		}

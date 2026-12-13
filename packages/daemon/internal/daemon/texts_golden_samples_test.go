@@ -338,7 +338,7 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			handoff.HandoffCommit = "123456e78901"
 		}
 		request := pr(40+r.n, "handoff")
-		b.task(r, "handoff", claim.RoleReviewer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), handoff, request, workflow.PhaseMove{}),
+		b.task(r, "handoff", claim.RoleReviewer, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), handoff, request, workflow.PhaseMove{})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "handoff_phase", "test",
 				"handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit, "tester_verdict", handoff.Verdict,
 				"pull_request", texts.PullRequestRef(r.repo, request.Number)))
@@ -351,7 +351,7 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		reporter := claim.Role([]string{"checker", "auditor"}[r.n-1])
 		summary := r.words("step-report/summary", 200) + " " + hostile[6]
 		handoff := record.PhaseRow{Role: reporter, HandoffCommit: r.sha("step-report/commit"), Verdict: "fail", StepPlace: 2 + r.n, Summary: summary, CompletedAt: r.at(7)}
-		b.task(r, "step-report", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), handoff, nil, workflow.PhaseMove{}),
+		b.task(r, "step-report", claim.RoleImplementer, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), handoff, nil, workflow.PhaseMove{})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "handoff_commit", handoff.HandoffCommit, "report_step", handoff.StepPlace,
 				"report_role", reporter, "report_verdict", handoff.Verdict, "report_summary", strings.TrimSpace(summary), "report_summary@by", reporter,
 				"report_summary@at", r.at(7)))
@@ -361,8 +361,8 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		issue := record.Issue{Key: r.key(2), Title: hostile[1], Phase: phase.Implementing}
 		from := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
 		words := r.words("moved-back", 300) + "\n" + hostile[4] + " </reason " + hostile[6]
-		b.task(r, "moved-back", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(50+r.n, "back"),
-			workflow.PhaseMove{BackFrom: from, Reason: words, At: r.at(5)}),
+		b.task(r, "moved-back", claim.RoleImplementer, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(50+r.n, "back"),
+			workflow.PhaseMove{BackFrom: from, Reason: words, At: r.at(5)})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "moved_back_from", from,
 				"pull_request", texts.PullRequestRef(r.repo, 50+r.n), "reason", words, "reason@by", phase.RoleFor(from),
 				"reason@at", r.at(5)))
@@ -384,8 +384,8 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		if review.Person {
 			want["body@whole"] = review.Body
 		}
-		b.task(r, "review-rejected", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(60+r.n, "rejected"),
-			workflow.PhaseMove{Review: &review}), want)
+		b.task(r, "review-rejected", claim.RoleImplementer, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(60+r.n, "rejected"),
+			workflow.PhaseMove{Review: &review})), want)
 	}
 	// A merger started in merging at the head a merge forward landed: it merges that head once the
 	// checks the repository requires pass, with no new review.
@@ -394,7 +394,7 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		request := pr(70+r.n, "merge-forward")
 		request.MergeForward = &record.MergeForward{Head: r.sha("merge-forward/old"), Base: request.Base, Phase: phase.Retro,
 			Why: record.ConflictMergeNext, Landed: request.HeadSHA}
-		b.task(r, "merged-forward", claim.RoleMerger, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request, workflow.PhaseMove{}),
+		b.task(r, "merged-forward", claim.RoleMerger, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request, workflow.PhaseMove{})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "merged_forward", request.Base,
 				"landed", request.HeadSHA, "pull_request", texts.PullRequestRef(r.repo, request.Number)))
 	}
@@ -404,21 +404,21 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		issue := record.Issue{Key: r.key(5), Title: hostile[4], Phase: phase.Testing}
 		retried := []string{workflow.RetriedByArchitect, workflow.RetriedByOperator}[r.n-1]
 		words := r.words("retried", 200)
-		b.task(r, "retried", claim.RoleTester, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
-			workflow.PhaseMove{Retried: retried, Reason: words, At: r.at(11)}),
+		b.task(r, "retried", claim.RoleTester, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
+			workflow.PhaseMove{Retried: retried, Reason: words, At: r.at(11)})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retried", retried, "reason", words, "reason@at", r.at(11)))
 	}
 	// A stopped task started again at its first step (workflow's restartTask): by a todo written on
 	// the held issue, and by a later version of the owner's plan that changed the stopped tasks.
 	{
 		issue := record.Issue{Key: r.key(8), Title: hostile[6], Phase: phase.Implementing}
-		b.task(r, "restarted-todo", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
-			workflow.PhaseMove{Restarted: workflow.RestartedByTodo}),
+		b.task(r, "restarted-todo", claim.RoleImplementer, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
+			workflow.PhaseMove{Restarted: workflow.RestartedByTodo})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "restarted", workflow.RestartedByTodo))
 		version := 3 + 4*r.n
 		stopped := []string{"task-" + r.words("restarted/first", 3), "task-" + r.words("restarted/second", 3)}[:r.n]
-		b.task(r, "restarted-plan", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
-			workflow.PhaseMove{Restarted: workflow.RestartedByPlan, PlanVersion: version, StoppedTasks: stopped}),
+		b.task(r, "restarted-plan", claim.RoleImplementer, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
+			workflow.PhaseMove{Restarted: workflow.RestartedByPlan, PlanVersion: version, StoppedTasks: stopped})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "restarted", workflow.RestartedByPlan, "plan_version", version,
 				"stopped_tasks", stopped))
 	}
@@ -441,20 +441,17 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 	// issue's close, which the retro moves nowhere; beside the merger, holding neither the merge nor
 	// the close; after a merge made before the merge's start, with no merger and the issue waiting in
 	// verifying; and after a merge into another issue's branch, of a tree's root, which a person
-	// closes, and of a child, which a person or its architect closes. Each names its case (retro),
-	// who writes done where its pull request merged into another issue's branch (closer), the pull
-	// request, and the role topic of the tree root's architect, where a requirement it finds unmet
-	// goes (findings_to). The role of its agent is the implementer's.
+	// closes, and of a child, which a person or its architect closes. Closed/stacked retros name
+	// the root architect's findings topic; open/merged retros report defects through Dispatch.
 	for i, c := range []struct {
 		variant, retro, closer string
 		child                  bool
-		task                   func(record.Issue, workflow.Standing, *record.PullRequest, string) string
 	}{
-		{"retro-after-close", texts.RetroAfterClose, "", false, workflow.RetroAfterCloseTask},
-		{"retro-beside-merge", texts.RetroBesideMerge, "", false, workflow.RetroBesideMergeTask},
-		{"retro-merged-before-merge", texts.RetroMergedBeforeMerge, "", false, workflow.RetroMergedTask},
-		{"retro-merged-into-branch-root", texts.RetroMergedIntoBranch, texts.RetroCloserPerson, false, workflow.RetroStackedMergeTask},
-		{"retro-merged-into-branch-child", texts.RetroMergedIntoBranch, texts.RetroCloserPersonOrArchitect, true, workflow.RetroStackedMergeTask},
+		{"retro-after-close", texts.RetroAfterClose, "", false},
+		{"retro-beside-merge", texts.RetroBesideMerge, "", false},
+		{"retro-merged-before-merge", texts.RetroMergedBeforeMerge, "", false},
+		{"retro-merged-into-branch-root", texts.RetroMergedIntoBranch, texts.RetroCloserPerson, false},
+		{"retro-merged-into-branch-child", texts.RetroMergedIntoBranch, texts.RetroCloserPersonOrArchitect, true},
 	} {
 		issue := record.Issue{Key: r.key(26), Title: hostile[6], Phase: phase.Retro}
 		number, label := 90+r.n, "retro-closed"
@@ -466,13 +463,25 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			issue.Tree = r.key(99)
 		}
 		topic := "notifications.role." + string(r.token(b.t, issue.Tree, claim.RoleArchitect))
-		want := goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retro", c.retro, "findings_to", topic,
+		want := goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retro", c.retro,
 			"pull_request", texts.PullRequestRef(r.repo, number))
+		var text string
+		switch c.retro {
+		case texts.RetroBesideMerge:
+			text = workflow.RetroBesideMergeTask(issue, workflow.WorkingCopy(issue, nil), pr(number, label))
+		case texts.RetroMergedBeforeMerge:
+			text = workflow.RetroMergedTask(issue, workflow.WorkingCopy(issue, nil), pr(number, label))
+		case texts.RetroAfterClose:
+			text = workflow.RetroAfterCloseTask(issue, workflow.WorkingCopy(issue, nil), pr(number, label), topic)
+			want["findings_to"] = topic
+		case texts.RetroMergedIntoBranch:
+			text = workflow.RetroStackedMergeTask(issue, workflow.WorkingCopy(issue, nil), pr(number, label), topic)
+			want["findings_to"] = topic
+		}
 		if c.closer != "" {
 			want["closer"] = c.closer
 		}
-		b.taskText(r, texts.PhaseAssignment, c.variant, claim.RoleImplementer, issue.Key,
-			c.task(issue, workflow.WorkingCopy(issue, nil), pr(number, label), topic), want)
+		b.taskText(r, texts.PhaseAssignment, c.variant, claim.RoleImplementer, issue.Key, text, want)
 	}
 	// A retry of a review round that nothing ends, in each of its causes.
 	for i, stuck := range []struct {
@@ -507,8 +516,8 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		if stuck.ends {
 			want["ends_round"] = "APPROVE of head " + head
 		}
-		b.task(r, stuck.variant, claim.RoleReviewer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request,
-			workflow.PhaseMove{Retried: workflow.RetriedByArchitect, Stuck: round}), want)
+		b.task(r, stuck.variant, claim.RoleReviewer, issue.Key, must(workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request,
+			workflow.PhaseMove{Retried: workflow.RetriedByArchitect, Stuck: round})), want)
 	}
 
 	// phase-resume.
@@ -540,7 +549,7 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			want[fmt.Sprintf("reported[%d].handoff_version", i)] = strconv.Itoa(row.HandoffVersion)
 		}
 		reader := phase.RoleFor(issue.Phase)
-		b.task(r, "step", reader, issue.Key, workflow.PhaseAssignment(issue, at, record.PhaseRow{}, nil, workflow.PhaseMove{}), want)
+		b.task(r, "step", reader, issue.Key, must(workflow.PhaseAssignment(issue, at, record.PhaseRow{}, nil, workflow.PhaseMove{})), want)
 		b.task(r, "step", reader, issue.Key, workflow.PhaseResume(issue, at), want)
 		merging := issue
 		merging.Phase = phase.Merging
@@ -548,7 +557,7 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 		if err != nil {
 			b.t.Fatalf("the standing of %s's merge: %v", issue.Key, err)
 		}
-		b.task(r, "merge", claim.RoleMerger, issue.Key, workflow.PhaseAssignment(merging, merger, record.PhaseRow{}, nil, workflow.PhaseMove{}),
+		b.task(r, "merge", claim.RoleMerger, issue.Key, must(workflow.PhaseAssignment(merging, merger, record.PhaseRow{}, nil, workflow.PhaseMove{})),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", phase.Merging, "task", w.Task, "steps#", 3,
 				"steps", []string{w.Steps[0].Role, w.Steps[1].Role, w.Steps[2].Role}))
 	}
@@ -770,6 +779,12 @@ func (b *goldenBuild) podWakes(r goldenRendering) {
 	token := r.token(b.t, issue, claim.RoleImplementer)
 	b.taskText(r, texts.PodWake, "role-message", claim.RoleImplementer, issue, workflow.WakeTask(issue, pods.WakeRoleMessage, string(token), stop),
 		goldenWant("issue", issue, "wake", pods.WakeRoleMessage, "stopped_by", stoppedBy, "topic", "notifications.role."+string(token)))
+	architect := r.token(b.t, issue, claim.RoleArchitect)
+	b.task(r, "retro-architect", claim.RoleArchitect, issue, workflow.RetroArchitectWakeTask(issue, string(architect)),
+		goldenWant("issue", issue, "wake", pods.WakeRoleMessage, "stopped_by", texts.StoppedByWorkflowLeft,
+			"topic", "notifications.role."+string(architect), "kept_for", time.Hour.String(), "retro_after_close", true, "retro_within_hours", 1,
+			"kept_card_field", "kept_at", "kept_card_may_come_first", true, "expired_does_not_reach", true, "sender_told_of_drop", true,
+			"not_kept_with", "keep: false", "sender_sends_again", true))
 	session := r.id("wake/session")
 	b.taskText(r, texts.PodWake, "agent-message", claim.RoleArchitect, issue, workflow.WakeTask(issue, pods.WakeAgentMessage, session, stop),
 		goldenWant("issue", issue, "wake", pods.WakeAgentMessage, "stopped_by", stoppedBy, "session", session))
@@ -799,6 +814,7 @@ type goldenCheckRuns struct {
 	failing, cancelled []string
 	notPassed          []string
 	skipped            []string
+	neutral            []string
 	passed             int
 	// conclusionOf is what a text names each check as: its word, else its conclusion.
 	conclusionOf      map[string]string
@@ -836,6 +852,10 @@ func goldenChecks(r goldenRendering, label string) goldenCheckRuns {
 		if word != "" {
 			checks.conclusionOf[name] = word
 		}
+		if word == "neutral" {
+			checks.neutral = append(checks.neutral, name)
+			continue
+		}
 		switch conclusion {
 		case record.RunFailed:
 			checks.failing = append(checks.failing, name)
@@ -851,6 +871,7 @@ func goldenChecks(r goldenRendering, label string) goldenCheckRuns {
 	}
 	slices.Sort(checks.notPassed)
 	slices.Sort(checks.skipped)
+	slices.Sort(checks.neutral)
 	for i := range 30 {
 		statusContext := fmt.Sprintf("status/%s-%02d %s", r.words(label+"/status", 3+r.n), i, r.words(fmt.Sprintf("%s/status/%d", label, i), 6))
 		if i == 3 {
@@ -883,6 +904,12 @@ func (c goldenCheckRuns) skippedFacts(want map[string]string) map[string]string 
 	want["skipped#"] = strconv.Itoa(len(c.skipped))
 	want["skipped[0]"] = c.skipped[0]
 	want["each_skipped_check"] = texts.RanNothing
+	if len(c.neutral) > 0 {
+		want["neutral#"] = strconv.Itoa(len(c.neutral))
+		for i, check := range c.neutral {
+			want[fmt.Sprintf("neutral[%d]", i)] = check
+		}
+	}
 	return want
 }
 

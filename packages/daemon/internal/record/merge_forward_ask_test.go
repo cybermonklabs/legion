@@ -3,35 +3,20 @@ package record
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// In merging the merge is the merger's, so the daemon asks the merger to merge the base forward,
-// and in every phase before it the implementer (cybermonklabs/legion#4979). The ask the record keeps
-// names the role asked; an ask a daemon before that change wrote names none, and it asked the
-// implementer in every phase, so such an ask reads as the implementer's, merging included.
+// The ask the record keeps names the role asked, and reads back as that role's. An ask that names
+// no role, which a daemon that asked the implementer in every phase stored, reads as the
+// implementer's, merging included.
 func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
-	for _, tc := range []struct {
-		at   phase.Phase
-		want claim.Role
-	}{
-		{phase.Implementing, claim.RoleImplementer},
-		{phase.Testing, claim.RoleImplementer},
-		{phase.Reviewing, claim.RoleImplementer},
-		{phase.Accepting, claim.RoleImplementer},
-		{phase.Retro, claim.RoleImplementer},
-		{phase.Merging, claim.RoleMerger},
-	} {
-		if got := MergeForwardAsker(tc.at); got != tc.want {
-			t.Errorf("MergeForwardAsker(%s) = %s, want %s", tc.at, got, tc.want)
-		}
-	}
-
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil {
 		t.Fatalf("decode an ask a daemon before the merger's asks wrote: %v", err)
@@ -56,7 +41,7 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 // branch the merge is pushed to. What the merger's ask said beside them - that the merge and its conflict
 // are its own to resolve, and that, once its merge lands, the new head needs no new review and
 // merges once the checks the repository requires pass - is a step its prompt gives
-// (internal/prompts/go/merger.md), so the record holds neither sentence. An ask of the
+// (internal/prompts/roles/merger.md), so the record holds neither sentence. An ask of the
 // implementer that a daemon before that change queued in merging reads as the same record, on the
 // implementer's own topic.
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
@@ -65,7 +50,7 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	want := texts.MergeForwardAskRecord{RoleHead: texts.RoleHead{Kind: texts.MergeForwardAsk, Issue: "LEGION-208"}, PullRequest: "sjawhar/legion#42",
 		Head: "c0de", ConflictsWith: "main", HeadConflictsWithBase: true, ConflictReads: texts.ConflictReadsConfirmed, Phase: phase.Merging,
 		Why: string(ConflictMergeNext), PushTo: claim.IssueBranch("LEGION-208")}
-	got := merger.Record("LEGION-208", "sjawhar/legion")
+	got := merger.Record("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the merger's ask is %+v, want %+v", got, want)
 	}
@@ -80,25 +65,19 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	}
 	implementer := merger
 	implementer.Role = claim.RoleImplementer
-	if got := implementer.Record("LEGION-208", "sjawhar/legion"); !reflect.DeepEqual(got, want) {
+	if got := implementer.Record("LEGION-208", PullRequest{Repo: "sjawhar/legion"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the implementer's ask in merging is %+v, want the same record as the merger's %+v", got, want)
 	}
 }
 
-// The hold tells the worker of the phase the issue stays in that the implementer merges the base
-// forward. Every worker but the reviewer works the issue workspace the merge is made in, so its
-// hold has no field that says otherwise. The reviewer works in a clone of its own, which the merge
-// does not change, and the daemon starts it again in a clone at the new head before it tells it
-// that head, so its hold alone carries workspace: own_clone and relaunch: at_new_head, and what it
-// does with them (stop its review, keep its session, lose its process and its turn's jobs to the
-// relaunch) is its prompt's. The control is the tester's hold, which carries neither.
-func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
+// A reviewer shares the issue workspace, but its process must relaunch at the new recorded head.
+func TestTheReviewersHoldNamesItsSharedWorkspaceAndRelaunch(t *testing.T) {
 	reviewer := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 		PullRequest: 42, Why: ConflictCheckNotGreen}
 	want := texts.MergeForwardHoldRecord{RoleHead: texts.RoleHead{Kind: texts.MergeForwardHold, Issue: "LEGION-208"}, PullRequest: "sjawhar/legion#42",
 		Head: "c0de", ConflictsWith: "main", Phase: phase.Reviewing, Why: string(ConflictCheckNotGreen), Asked: claim.RoleImplementer,
-		Workspace: texts.HoldWorkspaceOwnClone, Relaunch: texts.HoldRelaunchAtNewHead}
-	got := reviewer.Record("LEGION-208", "sjawhar/legion")
+		Workspace: texts.HoldWorkspaceShared, Relaunch: texts.HoldRelaunchAtNewHead}
+	got := reviewer.Record("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the reviewer's hold is %+v, want %+v", got, want)
 	}
@@ -106,7 +85,7 @@ func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the reviewer's hold: %v", err)
 	}
-	for _, field := range []string{`"workspace":"own_clone"`, `"relaunch":"at_new_head"`, `"asked":"implementer"`} {
+	for _, field := range []string{`"workspace":"shared"`, `"relaunch":"at_new_head"`, `"asked":"implementer"`} {
 		if !strings.Contains(string(encoded), field) {
 			t.Errorf("the reviewer's hold %s lacks %s", encoded, field)
 		}
@@ -114,7 +93,7 @@ func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	tester := reviewer
 	tester.Role, tester.Phase = claim.RoleTester, phase.Testing
 	want.Phase, want.Workspace, want.Relaunch = phase.Testing, "", ""
-	got = tester.Record("LEGION-208", "sjawhar/legion")
+	got = tester.Record("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("control: the tester's hold is %+v, want %+v, with none of the reviewer's fields", got, want)
 	}
@@ -138,5 +117,87 @@ func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
 	}
 	if before.Landed != "d00d" || before.Asked() != claim.RoleMerger {
 		t.Fatalf("the stored ask reads %+v, want the merger's ask landed at d00d", before)
+	}
+}
+
+// The message of an ask and of a hold of required-check-not-green says that the head conflicts
+// with its base and names each required check that had no pass on the head
+// (MergeForwardMessage.Checks), each quoted as a Go string, so a newline in a name does not break
+// the line an agent reads. It says nothing of what GitHub runs, since a head that conflicts with
+// its base can still have checks running. A row that names no check, as every row a release
+// before the checks queued does, still decodes and is still valid, and its message says that the
+// head conflicts, names no check and says nothing of what GitHub runs.
+func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
+	ask := MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Planning,
+		PullRequest: 42, Why: ConflictCheckNotGreen, Checks: []string{"ci", "lint"}}
+	hold := ask
+	hold.Role, hold.Step = claim.RolePlanner, MergeForwardHold
+	oneCheck := ask
+	oneCheck.Checks = []string{"ci"}
+	// A check's name is the workflow's text: a quote or a newline in it is escaped, never left to
+	// close the quotes around it or to break the line an agent reads.
+	oddName := ask
+	oddName.Checks = []string{"build \"fast\"\nnext"}
+	for _, tc := range []struct {
+		name    string
+		message MergeForwardMessage
+	}{
+		{"the ask", ask},
+		{"the hold", hold},
+		{"the ask naming one check", oneCheck},
+		{"the ask naming a check whose name holds a quote and a newline", oddName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := NewOutboxRow("LEGION-208", tc.message, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC))
+			if err != nil {
+				t.Fatalf("%s cannot be queued: %v", tc.name, err)
+			}
+			read, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
+			}
+			published := read.(MergeForwardMessage).Record("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
+			var checks []string
+			switch rec := published.(type) {
+			case texts.MergeForwardAskRecord:
+				checks = rec.Checks
+				if !rec.HeadConflictsWithBase || rec.ConflictsWith != "main" {
+					t.Errorf("ask omits the conflict: %+v", rec)
+				}
+			case texts.MergeForwardHoldRecord:
+				checks = rec.Checks
+				if rec.ConflictsWith != "main" {
+					t.Errorf("hold omits the conflict: %+v", rec)
+				}
+			default:
+				t.Fatalf("unexpected record %T", published)
+			}
+			if !slices.Equal(checks, tc.message.Checks) {
+				t.Errorf("checks = %q, want every original name %q", checks, tc.message.Checks)
+			}
+			wire, err := json.Marshal(published)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(wire), "\nnext") || strings.Contains(string(wire), "checks_on_head") {
+				t.Errorf("the record has an unescaped newline or claims GitHub runs no checks: %s", wire)
+			}
+		})
+	}
+
+	// A row of the release before: the same ask with no checks key.
+	before := OutboxRow{ID: 7, Kind: OutboxKindMergeForward, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"planning","pullRequest":42,"why":"required-check-not-green"}`)}
+	read, err := DecodeOutboxPayload(before)
+	if err != nil {
+		t.Fatalf("a row the release before queued does not decode: %v", err)
+	}
+	unnamed := read.(MergeForwardMessage)
+	if _, err := NewOutboxRow("LEGION-208", unnamed, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
+	}
+	rec := unnamed.Record("LEGION-208", PullRequest{Repo: "sjawhar/legion"}).(texts.MergeForwardAskRecord)
+	if !rec.HeadConflictsWithBase || rec.ConflictsWith != "main" || len(rec.Checks) != 0 {
+		t.Errorf("the legacy ask lost its conflict or invented check names: %+v", rec)
 	}
 }

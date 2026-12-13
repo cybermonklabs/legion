@@ -18,12 +18,29 @@ import (
 // pods.StartWaitsForPodPrefix, and it is due again in an hour.
 func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
 	t.Helper()
+	r.startWaitsForPodClaim(t, role, "")
+}
+
+// startWaitsForPodClaim is startWaitsForPod for a start whose row names the claim named, "" for
+// none. A named claim runs in its own slot (claim.Token.Slot), which can be no role's
+// (`implementer-2`).
+func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named claim.Token) {
+	t.Helper()
+	r.startWaitsForPodOn(t, role, named, "")
+}
+
+// startWaitsForPodOn is startWaitsForPodClaim for a start whose row also names branch, a task's
+// own branch (record.SuperviseRequest.Branch), "" for the issue's own, as the outbox's
+// taskBranchWaitsForItsPod leaves a start on a branch the pod cannot adopt.
+func (r *idleRig) startWaitsForPodOn(t *testing.T, role claim.Role, named claim.Token, branch string) {
+	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since)
-		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1), 1,
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1,
+			'claim', nullif($5::text, ''), 'branch', nullif($6::text, ''))), 1,
 			now() + interval '1 hour', $4, now())`,
 		r.issue.Key, r.issue.Tree, string(role),
-		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+", in the pod pod-1"); err != nil {
-		t.Fatalf("queue the waiting start of %s: %v", role, err)
+		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+", in the pod pod-1", string(named), branch); err != nil {
+		t.Fatalf("queue the waiting start of %s (branch %q): %v", role, branch, err)
 	}
 }
 
@@ -54,6 +71,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		}
 		want := texts.PodWaitHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.PodWaitHeld, Issue: rig.issue.Key},
 			WaitingRoles: []claim.Role{"checker"}, Holds: texts.PodHeldBySuspension, IdleMinutes: 10,
+			Waiting:   []texts.PodWaiterFacts{{Role: "checker", Slot: "checker"}},
 			Suspended: []texts.SuspendedClaim{{Role: claim.RoleImplementer, State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByOperator)}}}
 		if !reflect.DeepEqual(notices[0], want) {
 			t.Errorf("the notice is %+v, want %+v: the checker waits on the rig's issue, and the operator alone suspended the implementer (suspended)", notices[0], want)
@@ -99,6 +117,166 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 			t.Errorf("a pass over a pod no start waits for queued %d pod-wait-held notices, want none", len(notices))
 		}
 	})
+}
+
+func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const pod = "pod-1"
+	for _, tc := range []struct {
+		name string
+		// lacks is what the rig's runtime reads the pod as lacking.
+		lacks   map[claim.Role]string
+		second  bool
+		checker bool
+		want    []texts.PodWaiterFacts
+	}{
+		{name: "the pod lacks the slot of a claim's agent", lacks: map[claim.Role]string{"implementer-2": pod}, second: true,
+			want: []texts.PodWaiterFacts{{Role: claim.RoleImplementer, Slot: "implementer-2", LacksSlot: true, PlanRole: true}}},
+		{name: "the pod lacks a role", lacks: map[claim.Role]string{checkerRole: pod}, checker: true,
+			want: []texts.PodWaiterFacts{{Role: checkerRole, Slot: claim.Agent(checkerRole), LacksRole: true}}},
+		{name: "the pod lacks a slot and a role", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, second: true, checker: true,
+			want: []texts.PodWaiterFacts{{Role: claim.RoleImplementer, Slot: "implementer-2", LacksSlot: true, PlanRole: true},
+				{Role: checkerRole, Slot: claim.Agent(checkerRole), LacksRole: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIdleRig(t)
+			rig.w.records = rig.issues
+			rig.suspendedByOperator(t)
+			rig.rt.mu.Lock()
+			rig.rt.lacks = tc.lacks
+			rig.rt.mu.Unlock()
+			rig.rt.ScriptIssuePod(rig.issue.Key, pod)
+			if tc.second {
+				rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
+			}
+			if tc.checker {
+				rig.startWaitsForPod(t, "checker")
+			}
+
+			rig.w.releaseUnownedPods(ctx)
+			notices := podWaitHeldNotices(t, rig)
+			if len(notices) != 1 {
+				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
+			}
+			if !reflect.DeepEqual(notices[0].Waiting, tc.want) {
+				t.Errorf("the notice waits = %+v, want %+v", notices[0].Waiting, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const pod, branch = "pod-1", "legion/LEGION-208.b"
+	for _, tc := range []struct {
+		name string
+		// pod is the pod the rig's runtime says the issue's Sandbox holds, "" for none it names, and
+		// lacks what it reads that pod as lacking. It reads no task branch the pod cannot adopt.
+		pod   string
+		lacks map[claim.Role]string
+		// second queues a start of the second implementer, `implementer-2`, before the checker's.
+		second bool
+		want   []texts.PodWaiterFacts
+	}{
+		{name: "the runtime names no pod",
+			want: []texts.PodWaiterFacts{{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: branch}}},
+		{name: "the runtime reads no lack of the start", pod: pod,
+			want: []texts.PodWaiterFacts{{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: branch}}},
+		{name: "beside a start whose slot the runtime reads the pod as lacking", pod: pod, lacks: map[claim.Role]string{"implementer-2": pod}, second: true,
+			want: []texts.PodWaiterFacts{{Role: claim.RoleImplementer, Slot: "implementer-2", LacksSlot: true, PlanRole: true},
+				{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: branch}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIdleRig(t)
+			rig.w.records = rig.issues
+			rig.suspendedByOperator(t)
+			rig.rt.mu.Lock()
+			rig.rt.lacks = tc.lacks
+			rig.rt.mu.Unlock()
+			if tc.pod != "" {
+				rig.rt.ScriptIssuePod(rig.issue.Key, tc.pod)
+			}
+			if tc.second {
+				rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
+			}
+			rig.startWaitsForPodOn(t, checkerRole, "", branch)
+
+			rig.w.releaseUnownedPods(ctx)
+			notices := podWaitHeldNotices(t, rig)
+			if len(notices) != 1 {
+				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
+			}
+			if !reflect.DeepEqual(notices[0].Waiting, tc.want) {
+				t.Errorf("the notice waits = %+v, want %+v", notices[0].Waiting, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const pod, branch = "pod-1", "legion/LEGION-208.b"
+	type start struct {
+		agent  claim.Agent
+		role   claim.Role
+		branch string
+	}
+	for _, tc := range []struct {
+		name string
+		// lacks and lacksTaskBranch are what the rig's runtime reads the pod as lacking.
+		lacks           map[claim.Role]string
+		lacksTaskBranch string
+		// starts wait in this order; an empty agent is the role's own.
+		starts []start
+		want   []texts.PodWaiterFacts
+	}{
+		{name: "a task branch the pod cannot adopt", lacksTaskBranch: pod,
+			starts: []start{{role: claim.RoleImplementer, branch: branch}},
+			want:   []texts.PodWaiterFacts{{Role: claim.RoleImplementer, Slot: claim.Agent(claim.RoleImplementer), Branch: branch, LacksBranch: true}}},
+		{name: "a task branch the pod cannot adopt, of an agent whose slot the pod has", lacksTaskBranch: pod,
+			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer, branch: branch}},
+			want:   []texts.PodWaiterFacts{{Role: claim.RoleImplementer, Slot: "implementer-2", Branch: branch, LacksBranch: true, PlanRole: true}}},
+		{name: "a slot the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod},
+			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}},
+			want:   []texts.PodWaiterFacts{{Role: claim.RoleImplementer, Slot: "implementer-2", LacksSlot: true, PlanRole: true}}},
+		{name: "a role the pod lacks", lacks: map[claim.Role]string{checkerRole: pod},
+			starts: []start{{role: checkerRole}},
+			want:   []texts.PodWaiterFacts{{Role: checkerRole, Slot: claim.Agent(checkerRole), LacksRole: true}}},
+		{name: "a slot, a role and a task branch the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, lacksTaskBranch: pod,
+			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}, {role: checkerRole}, {role: claim.RoleTester, branch: branch}},
+			want: []texts.PodWaiterFacts{{Role: claim.RoleImplementer, Slot: "implementer-2", LacksSlot: true, PlanRole: true},
+				{Role: checkerRole, Slot: claim.Agent(checkerRole), LacksRole: true},
+				{Role: claim.RoleTester, Slot: claim.Agent(claim.RoleTester), Branch: branch, LacksBranch: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIdleRig(t)
+			rig.w.records = rig.issues
+			rig.suspendedByOperator(t)
+			rig.rt.mu.Lock()
+			rig.rt.lacks, rig.rt.lacksTaskBranch = tc.lacks, tc.lacksTaskBranch
+			rig.rt.mu.Unlock()
+			rig.rt.ScriptIssuePod(rig.issue.Key, pod)
+			for _, s := range tc.starts {
+				var named claim.Token
+				if s.agent != "" {
+					named = agentClaimToken(t, rig.issue.Key, s.agent)
+				}
+				rig.startWaitsForPodOn(t, s.role, named, s.branch)
+			}
+
+			rig.w.releaseUnownedPods(ctx)
+			notices := podWaitHeldNotices(t, rig)
+			if len(notices) != 1 {
+				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
+			}
+			if !reflect.DeepEqual(notices[0].Waiting, tc.want) {
+				t.Errorf("the notice waits = %+v, want %+v", notices[0].Waiting, tc.want)
+			}
+		})
+	}
 }
 
 // refusePodHolds has pool's database refuse every new hold streak (pod_holds), as a store that

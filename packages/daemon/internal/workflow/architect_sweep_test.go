@@ -303,6 +303,9 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 		// for this root (freshTail), which the cases cover both ways for each kind of entry, so the
 		// send is shown to read the row's wait alone.
 		tail bool
+		// nextChange is whether the root's next change has raised its own generation past its
+		// tree's run, which the tree's architect still runs on.
+		nextChange bool
 	}{
 		{name: "an entry the derivation raised", stored: seededArchitectTask + freshTail, tail: true},
 		{name: "an entry the derivation raised for a root past admitted, what was decided alone",
@@ -311,6 +314,8 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 		{name: "an entry a resume raised", stored: resumed, awaiting: answered},
 		{name: "an entry a resume raised whose text ends as the derivation's does", stored: resumed + freshTail,
 			awaiting: answered, tail: true},
+		{name: "an entry a resume raised for a root whose next change moved its generation past its tree's run", stored: resumed,
+			awaiting: answered, nextChange: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if strings.HasSuffix(tc.stored, freshTail) != tc.tail {
@@ -318,6 +323,9 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 			}
 			pool := migratedPool(t)
 			root := architectEntryRoot()
+			if tc.nextChange {
+				root.Generation, root.TreeGeneration = 2, 1
+			}
 			seedIssue(t, pool, root)
 			row := record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect),
 				Entry: seededEntry, EntryTask: tc.stored, EntryAwaiting: tc.awaiting, EntryRaisedAt: seededRaisedAt}
@@ -329,6 +337,11 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 			})
 
 			start := architectStartOf(t, pool, entryIssue)
+			if want := root.GenerationOf("start", claim.RoleArchitect); start.Generation != want {
+				t.Errorf("the start the sweep sends serves generation %d, want %d, the one a start of the root's architect serves "+
+					"(root at generation %d, its tree's run %d): the outbox finishes a start at another generation without acting",
+					start.Generation, want, root.Generation, root.TreeRun())
+			}
 			if tc.awaiting != nil {
 				if start.Task != "" || start.Kept != nil || !sameWait(start.Awaiting, *tc.awaiting) {
 					t.Fatalf("the start the sweep sends for an entry a resume raised = task %q, kept %+v, answering %+v; want no text, no kept "+

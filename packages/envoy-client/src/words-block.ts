@@ -147,14 +147,14 @@ export class TextInFront {
 
   /** Joins `text`, a card, after a blank line, with its blocks (`drawnBlocks`) drawn again, each
    *  with its attributes as written and its words as they were, under the tag the rule gives it
-   *  against the whole text before the card and the card (`inFront`). */
-  card(text: string): void {
+   *  against the whole text before the card and the card (`inFront`), and returns the card as drawn. */
+  card(text: string): string {
     const found = drawnBlocks(text);
     const first = found[0];
     const last = found[found.length - 1];
     if (first === undefined || last === undefined) {
       this.part(text);
-      return;
+      return text;
     }
     const head = text.slice(0, first.start);
     const tail = text.slice(last.end);
@@ -162,7 +162,9 @@ export class TextInFront {
     const blocks = found.map(({ attributes, text: words }, index) =>
       drawBlock(tags[index] ?? "", attributes, words)
     );
-    this.part(`${head}${blocks.join("\n")}${tail}`);
+    const rendered = `${head}${blocks.join("\n")}${tail}`;
+    this.part(rendered);
+    return rendered;
   }
 
   /** The text joined so far. */

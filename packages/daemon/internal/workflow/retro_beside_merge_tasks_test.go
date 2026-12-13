@@ -34,7 +34,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	branches := map[string]string{}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		st := record.NewStore()
-		if err := st.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock); err != nil {
+		if err := st.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true); err != nil {
 			return err
 		}
 		for _, task := range []string{"b", "a"} {

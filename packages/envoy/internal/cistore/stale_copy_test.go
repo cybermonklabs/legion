@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"fmt"
 	"math"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -86,9 +86,9 @@ func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clo
 // yet. On a replicated bucket every Get is a direct get, which any copy near enough to current
 // answers. A mark that declines on such a copy's answer leaves the claim standing; a later pass
 // reclaims it, which bumps the generation, and publishes the same snapshot again at the next
-// generation. In production that was 37 heads published twice on 2026-11-22. Passes run a minute
-// apart on the store's fake (passMinutes), past the claim's 2*debounce, so a claim left standing is
-// reclaimed. Control: with the mark's read answered by a current copy, the head is published once;
+// generation. Passes run a minute apart on the store's fake (passMinutes), past the claim's
+// 2*debounce, so a claim left standing is reclaimed. Control: with the mark's read answered by a
+// current copy, the head is published once;
 // and the stale copy must answer exactly the mark's read, or the row tested nothing.
 func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 	for _, tc := range []struct {
@@ -101,10 +101,10 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// The store stamps on a fake the passes move (stampsOn), and waits on the real clock:
-			// a write over the stale copy's revision would lose its compare-and-swap and back off.
+			// stampsOn keeps fake stamps and test-give-up IO timeouts, with real backoffs for a
+			// write over the stale copy's revision that loses its compare-and-swap.
 			fake := standingFake()
-			store := openStore(t, conn, WithClock(stampsOn(fake)))
+			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			const (
 				owner  = "example-org"
 				repo   = "example-repo"
@@ -184,7 +184,7 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 					t.Errorf("reclaim the published claim = %t, %v; want it reclaimed", reclaimed, err)
 				}
 			}}
-			var logs bytes.Buffer
+			var logs logtest.Buffer
 			runSummaryTick(store, pub, time.Second, logging.NewWithWriter("test", &logs))
 			if got := pub.count(); got != 1 {
 				t.Fatalf("the head was published %d times, want once", got)
@@ -223,11 +223,11 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// Both stores stamp on one fake the passes move (stampsOn), and wait on the real
-			// clock: the reclaim over the copy behind loses its compare-and-swap and backs off.
+			// Both stores use one fake for stamps and the test give-up for IO timeouts. Their
+			// backoffs stay real: a reclaim over the copy behind loses its compare-and-swap.
 			fake := standingFake()
-			store := openStore(t, conn, WithClock(stampsOn(fake)))
-			rearming := openStore(t, conn, WithClock(stampsOn(fake)))
+			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
+			rearming := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			h := head{owner: "example-org", repo: "example-repo", number: "42", sha: "4444444444444444444444444444444444444444"}
 			if err := recordCheck(store, h.owner, h.repo, h.number, h.sha, "build", "910", "https://example.test/910", "completed", "success", "2026-11-22T19:53:00Z"); err != nil {
 				t.Fatalf("record a finished check: %v", err)
@@ -305,7 +305,7 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	)
 	logger := logging.New("test")
 	fake := standingFake()
-	before := openStore(t, conn, WithClock(stampsOn(fake)))
+	before := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	if err := recordCheck(before, owner, repo, number, settledSHA, "build", "907", "https://example.test/907", "completed", "success", "2026-11-22T19:50:00Z"); err != nil {
 		t.Fatalf("record the settled head's check: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	forgetTestSummarizer(before)
 	before.StopWatch()
 
-	after := openStore(t, conn, WithClock(stampsOn(fake)))
+	after := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	pub := &recPub{}
 	z := testSummarizer(after, time.Second)
 	passMinutes(z, pub, logger, fake, 3)

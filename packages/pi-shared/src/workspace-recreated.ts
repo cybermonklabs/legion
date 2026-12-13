@@ -22,9 +22,8 @@ export const WORKSPACE_RECREATED_VARIABLE = "LEGION_WORKSPACE_RECREATED";
  * a workspace, and the launcher cannot tell an idle release from any other end of the pod, so the
  * notice states nothing of the work the session had not pushed. What that is, and what the agent
  * does on the notice, is its role prompt's passage on `notice: workspace recreated`
- * (packages/daemon/internal/prompts/go/worker-common.md and architect-common.md): what the idle
- * release keeps, in the words of the same prompt's passage on the daemon's wake task after an idle
- * release, and what any other end of the pod costs.
+ * (packages/daemon/internal/prompts/roles/pod.md): read the pushed branch, since only a kept
+ * volume can retain local work from the previous pod.
  */
 export const WORKSPACE_RECREATED_NOTICE = noticeKind("legion", "workspace recreated", [
   "issue",

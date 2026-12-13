@@ -12,7 +12,7 @@ import (
 // named by its source_session or by the sender stamp the publish route sets, still wakes the
 // stopped follower, as a low message from an agent session still wakes its role. R5 of
 // dispatch://INFRA-3686 keeps the daemon's own low texts from waking a released pod, and no other
-// message. (INFRA-3686 tester red test, round 18)
+// message.
 func TestALowMessageASessionSentOnAFollowedTopicStillWakesTheFollower(t *testing.T) {
 	t.Parallel()
 	const sender = "ses_low_sender"

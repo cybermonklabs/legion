@@ -162,6 +162,7 @@ func architectSweepStarts(t *testing.T, pool *pgxpool.Pool, root string) []conve
 // the entry before unconfirmed: a task the row has moved past is no start on its way, so it holds
 // nothing back (dispatch://INFRA-2614 R4).
 func TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*architectSweepFixture)
@@ -227,6 +228,7 @@ func TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry(t *testin
 // field changed, so every one of them is quiet for the reason it names and for no other: a
 // shape that went quiet because its fixture never stood up would prove nothing.
 func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*architectSweepFixture)
@@ -316,6 +318,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 // that role work, and nothing here composes work for a role the workflow has not started
 // (workflow.OwedEntry).
 func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *testing.T) {
+	t.Parallel()
 	t.Run("the root whose architect row names no entry", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -401,6 +404,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 // the rule creates the claim with; one whose claim was given the entry before, which is sent the
 // work once; and one whose claim an operator stopped, which is left alone throughout.
 func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 3)
 	const unclaimed, behind, stopped = "LEGION-820", "LEGION-821", "LEGION-822"
@@ -441,6 +445,7 @@ func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 // has already claimed. The row's own stored text is a different string here, which is what makes
 // the two readings tell apart.
 func TestTheArchitectSweepSendsTheTaskTheDerivationGivesOverTheRecord(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	const root = "LEGION-830"
@@ -482,6 +487,7 @@ func TestTheArchitectSweepSendsTheTaskTheDerivationGivesOverTheRecord(t *testing
 // The control is the same resume with its start row left in the outbox: that row already carries
 // the raised entry (workflow.OwedEntry), so the sweep writes nothing beside it.
 func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-100"
 	answeredAt := fixedNow
 	answered := record.Awaiting{Ask: "ask-q", Since: seqMark(10), AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
@@ -587,6 +593,7 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 // it asks for the revision alice's approval answered. A sweep that sent that text again fails this
 // test on it.
 func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsReview(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-100"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -614,7 +621,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	// wait began on. Then alice approves the version she reviewed.
 	runStart(t, pool, root)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12)})
+		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
 	applySweep(t, pool, admission, "resume-lost-after-the-approval")
 
 	starts := architectStartsOf(t, pool, root)
@@ -651,6 +658,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 // row's own (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was
 // reopened in its linger comes with no gate.
 func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		stands      phase.Phase
@@ -682,9 +690,11 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	}
 }
 
-// Every role of the daemon is inside the rule, read from claim.Roles so that a role added to the
-// daemon fails this test until somebody decides where it stands. Five of them are reached as the
-// role of the phase their issue stands in (workflow.RoleFor, record.AtWork); the architect is
+// Every role of Legion's is inside the rule. It is read from claim.Roles, so a role added to Legion
+// fails this test until somebody decides where it stands. A role of the deployment is reached as
+// the role of the running step at step (record.Issue.WorkerAt), which step_role_test.go holds. Five
+// of Legion's are reached as the role of the phase their issue stands in (workflow.RoleFor,
+// record.AtWork); the architect is
 // reached by a reading of its own, which is wider at admitted and narrower everywhere else
 // (workflow.ArchitectAtWork):
 //
@@ -699,6 +709,7 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 // Each role is seeded behind the entry its phases row names and read for the one start the rule
 // writes it, so "inside the rule" is what the pass does rather than a list.
 func TestTheArchitectSweepRoleTotalityCoversEveryRoleOfClaimRoles(t *testing.T) {
+	t.Parallel()
 	// reached is where each role is put at work: the phase its issue stands in, and the keys of
 	// that issue and of its tree. The architect's names the root it stands on, which holds the
 	// slot itself.

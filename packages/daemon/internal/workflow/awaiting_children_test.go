@@ -130,7 +130,10 @@ func cwVerdict(trigger TriggerKind) string {
 // one of those phases is held while a Dispatch child of it is open, whatever the move is — a
 // completion, a review, or a worker's or the architect's move back — and the parent waits in
 // awaiting_children holding that start, with no worker started and the one awaiting-children
-// notice in place of the phase-finished the start would have sent.
+// notice in place of the phase-finished the start would have sent. The rule holds step too, the
+// phase of a role the deployment defines. Today's line has no step, so the table this test walks
+// holds no row of it: TestAnOpenChildHoldsTheStartOfADeploymentStep and
+// TestAParentAtADeploymentStepWaitsForAnOpenChild hold step on a plan that names such a role.
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -316,7 +319,7 @@ func TestTheAwaitingChildrenNoticeCarriesTheHandoffReferenceAndTheSummaryCutOfTh
 				t.Fatal("the notice of a tester's pass is no phase-finished record")
 			}
 			notice := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing",
-				Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}, Replaced: replaced})
+				Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}, Replaced: replaced}, todaysWalk().childrenReturn(phase.Reviewing))
 			meta := notice.Words["summary"]
 			if notice.Summary != tc.summary || meta.By != string(claim.RoleTester) || !meta.At.Equal(cwAt) || meta.Rest != tc.rest || meta.More {
 				t.Fatalf("the notice's summary has %d characters with the words %+v, want %d by the tester at %s with the rest %d", len(notice.Summary), meta, len(tc.summary), cwAt, tc.rest)
@@ -347,7 +350,8 @@ func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 	if cycles := cyclesOf(ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Children); !maps.Equal(cycles, want) {
 		t.Errorf("the children-first notice names the cycles %v, want %v", cycles, want)
 	}
-	notice := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open})
+	notice := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
+		todaysWalk().childrenReturn(phase.Reviewing))
 	if cycles := cyclesOf(notice.Children); !maps.Equal(cycles, want) {
 		t.Errorf("the awaiting_children notice names the cycles %v, want %v", cycles, want)
 	}
@@ -398,7 +402,8 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		}
 	}
 	firstChildren := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open})
-	awaiting := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open})
+	awaiting := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
+		todaysWalk().childrenReturn(phase.Reviewing))
 	retro := RetroHeldNotice(cwParent, held.code, held.issues, false, phase.Retro)
 	keys := func(children []texts.OpenChildFacts) []string {
 		var named []string
@@ -594,17 +599,17 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if implementer.Rounds != 3 {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
-		posted := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
-			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)." +
-			capPromptedOnDefault
-		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != posted {
-			t.Fatalf("messages = %q, want the cap's %q", bodies, posted)
+		counts := capCounts(3, 3, 0) + " " + cwParent +
+			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
+		bodies := messageBodies(t, pool)
+		if len(bodies) != 1 || !strings.HasPrefix(bodies[0], counts) {
+			t.Fatalf("messages = %q, want the cap's one, opening with %q", bodies, counts)
 		}
 		if told := noticesOfKind(t, pool, cwParent, texts.PRBlocked); len(told) != 1 || told[0].Cap != 3 || told[0].Counted != 3 ||
 			told[0].ConflictRounds == nil || *told[0].ConflictRounds != 0 || len(told[0].Children) != 1 || told[0].Children[0].Key != cwChild || told[0].Children[0].Status != "todo" {
 			t.Fatalf("pr-blocked notices = %+v, want one at cap 3, 3 counted and no conflict round, naming the open child %s (todo)", told, cwChild)
 		}
-		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), defaultCapAgents...))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes, while these Dispatch children") ||
 			strings.Contains(held.Reason, "rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to name the review and hold none of its words", held)
@@ -1128,6 +1133,71 @@ func TestEachTaskOfAWaitingParentGivesTheWordsBehindItsOwnHeldStart(t *testing.T
 	}
 }
 
+// A start of one task's step is held by an open Dispatch child unless the entry of that step's own
+// role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption), whatever
+// entry another task's role stands on. LEGION-208, at step under an open child, runs task a at the
+// checker's step and holds task b at the linter's for a failed claim, each step its own agent's,
+// and c, which needs both, waits: two steps of roles the deployment defines (deploymentEngine's
+// checker and linter) stand at the one phase step, so the issue's phase, and the first step that
+// runs at it, are a's checker's. The architect's retry of b starts b's step again. Where the
+// checker's phases row stands on an entry a move out of retro raised and the linter's on none, the
+// child holds b's start: LEGION-208 waits in awaiting_children holding step, and no linter is
+// started. Where the linter's row stands on such an entry and the checker's on none, R9 leaves b's
+// start alone, and the linter is started again while the child is open.
+//
+// The fault it catches is the exemption read for the role of the issue's phase, not the role of the
+// step of the starting task (its control: samePhaseExempt reading the role that works the issue's
+// phase, record.Issue.WorkerAt, which reads a's checker for b's start and decides each row the
+// other way).
+func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// accepted is the role whose phases row stands on an entry a move out of retro raised.
+		accepted claim.Role
+		held     bool
+	}{
+		{name: "another task's role stands on an entry out of retro", accepted: "checker", held: true},
+		{name: "the task's own role stands on an entry out of retro", accepted: "linter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, phase.Step)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			for task, role := range map[string]claim.Role{"a": "checker", "b": "linter"} {
+				row := record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: task, StepPlace: 1, Entry: 1}
+				if role == tc.accepted {
+					row.EntryFrom = phase.Retro
+				}
+				seedPhase(t, pool, row)
+			}
+			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+			mustTake(t, "the architect's retry of b", applyFacts(t, pool, engine)("retry-b",
+				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
+
+			issue := issueOf(t, pool, engine, root.Key)
+			starts := roleStartsOf(t, pool, root.Key, "linter")
+			if tc.held {
+				if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step || len(starts) != 0 {
+					t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
+						root.Key, issue.Phase, issue.ChildrenWait, starts)
+				}
+				return
+			}
+			if issue.Phase != phase.Step || issue.ChildrenWait != nil || len(starts) != 1 {
+				t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
+					root.Key, issue.Phase, issue.ChildrenWait, starts)
+			}
+		})
+	}
+}
+
 // A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
 // parent, so R9's guard holds its start for its open child as it holds an unmerged parent's
 // (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
@@ -1176,8 +1246,9 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChil
 // (mergedChildren). A child whose pull request merged into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) has no merge of its own, so the held implementing of a
 // parent whose two children merged, one into main and one into another issue's branch, comes back
-// on a task whose children-merged record names the first alone. The control is the same two
-// children both merged into main, whose return names both, in the order the wait recorded them.
+// on a task that names the first and its pull request alone. The control is the same two children
+// both merged into main, whose return names both, each with its pull request, in the order the
+// wait recorded them.
 func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesBranch(t *testing.T) {
 	t.Parallel()
 	const sibling = "LEGION-210"

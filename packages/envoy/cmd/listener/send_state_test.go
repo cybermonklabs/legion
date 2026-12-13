@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -67,8 +68,8 @@ func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessio
 
 // newKnownSessionRigOn is newKnownSessionRig over a listener connected to a server the test chose,
 // one whose grant it set among them. Its session registry (through newListenerDeliveryHarnessOn)
-// and known-session store (session.WithKnownSessionServeWait) take the time left to the shared
-// give-up, so no call its rows need answered ends at 10 s.
+// and known-session store (openKnownSessionsOn's session.WithKnownSessionServeWait) take the time
+// left to the shared give-up, so no call its rows need answered ends at 10 s.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
 	return newKnownSessionRigWith(t, client, url, nil)
@@ -82,7 +83,7 @@ func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSe
 func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, deliveryOptions []bus.ConnectOption, stores ...store.OpenOption) *knownSessionRig {
 	t.Helper()
 	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessWith(t, client, stores), url, url, nil, deliveryOptions), url: url, clock: &listenerClock{now: time.Now()}}
-	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now)
 	// The routes read the deps they were built over at each request, so the store set here is the
 	// one every route below answers from. The confirmation record is the publish route's own, as
 	// main wires it, for a role send.
@@ -118,8 +119,8 @@ const backgroundReadsHeld = time.Hour
 // for 10 s (kvwatch's streamConfirmMaxAge says when), which a client stalled that long sends and
 // a row then names. The rig waits until every copy can be served, as the listener's start does,
 // before any route reads a store. options are added to the listener connection's own, and its
-// JetStream requests wait to the shared give-up (answeredRequests) unless options set a wait of
-// their own.
+// JetStream requests wait to the shared give-up and its own bounds are held (heldClient), unless
+// options set their own.
 func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	return newQuietKnownSessionRigWith(t, options, nil)
@@ -130,8 +131,8 @@ func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownS
 func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -155,17 +156,18 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 // open as well: under load the first open can give up on its own bound and leave a store that opens
 // the bucket on a later attempt of its own, and a session the row registers before then is
 // recorded with no principal, so the handover gate refuses every claim that names it. The store's
-// open waits to the shared give-up for each attempt's request for the bucket
-// (session.WithKnownSessionOpenWait(untilGiveUp(t))), in place of its 2 s, a margin a loaded
-// runner can pass. options are added to the store's own, so a row that needs each call of the store
-// answered passes session.WithKnownSessionServeWait(untilGiveUp(t)), and one that sets an open wait
-// of its own wins over this one.
+// open and each call of the store wait to the shared give-up (session.WithKnownSessionOpenWait and
+// session.WithKnownSessionServeWait, each untilGiveUp(t)), in place of its 2 s and its own serve
+// wait of 10 s, margins a loaded runner can pass. options are added after the store's own, so an
+// option of the caller's wins over them. conn is marked as a fixture's (bustest.Fixture), so the
+// store creates the bucket it finds missing.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
-	known, err := session.OpenKnownSessions(t.Context(), conn, append([]session.KnownSessionsOption{
+	known, err := session.OpenKnownSessions(t.Context(), bustest.Fixture(conn), append([]session.KnownSessionsOption{
 		session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionClock(clock),
 		session.WithKnownSessionOpenWait(untilGiveUp(t)),
+		session.WithKnownSessionServeWait(untilGiveUp(t)),
 	}, options...)...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
@@ -894,16 +896,20 @@ func wakeReportIn(t *testing.T, msg *natsgo.Msg) wakeReport {
 }
 
 // wakeNamed reports whether report is of kind and names name in the field that kind names: the
-// session of an agent wake, and the role of a role wake. A report of any other kind names neither.
+// session of an agent or followed-topic wake, and the role of a role wake. A listener_ready report
+// names no one, so it is named by the empty name alone, and a report of any other kind names
+// nothing.
 func wakeNamed(report wakeReport, kind, name string) bool {
 	if report.Kind != kind {
 		return false
 	}
 	switch kind {
-	case wakeKindAgent:
+	case wakeKindAgent, wakeKindFollowed:
 		return report.Session == name
 	case wakeKindRole:
 		return report.Role == name
+	case wakeKindReady:
+		return name == ""
 	}
 	return false
 }
@@ -967,7 +973,7 @@ func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		wakesRole, err := keptLaneWakesItsRole(ctx, client, role, 1, time.Now(), roleKeepScanMax)
+		wakesRole, err := keptLaneWakesItsRole(ctx, client, keptLane{role: role}, 1, time.Now(), roleKeepScanMax)
 		if err != nil {
 			t.Fatalf("read role %s's kept lane for a wake: %v", role, err)
 		}
@@ -997,7 +1003,7 @@ func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
 	for role, urgency := range map[string]string{lowCopy: "low", medCopy: "med"} {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-copy")
 		item.Urgency = urgency
-		if _, err := keepRoleMessage(*d.delivery, role, item); err != nil {
+		if _, err := keepRoleMessage(*d.delivery, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep a %s copy with no sender for role %s: %v", urgency, role, err)
 		}
 	}
@@ -1286,12 +1292,12 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 // agent session whose broker token proves it publishes at urgency low to such a role and leaves
 // source_session out of the body (pi-envoy's envoy_publish leaves it out where replyAddress gives
 // ""). The publish is that session's, not the daemon's: the sender limit already counts it as the
-// token's session, and the daemon publishes under the shared listener bearer, which proves no
-// session. So it raises the role's wake report, as the same publish naming source_session does.
-// It names no source session, so the route keeps nothing of it and answers it 404
+// token's session. So it raises the role's wake report, as the same publish naming source_session
+// does. It names no source session, so the route keeps nothing of it and answers it 404
 // (roleSend.keepTellsNobody), and the wake is raised all the same. A copy on the role's kept lane
 // that carries that session's sender stamp and no source_session wakes the role on the sweep as
-// well (wakesItsRole).
+// well (wakesItsRole). The daemon's own broker token (daemonCaller) proves a session too, but no
+// sender: its low publish raises no wake, as the same publish under the shared bearer does not.
 func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -1307,40 +1313,57 @@ func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T)
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	const (
-		omitted = "wake-token-omits-session"
-		named   = "wake-token-names-session"
-		stamped = "wake-token-stamped-copy"
-		sender  = "ses_wake_token_sender"
+		omitted  = "wake-token-omits-session"
+		named    = "wake-token-names-session"
+		stamped  = "wake-token-stamped-copy"
+		daemon   = "wake-daemon-token"
+		unmarked = "wake-unmarked-daemon-token"
+		sender   = "ses_wake_token_sender"
 	)
-	publishAs := func(role, fields string) *httptest.ResponseRecorder {
+	session := ciphertoken.Caller{Session: sender, Person: "ada@example.com"}
+	daemonToken := ciphertoken.Caller{
+		Session: ciphertoken.LegionDaemonSessionPrefix + "EXAMPLE", Person: "ada@example.com",
+		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"EXAMPLE"}, LegionStatus: true,
+	}
+	unmarkedToken := daemonToken
+	unmarkedToken.LegionStatus = false
+	publishAs := func(caller ciphertoken.Caller, role, fields string) *httptest.ResponseRecorder {
 		body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","message":"take a look"` + fields + `}`
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
-		request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: sender, Person: "ada@example.com"}))
+		request = request.WithContext(withBrokerCaller(request.Context(), caller))
 		publishHandler(d, logging.New("test")).ServeHTTP(recorder, request)
 		return recorder
 	}
 
-	recorder := publishAs(omitted, `,"urgency":"low"`)
+	recorder := publishAs(session, omitted, `,"urgency":"low"`)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("a low publish with no source_session: status %d, body %s; want 404 with nothing kept", recorder.Code, recorder.Body.String())
 	}
 	assertNothingKept(t, client, omitted)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+stamped, "wake-token-stamped-copy")
 	item.Urgency, item.Sender = "low", &contracts.EnvelopeSender{SessionID: sender}
-	if _, err := keepRoleMessage(*d.delivery, stamped, item); err != nil {
+	if _, err := keepRoleMessage(*d.delivery, stamped, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep a low copy stamped with %s for role %s: %v", sender, stamped, err)
 	}
 	sweepCtx, cancelSweep := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelSweep()
-	sweepWakes, err := keptLaneWakesItsRole(sweepCtx, client, stamped, 1, time.Now(), roleKeepScanMax)
+	sweepWakes, err := keptLaneWakesItsRole(sweepCtx, client, keptLane{role: stamped}, 1, time.Now(), roleKeepScanMax)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane for a wake: %v", stamped, err)
 	}
-	if recorder := publishAs(named, `,"urgency":"low","source_session":"`+sender+`"`); recorder.Code != http.StatusAccepted {
+	if recorder := publishAs(session, named, `,"urgency":"low","source_session":"`+sender+`"`); recorder.Code != http.StatusAccepted {
 		t.Fatalf("a low publish naming source_session: status %d, body %s; want 202", recorder.Code, recorder.Body.String())
 	}
+	if recorder := publishAs(daemonToken, daemon, `,"urgency":"low"`); recorder.Code != http.StatusNotFound {
+		t.Fatalf("a low publish under the daemon's token: status %d, body %s; want 404 with nothing kept", recorder.Code, recorder.Body.String())
+	}
+	assertNothingKept(t, client, daemon)
+	if recorder := publishAs(unmarkedToken, unmarked, `,"urgency":"low"`); recorder.Code != http.StatusNotFound {
+		t.Fatalf("a low publish under an unmarked daemon-named token: status %d, body %s; want 404 with nothing kept", recorder.Code, recorder.Body.String())
+	}
+	assertNothingKept(t, client, unmarked)
 
 	raised := map[string]int{}
 	for {
@@ -1359,5 +1382,11 @@ func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T)
 	if raised[omitted] != 1 || !sweepWakes {
 		t.Fatalf("the low publish of session %s, which its broker token proved, with no source_session raised %d wake reports, and a kept copy stamped with that session wakes on the sweep: %t; want 1 and true",
 			sender, raised[omitted], sweepWakes)
+	}
+	if raised[daemon] != 0 {
+		t.Fatalf("the low publish under the daemon's own token raised %d wake reports, want 0", raised[daemon])
+	}
+	if raised[unmarked] != 1 {
+		t.Fatalf("the low publish under a daemon-named token without the daemon mark raised %d wake reports, want 1", raised[unmarked])
 	}
 }

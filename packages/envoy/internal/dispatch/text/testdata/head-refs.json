@@ -596,5 +596,45 @@
     "ellipsis": "",
     "head": "dispatch://CORE-1/artifact/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     "note": "An excerpt has no ellipsis, so the head reads as an address of an artifact whose slug is the first 213 characters of the text's slug. A bare address has nothing to close, and a head of nothing tells a reader less, so this is the limit the rule states."
+  },
+  {
+    "name": "a link on an indented line behind one byte order mark is code, so the cut in its address moves back to the address alone",
+    "text": "\ufeff    [a](dispatch://CORE-1234) and more words follow here",
+    "limit": 21,
+    "ellipsis": "…",
+    "head": "\ufeff    [a](…",
+    "note": "A reader drops the byte order mark a text starts with, so the line behind it is indented code, which holds no link: the address is the reference the cut crosses, as at the start of a text without the mark. A copy that read the mark as text would read a link from the [ and cut by length inside it."
+  },
+  {
+    "name": "an address that opens a text behind one byte order mark and runs past the bound keeps its cut by length",
+    "text": "\ufeffdispatch://CORE-1/artifact/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx rest",
+    "limit": 21,
+    "ellipsis": "…",
+    "head": "\ufeffdispatch://CORE-1/a…",
+    "note": "The text starts past the mark, so a head of the mark alone is a head of nothing, which the cut by length stands in for. A copy that took the head's floor to be 0 would answer the mark and the ellipsis."
+  },
+  {
+    "name": "a key right after one byte order mark is a reference the cut keeps whole",
+    "text": "\ufeffCORE-12 CORE-1234 more words to fill",
+    "limit": 13,
+    "ellipsis": "…",
+    "head": "\ufeffCORE-12 …",
+    "note": "A key right after the mark stands at the text's start, so CORE-12 is a reference, and the head that moved back past CORE-1234 keeps the space after it, as at the start of a text without the mark."
+  },
+  {
+    "name": "an address behind two byte order marks moves the cut back to it, the second mark being text",
+    "text": "\ufeff\ufeffdispatch://CORE-1/artifact/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx rest",
+    "limit": 22,
+    "ellipsis": "…",
+    "head": "\ufeff\ufeff…",
+    "note": "A reader drops one mark and no more, so the second is the text's first character and the head that moves back to the address holds it. A copy that dropped both marks would cut by length."
+  },
+  {
+    "name": "a key right after two byte order marks is no reference",
+    "text": "\ufeff\ufeffCORE-12 CORE-1234 more words to fill",
+    "limit": 14,
+    "ellipsis": "…",
+    "head": "\ufeff\ufeffCORE-12…",
+    "note": "The second mark is text, so CORE-12 stands against it and is no key: the head that moved back past CORE-1234 drops the space before it."
   }
 ]

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -19,10 +20,10 @@ import (
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
 // graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
 var shadowedTables = []string{
-	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements",
+	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"project_rank_orders", "ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
 // emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut: graph_tuples,
@@ -206,6 +207,9 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	ctx := context.Background()
 	made := when(t, "2026-11-10T08:00:00Z")
 	w.project("ASOF", "carol", made.Add(-time.Hour))
+	// The create writes the project's row of project_rank_orders, and no route writes a setting into
+	// it, so the row holds one stored in SQL with no event, as a test or a live proof stores it.
+	w.exec(`insert into project_rank_orders (project_key, rank_order) values ('ASOF', 'board_rank_alone')`)
 
 	blocker := newIssue("ASOF-2", "ASOF", 2, "The blocker", made)
 	w.insertIssue(blocker)
@@ -254,6 +258,19 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		t.Fatalf("insert a retired document: %v", err)
 	}
 	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, retiredDoc, made)
+	// A document deleted as the delete writes it: its row of artifact_deletions marked and counted,
+	// and artifact.removed with the time and the actor of the mark.
+	var deletedDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'deleted-md', 'deleted.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&deletedDoc); err != nil {
+		t.Fatalf("insert a deleted document: %v", err)
+	}
+	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, made)
+	deletedAt := made.Add(3 * time.Minute)
+	w.exec(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, $2, $3, 1)`,
+		deletedDoc, deletedAt, w.encode(alice))
+	w.event(issueOwned("ASOF-1"), "artifact.removed", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, deletedAt)
 	w.exec(`insert into artifact_reviews (artifact_id, version, state, actor, created_at) values ($1, 1, 'approved', $2, $3)`,
 		spec, w.encode(alice), made)
 	var result string
@@ -968,6 +985,75 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 			}
 			if (got == nil) != (row.want == nil) || (got != nil && *got != *row.want) {
 				t.Errorf("default_repo = %v at the cut, want %v (%s)", deref(got), deref(row.want), row.why)
+			}
+		})
+	}
+}
+
+// A project's delivery-rank setting at a cut is the newest project.created or project.updated at
+// the cut that carries it; else the present row of project_rank_orders, when no such event is
+// later than the cut; else unknown, null. A project has a row at the cut when it has a row now or
+// such an event carries the setting, and reads priority_first through a null or a missing row.
+// STORED holds a row no event records, read after its last event: the present row. RECORDED holds
+// the same row and a later project.updated that carries priority_first: null before that event,
+// the event's from it on. BLANK holds the null row the create writes. CARRIED holds no row, and a
+// project.updated carries board_rank_alone. UNSET holds no row, and no event of it carries a
+// setting. Each is read off the table at the cut, and through deliveryrank.SettingColumn and
+// SettingJoin on projects, as every reader of the setting reads it.
+func TestTheProjectRankOrderAtACut(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T00:00:00Z")
+	for _, key := range []string{"STORED", "RECORDED", "BLANK", "CARRIED", "UNSET"} {
+		w.project(key, "carol", made)
+	}
+	// No route writes a setting, so it is stored in SQL with no event.
+	w.exec(`insert into project_rank_orders (project_key, rank_order)
+		values ('STORED', 'board_rank_alone'), ('RECORDED', 'board_rank_alone'), ('BLANK', null)`)
+	w.event(projectOwned("RECORDED"), "project.updated", alice, map[string]any{
+		"key": "RECORDED", "rank_order": "priority_first",
+	}, when(t, "2026-12-02T00:00:00Z"))
+	w.event(projectOwned("CARRIED"), "project.updated", alice, map[string]any{
+		"key": "CARRIED", "rank_order": "board_rank_alone",
+	}, when(t, "2026-11-20T00:00:00Z"))
+
+	for _, row := range []struct {
+		project, cut string
+		// stored is the project's row of project_rank_orders at the cut, "null" for a null value
+		// and none where it is empty, and reads what SettingColumn answers for the project there.
+		stored []string
+		reads  deliveryrank.Setting
+	}{
+		{"STORED", "2026-12-01T00:00:00Z", []string{"board_rank_alone"}, deliveryrank.BoardRankAlone},
+		{"RECORDED", "2026-12-01T00:00:00Z", []string{"null"}, deliveryrank.PriorityFirst},
+		{"RECORDED", "2026-12-02T00:00:00Z", []string{"priority_first"}, deliveryrank.PriorityFirst},
+		{"BLANK", "2026-12-02T00:00:00Z", []string{"null"}, deliveryrank.PriorityFirst},
+		{"CARRIED", "2026-12-02T00:00:00Z", []string{"board_rank_alone"}, deliveryrank.BoardRankAlone},
+		{"UNSET", "2026-12-02T00:00:00Z", nil, deliveryrank.PriorityFirst},
+	} {
+		t.Run(row.project+" at "+row.cut, func(t *testing.T) {
+			ctx := atCut(t, row.cut)
+			rows, err := w.database.Pool.Query(ctx, `select rank_order from project_rank_orders where project_key = $1`, row.project)
+			if err != nil {
+				t.Fatalf("read the project's row of project_rank_orders at the cut: %v", err)
+			}
+			values, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+			if err != nil {
+				t.Fatalf("read the project's row of project_rank_orders at the cut: %v", err)
+			}
+			stored := make([]string, len(values))
+			for index, value := range values {
+				stored[index] = deref(value)
+			}
+			if !slices.Equal(stored, row.stored) {
+				t.Errorf("project_rank_orders at the cut holds %v for the project, want %v", stored, row.stored)
+			}
+			var setting deliveryrank.Setting
+			if err := w.database.Pool.QueryRow(ctx, `select `+deliveryrank.SettingColumn+` from projects p`+deliveryrank.SettingJoin+`
+				where p.key = $1`, row.project).Scan(&setting); err != nil {
+				t.Fatalf("read the project's setting at the cut: %v", err)
+			}
+			if setting != row.reads {
+				t.Errorf("the project reads %s at the cut, want %s", setting, row.reads)
 			}
 		})
 	}

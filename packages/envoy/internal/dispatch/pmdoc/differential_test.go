@@ -131,7 +131,24 @@ func diffRead(reading *diffReading) (*Node, bool) {
 	if err != nil {
 		return nil, true
 	}
-	padShortRows(doc)
+	raw, err := doc.JSON()
+	if err != nil {
+		return nil, true
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return nil, true
+	}
+	if padShortRows(tree) {
+		raw, err = json.Marshal(tree)
+		if err != nil {
+			return nil, true
+		}
+		doc, err = FromJSON(raw)
+		if err != nil {
+			return nil, true
+		}
+	}
 	return doc, false
 }
 
@@ -144,32 +161,72 @@ func diffTree(reading *diffReading) *Node {
 // padShortRows gives every short body row of every table under node the cells Parse pads it with,
 // each taking its header cell's alignment. A row holding no cell, which both parsers read a table
 // with no body row as holding, stays empty.
-func padShortRows(node *Node) {
-	if node.Type != "table" || len(node.Children) == 0 {
-		for _, child := range node.Children {
-			padShortRows(child)
+func padShortRows(node map[string]any) (changed bool) {
+	children, _ := node["content"].([]any)
+	if node["type"] != "table" || len(children) == 0 {
+		for _, child := range children {
+			changed = padShortRows(child.(map[string]any)) || changed
 		}
-		return
+		return changed
 	}
-	header := node.Children[0]
-	for _, row := range node.Children[1:] {
-		for column := len(row.Children); len(row.Children) > 0 && column < len(header.Children); column++ {
-			row.Children = append(row.Children, &Node{
-				Type:     "table_cell",
-				Attrs:    Attrs{"alignment": header.Children[column].Attrs["alignment"], "colspan": 1, "colwidth": nil, "rowspan": 1},
-				Children: []*Node{{Type: "paragraph"}},
+	header, _ := children[0].(map[string]any)["content"].([]any)
+	for _, raw := range children[1:] {
+		row := raw.(map[string]any)
+		cells, _ := row["content"].([]any)
+		if len(cells) == 0 || len(cells) >= len(header) {
+			continue
+		}
+		for _, like := range header[len(cells):] {
+			attributes, _ := like.(map[string]any)["attrs"].(map[string]any)
+			cells = append(cells, map[string]any{
+				"type":    "table_cell",
+				"attrs":   map[string]any{"alignment": attributes["alignment"], "colspan": 1, "colwidth": nil, "rowspan": 1},
+				"content": []any{map[string]any{"type": "paragraph"}},
 			})
 		}
+		row["content"] = cells
+		changed = true
 	}
+	return changed
 }
 
+func diffJSON(doc *Node) ([]byte, error) {
+	raw, err := doc.JSON()
+	if err != nil {
+		return nil, err
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return nil, err
+	}
+	removeBlockIDs(tree)
+	return json.Marshal(tree)
+}
+
+// withoutBlockIDs is the tree of a dump, used by the parse identity test at both revisions.
 func withoutBlockIDs(doc *Node) *Node {
-	out := cloneNode(doc)
-	Walk(out, func(node *Node) bool {
-		delete(node.Attrs, BlockIDAttr)
-		return true
-	})
+	raw, err := diffJSON(doc)
+	if err != nil {
+		panic(err)
+	}
+	out, err := FromJSON(raw)
+	if err != nil {
+		panic(err)
+	}
 	return out
+}
+
+func removeBlockIDs(node map[string]any) {
+	if attrs, ok := node["attrs"].(map[string]any); ok {
+		delete(attrs, "blockId")
+		if len(attrs) == 0 {
+			delete(node, "attrs")
+		}
+	}
+	children, _ := node["content"].([]any)
+	for _, child := range children {
+		removeBlockIDs(child.(map[string]any))
+	}
 }
 
 func TestDifferentialDump(t *testing.T) {
@@ -211,7 +268,7 @@ func TestDifferentialDump(t *testing.T) {
 			dump.Write = err.Error()
 		}
 		if tree != nil {
-			dump.Tree, _ = withoutBlockIDs(tree).JSON()
+			dump.Tree, _ = diffJSON(tree)
 			dump.Render, dump.RenderErr, dump.ReadsBack = diffRender(&dump, "render", tree)
 			dump.FixedPoint = dump.Render != nil && *dump.Render == source.MD
 		}
@@ -219,8 +276,8 @@ func TestDifferentialDump(t *testing.T) {
 			var latest, version *Node
 			SetBlockIDGenerator(counterBlockIDs())
 			if err := diffStep(&dump, "display", func() error { latest, version = diffDisplayRead(source.MD); return nil }); err == nil {
-				dump.Display, _ = withoutBlockIDs(latest).JSON()
-				dump.DisplayVersion, _ = withoutBlockIDs(version).JSON()
+				dump.Display, _ = diffJSON(latest)
+				dump.DisplayVersion, _ = diffJSON(version)
 			}
 		}
 		if engineTree := diffTree(read.MD); engineTree != nil {

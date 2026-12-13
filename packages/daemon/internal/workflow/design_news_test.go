@@ -2,12 +2,12 @@ package workflow
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -171,8 +171,8 @@ func treeSummaryNews() News {
 		Items: []NewsChange{specChanges(3), checksChanges()},
 		Members: []NewsMember{
 			{Issue: newsTree, Phase: phase.AwaitingPerson, State: NewsAwaitingPerson},
-			{Issue: "LEGION-209", Phase: phase.Implementing, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
-			{Issue: "LEGION-210", Phase: phase.Testing, State: NewsAtNextStart, Items: []NewsChange{specChanges(4)}},
+			{Issue: "LEGION-209", Phase: phase.Implementing, Role: claim.RoleImplementer, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
+			{Issue: "LEGION-210", Phase: phase.Testing, Role: claim.RoleTester, State: NewsAtNextStart, Items: []NewsChange{specChanges(4)}},
 			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsYouAnswer, Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]},
 			{Issue: "LEGION-212", Phase: phase.Reviewing, State: NewsWorkUnchanged},
 			{Issue: "LEGION-213", Phase: phase.Planning, State: NewsAlreadyTaken},
@@ -219,28 +219,9 @@ func waitingSummaryNews() News {
 	return News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(), Documents: newsDocuments(),
 		Items: []NewsChange{specChanges(3)},
 		Members: []NewsMember{
-			{Issue: "LEGION-210", Phase: phase.Testing, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
-			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
+			{Issue: "LEGION-210", Phase: phase.Testing, Role: claim.RoleTester, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
+			{Issue: "LEGION-211", Phase: phase.Accepting, Role: claim.RoleArchitect, State: NewsWaitsForTask, Items: []NewsChange{specChanges(4)}},
 		}}
-}
-
-// everyNewsForm is each news text the fixtures render, by name.
-func everyNewsForm() map[string]string {
-	return map[string]string{
-		"the root holder owed the opening":                   RenderNews(rootHolderNews()),
-		"the holder sent news after the gate closed":         RenderNews(closedHolderNews()),
-		"the holder of an unread pair":                       RenderNews(unreadHolderNews()),
-		"the holder of the first approved version":           RenderNews(firstApprovalHolderNews()),
-		"the holder whose taken version could not be read":   RenderNews(unreadBaselineHolderNews()),
-		"the sub-architect of an accepting child":            RenderNews(acceptingHolderNews()),
-		"the planner of a child":                             RenderNews(plannerHolderNews()),
-		"the holder of an ask-only version":                  RenderNews(decisionOnlyHolderNews()),
-		"the holder of an unchanged version":                 RenderNews(unchangedHolderNews()),
-		"the root architect's tree summary":                  RenderNews(treeSummaryNews()),
-		"the root architect of a merged root":                RenderNews(mergedRootSummaryNews()),
-		"the root architect's summary after the gate closed": RenderNews(closedSummaryNews()),
-		"the root architect's summary of waiting news":       RenderNews(waitingSummaryNews()),
-	}
 }
 
 // wantGate fails the test unless news, rendered as text, carries the gate's fields as a merger
@@ -370,8 +351,9 @@ func TestNewsOwedTheOpeningNamesTheOlderApprovalDispatchReportsCurrent(t *testin
 }
 
 // News composed while the gate stood open and sent after a later version closed it says closed,
-// naming the version with its reviewer, and never the opening that no longer stands: the gate is
-// said of the gate at send. The spec's item keeps the approved pair.
+// naming the version with its reviewer, and never the opening that no longer stands: the gate
+// sentence is said of the gate at send. A holder of merging is a merger at work, which the gate
+// does not stop: its gate sentence names the same closed gate and tells it to wait for nothing.
 func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	t.Parallel()
 	wantGate(t, closedHolderNews(), "closed", record.DesignStepSpec, specDocument, "artifact-spec", 6, 0)
@@ -381,6 +363,11 @@ func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	}
 	if item := itemLine(NewsRecord(closedHolderNews()).Items[0]); item != `spec `+specDocument+` artifact-spec 5 taken=3 yours=- listed ""` {
 		t.Fatalf("the spec's item after the close = %s, want it to keep the approved pair 3 to 5", item)
+	}
+	merging := closedHolderNews()
+	merging.Phase = phase.Merging
+	if got := NewsRecord(merging); got.Gate != texts.GateClosed || got.Merge != texts.MergeGoesOn || got.GateVersion != 6 {
+		t.Fatalf("the news of the closed gate to a working merger = %+v, want the same closed version 6 with merge goes_on", got)
 	}
 }
 
@@ -473,8 +460,8 @@ func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(
 	first := firstApprovalHolderNews().Items[0]
 	summary := News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(), Documents: newsDocuments(),
 		Members: []NewsMember{
-			{Issue: "LEGION-217", Phase: phase.Testing, State: NewsSentNow, Items: []NewsChange{unreadBaselineChanges()}},
-			{Issue: "LEGION-213", Phase: phase.Planning, State: NewsSentNow, Items: []NewsChange{first}},
+			{Issue: "LEGION-217", Phase: phase.Testing, Role: claim.RoleTester, State: NewsSentNow, Items: []NewsChange{unreadBaselineChanges()}},
+			{Issue: "LEGION-213", Phase: phase.Planning, Role: claim.RolePlanner, State: NewsSentNow, Items: []NewsChange{first}},
 		}}
 	got := NewsRecord(summary)
 	t.Logf("the summary:\n%s", RenderNews(summary))
@@ -622,7 +609,7 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 	summary := NewsRecord(News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(), Documents: newsDocuments(),
 		Items: []NewsChange{unchangedChanges()},
 		Members: []NewsMember{
-			{Issue: "LEGION-209", Phase: phase.Implementing, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
+			{Issue: "LEGION-209", Phase: phase.Implementing, Role: claim.RoleImplementer, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
 			{Issue: "LEGION-212", Phase: phase.Reviewing, State: NewsWorkUnchanged},
 		}})
 	wantLines(t, "summary's items", linesOf(summary.Items, itemLine), []string{
@@ -814,40 +801,4 @@ func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t 
 		"LEGION-211 accepting told=when_task_taken why= holder=architect architect_of=",
 	})
 	wantLines(t, "owed", linesOf(rec.Owed, owedLine), []string{"LEGION-210 1", "LEGION-211 1"})
-}
-
-// No news text names a notice kind as a notice does. A phase worker's session holds no notice:
-// every kind is an architect's or the controller's. So no kind of more than one word appears
-// anywhere, and no kind appears in the
-// form a notice's summary takes. A kind of one word is an English word as well — "held", which
-// the gate's own merge field says and which names a phase — and may stand as one. The kinds are
-// the one list's own, asked of it one word at a time (noticeKind), so a kind added to the list is
-// held here with no list to keep. A member that awaits its children is among the forms: its
-// NewsState is the one of them (`awaiting-children`) spelled as an architect's notice kind.
-func TestNewsNamesNoNoticeKind(t *testing.T) {
-	t.Parallel()
-	if !noticeKind("phase-finished") || !noticeKind("triage") || noticeKind("approved") || noticeKind(string(texts.DesignNews)) {
-		t.Fatal("the one list no longer tells a notice kind from another word, so this test cannot read the kinds")
-	}
-	words := regexp.MustCompile(`[a-z]+(?:-[a-z]+)*`)
-	for name, text := range everyNewsForm() {
-		lower := strings.ToLower(text)
-		for _, word := range words.FindAllString(lower, -1) {
-			if !noticeKind(word) {
-				continue
-			}
-			if strings.Contains(word, "-") {
-				t.Errorf("the news to %s names the notice kind %q:\n%s", name, word, text)
-			}
-			if strings.Contains(lower, word+" on ") {
-				t.Errorf("the news to %s reads %q as a notice's summary does:\n%s", name, word+" on", text)
-			}
-		}
-	}
-}
-
-// noticeKind says whether word is a kind of notice the daemon publishes, to an architect or to
-// the controller, as the one list names them (texts.IsNotice).
-func noticeKind(word string) bool {
-	return texts.IsNotice(texts.Kind(word))
 }

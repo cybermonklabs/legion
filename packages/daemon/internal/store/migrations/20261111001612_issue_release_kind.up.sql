@@ -27,6 +27,18 @@
 -- would finish without acting, the teardown would take no pod, and the roles that release had
 -- already suspended would stay `released` in a pod that stands, with nothing left to resume
 -- them.
+--
+-- A daemon of a release before this one reads no kind, so it runs the idle teardown over the mark
+-- of an unowned release. So the way back, the one transaction that closes this header
+-- (migrations.WayBack), run once the project's releases in flight have finished and with its daemon
+-- stopped, deletes every such mark of that project still standing. Run it once for each project
+-- that rolls back, with <PROJECT> its key; other projects keep their marks. The teardown row of a
+-- mark it deletes finds no mark and finishes without acting, which costs nothing: that release
+-- suspends no claim.
+--
+-- begin;
+-- delete from issue_releases where kind = 'unowned' and split_part(issue, '-', 1) = '<PROJECT>';
+-- commit;
 alter table issue_releases add column kind text not null default 'idle' check (kind in ('idle', 'unowned'));
 alter table issue_releases drop constraint issue_releases_role_check;
 alter table issue_releases add constraint issue_releases_role_check check (

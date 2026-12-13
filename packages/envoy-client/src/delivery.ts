@@ -28,6 +28,7 @@ import {
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
+  type MessageReplyInput,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -40,7 +41,7 @@ import { z } from "zod";
 import { textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { type AsOfRead, DispatchClient } from "./dispatch-http";
+import { type AsOfRead, DISPATCH_IN_PROCESS_DEADLINE_MS, DispatchClient } from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
@@ -145,6 +146,12 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
+export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
+  readonly body?: string;
+  readonly error?: string;
+  readonly followUp?: boolean;
+};
+
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
  * host delivered it, or the error when it could not (so the sender sees the attempt fail
@@ -152,24 +159,29 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
  * carries a key of its own, is asked again under it while Dispatch gives no definitive answer,
  * and throws Dispatch's refusal as a `DispatchServiceError`.
  *
+ * The listener's delivery path or an agent's turn waits for this call, so it names its own minute
+ * (`DISPATCH_IN_PROCESS_DEADLINE_MS`). A reply still running then throws
+ * `DispatchWriteUnsettledError` with `running` set and its key. A reply Dispatch holds finishes
+ * without this side, so callers post no other error reply over it (`writeStillRunning`).
+ *
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
- * never in the body, which the route decodes strictly. `userAgent` names the host program that
- * answers (`DispatchClient`'s `userAgent`).
+ * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
+ * for the original session of an accepted direct command. `userAgent` names the host
+ * program that answers (`DispatchClient`'s `userAgent`).
  */
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
   delivery: DispatchDelivery,
-  result: {
-    readonly body?: string;
-    readonly error?: string;
-    readonly followUp?: boolean;
-  },
+  result: DeliveryReplyArgs,
   userAgent?: string
 ): Promise<void> {
   const { followUp, ...reply } = result;
-  const client = new DispatchClient(config.url, config.credential, fetch, { userAgent });
+  const client = new DispatchClient(config.url, config.credential, fetch, {
+    deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
+    userAgent,
+  });
   await client.deliveryReply(
     delivery.resource,
     delivery.id,
@@ -1363,14 +1375,11 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
-/** `event` with the whole body of the item it carried only the first part of, or none of: the
- *  body the server answered, the marks of an edit or a delete since (`wholeCarriedBody`) as the
- *  payload's own fields, and neither flag that said the body on the event was not the item's own
- *  (`bodyWasCut`). An item deleted since has no body: the payload names the delete instead, so the
- *  card draws no block for words that are gone. The event is left as it arrived when the caller
- *  read no body. */
+/** The event with the canonical body the caller read from Dispatch, whether or not the event
+ *  marked its original body cut. Edit and delete marks are payload fields, not part of the author's
+ *  words; a deleted post has no body block. */
 function withWholeBody(event: DispatchEvent, whole: WholeBody | undefined): DispatchEvent {
-  if (whole === undefined || !isObject(event.payload) || !bodyWasCut(event.payload)) return event;
+  if (whole === undefined || !isObject(event.payload)) return event;
   const {
     body_truncated: _cut,
     payload_omitted: _omitted,
@@ -2062,11 +2071,12 @@ export function renderInbound(
         // carrying nothing to read is dropped here rather than shown or recorded. Dispatch
         // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
         // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
-        // edit that only moved a version, or a version nobody named. `notify` is a different
+        // edit that only moved a version, a rewrite of an already closed ask's resolution, or a
+        // version nobody named. `notify` is a different
         // question — whether to wake the issue's route and claimant — and it is false for every
         // event an agent wrote, so skipping on it dropped exactly the activity a session that
         // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-        // (skills/dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
+        // (skills/using-dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
         // before this field and is judged by the old rule: the stream still holds 72 hours of
         // them, and a replay must not start showing their receipts and autosaves.
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;

@@ -1130,6 +1130,24 @@ func (d *destinations) workingSessionHold(sessionID string) copyHold {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
 }
 
+type mentionEffect uint8
+
+const (
+	mentionAttemptEffect mentionEffect = iota
+	mentionHoldCredit
+	mentionDropCredit
+	mentionReopenCredit
+)
+
+type mentionAction struct {
+	effect      mentionEffect
+	commentID   string
+	outcomes    mentionOutcomes
+	key         string
+	destination string
+	state       mentionState
+}
+
 // leftTo reports what becomes of the copy of the comment at destination, which key's attempts
 // decide. A destination a fallback row owns is the fallback pass's, so the copy is skipped. A
 // mention that reached the session delivered the comment, so the copy is skipped. A
@@ -1187,19 +1205,15 @@ func (d *destinations) workingSessionHold(sessionID string) copyHold {
 // here (creditRowGivesWay): it stands for the credit rule alone, and a copy asked here is one the
 // event gives that session by a rule of its own.
 func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnamed bool) copyHold {
-	if _, ok := d.mentions.held[destination]; ok && !d.creditRowGivesWay(holds, key, destination) {
+	if _, ok := d.mentions.held[destination]; ok {
+		d.creditRowGivesWay(holds, key, destination)
 		return copyLeftToTheMention
 	}
 	state := holds.state(key)
 	if state == mentionAbandoned {
-		settled, err := d.comment.settleAbandoned(holds.outcomes.kind, key)
-		if err != nil {
-			d.failed = append(d.failed, err)
-			holds.outcomes.states[key] = mentionSending
-			return copyLeftToTheMention
-		}
-		state = settled
-		holds.outcomes.states[key] = settled
+		d.planMention(mentionAction{outcomes: holds.outcomes, key: key, state: state})
+		d.mentionPending = true
+		return copyLeftToTheMention
 	}
 	if unnamed && state > mentionSending && holds.liveUnnamed() {
 		// An attempt whose role this read could name no holder for is live, and nothing here
@@ -1220,57 +1234,22 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		if _, ok := d.delivered[destination]; ok {
 			return copyLeftToTheMention
 		}
-		if err := d.comment.holdFallbackCopy(holds.outcomes.kind, key, destination); err != nil {
-			d.failed = append(d.failed, err)
-			return copyLeftToTheMention
-		}
-		d.mentions.held[destination] = struct{}{}
-		d.mentions.unsettled[destination] = struct{}{}
+		d.planMention(mentionAction{
+			outcomes: holds.outcomes, key: key, destination: destination, state: state,
+		})
 		return copyLeftToTheMention
 	}
 	return copyGoes
 }
 
-// creditRowGivesWay reports whether the comment_fallback_copies row that owns destination is a
-// credit's row that gives way to the copy leftTo is asked for, and drops it when it is. A credit's
-// row (fallbackCopy.creditOf, destinations.holdCreditRow) is the copy of a session a document
-// credits alone, held for a mention of the comment that may yet name it, and decided by that
-// rule alone: the pass settles it with nothing sent where no mention of the comment failed to
-// reach that session (decideFallbackCopy). leftTo is asked for a session's own topic by every
-// route that reaches that session for a reason of its own - the session that claims the issue,
-// the session its route names, a member of the thread, a follower - and the credits filter
-// asks it only of a credit it keeps, so such a row would hold back a copy the event gives:
-// a reply backed off while it read that session as a credit, and retried after the session
-// claimed the issue or the issue was routed to it, would reach the claim's holder never
-// (dispatch://INFRA-1368's R1: "A person's comment on an issue that a session claims obliges one
-// session: the holder of the claim", TestACreditRowLeavesTheReplyToTheSessionTheRetryReads).
-//
-// So a credit's row that has published nothing - unsettled, or settled with nothing sent
-// (mentionDeliveries.creditRows) - is deleted (mentionComment.dropCreditRow), and the copy
-// follows the mention rule as any session's copy does: sent in the event's own list, held back
-// or held as a row of that session's own key. A row the pass published meanwhile stays, and owns
-// the copy it gave. A pass deciding the row as it is deleted records nothing, its record finding
-// no row; one that published it then did so under the key of that session's failed mention,
-// which the event's own copy carries too where the batch read that failure
-// (mentionDeliveries.fallbackKeys), so the host shows the comment once. A delete that fails
-// leaves the copy to the row and backs the event off, so it is read again.
-func (d *destinations) creditRowGivesWay(holds mentionHolds, key, destination string) bool {
+// creditRowGivesWay plans the deletion that lets an independent route take a credit's copy.
+// A row the fallback pass published since this read stays.
+func (d *destinations) creditRowGivesWay(holds mentionHolds, key, destination string) {
 	if _, credit := d.mentions.creditRows[destination]; !credit ||
 		holds.outcomes.kind != sessionMentions || destination != contracts.LegacyAgentSubject(key) {
-		return false
+		return
 	}
-	dropped, err := d.comment.dropCreditRow(destination)
-	if err != nil {
-		d.failed = append(d.failed, err)
-		return false
-	}
-	if !dropped {
-		return false
-	}
-	delete(d.mentions.held, destination)
-	delete(d.mentions.unsettled, destination)
-	delete(d.mentions.creditRows, destination)
-	return true
+	d.planMention(mentionAction{effect: mentionDropCredit, key: key, destination: destination})
 }
 
 // suppressesCurrentRoute applies a create-time suppression to the route that was resolved
@@ -2499,4 +2478,60 @@ func fallbackDelivered(records []fallbackRecord, at time.Time) graphWrite {
 		}
 	}
 	return write
+}
+
+func (action mentionAction) same(other mentionAction) bool {
+	return action.effect == other.effect && action.commentID == other.commentID &&
+		action.outcomes.kind == other.outcomes.kind && action.key == other.key &&
+		action.destination == other.destination && action.state == other.state
+}
+
+func (d *destinations) planMention(action mentionAction) {
+	for _, prior := range d.actions {
+		if action.same(prior) {
+			return
+		}
+	}
+	d.actions = append(d.actions, action)
+}
+
+func (action mentionAction) apply(comment mentionComment, mentions mentionDeliveries) error {
+	if action.commentID != "" {
+		comment.id = action.commentID
+	}
+	switch action.effect {
+	case mentionHoldCredit:
+		if _, owned := mentions.held[action.destination]; owned {
+			return nil
+		}
+	case mentionDropCredit:
+		dropped, err := comment.dropCreditRow(action.destination)
+		if err == nil && dropped {
+			delete(mentions.held, action.destination)
+			delete(mentions.unsettled, action.destination)
+			delete(mentions.creditRows, action.destination)
+		}
+		return err
+	case mentionReopenCredit:
+		return comment.reopenCreditRow(action.destination)
+	case mentionAttemptEffect:
+		if action.state == mentionAbandoned {
+			state, err := comment.settleAbandoned(action.outcomes.kind, action.key)
+			if err != nil {
+				action.outcomes.states[action.key] = mentionSending
+				return err
+			}
+			action.outcomes.states[action.key] = state
+			return nil
+		}
+	}
+	if err := comment.holdFallbackCopy(action.outcomes.kind, action.key, action.destination); err != nil {
+		return err
+	}
+	mentions.held[action.destination] = struct{}{}
+	mentions.unsettled[action.destination] = struct{}{}
+	if action.effect == mentionHoldCredit {
+		mentions.creditRows[action.destination] = struct{}{}
+	}
+	return nil
 }

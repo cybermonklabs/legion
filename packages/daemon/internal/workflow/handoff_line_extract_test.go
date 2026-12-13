@@ -31,7 +31,7 @@ func TestTheHandoffLineExtractIsTheFieldsTheTaskWrites(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Testing}
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-7", HandoffVersion: 7}
 	filled := strings.NewReplacer("{word}", handoffWord(handoff.Role), "{version}", strconv.Itoa(handoff.HandoffVersion)).Replace(fields)
-	written := readTaskOf(t, task(issue, WorkingCopy(issue, nil), handoff, nil, PhaseMove{})).lines
+	written := readTaskOf(t, composedTask(t, issue, WorkingCopy(issue, nil), handoff, nil, PhaseMove{})).lines
 	if !strings.Contains("\n"+strings.Join(written, "\n")+"\n", "\n"+filled+"\n") {
 		t.Errorf("task writes the lines\n%q\nand %s, filled, is\n%q\nwhich the task does not hold as its lines in a row: change the two in one commit", written, handoffLineExtract, filled)
 	}

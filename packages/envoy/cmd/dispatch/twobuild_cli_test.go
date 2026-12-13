@@ -5,16 +5,6 @@
 
 package main
 
-// The two-build suite's CLI half runs this tree's dispatch command with bun (currentCLI),
-// which loads bin/dispatch.ts and its imports: envoy-client's sources and
-// cipher-client's with them, which are reads here, and some of contracts' modules, which are
-// not: check-ts-filters.sh builds that entry (ci_ts_programs.py, BUNDLES), writes the
-// contracts modules its bundle loads into the listed blocks of dispatch_two_builds_go,
-// dispatch_two_builds and dispatch_browser and holds those blocks to them, and rule 9's second
-// direction passes over those blocks' patterns.
-//ci:reads packages/envoy-client/bin/dispatch.ts currentCLI runs `bun ../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command
-//ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which currentCLI runs, imports src/dispatch-cli.ts
-
 import (
 	"bytes"
 	"encoding/json"
@@ -27,8 +17,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,21 +31,56 @@ const cliSession = "twobuild-cli"
 
 // cliBuild is one build's `dispatch` command: how it is run, and what a failure calls it.
 type cliBuild struct {
-	name string
-	argv []string
+	name  string
+	argv  []string
+	input twoBuildInput
 }
 
 func (b *twoBuilds) previousCLI() cliBuild {
-	return cliBuild{name: "previous build's CLI", argv: []string{"bun", b.build.path("dispatch.js")}}
+	return cliBuild{name: "previous build's CLI", argv: []string{"bun", b.build.path("dispatch.js")},
+		input: b.build.executable().input}
 }
 
-func currentCLI(t *testing.T) cliBuild {
+var twoBuildCLI struct {
+	sync.Once
+	path string
+	err  error
+}
+
+func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
-	entry, err := filepath.Abs(filepath.Join("..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
-	if err != nil {
-		t.Fatalf("resolve the current CLI: %v", err)
+	checkout := b.executable.input.Directory
+	twoBuildCLI.Do(func() {
+		// testtmp can end the row; a completed Once must still leave later rows an error.
+		twoBuildCLI.err = errors.New("the current CLI build did not finish")
+		// Bun interprets '?' and '\\' in module paths.
+		base := filepath.Dir(testtmp.Without(t, "", "?\\"))
+		script := filepath.Join(checkout, "..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh")
+		ctx := testwait.Context(t)
+		// A sibling survives the selecting row's cleanup; TestMain removes it after all rows.
+		dir, err := os.MkdirTemp(base, "twobuild-cli-")
+		if err != nil {
+			twoBuildCLI.err = err
+			return
+		}
+		twoBuildCLIDir = dir
+		cmd := exec.CommandContext(ctx, "bash", script, dir)
+		cmd.Dir = checkout
+		if output, err := cmd.CombinedOutput(); err != nil {
+			twoBuildCLI.err = fmt.Errorf("bundle the current CLI: %w\n%s", err, output)
+			return
+		}
+		twoBuildCLI.path = filepath.Join(dir, "dispatch.js")
+		twoBuildCLI.err = nil
+	})
+	if twoBuildCLI.err != nil {
+		t.Fatal(twoBuildCLI.err)
 	}
-	return cliBuild{name: "current build's CLI", argv: []string{"bun", entry}}
+	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, "build-dispatch-cli.sh", checkout, b.executable.input.CheckoutCommit)
+	// The bundle is no control, whichever server this pair runs: its input takes the server's
+	// checkout and commit, never the server's Control.
+	input := twoBuildInput{Directory: checkout, CheckoutCommit: b.executable.input.CheckoutCommit}
+	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: input}
 }
 
 // cliRun is one run of a CLI.
@@ -71,6 +98,11 @@ func (r cliRun) String() string {
 // HOME and DISPATCH_STATE_DIR are home, so it reads no developer's envoy.json.
 func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args ...string) cliRun {
 	t.Helper()
+	component, err := twoBuildDigests.open(c.argv[1])
+	if err != nil {
+		t.Fatalf("measure %s's bundle: %v", c.name, err)
+	}
+	component.requirePath(t, c.argv[1])
 	cmd := exec.CommandContext(testwait.Context(t), c.argv[0], append(slices.Clone(c.argv[1:]), args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
@@ -87,7 +119,11 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", c.name, err)
+	}
+	err = cmd.Wait()
+	component.requirePath(t, c.argv[1])
 	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
 	switch {
@@ -96,6 +132,13 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	case err != nil:
 		t.Fatalf("run %s %v: %v", c.name, args, err)
 	}
+	path, err := filepath.Abs(c.argv[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "cli", Input: c.input,
+		Component: "dispatch.js", Path: path, SHA256: component.sha256, Measurement: "pre-post-path-identity",
+		PID: cmd.Process.Pid, Address: server.url(""), ServerPID: server.Cmd.Process.Pid, ExitCode: &run.code})
 	return run
 }
 
@@ -146,7 +189,7 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 		server, other *dispatchProcess
 	}{
 		{builds.previousCLI(), builds.current(), builds.previous()},
-		{currentCLI(t), builds.previous(), builds.current()},
+		{builds.currentCLI(t), builds.previous(), builds.current()},
 	} {
 		t.Run(direction.cli.name+" against the "+builds.buildName(direction.server), func(t *testing.T) {
 			requireCLIRoundTrip(t, direction.cli, direction.server, direction.other,

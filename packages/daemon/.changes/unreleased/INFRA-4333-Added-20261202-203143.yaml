@@ -1,15 +1,13 @@
 kind: Added
 body: |-
-  A merge forward at a step of a role the deployment defines reaches that step's role as it
-  reaches Legion's own workers: a head in conflict with its base sends the implementer a
-  `merge-forward-ask` and the role of the running step a `merge-forward-hold`, the landing sends
-  that role a `merge-forward-landed` naming the new head, each a record of fields whose steps its
-  reader's prompt gives, and its completion at the head the merge replaced is refused
-  `HANDOFF_HEAD_MERGED_FORWARD`.
-  It is asked only from the implementer's place on the task's line on, so a step before the
-  implementer asks none. A hold or landed message to a role the deployment no longer defines ends
-  undelivered and wakes no claim. No task's plan can name a role of the deployment in this
-  release: `register_plan` and `default_steps` take Legion's roles alone.
+  A merge forward at a step of a deployment or plan role reaches that step's agent.
+  A conflicting head sends the task's implementation-step agent a `merge-forward-ask`.
+  In the default steps, that agent is the implementer.
+  The running step's worker gets a `merge-forward-hold`, then a `merge-forward-landed`
+  record naming the new head; the reader's prompt gives the response to each record.
+  A completion at the replaced head is refused `HANDOFF_HEAD_MERGED_FORWARD`.
+  The request starts at the task's implementation step, not necessarily the implementer's.
+  A hold or landed message to a role neither the plan nor deployment defines ends undelivered.
 time: 2026-12-02T20:31:43Z
 custom:
     Issue: INFRA-4333

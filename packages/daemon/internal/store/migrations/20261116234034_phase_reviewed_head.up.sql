@@ -45,20 +45,16 @@
 -- one stored, whose text can end with words of the same shape, and a task an operator wrote. Every
 -- row the release before stored takes the column's default, false. The add rewrites no row.
 --
--- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists — so the way back is the transaction below, run with the daemon stopped:
+-- A later release renders tasks as records and puts the pair on a line of its own
+-- (reviewround.Ending), rather than after a space. The way back below strips only the latter
+-- form. A rollback past the record-rendering release is a roll forward, as
+-- docs/rollbacks/sections/rolling-back-the-release-that-carries-a-persons-words-in-the-daemons-texts.md
+-- explains; this block does not convert its records to the earlier release's tasks.
 --
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   update phases set entry_task = regexp_replace(entry_task, ' Last reviewed commit: ([0-9a-f]{40}|none)\. Review entry: ([0-9]+|none)\.$', '') where role = 'reviewer';
---   update pending_task_deliveries set task = regexp_replace(task, ' Last reviewed commit: ([0-9a-f]{40}|none)\. Review entry: ([0-9]+|none)\.$', '') where round_named;
---   update outbox set payload = jsonb_set(payload, '{task}', to_jsonb(regexp_replace(payload->>'task', ' Last reviewed commit: ([0-9a-f]{40}|none)\. Review entry: ([0-9]+|none)\.$', ''))) where kind = 'supervise' and payload ? 'roundNamed' and payload ? 'task';
---   update outbox set payload = payload - 'roundNamed' where kind = 'supervise' and payload ? 'roundNamed';
---   alter table pending_task_deliveries drop column if exists round_named;
---   alter table phases drop column if exists reviewed_head;
---   delete from schema_version where version = 20261116234034;
---   commit;
---   SQL
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its
+-- last paragraph (migrations.WayBack), run with the daemon stopped through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 --
 -- The first three statements take the daemon's last two sentences off each task this release
 -- stored with them: a reviewer's row, a pending delivery that carries the fact, and a supervise
@@ -81,6 +77,16 @@
 -- round of each issue then in review reads the whole change, and each task this release queued is
 -- sent after the roll-forward ending with the daemon's sentences naming no commit and no entry:
 -- its reviewer reads the whole change.
+--
+-- begin;
+-- update phases set entry_task = regexp_replace(entry_task, ' Last reviewed commit: ([0-9a-f]{40}|none)\. Review entry: ([0-9]+|none)\.$', '') where role = 'reviewer';
+-- update pending_task_deliveries set task = regexp_replace(task, ' Last reviewed commit: ([0-9a-f]{40}|none)\. Review entry: ([0-9]+|none)\.$', '') where round_named;
+-- update outbox set payload = jsonb_set(payload, '{task}', to_jsonb(regexp_replace(payload->>'task', ' Last reviewed commit: ([0-9a-f]{40}|none)\. Review entry: ([0-9]+|none)\.$', ''))) where kind = 'supervise' and payload ? 'roundNamed' and payload ? 'task';
+-- update outbox set payload = payload - 'roundNamed' where kind = 'supervise' and payload ? 'roundNamed';
+-- alter table pending_task_deliveries drop column if exists round_named;
+-- alter table phases drop column if exists reviewed_head;
+-- delete from schema_version where version = 20261116234034;
+-- commit;
 alter table phases add column reviewed_head text not null default '';
 
 update phases set entry_task = entry_task || ' Last reviewed commit: none. Review entry: ' || entry || '.'

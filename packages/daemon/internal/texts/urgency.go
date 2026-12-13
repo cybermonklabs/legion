@@ -25,7 +25,9 @@ type Variant struct {
 	// running step where the issue stands in its own phase: its reader's own where the reader
 	// works one, and, for the architect, the first such role that is not the architect. While the
 	// issue is held it names no role.
-	Role claim.Role `json:"role,omitempty"`
+	Role     claim.Role `json:"role,omitempty"`
+	StepType string     `json:"step_type,omitempty"`
+	Verdict  string     `json:"verdict,omitempty"`
 	// Phase is the phase that the text names: the phase that ended, or the issue's phase.
 	Phase phase.Phase `json:"phase,omitempty"`
 	// To is the phase that a phase-finished notice's move went to.

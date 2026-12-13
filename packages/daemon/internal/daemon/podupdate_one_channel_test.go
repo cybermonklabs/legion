@@ -9,6 +9,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -177,13 +178,8 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	}
 }
 
-// The reviewer creates no commit and pushes nothing (its role part), so the ask a pod round sends
-// it names no branch to push to, and its steps of background work ask it to commit nothing a
-// subagent made (texts.UpdateBackgroundStepNoCommit, texts.UpdateLateBackgroundWorkNoCommit). A
-// role that commits is still told to push its commits and what its subagents made: the
-// implementer, and the merger, which makes and pushes the merge of the base forward in merging
-// (roles/merger.md), whose unpushed merge commit the pod's replacement would lose.
-func TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush(t *testing.T) {
+// All roles receive one preservation message for the same update round.
+func TestPodUpdateSendsTheSameMessageToEveryRole(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleReviewer), readyWorker(claim.RoleMerger))
@@ -204,13 +200,8 @@ func TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush(t *testing.T) {
 		if !asked {
 			t.Fatalf("the %s was asked nothing, want one ask", role)
 		}
-		push, background, late := claim.IssueBranch(podUpdateIssue), texts.UpdateBackgroundStep, texts.UpdateLateBackgroundWork
-		if role == claim.RoleReviewer {
-			push, background, late = "", texts.UpdateBackgroundStepNoCommit, texts.UpdateLateBackgroundWorkNoCommit
-		}
-		if ask.PushTo != push || ask.BackgroundWork != background || ask.LateBackgroundWork != late {
-			t.Errorf("the ask to the %s has push_to %q, background_work %q and late_background_work %q; want %q, %q and %q",
-				role, ask.PushTo, ask.BackgroundWork, ask.LateBackgroundWork, push, background, late)
+		if !reflect.DeepEqual(ask.Record(podUpdateIssue), told[roles[0]].Record(podUpdateIssue)) {
+			t.Errorf("the %s received a different update record:\n%+v", role, ask.Record(podUpdateIssue))
 		}
 	}
 }
@@ -327,7 +318,7 @@ func TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing(t *testing.T
 		Session: "ses_other", SessionFile: "/sessions/other.jsonl", Locator: podUpdateLocator(token, other, otherPod)}); err != nil {
 		t.Fatalf("seed the operator's spawn of %s: %v", other, err)
 	}
-	stored, err := rig.sup.Claims(rig.ctx)
+	stored, err := rig.sup.IssueClaims(rig.ctx, other)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

@@ -100,8 +100,7 @@ var ghFormattedValues = map[string]string{
 	"ghRelay.failed: %s strings.Join(strings.Fields(cause), \" \")":    "the upstream transport error after credential and query redaction, reduced to one line",
 	"ghConfigShape: %w err":                                            "a read error of a file of the gh directory GH_CONFIG_DIR names, a configured path",
 	"ghWrapperPath: %w err":                                            "a read error of the wrapper's own path on PATH",
-	"runGhChild: %w cause":                                             "the cause of a stop: a signal or a deadline",
-	"runGhChild: %w err (2 places)":                                    "exec's error of starting LEGION_GH_PATH, a configured path",
+	"ghRunError: %w err":                                               "exec's error of starting or waiting for LEGION_GH_PATH, a configured path, or the cause of a stop: a signal or a deadline",
 	"ghCallLogValue: strconv.Quote(ghCallLogCut(value))":               "the call log's fields (role, issue, a placed repository, gh's command path, a visibility), no refusal",
 	"appendGhCallLog: %s ghCallLogValue(commandPath)":                  "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ISSUE\"])":        "the call log's field, quoted by ghCallLogValue",
@@ -121,7 +120,7 @@ var ghFormattedValues = map[string]string{
 	"refuseLegionGhAsRealGh: %q gh":                                    "LEGION_GH_PATH, a configured path, no argument of the call",
 	"refuseLegionGhAsRealGh: %s gh":                                    "LEGION_GH_PATH, a configured path, no argument of the call",
 	"ghUnsetRefusal: %s name":                                          "the name of an environment variable",
-	"runGhChild: %s gh (3 places)":                                     "LEGION_GH_PATH, a configured path",
+	"ghRunError: %s gh":                                                "LEGION_GH_PATH, a configured path",
 }
 
 // No refusal of legion gh formats a person's value itself: every place in this package's gh*.go

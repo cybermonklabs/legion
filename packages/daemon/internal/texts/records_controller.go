@@ -1,6 +1,7 @@
 package texts
 
 import (
+	"bytes"
 	"encoding/json"
 	"time"
 
@@ -52,17 +53,17 @@ type TickRecord struct {
 // for one. It carries no line: record.SlotsReading's Line writes these same counts as a sentence,
 // and a record states each fact once.
 type SlotsReading struct {
-	InUse              int               `json:"inUse"`
-	Cap                int               `json:"cap"`
-	P0                 int               `json:"p0"`
-	Working            StateCount        `json:"working"`
-	Stopped            StateCount        `json:"stopped"`
-	Person             StateCount        `json:"person"`
-	Issue              StateCount        `json:"issue"`
-	Idle               StateCount        `json:"idle"`
-	WaitOnlyForSlot    StateCount        `json:"waitOnlyForSlot"`
-	StartedWithoutSlot StateCount        `json:"startedWithoutSlot"`
-	BelowFirstWaiting  BelowFirstWaiting `json:"belowFirstWaiting"`
+	InUse              int                `json:"inUse"`
+	Cap                int                `json:"cap"`
+	P0                 int                `json:"p0"`
+	Working            StateCount         `json:"working"`
+	Stopped            StateCount         `json:"stopped"`
+	Person             StateCount         `json:"person"`
+	Issue              StateCount         `json:"issue"`
+	Idle               StateCount         `json:"idle"`
+	WaitOnlyForSlot    StateCount         `json:"waitOnlyForSlot"`
+	StartedWithoutSlot StateCount         `json:"startedWithoutSlot"`
+	BelowFirstWaiting  *BelowFirstWaiting `json:"belowFirstWaiting,omitempty"`
 }
 
 // StateCount is one count of a slots reading and the oldest time among the counted, absent where
@@ -306,14 +307,37 @@ func TreeStalledChoices() []string { return []string{DecideAskRole, DecideBacklo
 // TreeMember is one issue of a stopped tree: its key, its phase, each role whose turn it is (Turns:
 // the role of each running step where the issue stands, each once in task id order, or the role of
 // the step a stop ended for a member held for its stopped task; absent where no role works the
-// phase), and its pull request with that pull request's state (each empty where the record holds
-// none).
+// phase), and every pull request with its state.
 type TreeMember struct {
-	Key              string       `json:"key"`
-	Phase            phase.Phase  `json:"phase"`
-	Turns            []claim.Role `json:"turns,omitempty"`
-	PullRequest      string       `json:"pull_request"`
-	PullRequestState string       `json:"pull_request_state"`
+	Key          string            `json:"key"`
+	Phase        phase.Phase       `json:"phase"`
+	Turns        []claim.Role      `json:"turns,omitempty"`
+	PullRequests []TreePullRequest `json:"pull_requests,omitempty"`
+}
+
+type TreePullRequest struct {
+	PullRequest string `json:"pull_request"`
+	State       string `json:"state"`
+}
+
+// UnmarshalJSON reads queued single-PR members without keeping a second published shape.
+func (m *TreeMember) UnmarshalJSON(data []byte) error {
+	type wire TreeMember
+	var decoded struct {
+		wire
+		PullRequest      string `json:"pull_request"`
+		PullRequestState string `json:"pull_request_state"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	*m = TreeMember(decoded.wire)
+	if len(m.PullRequests) == 0 && decoded.PullRequest != "" {
+		m.PullRequests = []TreePullRequest{{PullRequest: decoded.PullRequest, State: decoded.PullRequestState}}
+	}
+	return nil
 }
 
 // ArchitectStalledRecord is the notice that a root's own architect has stalled (admit's
@@ -392,6 +416,7 @@ const (
 type PodWaitHeldRecord struct {
 	NoticeHead
 	WaitingRoles []claim.Role     `json:"waiting_roles"`
+	Waiting      []PodWaiterFacts `json:"pod_waiting,omitempty"`
 	Pod          string           `json:"pod,omitempty"`
 	LacksSlot    claim.Agent      `json:"lacks_slot,omitempty"`
 	LacksRole    claim.Role       `json:"lacks_role,omitempty"`
@@ -400,6 +425,22 @@ type PodWaitHeldRecord struct {
 	IdleMinutes  int              `json:"idle_minutes,omitempty"`
 	RoundOpens   *bool            `json:"round_opens,omitempty"`
 	RetryAfter   string           `json:"retry_after,omitempty"`
+	Limit        string           `json:"limit,omitempty"`
+	LimitValue   *int             `json:"limit_value,omitempty"`
+	Pause        int64            `json:"pause_id,omitempty"`
+}
+
+// PodWaiterFacts identifies the role, agent slot and task branch that a pod cannot serve. PlanRole
+// says the slot is named for another role and was judged without reading the plan, so Role may be
+// a plan-defined role rather than a deployment-defined one.
+type PodWaiterFacts struct {
+	Role        claim.Role  `json:"role"`
+	Slot        claim.Agent `json:"slot,omitempty"`
+	Branch      string      `json:"branch,omitempty"`
+	LacksSlot   bool        `json:"lacks_slot,omitempty"`
+	LacksRole   bool        `json:"lacks_role,omitempty"`
+	LacksBranch bool        `json:"lacks_branch,omitempty"`
+	PlanRole    bool        `json:"plan_role,omitempty"`
 }
 
 // The words of what holds the pod a pod-wait-held notice names (PodWaitHeldRecord.Holds). A
@@ -412,10 +453,13 @@ type PodWaitHeldRecord struct {
 // (PodHeldUnpushedWork), or the last read failed (PodHeldWorkspaceUnread). Each of these is told
 // once for each wait, by the start's fence.
 const (
-	PodHeldBySuspension    = "suspension"
-	PodHeldNoIdleRelease   = "no-idle-release"
-	PodHeldUnpushedWork    = "unpushed-work"
-	PodHeldWorkspaceUnread = "workspace-unread"
+	PodHeldBySuspension      = "suspension"
+	PodHeldNoIdleRelease     = "no-idle-release"
+	PodHeldUnpushedWork      = "unpushed-work"
+	PodHeldWorkspaceUnread   = "workspace-unread"
+	PodHeldWorkspaceNoReader = "workspace-no-reader"
+	PodHeldPause             = "pause"
+	PodHeldLimits            = "limits"
 )
 
 // SuspendedClaim is one claim whose suspension keeps the pod a pod-wait-held notice names (the
@@ -522,4 +566,22 @@ type GiveUp struct {
 	ID       int64  `json:"id"`
 	Consumer string `json:"consumer"`
 	Subject  string `json:"subject"`
+}
+
+// ArchitectEscalationRecord carries the architect's bounded request to the controller.
+type ArchitectEscalationRecord struct {
+	NoticeHead
+	Role   claim.Role           `json:"role,omitempty"`
+	Reason string               `json:"reason,omitempty" texts:"words"`
+	Words  map[string]WordsMeta `json:"words,omitempty"`
+}
+
+// StallStoppedRecord is an operational alert, not work for the controller.
+type StallStoppedRecord struct {
+	NoticeHead
+	Role     claim.Role `json:"role,omitempty"`
+	CallTool string     `json:"call_tool,omitempty"`
+	CallID   string     `json:"call_id,omitempty"`
+	Stop     string     `json:"stop,omitempty"`
+	Exits    int        `json:"exits,omitempty"`
 }

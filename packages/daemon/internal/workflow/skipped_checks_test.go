@@ -19,7 +19,7 @@ import (
 // 5 that no group names with a word GitHub gives a run that did not pass: action_required, stale,
 // startup_failure), 5 GitHub skipped (3 in the skipped group with the word, 1 by the word alone, as
 // a settlement whose skipped group the decoder could not read, and 1 by the group alone, as a
-// listener that sends no word), and 30 that passed (20 success, 5 neutral, and 5 with no word,
+// listener that sends no word), 5 neutral, and 25 that passed (20 success and 5 with no word,
 // "unit tests", which the seeded round holds, among them). 30 commit statuses, 3 in state failure
 // or error.
 func sixtyChecks() (intake.PullRequestChecks, []string, map[string]string) {
@@ -89,6 +89,7 @@ type checksTally struct {
 	text           string
 	notPassed      []texts.CheckConclusion
 	skipped        []string
+	neutral        []string
 	statuses       []texts.StatusState
 	passed         int
 	passedStatuses int
@@ -137,8 +138,11 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 		t.Fatalf("no approved-round-stuck message")
 	}
 	reviewing := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing}
-	assignment := PhaseAssignment(reviewing, WorkingCopy(reviewing, nil), record.PhaseRow{}, &pr,
+	assignment, err := PhaseAssignment(reviewing, WorkingCopy(reviewing, nil), record.PhaseRow{}, &pr,
 		PhaseMove{Retried: "architect", Stuck: &StuckRound{Cause: texts.CauseMergeState, Head: headOne, MergeState: string(record.MergeStateBehind)}})
+	if err != nil {
+		t.Fatalf("compose the reviewing assignment: %v", err)
+	}
 	kept := keptStatuses(pr, headOne)
 	wakeFact := fact
 	wakeFact.Statuses = kept
@@ -151,30 +155,35 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 		return *n
 	}
 	return []checksTally{
-		{"ci-settled (builder)", settled.NotPassed, settled.Skipped, settled.NotPassedStatuses, settled.Passed, settled.PassedStatuses, settled.ListPassed,
+		{"ci-settled (builder)", settled.NotPassed, settled.Skipped, settled.Neutral, settled.NotPassedStatuses, settled.Passed, settled.PassedStatuses, settled.ListPassed,
 			settled.Phase, true, settled},
-		{"ci-settled (queued)", told.NotPassed, told.Skipped, told.NotPassedStatuses, told.Passed, told.PassedStatuses, told.ListPassed, told.Phase, true, told},
-		{"review-stuck", stuck[0].NotPassed, stuck[0].Skipped, stuck[0].NotPassedStatuses, deref(stuck[0].Passed), stuck[0].PassedStatuses, stuck[0].ListPassed,
+		{"ci-settled (queued)", told.NotPassed, told.Skipped, told.Neutral, told.NotPassedStatuses, told.Passed, told.PassedStatuses, told.ListPassed, told.Phase, true, told},
+		{"review-stuck", stuck[0].NotPassed, stuck[0].Skipped, stuck[0].Neutral, stuck[0].NotPassedStatuses, deref(stuck[0].Passed), stuck[0].PassedStatuses, stuck[0].ListPassed,
 			stuck[0].Phase, false, stuck[0]},
-		{"approved-round-stuck", approved.NotPassed, approved.Skipped, approved.NotPassedStatuses, approved.Passed, approved.PassedStatuses, approved.ListPassed,
+		{"approved-round-stuck", approved.NotPassed, approved.Skipped, approved.Neutral, approved.NotPassedStatuses, approved.Passed, approved.PassedStatuses, approved.ListPassed,
 			"", false, approved},
-		{"phase-assignment", assignment.NotPassed, assignment.Skipped, assignment.NotPassedStatuses, deref(assignment.Passed), assignment.PassedStatuses,
+		{"phase-assignment", assignment.NotPassed, assignment.Skipped, assignment.Neutral, assignment.NotPassedStatuses, deref(assignment.Passed), assignment.PassedStatuses,
 			assignment.ListPassed, assignment.Phase, false, assignment},
-		{"pod-wake", wake.NotPassed, wake.Skipped, wake.NotPassedStatuses, deref(wake.Passed), wake.PassedStatuses, wake.ListPassed, wake.Phase, true, wake},
+		{"pod-wake", wake.NotPassed, wake.Skipped, wake.Neutral, wake.NotPassedStatuses, deref(wake.Passed), wake.PassedStatuses, wake.ListPassed, wake.Phase, true, wake},
 	}
 }
 
 // dispatch://INFRA-3686 R3 with dispatch://INFRA-4135 R1 (the check c-daemon-texts-are-facts):
 // each text of a head of 60 checks, 25 failed or cancelled or concluded another word that is no
-// pass and 5 skipped, names the 25 with GitHub's word, the 5 skipped as skipped, counts the 30
-// checks that passed and, apart from them, the 27 statuses that passed, names gh pr checks with
-// the pull request and its repository, and the settlement and the wake name the phase.
+// pass and 5 skipped, names the 25 with GitHub's word, the 5 skipped as skipped, the 5 neutral as
+// neutral, counts the 25 checks that passed and, apart from them, the 27 statuses that passed,
+// names gh pr checks with the pull request and its repository, and the settlement and the wake
+// name the phase.
 func TestEveryTextOfASixtyCheckHeadNamesItsSkippedChecksSkipped(t *testing.T) {
 	t.Parallel()
 	_, skipped, conclusion := sixtyChecks()
+	neutral := []string{"n00", "n01", "n02", "n03", "n04"}
 	for _, got := range sixtyCheckTexts(t) {
 		if !slices.Equal(got.skipped, skipped) {
 			t.Errorf("%s names %v skipped, want %v", got.text, got.skipped, skipped)
+		}
+		if !slices.Equal(got.neutral, neutral) {
+			t.Errorf("%s names %v neutral, want %v", got.text, got.neutral, neutral)
 		}
 		if len(got.notPassed) != 25 {
 			t.Errorf("%s names %d checks that did not pass, want 25: %v", got.text, len(got.notPassed), got.notPassed)
@@ -187,8 +196,8 @@ func TestEveryTextOfASixtyCheckHeadNamesItsSkippedChecksSkipped(t *testing.T) {
 		if len(got.statuses) != 3 {
 			t.Errorf("%s names %d statuses that did not pass, want 3", got.text, len(got.statuses))
 		}
-		if got.passed != 30 || got.passedStatuses != 27 {
-			t.Errorf("%s counts %d checks and %d statuses that passed, want the 30 checks and, apart, the 27 statuses", got.text, got.passed, got.passedStatuses)
+		if got.passed != 25 || got.passedStatuses != 27 {
+			t.Errorf("%s counts %d checks and %d statuses that passed, want the 25 checks and, apart, the 27 statuses", got.text, got.passed, got.passedStatuses)
 		}
 		if got.listPassed != "gh pr checks 42 --repo sjawhar/legion" {
 			t.Errorf("%s lists them with %q", got.text, got.listPassed)

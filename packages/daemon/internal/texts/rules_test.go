@@ -197,3 +197,38 @@ func TestACISettlementReadsTheRoleOfARunningStepAsTheWorkerOfThePhase(t *testing
 		}
 	}
 }
+
+func TestPhaseFinishedUrgencyUsesTheDeclaredStepType(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v    Variant
+		want Urgency
+	}{
+		{"custom implementation", Variant{Role: "builder", Phase: phase.Step, To: phase.Step, StepType: "implementation"}, Low},
+		{"custom testing", Variant{Role: "checker", Phase: phase.Step, To: phase.Step, StepType: "testing"}, Low},
+		{"failed custom review", Variant{Role: "auditor", Phase: phase.Step, To: phase.Step, StepType: "review", Verdict: "fail"}, Low},
+		{"passed custom review", Variant{Role: "auditor", Phase: phase.Step, To: phase.Step, StepType: "review", Verdict: "pass"}, Med},
+		{"builtin role at planning step", Variant{Role: claim.RoleImplementer, Phase: phase.Step, To: phase.Step, StepType: "planning"}, Med},
+		{"owner acceptance follows", Variant{Role: "builder", Phase: phase.Step, To: phase.Accepting, StepType: "implementation"}, Med},
+		{"legacy row names no destination", Variant{Role: "builder", Phase: phase.Step, StepType: "implementation"}, Med},
+	} {
+		if got := UrgencyOf(PhaseFinished, claim.RoleArchitect, tc.v); got != tc.want {
+			t.Errorf("%s: urgency = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestWorkerRecordsDeclareDeploymentAndPlanReaders(t *testing.T) {
+	for _, kind := range []Kind{PhaseAssignment, PhaseResume, CheckLook, PodWake, DesignNews, ChildrenMerged, RelaunchNote,
+		BranchStartNote, CISettled, GateMoved, MemoryKill, HookPrompt, CapPrompt, UpdateAsk, MergeForwardAsk,
+		MergeForwardHold, MergeForwardLanded, IdleReleaseDeclined, PodKept, PhaseEnded, MergeForwardDropped,
+		MergeForwardWithdrawn, ConflictNotice, ClosedTurn} {
+		entry, ok := Lookup(kind)
+		if !ok || !entry.Reads("checker") || entry.Reads(claim.RoleController) && kind != RelaunchNote {
+			t.Errorf("%s has wrong custom-worker readers: %+v", kind, entry)
+		}
+	}
+	if entry, _ := Lookup(CapPrompt); !entry.Reads(claim.RolePlanner) {
+		t.Fatal("the cap does not reach the planner")
+	}
+}

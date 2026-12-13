@@ -175,16 +175,9 @@ func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *test
 	h.wantPrompts(sent)
 }
 
-// The rule is a tree's root architect's, and only for a request that carries an entry it raised
-// and a held task that carries an entry of its own: in every other case an unconfirmed pending
-// task refuses a newer one, as it did before. A phase worker's claim holding a task of the run
-// before is refused, which this test is the one to pin: the daemon's
-// TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask starts with no entry, so it never
-// reaches the role test. So is a root architect's request of no entry, which hands the architect
-// no newer entry's work, and a root architect's request of a newer entry behind a wake's task,
-// which carries no entry (the workflow's wakeRow): it is the record that says why the pod came
-// back, which no entry's task says, so no entry's task takes its place (Delivery.SupersededBy).
-// In each the older task is the one the agent is sent once it comes up.
+// A phase worker's pending task can yield only to another plan task, which these rows never
+// name. A wake names no phase entry, so an architect's newer entry cannot replace it either:
+// the wake carries the reason the pod returned, which an entry's task does not.
 func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T) {
 	for _, held := range holdings {
 		for _, c := range []struct {

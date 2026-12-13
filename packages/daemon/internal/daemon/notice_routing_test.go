@@ -48,13 +48,20 @@ type holderPublisher struct {
 }
 
 func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, urgency texts.Urgency, key string) (string, error) {
-	published := outboxPublish{topic: topic, message: message, key: key, payload: payload, urgency: urgency}
+	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), urgency: urgency}
 	_, err := p.answer(&published)
 	return published.holder, err
 }
 
 func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, urgency texts.Urgency, key string) (bool, error) {
-	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: payload, urgency: urgency, keep: true})
+	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), urgency: urgency, keep: true})
+}
+
+func unmarked(payload any) any {
+	if marked, ok := payload.(markedNotice); ok {
+		return marked.Notice
+	}
+	return payload
 }
 
 // answer is the one body of both publishes: whether the listener kept the message, and its

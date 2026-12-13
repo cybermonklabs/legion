@@ -29,12 +29,12 @@ const capPromptHead = "26973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 // took among them (workflow's recordRound, the daemon's capPrompt). The issue stands in reviewing
 // with two counted rounds behind it, its tester's claim released, and the review App's request for
 // changes, applied through the workflow engine as the daemon applies it, is the third: the move
-// writes the cap's prompt to each of the implementer, the tester and the reviewer. The outbox then
-// runs the rows as the daemon does. The reviewer and the implementer hold their topics
-// (holderPublisher), and each is handed the prompt once. The tester's first attempt wakes its
-// released pod and publishes nothing; the attempt after the wake publishes with keep, and the
-// listener keeps the prompt for the role's next holder, which is the woken session. No row of the
-// prompt is left.
+// writes the cap's prompt to each of the planner, the implementer, the tester and the reviewer of
+// the default steps. The outbox then runs the rows as the daemon does. The planner, the
+// implementer and the reviewer hold their topics (holderPublisher), and each is handed the prompt
+// once. The tester's first attempt wakes its released pod and publishes nothing; the attempt after
+// the wake publishes with keep, and the listener keeps the prompt for the role's next holder,
+// which is the woken session. No row of the prompt is left.
 //
 // The control is the prompt sent as a role_message row, which the daemon drops for a role whose
 // pod is released, with no wake (roleMessage): the tester's claim stays released and nothing keeps
@@ -46,9 +46,9 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", publisher, quietLogger())
 	holdSlot(t, pool, "LEGION-208")
 	// The move starts the implementer, whose start provisions the issue's working copy.
-	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+	runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-	}
+	}}
 	records := runner.records
 	const reviewApp = "legion-reviewer[bot]"
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
@@ -119,22 +119,25 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	if len(reviewed) != 1 {
 		t.Fatalf("the reviewer's topic was handed the cap's prompt %d times (%q), want once", len(reviewed), reviewed)
 	}
-	if implemented := handed(claim.RoleImplementer); len(implemented) != 1 || implemented[0] != reviewed[0] {
-		t.Fatalf("the implementer's topic was handed %q, want the cap's prompt once, the reviewer's words", implemented)
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer} {
+		if said := handed(role); len(said) != 1 || said[0] != reviewed[0] {
+			t.Fatalf("the %s's topic was handed %q, want the cap's prompt once, the reviewer's words", role, said)
+		}
 	}
 	kept := publisher.keptCopies()
 	if len(kept) != 1 || kept[0].topic != testerTopic || !kept[0].keep || kept[0].key != keyOf[claim.RoleTester] || kept[0].message != reviewed[0] {
 		t.Fatalf("the listener keeps %+v, want the cap's prompt to the tester's topic %s, kept for its next holder", kept, testerTopic)
 	}
 	want := texts.CapPromptRecord{RoleHead: texts.RoleHead{Kind: texts.CapPrompt, Issue: "LEGION-208"}, Task: "default", Cap: 3, Counted: 3,
-		Writers: []claim.Role{claim.RoleImplementer}}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		want.Agents = append(want.Agents, texts.CapPromptAgent{Role: role,
+		Remedy:    []claim.Agent{claim.Agent(claim.RolePlanner), claim.Agent(claim.RoleTester)},
+		Finishers: []claim.Agent{claim.Agent(claim.RoleImplementer), claim.Agent(claim.RoleTester), claim.Agent(claim.RoleReviewer)}}
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		want.Agents = append(want.Agents, texts.CapPromptAgent{Role: role, Agent: claim.Agent(role),
 			Topic: notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", role))})
 	}
 	_, delivered := publisher.snapshot()
 	for _, published := range append(delivered, kept...) {
-		if published.key != keyOf[claim.RoleImplementer] && published.key != keyOf[claim.RoleTester] && published.key != keyOf[claim.RoleReviewer] {
+		if published.key != keyOf[claim.RolePlanner] && published.key != keyOf[claim.RoleImplementer] && published.key != keyOf[claim.RoleTester] && published.key != keyOf[claim.RoleReviewer] {
 			continue
 		}
 		if !reflect.DeepEqual(published.payload, want) || published.message != "cap-prompt on LEGION-208" || published.urgency != texts.Med || !published.keep {

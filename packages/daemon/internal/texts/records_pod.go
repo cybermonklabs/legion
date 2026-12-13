@@ -163,10 +163,11 @@ type WorkspaceTakenRecord struct {
 	Sandbox     string       `json:"sandbox,omitempty"`
 	WithPod     bool         `json:"with_pod,omitempty"`
 	WorkFound
-	Repo          string `json:"repo,omitempty"`
-	MovedTo       string `json:"moved_to,omitempty"`
-	MovedToUnread bool   `json:"moved_to_unread,omitempty"`
-	OldWorkspace  string `json:"old_workspace,omitempty"`
+	Repo          string                  `json:"repo,omitempty"`
+	MovedTo       string                  `json:"moved_to,omitempty"`
+	MovedToUnread bool                    `json:"moved_to_unread,omitempty"`
+	OldWorkspace  string                  `json:"old_workspace,omitempty"`
+	Confirmed     *PodReleaseConfirmation `json:"confirmed,omitempty"`
 }
 
 // The words of what replaced a pod (WorkspaceTakenRecord.TakenBy): an update round, or a launch
@@ -174,4 +175,37 @@ type WorkspaceTakenRecord struct {
 const (
 	TakenByRound  = "round"
 	TakenByLaunch = "launch"
+)
+
+// PodReleaseConfirmation is the recorded person's confirmation that a pod may be taken.
+type PodReleaseConfirmation struct {
+	ID          int64     `json:"id"`
+	ConfirmedBy string    `json:"confirmed_by"`
+	Source      string    `json:"source"`
+	At          time.Time `json:"at"`
+}
+
+// WorkspaceNoReaderRecord names the failed readers and the work a previous read found. Operation
+// is the store's pod-release act (idle_release, left_pod_close or update_round), and Case is one
+// of the NoReader words. Recovery steps belong to the architect's and controller's prompts.
+type WorkspaceNoReaderRecord struct {
+	NoticeHead
+	Pod          string       `json:"pod,omitempty"`
+	Operation    string       `json:"operation,omitempty"`
+	ShimRefused  bool         `json:"shim_refused,omitempty"`
+	Evidence     []string     `json:"evidence,omitempty"`
+	KeptHead     string       `json:"kept_head,omitempty"`
+	KeptCommits  int          `json:"kept_commits,omitempty"`
+	KeptChanged  bool         `json:"kept_changed,omitempty"`
+	Case         string       `json:"case,omitempty"`
+	Round        string       `json:"round,omitempty"`
+	Drift        string       `json:"drift,omitempty"`
+	PostPause    bool         `json:"post_pause,omitempty"`
+	WaitingRoles []claim.Role `json:"waiting_roles,omitempty"`
+}
+
+const (
+	NoReaderKeptWork    = "kept-work"
+	NoReaderShimRefused = "shim-refused"
+	NoReaderUnasked     = "unasked"
 )

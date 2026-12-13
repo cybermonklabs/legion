@@ -108,7 +108,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	var begun record.WaitedStart
 	if len(changing) > 0 {
-		begun.StartReport = startReport(issue, record.PhaseRow{}, nil, PhaseMove{Changing: changing})
+		report, err := startReport(issue, record.PhaseRow{}, nil, PhaseMove{Changing: changing})
+		if err != nil {
+			return err
+		}
+		begun.StartReport = report
 	}
 	written := issue
 	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
@@ -149,6 +153,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if len(steps) == 0 {
 			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
 		}
+		// The person's re-admission a held root's release left on the task's row for this start
+		// (waitAtNoAct), read before the task's arrival at its first step clears it.
+		var readmission *record.Readmission
+		if row, ok := stored.TaskOf(id); ok {
+			readmission = row.Readmission
+		}
 		if trigger != TriggerGateOpened {
 			pr, err := e.scopePullRequest(ctx, tx, s)
 			if err != nil {
@@ -159,7 +169,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 			if len(open) > 0 {
-				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, open); err != nil {
+				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, open, readmission); err != nil {
 					return err
 				}
 				if err := readAgain(); err != nil {
@@ -188,8 +198,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		// The first start of a task names no pull request and no handoff, as the move out of
 		// admitted never named one. A next change's first start keeps as its report the reasons the
 		// change carries (begun.StartReport: startReport of PhaseMove{Changing: changing}); every
-		// other first start keeps no report.
+		// other first start keeps no report. It names the person's re-admission its row kept.
 		begun.StepWaitFrom = from
+		begun.Readmission = readmission
 		if err := e.start(ctx, tx, s, role, begun); err != nil {
 			return err
 		}
@@ -214,9 +225,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // guard holds the start its row chose (holdForChildren): the task, which waits for that step, moves
 // to it, running (moveTask), and the issue moves to awaiting_children in place of the start
 // (awaitChildren), holding it on the task's row with the task the step's worker would have been
-// given, composed as startReady's start composes it (task), and cause, what made the task ready, as
-// what the start was for. No role is started, and no step ends, since the task stood at no act.
-func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild) error {
+// given, composed as startReady's start composes it (task), cause, what made the task ready, as
+// what the start was for, and readmission, the person's re-admission the task's row kept for that
+// start (waitAtNoAct), which the return's start names. No role is started, and no step ends, since
+// the task stood at no act.
+func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild,
+	readmission *record.Readmission) error {
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
@@ -230,5 +244,10 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	// The wait is written on the copy as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, nil, PhaseMove{}), Cause: cause, Open: open})
+	work, err := task(moved.issue, at, record.PhaseRow{}, nil, PhaseMove{})
+	if err != nil {
+		return err
+	}
+	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: work, Cause: cause, Open: open,
+		Readmission: readmission})
 }

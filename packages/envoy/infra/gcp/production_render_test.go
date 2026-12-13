@@ -235,8 +235,9 @@ func prodRenderShapes() []prodRenderShape {
 }
 
 // prodRenderDispatch is a gcp:Dispatch call with the three providers production's program gives
-// it, and the resources its DependsOn names: the migration census Job and the GKE Secret Syncs
-// of the GitHub App's key and of the decision model's key.
+// it, and example resources in DependsOn: a Job and the GKE Secret Syncs of the GitHub App's key
+// and of the decision model's key. The render holds only that a DependsOn reaches the component;
+// it runs no Job.
 func prodRenderDispatch(shape string, inputs map[string]property.Value) prodRenderShape {
 	return prodRenderShape{
 		shape: shape, typ: "envoy-infra:gcp:Dispatch", name: "example-dispatch",
@@ -862,6 +863,7 @@ func prodRenderKey(t *testing.T, v any) string {
 // documents to be the same bytes, and then writes the document to PRODUCTION_RENDER_OUT or, with
 // that unset, requires it to be testdata/production-render.golden byte for byte.
 func TestProductionRender(t *testing.T) {
+	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
 	require.Equal(t, string(got), string(prodRenderDocument(t, prodRenderShapes())), "two renders in one process differ, so the render is not deterministic")
 	if out := os.Getenv(prodRenderOutEnv); out != "" {
@@ -898,6 +900,7 @@ func (r *prodRenderReport) Errorf(format string, args ...any) {
 // the comparison TestProductionRender runs (prodRenderCompare) must fail, report the replica
 // count's lines, and name the command that regenerates the golden.
 func TestProductionRenderSeesAOneInputChange(t *testing.T) {
+	t.Parallel()
 	base := prodRenderDocument(t, prodRenderShapes())
 	shapes := prodRenderShapes()
 	require.Equal(t, "dispatch", shapes[0].shape)
@@ -918,6 +921,7 @@ func TestProductionRenderSeesAOneInputChange(t *testing.T) {
 // every shape, with its priorityClassName taken away so that it reads nothing, renders the same
 // bytes through both, so the one thing prodRenderConstruct adds is the read.
 func TestProductionRenderHarnessMatchesPulumitest(t *testing.T) {
+	t.Parallel()
 	shapes := prodRenderShapes()
 	for _, shape := range shapes {
 		delete(shape.inputs, "priorityClassName")

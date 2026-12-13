@@ -24,9 +24,12 @@
 -- columns it knows, so it reads every check and ignores the time, and its writes leave the column
 -- as it stands: a pending report it records, and a look it ends with no report, keep the time of
 -- the check's earlier report, which this release's next named look would then name after a roll
--- forward. docs/kubernetes.md ("Rolling back the release that carries a person's words in the
--- daemon's texts") gives the statement that clears the column before that roll forward. This
--- migration adds no key to an outbox payload.
+-- forward. If an earlier image nevertheless ran, stop that project's daemon before the roll forward
+-- and run this statement with <PROJECT> its Dispatch key. It costs the time of each standing wake's
+-- summary: the look names its summary and author without a time. Other projects keep their times.
+-- This migration adds no key to an outbox payload.
+-- update production_checks set reported_at = null where split_part(issue, '-', 1) = '<PROJECT>';
 --
--- There is no down file: migrations here are forward-only.
+-- This migration carries no way back: earlier images ignore the nullable column, but this
+-- release's queued payloads require a later corrective release rather than an earlier image.
 alter table production_checks add column reported_at timestamptz;

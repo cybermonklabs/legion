@@ -14,9 +14,9 @@
 //   - ControllerNotice: a notice to the controller.
 //   - RoleMessage: a message that the daemon publishes to a role.
 //
-// Readers are the roles that read the kind's text: the architect that owns the issue, the
-// controller, or the phase roles that the kind reaches. The slice is shared, so a caller does not
-// change it.
+// Readers names the built-in roles that read the kind's text. DeploymentReaders also admits
+// deployment- and plan-defined phase roles; Entry.Reads tests both. An agent key selects a claim,
+// not another role. The Readers slice is shared, so callers do not change it.
 //
 // A script reads each quoted lower-case word of kinds.go as a kind. So kinds.go has no import,
 // no struct tag and no quoted word that is not a kind name. A test of this package holds these

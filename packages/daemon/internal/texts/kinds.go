@@ -86,24 +86,30 @@ const (
 	NextChangeCount         Kind = "next-change-count"
 	NextChangeWorkspace     Kind = "next-change-workspace"
 	BranchRefused           Kind = "branch-refused"
+	PRClosedOthersOpen      Kind = "pr-closed-others-open"
+	PRHoldsClose            Kind = "pr-holds-close"
+	PRLinkRefused           Kind = "pr-link-refused"
+	WorkspaceNoReader       Kind = "workspace-no-reader"
 )
 
 // The notices to the controller.
 const (
-	Triage             Kind = "triage"
-	SlotFree           Kind = "slot-free"
-	Todo               Kind = "todo"
-	Tick               Kind = "tick"
-	KeptDecisionNotice Kind = "parked-decision"
-	UpdateStalled      Kind = "update-stalled"
-	TreeStalled        Kind = "tree-stalled"
-	ArchitectStalled   Kind = "architect-stalled"
-	PodWaitHeld        Kind = "pod-wait-held"
-	MemoryGuardKill    Kind = "memory-guard-kill"
-	ProjectPaused      Kind = "project-paused"
-	ProjectResumed     Kind = "project-resumed"
-	IntakeGaveUp       Kind = "intake-gave-up"
-	ClosedCheckFailed  Kind = "closed-check-failed"
+	Triage              Kind = "triage"
+	SlotFree            Kind = "slot-free"
+	Todo                Kind = "todo"
+	Tick                Kind = "tick"
+	KeptDecisionNotice  Kind = "parked-decision"
+	UpdateStalled       Kind = "update-stalled"
+	TreeStalled         Kind = "tree-stalled"
+	ArchitectStalled    Kind = "architect-stalled"
+	PodWaitHeld         Kind = "pod-wait-held"
+	MemoryGuardKill     Kind = "memory-guard-kill"
+	ProjectPaused       Kind = "project-paused"
+	ProjectResumed      Kind = "project-resumed"
+	IntakeGaveUp        Kind = "intake-gave-up"
+	ClosedCheckFailed   Kind = "closed-check-failed"
+	ArchitectEscalation Kind = "architect-escalation"
+	StallStopped        Kind = "stall-stopped"
 )
 
 // The role messages: the messages that the daemon publishes to a role.
@@ -126,29 +132,30 @@ const (
 	MergeForwardDropped   Kind = "merge-forward-dropped"
 	MergeForwardWithdrawn Kind = "merge-forward-withdrawn"
 	ConflictNotice        Kind = "conflict-notice"
+	ClosedTurn            Kind = "closed-turn"
 )
 
 // list is the one list: one entry for each kind, in the order of the constants above.
 var list = []Entry{
-	{Kind: PhaseAssignment, Form: Task, Record: PhaseAssignmentRecord{}, Readers: toPhaseWorkers},
-	{Kind: PhaseResume, Form: Task, Record: PhaseResumeRecord{}, Readers: toPhaseWorkers},
+	{Kind: PhaseAssignment, Form: Task, Record: PhaseAssignmentRecord{}, Readers: toPhaseWorkers, DeploymentReaders: true},
+	{Kind: PhaseResume, Form: Task, Record: PhaseResumeRecord{}, Readers: toPhaseWorkers, DeploymentReaders: true},
 	{Kind: RootResume, Form: Task, Record: RootResumeRecord{}, Readers: toArchitect},
-	{Kind: CheckLook, Form: Task, Record: CheckLookRecord{}, Readers: toCheckRoles},
+	{Kind: CheckLook, Form: Task, Record: CheckLookRecord{}, Readers: toCheckRoles, DeploymentReaders: true},
 	{Kind: ArchitectStart, Form: Task, Record: ArchitectStartRecord{}, Readers: toArchitect},
 	{Kind: KeptDecisions, Form: Task, Record: KeptDecisionsRecord{}, Readers: toArchitect},
-	{Kind: PodWake, Form: Task, Record: PodWakeRecord{}, Readers: toPodRoles},
+	{Kind: PodWake, Form: Task, Record: PodWakeRecord{}, Readers: toPodRoles, DeploymentReaders: true},
 	{Kind: ControllerStart, Form: Task, Record: ControllerStartRecord{}, Readers: toController},
-	{Kind: DesignNews, Form: Task, Record: DesignNewsRecord{}, Readers: toPodRoles},
-	{Kind: ChildrenMerged, Form: Task, Record: ChildrenMergedRecord{}, Readers: toHeldPhaseWorkers},
+	{Kind: DesignNews, Form: Task, Record: DesignNewsRecord{}, Readers: toPodRoles, DeploymentReaders: true},
+	{Kind: ChildrenMerged, Form: Task, Record: ChildrenMergedRecord{}, Readers: toHeldPhaseWorkers, DeploymentReaders: true},
 	{Kind: RestingRoots, Form: Task, Record: RestingRootsRecord{}, Readers: toArchitect},
 
-	{Kind: RelaunchNote, Form: Task, Record: RelaunchNoteRecord{}, Readers: toEveryRole},
-	{Kind: CutTurnNote, Form: Task, Record: CutTurnNoteRecord{}, Readers: toEveryRole},
-	{Kind: AbandonedSessionNote, Form: Task, Record: AbandonedSessionNoteRecord{}, Readers: toEveryRole},
-	{Kind: OutOfMemoryNote, Form: Task, Record: OutOfMemoryNoteRecord{}, Readers: toPodRoles},
-	{Kind: ProviderErrorNote, Form: Task, Record: ProviderErrorNoteRecord{}, Readers: toEveryRole},
-	{Kind: SentAgainNote, Form: Task, Record: SentAgainNoteRecord{}, Readers: toEveryRole},
-	{Kind: BranchStartNote, Form: Task, Record: BranchStartNoteRecord{}, Readers: toPhaseWorkers},
+	{Kind: RelaunchNote, Form: Task, Record: RelaunchNoteRecord{}, Readers: toEveryRole, DeploymentReaders: true},
+	{Kind: CutTurnNote, Form: Task, Record: CutTurnNoteRecord{}, Readers: toEveryRole, DeploymentReaders: true},
+	{Kind: AbandonedSessionNote, Form: Task, Record: AbandonedSessionNoteRecord{}, Readers: toEveryRole, DeploymentReaders: true},
+	{Kind: OutOfMemoryNote, Form: Task, Record: OutOfMemoryNoteRecord{}, Readers: toPodRoles, DeploymentReaders: true},
+	{Kind: ProviderErrorNote, Form: Task, Record: ProviderErrorNoteRecord{}, Readers: toEveryRole, DeploymentReaders: true},
+	{Kind: SentAgainNote, Form: Task, Record: SentAgainNoteRecord{}, Readers: toEveryRole, DeploymentReaders: true},
+	{Kind: BranchStartNote, Form: Task, Record: BranchStartNoteRecord{}, Readers: toPhaseWorkers, DeploymentReaders: true},
 
 	{Kind: PhaseFinished, Form: Notice, Record: PhaseFinishedRecord{}, Readers: toArchitect, Urgency: phaseFinishedUrgency},
 	{Kind: WorkerDied, Form: Notice, Record: WorkerDiedRecord{}, Readers: toArchitectAndController},
@@ -203,6 +210,10 @@ var list = []Entry{
 	{Kind: NextChangeCount, Form: Notice, Record: NextChangeCountRecord{}, Readers: toArchitectAndController},
 	{Kind: NextChangeWorkspace, Form: Notice, Record: NextChangeWorkspaceRecord{}, Readers: toArchitect},
 	{Kind: BranchRefused, Form: Notice, Record: BranchRefusedRecord{}, Readers: toArchitect},
+	{Kind: PRClosedOthersOpen, Form: Notice, Record: PRClosedOthersOpenRecord{}, Readers: toArchitect},
+	{Kind: PRHoldsClose, Form: Notice, Record: PRHoldsCloseRecord{}, Readers: toArchitect},
+	{Kind: PRLinkRefused, Form: Notice, Record: PRLinkRefusedRecord{}, Readers: toArchitect},
+	{Kind: WorkspaceNoReader, Form: Notice, Record: WorkspaceNoReaderRecord{}, Readers: toArchitectAndController},
 
 	{Kind: Triage, Form: ControllerNotice, Record: TriageRecord{}, Readers: toController},
 	{Kind: SlotFree, Form: ControllerNotice, Record: SlotFreeRecord{}, Readers: toController},
@@ -218,23 +229,26 @@ var list = []Entry{
 	{Kind: ProjectResumed, Form: ControllerNotice, Record: ProjectResumedRecord{}, Readers: toController},
 	{Kind: IntakeGaveUp, Form: ControllerNotice, Record: IntakeGaveUpRecord{}, Readers: toController},
 	{Kind: ClosedCheckFailed, Form: ControllerNotice, Record: ClosedCheckFailedRecord{}, Readers: toController},
+	{Kind: ArchitectEscalation, Form: ControllerNotice, Record: ArchitectEscalationRecord{}, Readers: toController},
+	{Kind: StallStopped, Form: ControllerNotice, Record: StallStoppedRecord{}, Readers: toController},
 
-	{Kind: CISettled, Form: RoleMessage, Record: CISettledRecord{}, Readers: toPodRoles, Urgency: ciSettledUrgency},
-	{Kind: GateMoved, Form: RoleMessage, Record: GateMovedRecord{}, Readers: toPodRoles},
+	{Kind: CISettled, Form: RoleMessage, Record: CISettledRecord{}, Readers: toPodRoles, DeploymentReaders: true, Urgency: ciSettledUrgency},
+	{Kind: GateMoved, Form: RoleMessage, Record: GateMovedRecord{}, Readers: toPodRoles, DeploymentReaders: true},
 	{Kind: ApprovedRoundStuck, Form: RoleMessage, Record: ApprovedRoundStuckRecord{}, Readers: toReviewer},
-	{Kind: MemoryKill, Form: RoleMessage, Record: MemoryKillRecord{}, Readers: toPodRoles},
-	{Kind: HookPrompt, Form: RoleMessage, Record: HookPromptRecord{}, Readers: toPhaseWorkers},
-	{Kind: CapPrompt, Form: RoleMessage, Record: CapPromptRecord{}, Readers: toTaskAgents},
-	{Kind: UpdateAsk, Form: RoleMessage, Record: UpdateAskRecord{}, Readers: toPodRoles},
+	{Kind: MemoryKill, Form: RoleMessage, Record: MemoryKillRecord{}, Readers: toPodRoles, DeploymentReaders: true},
+	{Kind: HookPrompt, Form: RoleMessage, Record: HookPromptRecord{}, Readers: toPhaseWorkers, DeploymentReaders: true},
+	{Kind: CapPrompt, Form: RoleMessage, Record: CapPromptRecord{}, Readers: toTaskAgents, DeploymentReaders: true},
+	{Kind: UpdateAsk, Form: RoleMessage, Record: UpdateAskRecord{}, Readers: toPodRoles, DeploymentReaders: true},
 	{Kind: MergeQueueRemoval, Form: RoleMessage, Record: MergeQueueRemovalRecord{}, Readers: toMerger},
-	{Kind: MergeForwardAsk, Form: RoleMessage, Record: MergeForwardAskRecord{}, Readers: toMergeForwardAskers},
-	{Kind: MergeForwardHold, Form: RoleMessage, Record: MergeForwardHoldRecord{}, Readers: toHoldingWorkers},
-	{Kind: MergeForwardLanded, Form: RoleMessage, Record: MergeForwardLandedRecord{}, Readers: toHoldingWorkers},
+	{Kind: MergeForwardAsk, Form: RoleMessage, Record: MergeForwardAskRecord{}, Readers: toMergeForwardAskers, DeploymentReaders: true},
+	{Kind: MergeForwardHold, Form: RoleMessage, Record: MergeForwardHoldRecord{}, Readers: toHoldingWorkers, DeploymentReaders: true},
+	{Kind: MergeForwardLanded, Form: RoleMessage, Record: MergeForwardLandedRecord{}, Readers: toHoldingWorkers, DeploymentReaders: true},
 	{Kind: MergeForwardReview, Form: RoleMessage, Record: MergeForwardReviewRecord{}, Readers: toReviewer},
-	{Kind: IdleReleaseDeclined, Form: RoleMessage, Record: IdleReleaseDeclinedRecord{}, Readers: toPodRoles},
-	{Kind: PodKept, Form: RoleMessage, Record: PodKeptRecord{}, Readers: toPhaseWorkers},
-	{Kind: PhaseEnded, Form: RoleMessage, Record: PhaseEndedRecord{}, Readers: toHeldPhaseWorkers},
-	{Kind: MergeForwardDropped, Form: RoleMessage, Record: MergeForwardDroppedRecord{}, Readers: toMergeForwardAskers},
-	{Kind: MergeForwardWithdrawn, Form: RoleMessage, Record: MergeForwardWithdrawnRecord{}, Readers: toImplementer},
-	{Kind: ConflictNotice, Form: RoleMessage, Record: ConflictNoticeRecord{}, Readers: toPodRoles},
+	{Kind: IdleReleaseDeclined, Form: RoleMessage, Record: IdleReleaseDeclinedRecord{}, Readers: toPodRoles, DeploymentReaders: true},
+	{Kind: PodKept, Form: RoleMessage, Record: PodKeptRecord{}, Readers: toPhaseWorkers, DeploymentReaders: true},
+	{Kind: PhaseEnded, Form: RoleMessage, Record: PhaseEndedRecord{}, Readers: toHeldPhaseWorkers, DeploymentReaders: true},
+	{Kind: MergeForwardDropped, Form: RoleMessage, Record: MergeForwardDroppedRecord{}, Readers: toMergeForwardAskers, DeploymentReaders: true},
+	{Kind: MergeForwardWithdrawn, Form: RoleMessage, Record: MergeForwardWithdrawnRecord{}, Readers: toImplementer, DeploymentReaders: true},
+	{Kind: ConflictNotice, Form: RoleMessage, Record: ConflictNoticeRecord{}, Readers: toPodRoles, DeploymentReaders: true},
+	{Kind: ClosedTurn, Form: RoleMessage, Record: ClosedTurnRecord{}, Readers: toPodRoles, DeploymentReaders: true},
 }
