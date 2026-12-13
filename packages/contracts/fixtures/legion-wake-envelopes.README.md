@@ -24,5 +24,5 @@ The command that writes the file, from `packages/envoy`:
 go test -count=1 -run '^TestTheProjectWakeFixtureIsTheListenersEnvelope$' ./cmd/listener/ -update
 ```
 
-The command names its test with `-run` because the listener package's one `-update` flag also has `TestRecipientCountsEqualMainsOverOneThousandPublishes` write `packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json`.
-That file holds main's counts, so it is written only at the baseline commit that `packages/envoy/cmd/listener/testdata/README.md` names.
+The command names its test with `-run` because the listener package's one `-update` flag also has `TestRecipientCountsEqualMainsOverOneThousandPublishes` write `packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json`, and `TestTheListenerServesEverySeriesOfItsList` write `packages/envoy/cmd/listener/testdata/served-series.txt`.
+The recipient counts file holds main's counts, so it is written only at the baseline commit that `packages/envoy/cmd/listener/testdata/README.md` names.

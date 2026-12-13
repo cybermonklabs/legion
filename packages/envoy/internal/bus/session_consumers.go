@@ -504,12 +504,13 @@ type SessionConsumerStart struct {
 	// StartSeq, so there too AckFloor is StartSeq-1. Every start a relay runs from carries it
 	// (cmd/listener relayPassedSet.prune).
 	AckFloor uint64
-	// Redeliver is RestartAtFloor's report that it deleted and created again a consumer whose
-	// delivered messages awaited an acknowledgement, so the consumer it created delivers them
-	// again: what a paused relay's restart does. A restart that kept its consumer, one that
-	// recreated a consumer with nothing awaiting an acknowledgement (its next sequence past the
-	// stream's end), one that created a consumer at the start a failed restart left pending, and
-	// every other call report it unset.
+	// Redeliver is the report of RestartAtFloor or RestartAtFloorDroppingRequests that it deleted
+	// and created again a consumer whose delivered messages awaited an acknowledgement, so the
+	// consumer it created delivers them again: what a paused relay's restart does. A restart that
+	// kept its consumer, one that recreated a consumer with nothing awaiting an acknowledgement (its
+	// next sequence past the stream's end, or a waiting pull request the server still held for it),
+	// one that created a consumer at the start a failed restart left pending, and every other call
+	// report it unset.
 	Redeliver bool
 	// LastSeq is the stream's last sequence as the stream read the call settled its start from
 	// read it: for a consumer the call created, after any delete of a restart, create's read, the
@@ -971,10 +972,10 @@ type SessionConsumerDelete struct {
 // a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
 // reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
 // with it. A delete whose resume record could not be published answers a floor of 0 with its error
-// and deletes nothing: the listener tries the delete again by the consumer's name at its next
-// sweep interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its
-// position unrecorded. A delete whose record landed and whose own call then failed answers that
-// recorded floor with its error.
+// and deletes nothing: the listener tries the delete again by the consumer's name at its next sweep
+// interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
+// unrecorded. A delete whose record landed and whose own call then failed answers that recorded
+// floor with its error.
 //
 // Dropping the consumer's pending start (RestartAtFloor) goes before the delete, and that order
 // is what makes the delete final: a pending start left standing would have the next registration
@@ -1004,10 +1005,10 @@ func (w *consumerReplyWitness) Value(key any) any {
 // DeleteAnswered is Delete with a report of whether the server answered a consumer API
 // request made by this operation. A not-found reply counts; a grant refusal or cleanup that
 // needs no consumer request does not. answered is independent of the returned error.
-func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (result SessionConsumerDelete, answered bool, err error) {
+func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, answered bool, err error) {
 	w := &consumerReplyWitness{Context: ctx}
-	result, err = s.deleteSession(w, sessionID, listed)
-	return result, w.replied.Load(), err
+	deleted, err = s.deleteSession(w, sessionID, listed)
+	return deleted, w.replied.Load(), err
 }
 
 // deleteSession is the shared cleanup for Delete and DeleteAnswered.
