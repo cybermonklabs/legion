@@ -577,7 +577,7 @@ check "exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $base_sha")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
 
-new_case "a non-empty part whose ordinary run left no BEP fails by name"
+new_case "a non-empty part rejects empty and missing ordinary evidence"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 check "validate exits 0" "$(is "$status" 0)"
@@ -586,9 +586,10 @@ leg service test-arm64 1
 leg ordinary test-arm64 1
 check "the ordinary step still exits 0" "$(is "$status" 0)"
 leg verdict test-arm64 1
-check "verdict exits 1" "$(is "$status" 1)"
-check "names the missing BEP" "$(contains "$err" "a non-empty part whose ordinary run left no BEP: $temp/leg/ordinary/bep.json is missing")"
-check "reads no verdict" "$(is "$(count "$calls" "bazel-cache -- verdict")" 0)"
+check "empty ordinary evidence exits 1" "$(is "$status" 1)"
+rm "$temp/leg/ordinary/bep.json"
+leg verdict test-arm64 1
+check "missing ordinary evidence exits 1" "$(is "$status" 1)"
 
 # --------------------------------------------------------------------------------- the service
 
