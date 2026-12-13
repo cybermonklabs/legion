@@ -592,10 +592,10 @@ func stoppedAt(st State, now int64) bool {
 // equal to stop.
 //
 // A clear empties only the three Verify fields, not Generation, LastEventAt, Schema or the
-// snapshot. It writes one kv.Update at stop.Revision, with no retry onto a newer revision: any
-// intervening write, including a record deleted and created again with the same stop fields,
-// refuses the clear. The listener must claim again, ask and pass ClaimStillHeld before publishing;
-// the clear authorizes nothing.
+// snapshot. It writes one bus.KeyValue.UpdateWithin at stop.Revision, under the same RecordWait
+// as its read and with no retry onto a newer revision: any intervening write, including a record
+// deleted and created again with the same stop fields, refuses the clear. The listener must claim
+// again, ask and pass ClaimStillHeld before publishing; the clear authorizes nothing.
 //
 // It answers whether it cleared the stop. A stream mismatch returns an error IsStreamChanged
 // recognizes. A missing record, record guard refusal or CAS conflict writes nothing and returns
@@ -633,7 +633,7 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 	if err != nil {
 		return false, err
 	}
-	_, err = kv.Update(key, buf, stop.Revision)
+	_, err = kv.UpdateWithin(read, key, buf, stop.Revision)
 	if errors.Is(err, nats.ErrKeyNotFound) || bus.IsCASConflict(err) {
 		return false, nil
 	}

@@ -1679,7 +1679,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, appl
 		if s.casHook != nil {
 			s.casHook(key)
 		}
-		revision, err := kv.Update(key, buf, entry.Revision())
+		revision, err := kv.UpdateWithin(ctx, key, buf, entry.Revision())
 		if err == nil {
 			return state, revision, true, nil
 		}
