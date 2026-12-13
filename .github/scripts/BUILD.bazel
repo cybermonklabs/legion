@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
@@ -107,7 +108,7 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the harness pool ci.yaml's targets job queues its quality report through, and its
+# Job test-arm64: the harness pool ci.yaml's pr-title job queues its quality report through, and its
 # line stamper.
 harness_test(
     name = "harness_pool_test",
@@ -1428,8 +1429,8 @@ harness_test(
     ],
 )
 
-# The release commands go-release-notices.sh writes the notices of and cross-builds: their go_srcs
-# declare their Go closures, compiling nothing.
+# The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go
+# sources the notices read, compiling nothing.
 go_srcs(
     name = "go_release_notices_go_srcs",
     deps = [
@@ -1454,17 +1455,102 @@ _RELEASE_PUSH = [
     "//:.github/workflows/private-names.yaml",
 ]
 
+# The release targets of each command go_release_notices builds: the legion list of
+# .github/go-release-targets.json, .github/agent-secrets-client-targets.json and
+# .github/envoy-infra-targets.json, which a BUILD file cannot read. go-release-notices.sh fails,
+# naming the difference, when a list and the binaries built here differ.
+_LEGION_RELEASE_TARGETS = [
+    "linux/amd64",
+    "linux/arm64",
+    "darwin/amd64",
+    "darwin/arm64",
+]
+
+_AGENT_SECRETS_CLIENT_TARGETS = [
+    "darwin/amd64",
+    "darwin/arm64",
+]
+
+_ENVOY_INFRA_TARGETS = [
+    "linux/amd64",
+    "linux/arm64",
+    "darwin/amd64",
+    "darwin/arm64",
+]
+
+# The -X list that release-build-legion.sh's link mode links legion with (release_ldflags with its
+# placeholder values), in its order. go-release-notices.sh holds the mode's go command to this list
+# (LEGION_RELEASE_LDFLAGS below), so an -X the release gains fails the check until it is linked here.
+_LEGION_RELEASE_X_DEFS = {
+    "main.revision": "0000000000000000000000000000000000000000",
+    "main.release": "v0.0.0",
+    "main.piLegionVersion": "0.0.0",
+    "main.piEnvoyVersion": "0.0.0",
+    "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:",
+}
+
+# legion linked with the release's -X list, so a variable the linker refuses to set fails its link.
+go_binary(
+    name = "legion_release",
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    tags = ["manual"],
+    x_defs = _LEGION_RELEASE_X_DEFS,
+)
+
+# Each command the releases cross-compile and no other target compiles for every release target:
+# legion (release.yaml), the darwin agent-secrets client (release-envoy-listener.yaml) and every
+# command of packages/envoy/infra/cmd (release-envoy-infra.yaml), as (command, binary, target).
+# Each is built for the target's rules_go platform, which has cgo off, as each of those release
+# builds sets CGO_ENABLED=0. These are Bazel actions, cached as any other, so a change compiles
+# again only the packages it touches, for each platform. A test's host go has no build cache that
+# holds these platforms' packages, and compiling them all there takes longer than the test's timeout.
+_RELEASE_BINARIES = [
+    ("legion", ":legion_release", target)
+    for target in _LEGION_RELEASE_TARGETS
+] + [
+    ("cipher", "//packages/envoy/cmd/cipher", target)
+    for target in _AGENT_SECRETS_CLIENT_TARGETS
+] + [
+    (command, "//packages/envoy/infra/cmd/" + command, target)
+    for command in [
+        "envoy-infra",
+        "pulumi-resource-envoy-infra",
+    ]
+    for target in _ENVOY_INFRA_TARGETS
+]
+
+[go_cross_binary(
+    name = "release_%s_%s" % (command, target.replace("/", "_")),
+    platform = "@rules_go//go/toolchain:" + target.replace("/", "_"),
+    tags = ["manual"],
+    target = binary,
+) for command, binary, target in _RELEASE_BINARIES]
+
+# Each binary's SHA-256, named <command>_<os>_<arch>, which the test holds in place of the binary:
+# a run whose binaries are in the remote cache then downloads a few bytes for each, not the binary.
+[genrule(
+    name = "release_%s_%s_sha256" % (command, target.replace("/", "_")),
+    srcs = [":release_%s_%s" % (command, target.replace("/", "_"))],
+    outs = ["release-binaries/%s_%s" % (command, target.replace("/", "_"))],
+    cmd = "sha256sum < $< | cut -d ' ' -f 1 > $@",
+    tags = ["manual"],
+) for command, binary, target in _RELEASE_BINARIES]
+
 # Job test-arm64: "Check every Go release archive's third-party notices can be written and the
-# cross-built commands compile", into the run's own directory. The host go builds go-licenses and
-# loads every release binary's modules, which it fetches into the job's module cache where the cache
-# lacks them: no-sandbox, requires-network. Its data are the files the step reads, so a change to a
-# Go package a release command links, a module file, a target list or the scripts reaches it, as
-# such a change reached the step's go_notices gate.
+# cross-built commands compile", into the run's own directory. Bazel builds the cross-built
+# commands above before the test starts; the test checks that they are the ones the target lists
+# and release-build-legion.sh name, then writes the notices. The host go builds go-licenses and
+# loads every release binary's packages, fetching the modules the job's module cache lacks:
+# no-sandbox, requires-network. Its data are the files the notices read, so a change to a Go package
+# a release command links, a module file, a target list or the scripts reaches it.
 harness_test(
     name = "go_release_notices",
     timeout = "long",
     src = "go-release-notices.sh",
-    args = ["$${TEST_TMPDIR}/notices"],
+    args = ["$${TEST_TMPDIR}/notices"] + [
+        "$${TEST_SRCDIR}/$(rlocationpath :release-binaries/%s_%s)" % (command, target.replace("/", "_"))
+        for command, binary, target in _RELEASE_BINARIES
+    ],
     checkout = True,
     data = _RELEASE_PUSH + [
         ":go_release_notices_go_srcs",
@@ -1475,7 +1561,11 @@ harness_test(
         # beside it, into the notices of pulumi-resource-envoy-infra, which links that package.
         "//packages/envoy/infra/internal/natschart:all_files",
         "//scripts:go-third-party-notices.sh",
+    ] + [
+        ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
+        for command, binary, target in _RELEASE_BINARIES
     ],
+    env = {"LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()])},
     tags = [
         "no-sandbox",
         "requires-network",

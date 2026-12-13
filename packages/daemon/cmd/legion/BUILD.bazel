@@ -69,7 +69,8 @@ go_library(
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    visibility = ["//visibility:private"],
+    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
