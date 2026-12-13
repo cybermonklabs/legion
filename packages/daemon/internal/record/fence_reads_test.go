@@ -47,7 +47,9 @@ var projectReadAllowed = map[string]string{
 		"which the classifier does not read as a key predicate",
 	"internal/treelock withSessionClaims": "the claims of the sessions a scope names, by the key of claim_sessions, " +
 		"which the classifier does not read as a key predicate",
-	"internal/treelock withNewsTrees":     "the claims of the standing deliveries that carry news of the scope's trees, read before the take",
+	"internal/treelock withNewsTrees": "the claims of the standing deliveries that carry news of the scope's trees, read before the take",
+	"internal/treelock withMergedTrees": "the pull requests a merge reads, by its branch and base, read before the take: the scope then " +
+		"holds their trees, and a pull request that joins them after this read trips the write fence",
 	"internal/treelock ProjectReadOfNews": "the news guard's own read: the claims of the standing deliveries that carry news of one tree",
 	"internal/treelock ProjectReadOfAncestors": "the ancestor guard's own read: the issue rows of the ancestors it is given, by key from " +
 		"an array (key = an element of unnest($1)), which the classifier does not read as a key predicate",
@@ -341,7 +343,12 @@ var fencedByName = map[string]string{
 // guardedByBase are the project reads whose guard is treelock.ProjectReadOfBase rather than
 // ProjectRead: the read of the open pull requests on a base, which a linked head's push makes for
 // the base its scope names (treelock.ForPullRequestHead) and refuses under any other tree scope.
-var guardedByBase = map[string]bool{"internal/record Postgres.OpenPullRequestsOnBase": true}
+var guardedByBase = map[string]bool{
+	"internal/record Postgres.OpenPullRequestsOnBase": true,
+	// The pull requests whose stacked check waits on a merged branch (workflow's openStackedChecks),
+	// which a merge's scope (treelock.ForMergedPullRequest) names as its base.
+	"internal/record Postgres.StackedCheckWaits": true,
+}
 
 // guardOf is the function guard of treelock that the project read key must start with:
 // ProjectRead, or the guard of a read that a shared scope may make where it holds what the read
