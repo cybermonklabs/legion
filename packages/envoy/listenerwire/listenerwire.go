@@ -499,7 +499,7 @@ type PublishResponse struct {
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
 	// holds (the listener's publishHeld) as a send's does (SendResponse). A publish gets a message
 	// id only where its dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent in
-	// the listener's module) or is a Legion daemon outbox key (legion-outbox:<row id>), whose
+	// the listener's module) or begins with legion-outbox:, the Legion daemon's outbox key, whose
 	// message id carries the payload_summary and payload too (bus.MsgIDKey), so only such a repeat
 	// gets it: the shared transport's, under the idempotency_key it mints once per message, and
 	// the daemon's republish of a row with the same content, among them. A role send's 200 carries

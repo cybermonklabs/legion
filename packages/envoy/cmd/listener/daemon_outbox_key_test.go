@@ -152,15 +152,25 @@ func TestADaemonRoleNoticePublishedAgainLeavesTheHolderOneCopy(t *testing.T) {
 
 // A role message under an outbox key a forward to the same holder already took is forwarded as
 // its own message, on the listener that forwarded the first and on another one alike: neither the
-// route's record of that forward nor the stream's message id takes it for a repeat.
+// route's record of that forward nor the stream's message id takes it for a repeat. So is the
+// daemon's notice after a caller's message under a key spelled as that notice's own content key
+// (bus.MsgIDKey of it), which must name no copy the daemon's notice is then taken for.
 func TestADistinctRoleMessageUnderATakenOutboxKeyReachesTheHolder(t *testing.T) {
 	t.Parallel()
+	type publish struct{ key, message, payload string }
+	daemonLaunched := publish{"legion-outbox:3", "launched on LEGION-1", outboxLaunched}
+	daemonReleased := publish{"legion-outbox:3", "released on LEGION-1", outboxReleased}
+	crafted := publish{bus.MsgIDKey(contracts.Envelope{DedupeKey: daemonLaunched.key, PayloadSummary: daemonLaunched.message,
+		Payload: daemonLaunched.payload}), "released on LEGION-1", outboxReleased}
 	for _, row := range []struct {
-		name    string
-		another bool
+		name          string
+		another       bool
+		first, second publish
 	}{
-		{"case: on the listener that forwarded the first", false},
-		{"case: on another listener", true},
+		{"case: on the listener that forwarded the first", false, daemonLaunched, daemonReleased},
+		{"case: on another listener", true, daemonLaunched, daemonReleased},
+		{"case: a caller's key spelled as the notice's content key, on the same listener", false, crafted, daemonLaunched},
+		{"case: a caller's key spelled as the notice's content key, on another listener", true, crafted, daemonLaunched},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -174,12 +184,12 @@ func TestADistinctRoleMessageUnderATakenOutboxKeyReachesTheHolder(t *testing.T) 
 				second = harness.publishDeps(t)
 			}
 			topic := contracts.RoleTopicPrefix + role
-			publishOutbox(t, first, daemonNotice(t, topic, "legion-outbox:3", "launched on LEGION-1", outboxLaunched, nil)).
+			publishOutbox(t, first, daemonNotice(t, topic, row.first.key, row.first.message, row.first.payload, nil)).
 				require(t, "the first message", http.StatusOK, false)
-			publishOutbox(t, second, daemonNotice(t, topic, "legion-outbox:3", "released on LEGION-1", outboxReleased, nil)).
+			publishOutbox(t, second, daemonNotice(t, topic, row.second.key, row.second.message, row.second.payload, nil)).
 				require(t, "the message sharing its key", http.StatusOK, false)
 			subject := contracts.LegacyAgentSubject(holder)
-			if got := storedPayloads(t, harness.client, subject); !slices.Equal(got, []string{outboxLaunched, outboxReleased}) {
+			if got := storedPayloads(t, harness.client, subject); !slices.Equal(got, []string{row.first.payload, row.second.payload}) {
 				t.Fatalf("the stream holds %q on %s, want a forward of each message", got, subject)
 			}
 		})

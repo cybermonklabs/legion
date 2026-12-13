@@ -17,14 +17,14 @@ var mintedDedupeKey = regexp.MustCompile(MintedDedupeKeyPattern)
 // legion-outbox:<row id> (OutboxKey in packages/daemon/internal/record).
 const legionOutboxKeyPrefix = "legion-outbox:"
 
-// IsLegionOutboxKey reports whether key has the shape of a Legion daemon outbox key,
-// legion-outbox: and one or more decimal digits, alone or behind RoleForwardDedupePrefix as a
-// role forward of the row carries it. Such a key does not name its event
-// (DedupeKeyNamesTheUpstreamEvent), so no host drops a message by it, but the listener names a
-// stored copy under it by its content too (bus.MsgIDKey).
+// IsLegionOutboxKey reports whether key is in the Legion daemon outbox key space: it begins with
+// legion-outbox:, alone or behind RoleForwardDedupePrefix as a role forward of a row carries it,
+// whatever follows. Such a key does not name its event (DedupeKeyNamesTheUpstreamEvent), so no
+// host drops a message by it, but the listener names a stored copy under it by its content too
+// (bus.MsgIDKey). The whole space is hashed, not only the daemon's legion-outbox:<row id>, so a key
+// a caller chooses, such as one spelled as a row's own content key, can never equal that key.
 func IsLegionOutboxKey(key string) bool {
-	digits, ok := strings.CutPrefix(strings.TrimPrefix(key, RoleForwardDedupePrefix), legionOutboxKeyPrefix)
-	return ok && digits != "" && strings.TrimLeft(digits, "0123456789") == ""
+	return strings.HasPrefix(strings.TrimPrefix(key, RoleForwardDedupePrefix), legionOutboxKeyPrefix)
 }
 
 // AgentSendDedupeKey is the dedupe key of a direct send to sessionID's own topic
