@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -652,7 +653,7 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	h.refreshRuns()
-	status, answer := h.githubAnswer(r, body)
+	status, answer := h.githubAnswer(w, r, body)
 	accepted, release := h.accepted, h.release
 	h.mu.Unlock()
 	record := runtimeHTTP{At: time.Now().UTC(), Method: r.Method, URL: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Body: string(body), Status: status}
@@ -680,7 +681,7 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 	_, _ = w.Write(answer)
 }
-func (h *mergeBotRuntime) githubAnswer(r *http.Request, body []byte) (int, []byte) {
+func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, body []byte) (int, []byte) {
 	encode := func(v any) (int, []byte) { b, _ := json.Marshal(v); return 200, b }
 	path := r.URL.Path
 	method := r.Method
@@ -834,17 +835,66 @@ func (h *mergeBotRuntime) githubAnswer(r *http.Request, body []byte) (int, []byt
 		return encode(h.runJSON(run, len(parts) > 2 && parts[1] == "attempts" && parts[2] == "1"))
 	case strings.HasPrefix(path, runtimeRepoPath+"/pulls/"):
 		parts := strings.Split(strings.TrimPrefix(path, runtimeRepoPath+"/pulls/"), "/")
+		if len(parts) > 1 && (len(parts) != 2 || (parts[1] != "files" && parts[1] != "commits")) {
+			h.t.Logf("unmodeled runtime GitHub pull subpath: %s %s", method, r.URL.RequestURI())
+			return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
+		}
 		number, _ := strconv.Atoi(parts[0])
 		for _, p := range h.pulls {
 			if p.Number != number {
 				continue
 			}
-			if len(parts) > 1 && parts[1] == "files" {
+			if len(parts) == 2 && parts[1] == "commits" && method == http.MethodGet {
+				perPage, page := 30, 1
+				var err error
+				if raw := r.URL.Query().Get("per_page"); raw != "" {
+					perPage, err = strconv.Atoi(raw)
+					if err != nil || perPage < 1 || perPage > 100 {
+						return http.StatusBadRequest, []byte("invalid per_page: " + r.URL.RequestURI())
+					}
+				}
+				if raw := r.URL.Query().Get("page"); raw != "" {
+					page, err = strconv.Atoi(raw)
+					if err != nil || page < 1 {
+						return http.StatusBadRequest, []byte("invalid page: " + r.URL.RequestURI())
+					}
+				}
+				command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "log", "--reverse", "--format=%H%x00%B%x00", h.base+".."+p.Head)
+				command.Env = h.origin.Environment()
+				output, err := command.Output()
+				if err != nil {
+					h.t.Errorf("read fixture commits for pull %d: %v", number, err)
+					return http.StatusInternalServerError, []byte("cannot read fixture commits")
+				}
+				fields := strings.Split(string(output), "\x00")
+				commits := make([]any, 0, len(fields)/2)
+				for i := 0; i+1 < len(fields); i += 2 {
+					commits = append(commits, map[string]any{"sha": strings.TrimSpace(fields[i]), "commit": map[string]any{"message": fields[i+1]}})
+				}
+				start := len(commits)
+				if page-1 <= len(commits)/perPage {
+					start = (page - 1) * perPage
+				}
+				end := min(start+perPage, len(commits))
+				if end < len(commits) {
+					next := *r.URL
+					query := next.Query()
+					query.Set("page", strconv.Itoa(page+1))
+					next.RawQuery = query.Encode()
+					w.Header().Set("Link", fmt.Sprintf("<http://%s%s>; rel=\"next\"", r.Host, next.RequestURI()))
+				}
+				return encode(commits[start:end])
+			}
+			if len(parts) == 2 && parts[1] == "files" && method == http.MethodGet {
 				files := []any{}
 				for _, f := range p.Files {
 					files = append(files, map[string]any{"filename": f, "status": "modified"})
 				}
 				return encode(files)
+			}
+			if len(parts) != 1 {
+				h.t.Logf("unmodeled runtime GitHub pull subpath: %s %s", method, r.URL.RequestURI())
+				return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
 			}
 			head := p.Head
 			if h.scenario.Failure == "stale" {
@@ -959,4 +1009,54 @@ func (h *mergeBotRuntime) overlayFlags(component string) []string {
 	overlay := filepath.Join(h.trace, "overlay.json")
 	runtimeWrite(h.t, overlay, runtimeJSON(h.t, map[string]any{"Replace": replacements}))
 	return []string{"-overlay", overlay}
+}
+
+func TestMergeBotRuntimeGitHubPullCommitPagesAndUnknownSubpaths(t *testing.T) {
+	t.Parallel()
+	origin := mergewindowtest.NewOrigin(t)
+	work := origin.Clone(t)
+	base := origin.SHA("main")
+	first := origin.Commit(t, work, base, "ACME-1: first fixture change", map[string]string{"first.go": "first\n"})
+	head := origin.Commit(t, work, first, "ACME-1: second fixture change", map[string]string{"second.go": "second\n"})
+	h := &mergeBotRuntime{
+		t: t, origin: origin, base: base,
+		bare:  filepath.Join(strings.TrimPrefix(origin.URL(), "file://"), "o", "r.git"),
+		pulls: []runtimePull{{Number: 1, Head: head, BaseRef: "main"}},
+	}
+	type commitRow struct {
+		SHA    string `json:"sha"`
+		Commit struct {
+			Message string `json:"message"`
+		} `json:"commit"`
+	}
+	for i, want := range []struct{ sha, message string }{
+		{first, "ACME-1: first fixture change\n"},
+		{head, "ACME-1: second fixture change\n"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://fixture%s/pulls/1/commits?per_page=1&page=%d", runtimeRepoPath, i+1), nil)
+		w := httptest.NewRecorder()
+		status, body := h.githubAnswer(w, r, nil)
+		var got []commitRow
+		if err := json.Unmarshal(body, &got); err != nil || status != http.StatusOK || len(got) != 1 || got[0].SHA != want.sha || got[0].Commit.Message != want.message {
+			t.Fatalf("commit page %d does not reflect real git: status=%d body=%s err=%v", i+1, status, body, err)
+		}
+		if next := w.Header().Get("Link"); (i == 0 && !strings.Contains(next, "page=2")) || (i == 1 && next != "") {
+			t.Fatalf("commit page %d Link=%q", i+1, next)
+		}
+	}
+	for _, page := range []string{"3", strconv.Itoa(int(^uint(0) >> 1))} {
+		r := httptest.NewRequest(http.MethodGet, "http://fixture"+runtimeRepoPath+"/pulls/1/commits?per_page=1&page="+page, nil)
+		w := httptest.NewRecorder()
+		status, body := h.githubAnswer(w, r, nil)
+		if status != http.StatusOK || string(body) != "[]" || w.Header().Get("Link") != "" {
+			t.Fatalf("past-end commit page returned invented work: status=%d body=%s", status, body)
+		}
+	}
+	for _, subpath := range []string{"reviews", "files/unmodeled", "commits/unmodeled"} {
+		r := httptest.NewRequest(http.MethodGet, "http://fixture"+runtimeRepoPath+"/pulls/1/"+subpath, nil)
+		status, body := h.githubAnswer(httptest.NewRecorder(), r, nil)
+		if status != http.StatusNotFound || !strings.Contains(string(body), r.URL.RequestURI()) {
+			t.Fatalf("unknown pull subpath masqueraded as a pull: status=%d body=%s", status, body)
+		}
+	}
 }
