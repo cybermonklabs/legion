@@ -1,0 +1,210 @@
+{
+  "requests": [
+    {
+      "name": "a soft claim that names the session it replaces",
+      "json": "{\"protocol\":1,\"role\":\"legion-infra-infra-12-architect\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true,\"previous_session_id\":\"ses_infra_before\"}",
+      "decoded": {
+        "protocol": 1,
+        "role": "legion-infra-infra-12-architect",
+        "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90",
+        "soft": true,
+        "previous_session_id": "ses_infra_before"
+      }
+    },
+    {
+      "name": "a soft claim that replaces no session",
+      "json": "{\"protocol\":1,\"role\":\"legion-infra-infra-12-architect\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true}",
+      "decoded": {
+        "protocol": 1,
+        "role": "legion-infra-infra-12-architect",
+        "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90",
+        "soft": true
+      }
+    },
+    {
+      "name": "a hard claim that names the session it replaces",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":false,\"previous_session_id\":\"ses_infra_before\"}",
+      "decoded": {
+        "protocol": 1,
+        "role": "controller",
+        "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90",
+        "soft": false,
+        "previous_session_id": "ses_infra_before"
+      }
+    },
+    {
+      "name": "a hard claim for the session's connections that name no process",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "decoded": {
+        "protocol": 1,
+        "role": "controller",
+        "client_instance_id": "",
+        "soft": false
+      }
+    },
+    {
+      "name": "a claim without role",
+      "json": "{\"protocol\":1,\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true}",
+      "refused": true
+    },
+    {
+      "name": "a claim of the empty role",
+      "json": "{\"protocol\":1,\"role\":\"\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true}",
+      "refused": true
+    },
+    {
+      "name": "a claim without client_instance_id",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim without soft",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\"}",
+      "refused": true
+    },
+    {
+      "name": "a claim without protocol",
+      "json": "{\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim of another protocol",
+      "json": "{\"protocol\":2,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim that names its own session, which the authenticated subject names",
+      "json": "{\"protocol\":1,\"session_id\":\"ses_infra_claimant\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim that replaces the empty session",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":true,\"previous_session_id\":\"\"}",
+      "refused": true
+    },
+    {
+      "name": "a claim whose soft is null",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":null}",
+      "refused": true
+    }
+  ],
+  "answers": [
+    {
+      "name": "a full answer with two projects",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":4811,\"expiry_floor\":4790},\"PRIV\":{\"handled_position\":0,\"expiry_floor\":0}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": {
+          "session": "ses_infra_holder",
+          "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90"
+        },
+        "holder_generation": 3,
+        "holder_epoch": 1794992400000000,
+        "projects": {
+          "INFRA": { "handled_position": 4811, "expiry_floor": 4790 },
+          "PRIV": { "handled_position": 0, "expiry_floor": 0 }
+        }
+      }
+    },
+    {
+      "name": "an answer with no project in the claimant's scope",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": {
+          "session": "ses_infra_holder",
+          "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90"
+        },
+        "holder_generation": 3,
+        "holder_epoch": 1794992400000000,
+        "projects": {}
+      }
+    },
+    {
+      "name": "an answer whose holder is the session's connections that name no process, at generation 0",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":0,\"holder_epoch\":1,\"projects\":{\"INFRA\":{\"handled_position\":12,\"expiry_floor\":3}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 0,
+        "holder_epoch": 1,
+        "projects": { "INFRA": { "handled_position": 12, "expiry_floor": 3 } }
+      }
+    },
+    {
+      "name": "an answer whose project has no handled_position",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"expiry_floor\":4790}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project has no expiry_floor",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":4811}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder has no client_instance_id",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer without protocol",
+      "json": "{\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer with a field the shape does not name",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{},\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project has a field the shape does not name",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":4811,\"expiry_floor\":4790,\"Expiry_Floor\":1}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer of another protocol",
+      "json": "{\"protocol\":2,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer at holder epoch 0",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":0,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer without holder_generation",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder_generation is null",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":null,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder names the empty session",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer without projects",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000}",
+      "refused": true
+    },
+    {
+      "name": "an answer that names the empty project token",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"\":{\"handled_position\":4811,\"expiry_floor\":4790}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project's handled position is negative",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":-1,\"expiry_floor\":4790}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project is null",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":null}}",
+      "refused": true
+    }
+  ]
+}
