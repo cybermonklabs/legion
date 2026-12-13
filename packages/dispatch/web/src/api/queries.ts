@@ -51,8 +51,7 @@ export const whoAmIQuery = () =>
 export const openAsksKey = ["open-asks"] as const;
 
 /** The open asks the viewer can see (`GET /api/v1/asks/open`), as their rows: every one of every
- *  project by default, which the Inbox reads for every person's asks but the reader's own, and the
- *  margin, the Agents page and the Machines page read too; one project's (`project`) for its page.
+ *  project by default, which the Inbox reads for every person's asks but the reader's own.
  *  A Dispatch process of the release before refuses the read of every project, or ignores
  *  `thread=1` and answers compact rows for a scoped read. In either case those rows are read as
  *  that release's page read them (`openAsksOfTheReleaseBefore`); any other failure is the read's
@@ -308,9 +307,9 @@ export const askThreadQuery = (threadId: string) =>
 /** Every row of the reader's own Inbox from the one read, in one unpaged read of its `inbox`
  *  state: the open asks that wait on them, and their Reply and Agent rows, read or not, less what
  *  they have dismissed explicitly or by their own answer or decline. Reading a thread does not take
- *  it away. The page, its drawer, the sidebar and the Needs-you count read this one key. The
- *  reader's own ask cards mount their threads from its asks, so its requests count in the
- *  generations an ask event in flight marks (`ask-thread-freshness.ts`), as the open asks' do. */
+ *  it away. Only the Inbox page and its drawer read this list. The reader's own ask cards mount
+ *  their threads from its asks, so its requests count in the generations an ask event in flight
+ *  marks (`ask-thread-freshness.ts`), as the open asks' do. */
 export const meInboxQuery = () =>
   queryOptions({
     queryKey: [...meInboxKey, "inbox"],
@@ -327,11 +326,41 @@ export const meInboxQuery = () =>
     },
   });
 
-/** The reader's count of unread threads, the `total` of the one read's `unread` state on a
- *  one-entry page: the sidebar's and the compact header's one Inbox number counts it beside the
- *  work waiting on them. A small read of its own rather than a count over the unpaged read above,
- *  which every page makes as well (`useNeedsYouCount`): the number does not wait on that read to
- *  show the unread threads. */
+/** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
+ *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
+ *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
+ *  move one of them. */
+export const myAsksKey = ["me", "asks"] as const;
+
+/** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
+ *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
+ *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
+ *  it only for a person (`useIsHuman`), as `meInboxCountQuery`'s does. */
+export const asksWaitingCountQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count"],
+    queryFn: async () => (await api.getAsksWaitingCount()).count,
+  });
+
+/** The same count over one project's asks (`GET /api/v1/projects/{key}/asks/waiting-count`),
+ *  which the project page's Blocked on you draws. Asked only for a person, as the one above. */
+export const projectAsksWaitingCountQuery = (project: string) =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count", project],
+    queryFn: async () => (await api.getProjectAsksWaitingCount(project)).count,
+  });
+
+/** Each session's counts of the asks it wrote that the Inbox lists (`GET
+ *  /api/v1/me/asks/by-session`): those waiting on the reader, those whose turn is the agent's,
+ *  and the keys of their issues, which the Agents page and a machine page draw per session.
+ *  Asked only for a person, as the two above. */
+export const sessionAskCountsQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "by-session"],
+    queryFn: async () => (await api.getSessionAskCounts()).sessions ?? [],
+  });
+
+/** The unread-thread part of the Inbox number, without downloading the Inbox's list. */
 export const meInboxCountQuery = () =>
   queryOptions({
     queryKey: [...meInboxKey, "count"],

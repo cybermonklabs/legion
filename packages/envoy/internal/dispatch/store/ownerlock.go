@@ -18,8 +18,7 @@ import (
 // (docs.copiedAsksLockNamespace, "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
 // hooks' (api.testHookLockNamespace, "HOOK"), a person's marks lock's
-// (PersonMarksLockNamespace, "MARK"), the boot's repository rename pass's
-// (repoRenameLockNamespace, "RNAM") and the hashtext of a name (the dependency locks), none of
+// (PersonMarksLockNamespace, "MARK") and the hashtext of a name (the dependency locks), none of
 // which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
 // It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
 // file takes it with rather than by spelling them again (api/files_test.go).

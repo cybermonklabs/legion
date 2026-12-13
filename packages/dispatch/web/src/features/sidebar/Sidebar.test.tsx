@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { type Commits, recordCommits } from "../../__tests__/commits";
+import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -104,7 +105,7 @@ function renderRail({
     }),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue(listed),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState)
   );
   // Dispatch answers a state write with the session's whole state, `pinned_at` gone once the
@@ -303,10 +304,10 @@ test("a move between pinned agents from the rail replaces the address, and one f
 // on that mark (`e2e/review-routes.ts`), so a mark that went a commit early or late would let it
 // read a number about to change, or hold it past the number's own commit.
 test("the rail's Inbox link is marked while a read of its number is out, and loses the mark in the commit that draws the number", async () => {
-  // The one read answers the reader's Inbox with nothing waiting on them at once, and holds the
-  // unread total (`state=unread&limit=1`) until the case answers it.
+  const waiting = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const unread = Promise.withResolvers<MeInboxResponse>();
   spies.push(
+    waiting,
     spyOn(api, "getMeInboxPage").mockImplementation((query) =>
       query.state === "unread" ? unread.promise : Promise.resolve(oneReadAnswer([]))
     )
@@ -314,8 +315,9 @@ test("the rail's Inbox link is marked while a read of its number is out, and los
   const commits = recordCommits<null>(drawnInbox);
   const { queryClient } = renderRail({ commits });
 
-  // The link is drawn once the inbox, the pinned issues and the projects have answered, and the
-  // unread total is then the one read still out.
+  // The link is drawn once the pinned issues and the projects have answered; the count of the
+  // asks waiting on alice and the credential list answer at once, and the unread total is then
+  // the one read still out.
   await waitFor(() => expect(queryClient.isFetching()).toBe(1));
   expect(drawnInbox()).toBe("Inbox marked");
 
@@ -329,5 +331,5 @@ test("the rail's Inbox link is marked while a read of its number is out, and los
     .map((commit) => commit.drawn)
     .filter((state) => state !== "Inbox marked");
   expect(drawn.length).toBeGreaterThan(0);
-  expect(drawn).toEqual(drawn.map(() => "Inbox 2"));
+  expect(drawn).toEqual(drawn.map(() => "Inbox 3"));
 });
