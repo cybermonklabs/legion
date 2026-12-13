@@ -104,9 +104,9 @@ function turnOffset(pane: Locator, id: string): Promise<number> {
 // The column draws the thread at once, alone, while its document is read and built, and then
 // moves it under its block: the turn the reader was reading stays where it stood, so nothing
 // scrolls the section or the quote over it. A second thread of the document the column already
-// shows has no such stage, and opens at its section with its block on screen, as every placed
-// thread did: its quote is a few blocks under the heading, so the section's scroll leaves it in
-// view and the mark needs no scroll of its own.
+// shows has no such stage, and opens at its section with its block on screen: its quote is a
+// few blocks under the heading, so the section's scroll leaves it in view and the mark needs
+// no scroll of its own.
 test("the pane places an anchored thread under its block with the quote lit, keeping the turn the reader saw, and opens the document's next thread at its section", async ({
   browser,
 }) => {

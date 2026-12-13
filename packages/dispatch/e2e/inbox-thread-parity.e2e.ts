@@ -200,9 +200,8 @@ for (const kind of [
   "issue-message",
   "agent",
 ] as const) {
-  // SLOW(>=2s): a second client changes the open thread three times, then an own send is checked with every incoming live frame held.
+  // SLOW(>=2s): API writes exercise live additions, corrections or refusals, and an own send with incoming live frames held.
   test(`${kind}: stored replies, drafts and live updates remain current without a reload`, async ({
-    browser,
     page,
     context,
   }, info) => {
@@ -236,54 +235,49 @@ for (const kind of [
     const updates: { key: string; milliseconds: number }[] = [];
     const records: ParityRecord[] = [];
     {
-      const client = await asUser(browser, "bob");
-      try {
-        await watchUpdate(page, `Live ${kind} added`);
-        const added = await writeReply(thread, `Live ${kind} added`);
-        let answered = Date.now();
-        seed.aliases[added.id] = `${kind}/live`;
+      await watchUpdate(page, `Live ${kind} added`);
+      const added = await writeReply(thread, `Live ${kind} added`);
+      let answered = Date.now();
+      seed.aliases[added.id] = `${kind}/live`;
+      await expectBody(page, `Live ${kind} added`);
+      updates.push({ key: `${kind}/add`, milliseconds: await updateDelay(page, answered) });
+      if (kind === "agent") {
+        const before = await focusedThread(thread);
+        await expect(
+          editMessage(added.id, { body: `Live ${kind} edited` }, asSession())
+        ).rejects.toThrow(/409.*NOT_AN_ISSUE_MESSAGE/);
+        await expect(deleteMessage(added.id, asSession())).rejects.toThrow(
+          /409.*NOT_AN_ISSUE_MESSAGE/
+        );
+        expect(await focusedThread(thread)).toEqual(before);
         await expectBody(page, `Live ${kind} added`);
-        updates.push({ key: `${kind}/add`, milliseconds: await updateDelay(page, answered) });
-        if (kind === "agent") {
-          const before = await focusedThread(thread);
-          await expect(
-            editMessage(added.id, { body: `Live ${kind} edited` }, asSession())
-          ).rejects.toThrow(/409.*NOT_AN_ISSUE_MESSAGE/);
-          await expect(deleteMessage(added.id, asSession())).rejects.toThrow(
-            /409.*NOT_AN_ISSUE_MESSAGE/
-          );
-          expect(await focusedThread(thread)).toEqual(before);
-          await expectBody(page, `Live ${kind} added`);
-          records.push({
-            key: "agent/correction-refusals",
-            evidence: {
-              edit: "409 NOT_AN_ISSUE_MESSAGE",
-              delete: "409 NOT_AN_ISSUE_MESSAGE",
-              unchanged: true,
-            },
-          });
-        } else {
-          const writer = { login: "bob" };
-          await watchUpdate(page, `Live ${kind} edited`);
-          if (thread.storage === "message")
-            await editMessage(added.id, { body: `Live ${kind} edited` }, writer);
-          else await editComment(added.id, { body: `Live ${kind} edited` }, writer);
-          answered = Date.now();
-          await expectBody(page, `Live ${kind} edited`);
-          updates.push({ key: `${kind}/edit`, milliseconds: await updateDelay(page, answered) });
-          await watchUpdate(page, `Live ${kind} edited`, false);
-          if (thread.storage === "message") await deleteMessage(added.id, writer);
-          else await deleteComment(added.id, writer);
-          answered = Date.now();
-          await expect(
-            inboxPane(page)
-              .locator("[data-inbox-thread-turn], [data-reply]")
-              .getByText(`Live ${kind} edited`, { exact: true })
-          ).toHaveCount(0);
-          updates.push({ key: `${kind}/delete`, milliseconds: await updateDelay(page, answered) });
-        }
-      } finally {
-        await client.close();
+        records.push({
+          key: "agent/correction-refusals",
+          evidence: {
+            edit: "409 NOT_AN_ISSUE_MESSAGE",
+            delete: "409 NOT_AN_ISSUE_MESSAGE",
+            unchanged: true,
+          },
+        });
+      } else {
+        const writer = { login: "bob" };
+        await watchUpdate(page, `Live ${kind} edited`);
+        if (thread.storage === "message")
+          await editMessage(added.id, { body: `Live ${kind} edited` }, writer);
+        else await editComment(added.id, { body: `Live ${kind} edited` }, writer);
+        answered = Date.now();
+        await expectBody(page, `Live ${kind} edited`);
+        updates.push({ key: `${kind}/edit`, milliseconds: await updateDelay(page, answered) });
+        await watchUpdate(page, `Live ${kind} edited`, false);
+        if (thread.storage === "message") await deleteMessage(added.id, writer);
+        else await deleteComment(added.id, writer);
+        answered = Date.now();
+        await expect(
+          inboxPane(page)
+            .locator("[data-inbox-thread-turn], [data-reply]")
+            .getByText(`Live ${kind} edited`, { exact: true })
+        ).toHaveCount(0);
+        updates.push({ key: `${kind}/delete`, milliseconds: await updateDelay(page, answered) });
       }
     }
     hold = true;

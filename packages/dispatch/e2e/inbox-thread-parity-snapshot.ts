@@ -13,6 +13,7 @@ import type {
   Route,
   TestInfo,
 } from "@playwright/test";
+import { chromium } from "@playwright/test";
 import type {
   ConversationInteraction,
   ConversationObservation,
@@ -44,6 +45,7 @@ import {
   paintWitnessGreen,
   reversePinDifferences,
   threadRegistryHasTitle,
+  withPaintDeadline,
 } from "./acceptance/inbox-thread-parity-compare";
 import { processPinHeader, responseAttributionHeader } from "./harness-processes";
 import { inboxPane, selectRow } from "./inbox-pane";
@@ -169,7 +171,7 @@ export function threadSelector(thread: ParityThread, id = thread.id): string {
     : `[data-inbox-thread="${id}"]`;
 }
 
-export async function firstThreadSurface(page: Page): Promise<Surface> {
+async function firstThreadSurface(page: Page): Promise<Surface> {
   await expect
     .poll(() =>
       page.evaluate(
@@ -671,7 +673,7 @@ export async function conversationObservations(page: Page): Promise<Conversation
   });
 }
 
-export async function readDrawnConversation(
+async function readDrawnConversation(
   page: Page,
   thread: ParityThread,
   aliases: Record<string, string>
@@ -1079,6 +1081,90 @@ export async function frozenRegistryTitle(
 export const PAINT_FRAME_INTERVAL_MS = 1_000 / 60;
 export const PAINT_BROWSER_FLAGS = ["--run-all-compositor-stages-before-draw"] as const;
 
+export async function launchPaintBrowsers(
+  stages: PaintStages
+): Promise<readonly [Browser, Browser]> {
+  // External BeginFrames from different targets overlap in a browser's shared GPU process.
+  const selected = await stages.run("selected/browser-launch", () =>
+    chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+  );
+  try {
+    const control = await stages.run("control/browser-launch", () =>
+      chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+    );
+    return [selected, control];
+  } catch (error) {
+    await stages
+      .run("selected/failed-launch-close", () => selected.close(), 5_000, true)
+      .catch(() => undefined);
+    throw error;
+  }
+}
+
+export interface PaintStages {
+  run: <T>(
+    stage: string,
+    operation: () => Promise<T>,
+    milliseconds?: number,
+    cleanup?: boolean,
+    persist?: boolean
+  ) => Promise<T>;
+  observe: (key: string, value: unknown) => void;
+  save: () => Promise<void>;
+}
+
+export function paintStages(info: TestInfo, name: string, budgetMs: number): PaintStages {
+  const deadlineAt = Date.now() + budgetMs;
+  const observed: Record<string, unknown> = {};
+  const records: {
+    stage: string;
+    startedAt: number;
+    finishedAt: number | null;
+    error: string | null;
+  }[] = [];
+  let writes = Promise.resolve();
+  const save = () => {
+    const body = JSON.stringify({ deadlineAt, observed, records }, null, 2);
+    writes = writes.then(() => writeFile(info.outputPath(`${name}.json`), body));
+    return writes;
+  };
+  return {
+    observe: (key, value) => {
+      observed[key] = value;
+    },
+    save,
+    run: async (stage, operation, milliseconds = 10_000, cleanup = false, persist = true) => {
+      const record = {
+        stage,
+        startedAt: Date.now(),
+        finishedAt: null as number | null,
+        error: null as string | null,
+      };
+      records.push(record);
+      if (persist) await save();
+      try {
+        return await withPaintDeadline(
+          stage,
+          operation,
+          cleanup ? milliseconds : Math.min(milliseconds, deadlineAt - Date.now()),
+          () => ({
+            observed,
+            waiting: records
+              .filter((entry) => entry.finishedAt === null)
+              .map((entry) => entry.stage),
+          })
+        );
+      } catch (error) {
+        record.error = String(error);
+        throw error;
+      } finally {
+        record.finishedAt = Date.now();
+        if (persist || record.error !== null) await save();
+      }
+    },
+  };
+}
+
 interface WitnessWindow extends Window {
   __paintWitness?: {
     read: () => {
@@ -1091,10 +1177,8 @@ interface WitnessWindow extends Window {
   };
 }
 
-export type { NativePaintFrame } from "./acceptance/inbox-thread-parity-compare";
 export interface NativePaintResult {
   frame: NativePaintFrame;
-  png: Buffer;
   image: ReturnType<typeof decodePaintPNG>;
   state: ReturnType<NonNullable<WitnessWindow["__paintWitness"]>["read"]>;
 }
@@ -1102,6 +1186,7 @@ export interface ControlledPaintPair {
   pages: readonly [Page, Page];
   version: string;
   browserVersion: unknown;
+  stages: PaintStages;
   pause: () => Promise<void>;
   resume: () => void;
   frame: () => Promise<[NativePaintResult, NativePaintResult]>;
@@ -1110,46 +1195,133 @@ export interface ControlledPaintPair {
 }
 
 export async function controlledPaintPair(
-  browser: Browser,
-  contexts: readonly [BrowserContext, BrowserContext]
+  contexts: readonly [BrowserContext, BrowserContext],
+  stages: PaintStages
 ): Promise<ControlledPaintPair> {
-  const root = await browser.newBrowserCDPSession();
-  const browserVersion: unknown = await root.send("Browser.getVersion");
-  const createPage = async (context: BrowserContext): Promise<{ page: Page; cdp: CDPSession }> => {
-    const temporary = await context.newPage();
-    const tempSession = await context.newCDPSession(temporary);
-    const info: unknown = await tempSession.send("Target.getTargetInfo");
+  const browsers = contexts.map((context) => {
+    const browser = context.browser();
+    if (browser === null)
+      throw new Error("comparative proof unavailable: native frame context has no browser");
+    return browser;
+  });
+  if (browsers[0] === browsers[1])
+    throw new Error(
+      "comparative proof unavailable: paired native frames require independent browser GPU processes"
+    );
+  if (browsers[0].version() !== browsers[1].version())
+    throw new Error(
+      "comparative proof unavailable: paired native browsers have different versions"
+    );
+  const send = async <T>(
+    side: string,
+    method: string,
+    operation: () => Promise<T>,
+    persist = true
+  ): Promise<T> => {
+    stages.observe(side, { method, answered: false });
+    return stages
+      .run(
+        `${side}/${method}`,
+        async () => {
+          try {
+            const answer = await operation();
+            const png = text(field(answer, "screenshotData"));
+            stages.observe(side, {
+              method,
+              answered: true,
+              answer:
+                png === null
+                  ? answer
+                  : { hasDamage: field(answer, "hasDamage"), screenshotCharacters: png.length },
+            });
+            return answer;
+          } catch (error) {
+            throw new Error(`comparative proof unavailable: ${String(error)}`, { cause: error });
+          }
+        },
+        5_000,
+        false,
+        persist
+      )
+      .catch((error: unknown) => {
+        const message = String(error);
+        if (message.includes("comparative proof unavailable")) throw error;
+        throw new Error(`comparative proof unavailable: ${message}`, { cause: error });
+      });
+  };
+  const roots = await Promise.all(
+    browsers.map((browser, side) =>
+      stages.run(`browser-${side}/session`, () => browser.newBrowserCDPSession())
+    )
+  );
+  const browserVersion: unknown = await Promise.all(
+    roots.map((root, side) =>
+      send(`browser-${side}`, "Browser.getVersion", () => root.send("Browser.getVersion"))
+    )
+  );
+  const createPage = async (
+    context: BrowserContext,
+    side: "selected" | "control"
+  ): Promise<{ page: Page; cdp: CDPSession; side: string }> => {
+    const root = roots[side === "selected" ? 0 : 1];
+    const temporary = await stages.run(`${side}/temporary-page`, () => context.newPage());
+    const tempSession = await stages.run(`${side}/temporary-session`, () =>
+      context.newCDPSession(temporary)
+    );
+    const info: unknown = await send(side, "Target.getTargetInfo", () =>
+      tempSession.send("Target.getTargetInfo")
+    );
     const browserContextId = text(field(field(info, "targetInfo"), "browserContextId"));
     if (browserContextId === null)
       throw new Error(
         "comparative proof unavailable: Chromium did not identify the browser context"
       );
     const opened = context.waitForEvent("page", { timeout: 15_000 });
-    await root.send("Target.createTarget", {
-      url: "about:blank",
-      browserContextId,
-      enableBeginFrameControl: true,
-      width: 1280,
-      height: 720,
-    });
-    const page = await opened;
-    await temporary.close();
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("HeadlessExperimental.enable");
-    await cdp.send("Performance.enable");
-    return { page, cdp };
+    void opened.catch(() => undefined);
+    await send(side, "Target.createTarget", () =>
+      root.send("Target.createTarget", {
+        url: "about:blank",
+        browserContextId,
+        enableBeginFrameControl: true,
+        width: 1280,
+        height: 720,
+      })
+    );
+    const page = await stages.run(`${side}/controlled-page-published`, () => opened);
+    await stages.run(`${side}/temporary-close`, () => temporary.close());
+    const cdp = await stages.run(`${side}/controlled-session`, () => context.newCDPSession(page));
+    await send(side, "HeadlessExperimental.enable", () => cdp.send("HeadlessExperimental.enable"));
+    await send(side, "Performance.enable", () => cdp.send("Performance.enable"));
+    return { page, cdp, side };
   };
-  let targets: [{ page: Page; cdp: CDPSession }, { page: Page; cdp: CDPSession }];
+  let targets: [
+    { page: Page; cdp: CDPSession; side: string },
+    { page: Page; cdp: CDPSession; side: string },
+  ];
   try {
-    targets = await Promise.all([createPage(contexts[0]), createPage(contexts[1])]);
+    targets = await Promise.all([
+      createPage(contexts[0], "selected"),
+      createPage(contexts[1], "control"),
+    ]);
   } catch (error) {
-    await root.detach();
+    await Promise.all(
+      roots.map((root, side) =>
+        stages
+          .run(`browser-${side}/failed-setup-detach`, () => root.detach(), 5_000, true)
+          .catch(() => undefined)
+      )
+    );
     throw new Error(`comparative proof unavailable: native begin-frame control: ${String(error)}`, {
       cause: error,
     });
   }
-  const timestamp = async (cdp: CDPSession): Promise<number> => {
-    const value: unknown = await cdp.send("Performance.getMetrics");
+  const timestamp = async (cdp: CDPSession, side: string): Promise<number> => {
+    const value: unknown = await send(
+      side,
+      "Performance.getMetrics",
+      () => cdp.send("Performance.getMetrics"),
+      false
+    );
     const metrics = field(value, "metrics");
     const item = Array.isArray(metrics)
       ? metrics.find((metric) => field(metric, "name") === "Timestamp")
@@ -1159,7 +1331,9 @@ export async function controlledPaintPair(
       throw new Error("comparative proof unavailable: Chromium supplied no monotonic timestamp");
     return time * 1_000;
   };
-  const startTicks = Math.max(...(await Promise.all(targets.map(({ cdp }) => timestamp(cdp)))));
+  const startTicks = Math.max(
+    ...(await Promise.all(targets.map(({ cdp, side }) => timestamp(cdp, side))))
+  );
   let frameIndex = 0;
   let stopped = false;
   let paused = false;
@@ -1172,14 +1346,20 @@ export async function controlledPaintPair(
     const index = frameIndex;
     const frameTimeTicks = startTicks + index * PAINT_FRAME_INTERVAL_MS;
     const values = await Promise.all(
-      targets.map(async ({ page, cdp }) => {
+      targets.map(async ({ page, cdp, side }) => {
         const commandedAt = Date.now();
-        const answer: unknown = await cdp.send("HeadlessExperimental.beginFrame", {
-          frameTimeTicks,
-          interval: PAINT_FRAME_INTERVAL_MS,
-          noDisplayUpdates: false,
-          ...(capture ? { screenshot: { format: "png", optimizeForSpeed: true } } : {}),
-        });
+        const answer: unknown = await send(
+          side,
+          `HeadlessExperimental.beginFrame-${index}`,
+          () =>
+            cdp.send("HeadlessExperimental.beginFrame", {
+              frameTimeTicks,
+              interval: PAINT_FRAME_INTERVAL_MS,
+              noDisplayUpdates: false,
+              ...(capture ? { screenshot: { format: "png", optimizeForSpeed: true } } : {}),
+            }),
+          index === 1
+        );
         const completedAt = Date.now();
         if (!capture) return undefined;
         const encoded = text(field(answer, "screenshotData"));
@@ -1187,23 +1367,29 @@ export async function controlledPaintPair(
           throw new Error("comparative proof unavailable: a completed native frame has no PNG");
         const png = Buffer.from(encoded, "base64");
         const image = decodePaintPNG(png);
-        const state = await page.evaluate(() => {
-          const witness = (window as WitnessWindow).__paintWitness;
-          if (witness === undefined) throw new Error("native paint witness is not installed");
-          return witness.read();
-        });
+        const state = await stages.run(
+          `${side}/witness-${index}`,
+          () =>
+            page.evaluate(() => {
+              const witness = (window as WitnessWindow).__paintWitness;
+              if (witness === undefined) throw new Error("native paint witness is not installed");
+              return witness.read();
+            }),
+          5_000,
+          false,
+          false
+        );
         return {
           frame: {
             index,
             frameTimeTicks,
             commandedAt,
             completedAt,
-            chromiumPostCompletionTimestamp: await timestamp(cdp),
+            chromiumPostCompletionTimestamp: await timestamp(cdp, side),
             hasDamage: field(answer, "hasDamage") === true,
             witness: paintWitnessGreen(image),
             pngSHA256: createHash("sha256").update(png).digest("hex"),
           },
-          png,
           image,
           state,
         };
@@ -1227,12 +1413,13 @@ export async function controlledPaintPair(
   pump();
   return {
     pages: [targets[0].page, targets[1].page],
-    version: browser.version(),
+    version: browsers[0].version(),
     browserVersion,
+    stages,
     pause: async () => {
       paused = true;
       clearTimeout(timer);
-      await pending;
+      await stages.run("frames/pause", () => pending);
       if (failure !== undefined) throw failure;
     },
     resume: () => {
@@ -1249,8 +1436,12 @@ export async function controlledPaintPair(
       stopped = true;
       paused = true;
       clearTimeout(timer);
-      await pending;
-      await root.detach();
+      await stages.run("frames/stop-pending", () => pending, 6_000, true);
+      await Promise.all(
+        roots.map((root, side) =>
+          stages.run(`browser-${side}/detach`, () => root.detach(), 5_000, true)
+        )
+      );
       if (failure !== undefined) throw failure;
     },
   };
@@ -1416,7 +1607,7 @@ export async function registryResponsePair(
   };
 }
 
-export async function savePaintCrop(
+async function savePaintCrop(
   info: TestInfo,
   key: string,
   before: NativePaintResult,
@@ -1479,7 +1670,7 @@ export async function measureNativePaint(
         if (result.frame.witness && first[side] === null) first[side] = result;
       }
     }
-    await released;
+    await pair.stages.run(`${key}/delivery-completed`, () => released, 5_000);
     const applications = [0, 1].map(
       (side): PaintedApplication => ({
         releasedAt,

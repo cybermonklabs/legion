@@ -250,11 +250,6 @@ export interface ParityRecord {
   legacy?: { source: string; members: string[] };
   correction?: SelectedAgentCorrection;
   selectedProof?: SelectedConversationProof;
-  calibration?: {
-    fixture: number;
-    build: string;
-    pairs: CalibrationPair[];
-  };
 }
 export interface ParitySnapshot {
   schema: 1;
@@ -262,7 +257,7 @@ export interface ParitySnapshot {
   records: ParityRecord[];
   updates: { key: string; milliseconds: number }[];
 }
-export const CONTROLS = [
+const CONTROLS = [
   "drop-descendant",
   "drop-answer",
   "other-branch",
@@ -817,7 +812,7 @@ function frozenOracleDifferences(
   );
 }
 
-export function conversationReadDifferences(scope: ConversationReadScope): string[] {
+function conversationReadDifferences(scope: ConversationReadScope): string[] {
   const out: string[] = [];
   if (scope.requests.length === 0 || scope.windows.length === 0)
     out.push("selected-proof:reads: missing observed requests or frozen window");
@@ -1125,7 +1120,7 @@ export function compareParity(
   const result: string[] = [];
   const actual = unique(candidate.records, "records");
   for (const record of expected.records) {
-    // The named R4 correction replaces the base's emptied pane with an authoritative read.
+    // A selected conversation outside the list window needs its focused read as the oracle.
     if (mode === "selected-agent-current" && record.key === "agent/old-window")
       selectedCorrectionDifferences(record, actual.get(record.key), result);
     else differences(record, actual.get(record.key), record.key, result);
@@ -1148,7 +1143,7 @@ export function compareParity(
 }
 
 export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnapshot): string[] {
-  // The original base row records the defect; only the paired frozen proof judges its correction.
+  // Selected conversations need the independent paired proof, not ordinary snapshot parity.
   const ordinary = (snapshot: ParitySnapshot): ParitySnapshot => ({
     ...snapshot,
     records: snapshot.records.filter(
@@ -1535,4 +1530,32 @@ export function cropPaintPNG(
     chunk("IDAT", deflateSync(rows)),
     chunk("IEND", Buffer.alloc(0)),
   ]);
+}
+
+export async function withPaintDeadline<T>(
+  stage: string,
+  operation: () => Promise<T>,
+  milliseconds: number,
+  lastObserved: () => unknown
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (milliseconds <= 0) throw new Error("native-paint observation budget exhausted");
+    return await Promise.race([
+      Promise.resolve().then(operation),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`no answer in ${milliseconds} ms`)),
+          milliseconds
+        );
+      }),
+    ]);
+  } catch (error) {
+    throw new Error(
+      `native paint ${stage}: ${String(error)}; last=${JSON.stringify(lastObserved())}`,
+      { cause: error }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }

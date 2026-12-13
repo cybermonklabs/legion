@@ -3,27 +3,35 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
-import * as parityCompare from "../acceptance/inbox-thread-parity-compare";
 import {
   aliasConversationDrawn,
+  browserRequestTiming,
   type ConversationStage,
   compareFrozenParity,
   compareParity,
   conversationNameSelector,
   conversationStageDifferences,
   conversationTreeText,
+  createRegistryDeliveryGate,
+  cropPaintPNG,
+  decodePaintPNG,
   expectedCandidate,
   FROZEN_THREAD_BASE,
+  firstWitnessFrame,
   isThreadRegistryRead,
   type Json,
   negativeControl,
+  type PaintImage,
   type ParitySnapshot,
+  paintWitnessGreen,
   type ReversePinStage,
   reversePinDifferences,
   type SelectedAgentCorrection,
   type SelectedConversationProof,
   selectedProofDifferences,
+  summarizeCalibration,
   threadRegistryHasTitle,
+  withPaintDeadline,
 } from "../acceptance/inbox-thread-parity-compare";
 
 const turn = (id: string, text: string) => ({ id, text, unread: false });
@@ -1066,7 +1074,7 @@ describe("canonical conversation body text", () => {
 describe("browser request timing evidence", () => {
   test("records network phases on the browser's absolute clock without rounding", () => {
     expect(
-      parityCompare.browserRequestTiming?.({
+      browserRequestTiming({
         startTime: 1_000,
         requestStart: 2.5,
         responseStart: 10.25,
@@ -1082,7 +1090,7 @@ describe("browser request timing evidence", () => {
 
   test("does not invent a finish for an in-flight or unavailable network phase", () => {
     expect(
-      parityCompare.browserRequestTiming?.({
+      browserRequestTiming({
         startTime: 1_000,
         requestStart: 2,
         responseStart: -1,
@@ -1095,7 +1103,7 @@ describe("browser request timing evidence", () => {
       finishedAt: null,
     });
     expect(
-      parityCompare.browserRequestTiming?.({
+      browserRequestTiming({
         startTime: -1,
         requestStart: -1,
         responseStart: -1,
@@ -1144,8 +1152,8 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
 
   test("requires a PNG witness, not a DOM commit or an animation-frame callback", () => {
     const frames = nativePaintFixture(3).frames;
-    expect(parityCompare.firstWitnessFrame(frames.slice(0, 2), 0)).toBeUndefined();
-    expect(parityCompare.firstWitnessFrame(frames, 0)?.index).toBe(3);
+    expect(firstWitnessFrame(frames.slice(0, 2), 0)).toBeUndefined();
+    expect(firstWitnessFrame(frames, 0)?.index).toBe(3);
     const proofs = frozenProofs();
     const update = proofs[0].updates?.[0];
     if (update?.nativePaint === undefined) throw new Error("missing native paint");
@@ -1158,31 +1166,26 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
   });
 
   test("reads the witness from decoded native PNG pixels and preserves the changed crop", () => {
-    const image: parityCompare.PaintImage = {
+    const image: PaintImage = {
       width: 6,
       height: 6,
       channels: 3,
       pixels: Buffer.alloc(6 * 6 * 3),
     };
     const rect = { x: 0, y: 0, width: 6, height: 6 };
-    const before = parityCompare.cropPaintPNG(image, rect);
-    expect(parityCompare.paintWitnessGreen(parityCompare.decodePaintPNG(before))).toBe(false);
+    const before = cropPaintPNG(image, rect);
+    expect(paintWitnessGreen(decodePaintPNG(before))).toBe(false);
     image.pixels[(2 * 6 + 2) * 3 + 1] = 255;
-    const after = parityCompare.cropPaintPNG(image, rect);
+    const after = cropPaintPNG(image, rect);
     expect(after.equals(before)).toBe(false);
-    expect(parityCompare.paintWitnessGreen(parityCompare.decodePaintPNG(after))).toBe(true);
-    expect(() => parityCompare.decodePaintPNG(Buffer.from("not a PNG"))).toThrow();
+    expect(paintWitnessGreen(decodePaintPNG(after))).toBe(true);
+    expect(() => decodePaintPNG(Buffer.from("not a PNG"))).toThrow();
   });
 
   test("registry hold releases both title-bearing responses together and judges a delayed release slower", async () => {
     let now = 50;
     const delivered: string[] = [];
-    const gate = parityCompare.createRegistryDeliveryGate?.(
-      "Renamed",
-      ["selected", "control"],
-      () => now
-    );
-    if (gate === undefined) throw new Error("missing createRegistryDeliveryGate");
+    const gate = createRegistryDeliveryGate("Renamed", ["selected", "control"], () => now);
     now = 55;
     const stale = await gate.receive({
       side: "selected",
@@ -1284,9 +1287,9 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
         error: null,
       };
     };
-    const clean = parityCompare.summarizeCalibration?.([pair(1, 0), pair(2, -1), pair(3, 0)]);
-    expect(clean?.comparativeProofAvailable).toBe(true);
-    expect(clean?.byKind.refresh).toEqual({
+    const clean = summarizeCalibration([pair(1, 0), pair(2, -1), pair(3, 0)]);
+    expect(clean.comparativeProofAvailable).toBe(true);
+    expect(clean.byKind.refresh).toEqual({
       declared: 3,
       completed: 3,
       incomplete: 0,
@@ -1297,7 +1300,7 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
       maxFrames: 0,
     });
 
-    const noisy = parityCompare.summarizeCalibration?.([
+    const noisy = summarizeCalibration([
       pair(1, 0),
       pair(2, 1),
       {
@@ -1310,8 +1313,43 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
         error: "timeout",
       },
     ]);
-    expect(noisy?.comparativeProofAvailable).toBe(false);
-    expect(noisy?.byKind.refresh.rejected).toBe(1);
-    expect(noisy?.byKind.refresh.incomplete).toBe(1);
+    expect(noisy.comparativeProofAvailable).toBe(false);
+    expect(noisy.byKind.refresh.rejected).toBe(1);
+    expect(noisy.byKind.refresh.incomplete).toBe(1);
+  });
+});
+
+describe("native-paint wait deadlines", () => {
+  test("returns a completed native operation", async () => {
+    expect(
+      await withPaintDeadline(
+        "first-frame",
+        () => Promise.resolve(42),
+        50,
+        () => ({ command: "beginFrame" })
+      )
+    ).toBe(42);
+  });
+
+  test("fails a stalled operation with its stage and last protocol state", async () => {
+    await expect(
+      withPaintDeadline(
+        "selected/first-frame",
+        () => new Promise<never>(() => {}),
+        5,
+        () => ({ command: "HeadlessExperimental.beginFrame", answered: false })
+      )
+    ).rejects.toThrow(/selected\/first-frame.*HeadlessExperimental\.beginFrame.*"answered":false/);
+  });
+
+  test("keeps a protocol refusal and names the waiting stage", async () => {
+    await expect(
+      withPaintDeadline(
+        "control/enable",
+        () => Promise.reject(new Error("method not found")),
+        50,
+        () => ({ command: "HeadlessExperimental.enable" })
+      )
+    ).rejects.toThrow(/control\/enable.*method not found.*HeadlessExperimental\.enable/);
   });
 });

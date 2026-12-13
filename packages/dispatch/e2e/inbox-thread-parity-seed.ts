@@ -43,23 +43,22 @@ export interface ParitySeed {
   aliases: Record<string, string>;
 }
 
-export const PARITY_TIME = "2026-01-01T00:00:00Z";
+const PARITY_TIME = "2026-01-01T00:00:00Z";
 const ASK_KINDS: Partial<Record<PressKind, true>> = {
   "answered-ask": true,
   "open-ask": true,
   approval: true,
   decision: true,
 };
-/** The kinds the frozen base's seed has, and so the kinds its parity records hold. The base's seed
- *  predates the Reply row of an answered decision and the question in a retired document; their
- *  own browser rows judge them (`inbox-document-place.e2e.ts`). */
+/** Answered-decision replies and retired-document questions have separate placement rows
+ *  (`inbox-document-place.e2e.ts`), outside the frozen parity fixture. */
 const LATER_KINDS: readonly PressKind[] = ["decision-reply", "retired-decision"];
 export const PARITY_KINDS = PRESS_KINDS.filter(
   (kind): kind is Exclude<PressKind, "decision-reply" | "retired-decision"> =>
     !LATER_KINDS.includes(kind)
 );
 export type ParityKind = (typeof PARITY_KINDS)[number];
-export function parityText(kind: PressKind, name: string): string {
+function parityText(kind: PressKind, name: string): string {
   return `PARITY_${kind}_${name}.\n\n> Quoted ${name} words.\n\nThe ${name} passage stays in this thread.`;
 }
 function uuid(kind: number, node: number): string {
@@ -272,7 +271,8 @@ export async function seedThreadParity(
   return { aliases, press, threads };
 }
 
-export async function focusedThread(thread: ParityThread, login = "alice") {
+export async function focusedThread(thread: ParityThread) {
+  const login = "alice";
   if (thread.storage === "ask") return getAsk(thread.id, { login });
   if (thread.storage === "comment") return getComment(thread.id, { login });
   if (thread.kind === "agent") {

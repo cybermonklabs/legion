@@ -162,12 +162,14 @@ those requests with `releasedAt` (common delivery), `contentAt` (matching DOM st
 `paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state
 witness). A DOM commit or requestAnimationFrame callback alone is not paint.
 
-The retention row launches Chromium headless shell with
-`--run-all-compositor-stages-before-draw`.
-It creates both targets with `Target.createTarget(enableBeginFrameControl: true)` and
-commands identical `HeadlessExperimental.beginFrame` ticks on both. The interval reported
-to each compositor is 1,000/60 ms. Each pair starts counting at its common delivery, not
-at independently phased page clocks. Frame commands wait for both native completions;
+The retention row launches two independent Chromium headless-shell browsers with
+`--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
+A shared GPU controller rejects overlapping external frame requests from separate targets.
+Each target is created with `Target.createTarget(enableBeginFrameControl: true)`.
+Both sides receive common delivery and identical commanded `HeadlessExperimental.beginFrame`
+indices and ticks. The interval reported to each compositor is 1,000/60 ms. Each pair starts
+counting at its common delivery, not at independently phased page clocks.
+Frame commands wait for both native completions;
 records retain each command time, completion time, renderer `Performance.Timestamp`
 sample taken after completion, PNG hash and witness pixel. Slow capture/completion is
 therefore visible in the evidence; the tick count is not a wall-clock deadline.
@@ -177,9 +179,10 @@ Every measured update attaches before/paint PNG crops of that element and requir
 changed pixels in the witness frame. Unsupported control or missing PNGs fails with
 `comparative proof unavailable`; there is no DOM/rAF fallback.
 `native-paint-stages.json` records each setup stage, the first frame, any failed frame and
-cleanup. A failure names the stages still waiting and the last protocol answer. CDP calls have a 5-second diagnostic
-bound; page setup, witness reads, event delivery and cleanup also have named bounds.
-These limits stop an unavailable instrument; they are not product update deadlines.
+cleanup. A failure names the stages still waiting and the last protocol answer. CDP calls
+have a 5-second diagnostic bound; page setup, witness reads, event delivery and cleanup also
+have named bounds. These limits stop an unavailable instrument; they are not product update
+deadlines. A crashed comparison is unavailable evidence, not a product latency result.
 The retention row has a 120-second observation budget and calibration has a separate
 450-second budget, with bounded cleanup outside those budgets.
 
