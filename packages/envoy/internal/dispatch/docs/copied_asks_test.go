@@ -683,25 +683,37 @@ func TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk(t 
 // tuesdayBlock is shipBlock reworded, its question and options both changed.
 const tuesdayBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Tuesday?\n\n- Tuesday: Ship it.\n- No: Later.\n:::\n"
 
-// mondayAnswered is the ship block on its source, and its asks entry once its ask was answered Yes
-// at mondayAnswer.
+// mondayAnswered is the ship block's asks entry once its ask was answered Yes at mondayAnswer.
 var mondayAnswered = []string{
-	`:::ask{#ship urgency="med" multiple="false"}` + "\nShip on Monday?\n\n* Yes: Monday.\n* No: Later.\n:::",
 	`#ship state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected=["Yes"]` + "\n",
 }
 
 var mondayAnswer = model.AskAnswer{User: "alice", Selected: []string{"Yes"}, At: time.Date(2026, 10, 9, 9, 0, 0, 0, time.UTC)}
 
 // decidedShip is how a test closes the ship block's ask, answered with mondayAnswer or resolved as
-// closing names (closeSource's answer, nil for a resolution), and the block and its asks entry
-// once its source carries that decision on the Monday wording.
+// closing names (closeSource's answer, nil for a resolution), and the block's asks entry once its
+// source carries that decision on the Monday wording (requireShipAsksMonday reads the block).
 func decidedShip(closing string) (*model.AskAnswer, []string) {
 	if closing == "answered" {
 		return &mondayAnswer, mondayAnswered
 	}
-	return nil, []string{
-		`:::ask{#ship urgency="med" multiple="false"}` + "\nShip on Monday?\n\n* Yes: Monday.\n* No: Later.\n:::",
-		`#ship state="resolved"` + "\n",
+	return nil, []string{`#ship state="resolved"` + "\n"}
+}
+
+// requireShipAsksMonday fails t unless document's ship block reads as its ask was decided: the
+// Monday question and both options, as settlement's own collector reads the block.
+func requireShipAsksMonday(t *testing.T, service *Service, document string) {
+	t.Helper()
+	block, err := askBlockOf(liveTree(t, service, document), "ship")
+	if err != nil {
+		t.Fatalf("read the ship block: %v", err)
+	}
+	options := make([]string, 0, len(block.options))
+	for _, option := range block.options {
+		options = append(options, option.Label+": "+option.Description)
+	}
+	if block.question != "Ship on Monday?" || !slices.Equal(options, []string{"Yes: Monday.", "No: Later."}) {
+		t.Fatalf("the ship block asks %q with %q, want the Monday wording it was decided on", block.question, options)
 	}
 }
 
@@ -756,6 +768,7 @@ func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testi
 				if edits := askEditsOf(t, service, source.ID); edits != 0 {
 					t.Fatalf("the %s ask has %d ask.edited events, want none", closing, edits)
 				}
+				requireShipAsksMonday(t, service, original)
 				requireCopiedStates(t, service, original, opener...)
 				if line := logs.Lines(source.ID); !strings.Contains(line, "wrote a decided ask's wording back into its block") || !strings.Contains(line, original) {
 					t.Fatalf("the repair logged %q, want its line naming the ask and the document", line)
@@ -838,6 +851,7 @@ func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 			if decided.State != closing || decided.Question != "Ship on Monday?" || len(decided.Options) != 2 || decided.Options[0].Label != "Yes" {
 				t.Fatalf("the %s ask reads %s %q %v after its document's settlement, want the wording it was decided on", closing, decided.State, decided.Question, decided.Options)
 			}
+			requireShipAsksMonday(t, service, original)
 			requireCopiedStates(t, service, original, opener...)
 			line := logs.Lines(source.ID)
 			if !strings.Contains(line, "restored a decided ask's wording") || !strings.Contains(line, original) || !strings.Contains(line, `question="Ship on Monday?"`) {
@@ -960,6 +974,7 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 				t.Fatalf("the restored ask's own document owes %d settlements after the boot, want one", owed)
 			}
 			settleCurrentGeneration(t, service, original)
+			requireShipAsksMonday(t, service, original)
 			requireCopiedStates(t, service, original, opener...)
 			text, err := service.Text(ctx, original)
 			if err != nil {

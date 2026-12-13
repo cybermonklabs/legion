@@ -86,9 +86,20 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 		t.Fatalf("the decision d1 holds %v after the insert, want its two paragraphs and then the reading r2", held)
 	}
 	markdown := liveMarkdownOf(t, service, artifactID)
-	if !strings.Contains(markdown, "The release notes say so.\n\n:::reading{#r2}\nThe agent reads it as Friday for every service.\n:::\n::::\n") ||
-		!strings.Contains(markdown, "* Hold: Wait for review\n\n:::reading{#r1}\nThe agent reads the answer as shipping this week.\n:::\n::::\n") {
-		t.Fatalf("the document renders as\n%s\nwant each reading closing its block", markdown)
+	readBack := markdownReading(t, markdown)
+	readingText := func(id string) string {
+		if block := blockWithID(readBack, id, "reading"); block != nil {
+			return pmdoc.TextContent(block)
+		}
+		return ""
+	}
+	if held := childrenOf(t, readBack, "a1", "ask"); len(held) != 3 || held[2] != "reading#r1" ||
+		readingText("r1") != "The agent reads the answer as shipping this week." {
+		t.Fatalf("the document renders as\n%s\nwhich reads the ask a1 as %v, want its question, its options and then the reading r1", markdown, held)
+	}
+	if held := childrenOf(t, readBack, "d1", "decision"); len(held) != 3 || held[2] != "reading#r2" ||
+		readingText("r2") != "The agent reads it as Friday for every service." {
+		t.Fatalf("the document renders as\n%s\nwhich reads the decision d1 as %v, want its two paragraphs and then the reading r2", markdown, held)
 	}
 
 	// Refusals, each of which leaves the document as it was.

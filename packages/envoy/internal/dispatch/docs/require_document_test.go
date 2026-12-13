@@ -1,9 +1,13 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -53,4 +57,70 @@ func requireUnchanged(t *testing.T, service *Service, artifactID, before, markdo
 	if stored, _ := latestVersionOf(t, service.store, artifactID); (stored != before && stored != markdown) || read != markdown {
 		t.Fatalf("after %s in %q:\n stored markdown %q, was %q\n read markdown   %q\nwant both unchanged", what, markdown, stored, before, read)
 	}
+}
+
+// markdownReading sorts each run's marks: two spellings of one tree can list them in another order.
+func markdownReading(t testing.TB, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatalf("read markdown %q: %v", markdown, err)
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		slices.SortFunc(node.Marks, func(a, b pmdoc.Mark) int { return cmp.Compare(a.Type, b.Type) })
+		return true
+	})
+	return tree
+}
+
+func sameMarkdownReading(t testing.TB, got, want string) bool {
+	t.Helper()
+	return markdownReading(t, got).Equal(markdownReading(t, want))
+}
+
+func requireDocumentReading(t *testing.T, service *Service, artifactID, want, what string) {
+	t.Helper()
+	expected := markdownReading(t, want)
+	read, err := service.Text(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	if !markdownReading(t, read).Equal(expected) {
+		t.Fatalf("%s:\n read markdown %q\nwant its reading %q", what, read, want)
+	}
+	testwait.Until(t, what+": the stored version to hold the expected tree", func() (string, bool) {
+		stored, _ := latestVersionOf(t, service.store, artifactID)
+		return fmt.Sprintf("stored markdown %q", stored), markdownReading(t, stored).Equal(expected)
+	})
+	pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+		for index := 1; index < len(node.Children); index++ {
+			if left, right := node.Children[index-1], node.Children[index]; left.Type == "text" && right.Type == "text" && reflect.DeepEqual(left.Marks, right.Marks) {
+				t.Fatalf("%s leaves the runs %q and %q beside each other under the marks %v", what, left.Text, right.Text, left.Marks)
+			}
+		}
+		return true
+	})
+}
+
+var adviceQuote = regexp.MustCompile(`\("((?:[^"\\]|\\.)*)"\)`)
+
+// sameRefusalReading compares a refusal's words exactly and each find its advice quotes by its
+// reading: the caller sends that find back, and it matches the document as the engine reads it.
+func sameRefusalReading(t testing.TB, refusal, want string) bool {
+	t.Helper()
+	if adviceQuote.ReplaceAllString(refusal, `("")`) != adviceQuote.ReplaceAllString(want, `("")`) {
+		return false
+	}
+	got, expected := adviceQuote.FindAllStringSubmatch(refusal, -1), adviceQuote.FindAllStringSubmatch(want, -1)
+	for index := range got {
+		quote, err := strconv.Unquote(`"` + got[index][1] + `"`)
+		if err != nil {
+			return false
+		}
+		wantQuote, err := strconv.Unquote(`"` + expected[index][1] + `"`)
+		if err != nil || !sameMarkdownReading(t, quote, wantQuote) {
+			return false
+		}
+	}
+	return true
 }
