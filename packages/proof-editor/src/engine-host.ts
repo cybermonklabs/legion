@@ -36,6 +36,7 @@ import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-chec
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
+import { PastTheCeiling, underTheCap } from "./writing-ceiling.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
 const SYNTAX_READ = Symbol("syntax read");
@@ -73,7 +74,12 @@ export type EngineRequest =
       readonly policy: ReadPolicy;
       readonly syntax?: boolean;
     }
-  | { readonly op: "write"; readonly doc: DocumentJSON; readonly ceiling?: number }
+  | {
+      readonly op: "write";
+      readonly doc: DocumentJSON;
+      readonly ceiling?: number;
+      readonly cap?: number;
+    }
   | {
       readonly op: "writeAttributes";
       readonly name: string;
@@ -362,8 +368,9 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
   };
 
   /** A write given a ceiling holds each writing the serializer makes to it (`WritingBound`), and
-   *  answers a refusal of the kind `ceiling` in place of a writing that passes it. */
-  const write = (json: DocumentJSON, ceiling: number | undefined): EngineAnswer => {
+   *  answers a refusal of the kind `ceiling` in place of a writing that passes it. A cap holds the
+   *  Markdown the writer's choice beside U+0085 keeps to that many UTF-8 bytes (`underTheCap`). */
+  const write = (json: DocumentJSON, ceiling?: number, cap?: number): EngineAnswer => {
     const engine = assembly("strict", true);
     // The tolerant rebuild every reader of another reader's document uses (./document-json.ts):
     // `Node.fromJSON` refuses attributes both readers write, such as an image's null title.
@@ -372,7 +379,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     tracer.write = trace;
     let markdown: string;
     try {
-      markdown = engine.serializeMarkdown(doc);
+      markdown = underTheCap(cap, () => engine.serializeMarkdown(doc));
     } catch (error) {
       if (error instanceof PastTheCeiling) {
         return { refusal: { message: error.message, kind: "ceiling" } };
@@ -436,7 +443,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           case "read":
             return read(request.markdown, request.policy, request.syntax === true);
           case "write":
-            return write(request.doc, request.ceiling);
+            return write(request.doc, request.ceiling, request.cap);
           case "writeAttributes":
             return writeAttributes(request.name, request.attributes);
           case "install":
@@ -945,15 +952,6 @@ function lineBounds(text: string): { readonly starts: number[]; readonly ends: n
   }
   ends.push(text.length);
   return { starts, ends };
-}
-
-/** What a write given a ceiling throws where the output one of its writings has assembled passes
- *  the ceiling (`WritingBound`). The host answers it as the write's refusal of the kind `ceiling`,
- *  as a read answers the element stop it throws (./element-stop.ts). */
-class PastTheCeiling extends Error {
-  constructor(readonly ceiling: number) {
-    super(`the writing passed ${ceiling} UTF-16 units of Markdown`);
-  }
 }
 
 /** A part of a writing that the writer is assembling, in UTF-16 units. */

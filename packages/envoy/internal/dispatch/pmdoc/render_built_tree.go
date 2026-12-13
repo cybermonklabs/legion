@@ -24,7 +24,7 @@ func RenderBuiltTree(doc *Node) (string, error) {
 			return "", fmt.Errorf("%w: the tree nests %d blocks inside one another; %s", ErrSchema, nesting, blockBound)
 		}
 	}
-	r, err := renderViaEngine(doc, maxSpanCells, engineWriting{ceiling: builtTreeCeiling})
+	r, err := renderViaEngine(doc, maxSpanCells, engineWriting{ceiling: builtTreeCeiling, cap: MaxDocumentBytes})
 	if err != nil {
 		return "", err
 	}
@@ -46,31 +46,33 @@ func RenderBuiltTree(doc *Node) (string, error) {
 // bytes. Every other unit of the writing is a unit of the markdown, which is at least one byte, so
 // the writing holds at most 9/4 units for each byte of the markdown.
 //
-// That holds for each tree the serializer writes once. Beside U+0085 it writes a document again in
-// other spellings of the textblocks there and may keep any of them
-// (packages/proof-editor/src/without-empty-texts.ts), and each of those writings is held to the
-// ceiling. So a tree holding U+0085 whose kept markdown fits is still refused where another of its
-// writings passes the ceiling: one whose spellings are more than 9/4 times the kept ones. No
-// multiple covers that case, since a table pads every row to its widest cell, and the longest such
-// writing found is measured by TestRenderBuiltTreeMeasuresTheLongestWritingBesideU0085.
+// Beside U+0085 the serializer writes a document again in other spellings of the textblocks there
+// (packages/proof-editor/src/without-empty-texts.ts). The ceiling applies to every writing, and is
+// a fixed multiple of MaxDocumentBytes, never a multiple of another writing's size: any writing
+// that fits the document cap reaches the read-back that chooses between it and the first writing.
+// A second writing past the cap cannot be kept, and the first writing is kept instead where it
+// fits, with the permitted loss of a mark beside U+000B or U+0085 unchanged. The cap, not a choice's
+// failure to read back, is the only refusal: the kept writing passes MaxDocumentBytes, or no writing
+// the unchanged choice could keep fits.
 const builtTreeCeiling = MaxDocumentBytes * 9 / 4
 
 // ErrRenderTooLarge is a built tree (RenderBuiltTree) whose markdown passes MaxDocumentBytes: the
 // tree is well formed, and writes more markdown than one document may hold. It is not ErrSchema.
 var ErrRenderTooLarge = errors.New("rendered markdown too large")
 
-// engineWriteWithin is engineWrite held to ceiling UTF-16 units (mdengine.Engine.WriteWithin): a
-// writing that passes it stops there, and is refused as ErrRenderTooLarge with the engine's refusal.
-func engineWriteWithin(doc *Node, ceiling int) (mdengine.WriteResult, error) {
+// engineWriteWithin is engineWrite held to limits (mdengine.Engine.WriteWithin): where no writing
+// the serializer may keep within them remains, the write is refused as ErrRenderTooLarge with the
+// engine's refusal.
+func engineWriteWithin(doc *Node, limits mdengine.WriteLimits) (mdengine.WriteResult, error) {
 	e, err := engine()
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}
-	raw, err := doc.JSON()
+	raw, err := engineWriteJSON(doc)
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}
-	result, err := e.WriteWithin(context.Background(), raw, ceiling)
+	result, err := e.WriteWithin(context.Background(), raw, limits)
 	var refusal *mdengine.Refusal
 	if errors.As(err, &refusal) && refusal.Kind == mdengine.RefusalPastCeiling {
 		return mdengine.WriteResult{}, fmt.Errorf("%w: %w", ErrRenderTooLarge, refusal)

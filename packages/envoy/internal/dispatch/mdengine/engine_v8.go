@@ -174,14 +174,14 @@ func (e *Engine) ReadGeneration() (int, error) {
 
 // Write writes a ProseMirror document, as its JSON, into Markdown.
 func (e *Engine) Write(ctx context.Context, doc json.RawMessage) (WriteResult, error) {
-	return e.WriteWithin(ctx, doc, 0)
+	return e.WriteWithin(ctx, doc, WriteLimits{})
 }
 
-// WriteWithin is Write held to ceiling UTF-16 units: the serializer counts what each of its
-// writings assembles as it assembles it, and a writing that passes ceiling stops there and answers
-// a *Refusal of the kind RefusalPastCeiling. A ceiling of 0 holds the write to nothing.
-func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, ceiling int) (WriteResult, error) {
-	request, err := json.Marshal(writeRequest{Op: "write", Doc: doc, Ceiling: ceiling})
+// WriteWithin is Write held to limits: the serializer counts what each of its writings assembles as
+// it assembles it, and a writing that passes limits.Ceiling stops there; where no writing it may
+// keep within limits.Cap remains, the write answers a *Refusal of the kind RefusalPastCeiling.
+func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, limits WriteLimits) (WriteResult, error) {
+	request, err := json.Marshal(writeRequest{Op: "write", Doc: doc, Ceiling: limits.Ceiling, Cap: limits.Cap})
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -298,6 +298,7 @@ type writeRequest struct {
 	Op      string          `json:"op"`
 	Doc     json.RawMessage `json:"doc"`
 	Ceiling int             `json:"ceiling,omitempty"`
+	Cap     int             `json:"cap,omitempty"`
 }
 
 type writeAttributesRequest struct {

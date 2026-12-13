@@ -392,6 +392,15 @@ type Refusal struct {
 
 func (r *Refusal) Error() string { return r.Message }
 
+// WriteLimits bound a write (WriteWithin). Ceiling holds each writing the serializer assembles to
+// that many UTF-16 units, and a writing past it stops there; Cap holds the Markdown the writer's
+// choice among spellings beside U+0085 keeps to that many UTF-8 bytes, so a spelling past it is not
+// kept. A zero field sets no bound.
+type WriteLimits struct {
+	Ceiling int
+	Cap     int
+}
+
 // RefusalPastCeiling is the Kind of WriteWithin's Refusal: one writing the serializer assembled
 // passed the write's ceiling, and the write stopped there.
 const RefusalPastCeiling = "ceiling"

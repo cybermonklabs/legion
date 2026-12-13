@@ -41,7 +41,7 @@ func (*Engine) Write(context.Context, json.RawMessage) (WriteResult, error) {
 }
 
 // WriteWithin answers ErrUnavailable.
-func (*Engine) WriteWithin(context.Context, json.RawMessage, int) (WriteResult, error) {
+func (*Engine) WriteWithin(context.Context, json.RawMessage, WriteLimits) (WriteResult, error) {
 	return WriteResult{}, ErrUnavailable
 }
 

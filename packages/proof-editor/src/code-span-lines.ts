@@ -41,11 +41,21 @@ function codeLines(value: string, state: State): string {
   return written;
 }
 
+/** The fence of code whose text is `value`: the shortest run of backticks that no run of backticks
+ *  in it is exactly as long as, since only a run as long as the fence closes it. It is what
+ *  mdast-util-to-markdown's handler finds by testing for a run of each length in turn, a scan of
+ *  the whole text for each length; here each run is measured once. */
+export function fenceOf(value: string): string {
+  const lengths = new Set<number>();
+  for (const run of value.matchAll(/`+/g)) lengths.add(run[0].length);
+  let length = 1;
+  while (lengths.has(length)) length += 1;
+  return "`".repeat(length);
+}
+
 function writtenCode(code: string, state: State): string {
   let value = code;
-  let sequence = "`";
-  // A run of backticks in the code as long as the fence would close it: the fence outgrows each.
-  while (new RegExp(`(^|[^\`])${sequence}([^\`]|$)`).test(value)) sequence += "`";
+  const sequence = fenceOf(value);
   // Code that is not only spaces and line endings, opening and ending with one or opening or
   // ending with a backtick, is padded with a space on each side, which the reader strips.
   if (
