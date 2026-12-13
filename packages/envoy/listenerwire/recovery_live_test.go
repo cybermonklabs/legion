@@ -3,6 +3,7 @@
 package listenerwire_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,6 +85,12 @@ func TestRecoveryChainReadsSharedMetadataVectors(t *testing.T) {
 			Seq      uint64 `json:"seq"`
 			Want     string `json:"want"`
 		} `json:"first_stored"`
+		Paths []struct {
+			From string   `json:"from"`
+			IDs  []string `json:"ids"`
+			OK   bool     `json:"ok"`
+		} `json:"paths"`
+		Links []listenerwire.RecoveryLink `json:"links"`
 	}
 	valid, refused := readCatchupRows[row](t, "RecoveryChain")
 	for _, r := range valid {
@@ -112,6 +119,36 @@ func TestRecoveryChainReadsSharedMetadataVectors(t *testing.T) {
 			for _, f := range r.FirstStored {
 				if got := chain.FirstStored(f.Identity, f.Seq); got != f.Want {
 					t.Errorf("FirstStored(%q, %d) = %q; want %q", f.Identity, f.Seq, got, f.Want)
+				}
+			}
+			for _, p := range r.Paths {
+				path, ok := chain.Path(p.From)
+				ids := make([]string, len(path))
+				for i, link := range path {
+					ids[i] = link.RecoveryID
+				}
+				if ok != p.OK || !slices.Equal(ids, p.IDs) {
+					t.Errorf("Path(%q) = %v, %t; want %v, %t", p.From, ids, ok, p.IDs, p.OK)
+				}
+				if len(path) > 0 {
+					link := path[0]
+					path[0].From = "changed"
+					if got, _ := chain.LinkTo(link.To); got != link {
+						t.Errorf("a caller changed the chain through Path: %+v", got)
+					}
+				}
+			}
+			if r.Links != nil {
+				links := chain.Links()
+				if !slices.Equal(links, r.Links) {
+					t.Errorf("Links() = %+v; want %+v", links, r.Links)
+				}
+				if len(links) > 0 {
+					link := links[0]
+					links[0].From = "changed"
+					if got, _ := chain.LinkTo(link.To); got != link {
+						t.Errorf("a caller changed the chain through Links: %+v", got)
+					}
 				}
 			}
 		})
