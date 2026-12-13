@@ -63,6 +63,7 @@ import { AskAsker } from "./AskAsker";
 import { AskBlockLink } from "./AskBlockLink";
 import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
 import { AskHeader } from "./AskHeader";
+import { AskOptionList } from "./AskOptionList";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
 import {
@@ -197,6 +198,10 @@ export interface AskBodyProps {
   /** Whether the question's source takes a write. False for a retired document, which refuses
    *  one, so Rewrite is not offered. Default `true`. */
   rewritable?: boolean;
+  /** The question's own facts could not be read (its retired document's readiness), so the body
+   *  draws the question, its options and its answer with nothing that needs those facts: no
+   *  answer box, no Change answer and no menu. Default `false`. */
+  factsUnknown?: boolean;
   /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
   rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
@@ -268,6 +273,7 @@ export function AskBody({
   palette = "main",
   quote,
   renderText,
+  factsUnknown = false,
   rewritable = true,
   rewrite,
   thread,
@@ -440,6 +446,7 @@ export function AskBody({
     marks,
     onDeclined: onAnswered,
     palette,
+    factsUnknown,
     rewritable,
     rewriting,
     root,
@@ -676,7 +683,7 @@ export function AskBody({
           edits={edits}
           frame={frame}
           markRef={markRecord}
-          onChangeAnswer={canChangeAnswer ? startChanging : undefined}
+          onChangeAnswer={canChangeAnswer && !factsUnknown ? startChanging : undefined}
           owner={askOwner}
           palette={palette}
           quoteRef={quote?.record}
@@ -876,6 +883,18 @@ export function AskBody({
       )}
     </form>
   );
+  // The options as they stand, the chosen ones ticked, in the form's place where the facts an
+  // answer needs could not be read.
+  const knownOptions = (
+    <div className="mt-3" key="answer">
+      <AskOptionList
+        options={displayedAsk.options ?? []}
+        rowClassName=""
+        selected={displayedAsk.answer?.selected ?? []}
+        source={source}
+      />
+    </div>
+  );
   // The caller's thread, in a block of its own beside the form. The block hides while no element
   // in it holds anything (every one `:empty`), as an open ask's thread with no replies holds
   // nothing, so the hidden block leaves no gap where it stands. `data-ask-answer-thread` is how
@@ -989,7 +1008,9 @@ export function AskBody({
       {/* The options with the answer box and the thread are one keyed list, so a change of order
           moves the thread past the form rather than drawing either again: the thread's fold stays
           as the reader left it. */}
-      {answerFirst ? [answerForm, threadBlock] : [threadBlock, answerForm]}
+      {answerFirst
+        ? [factsUnknown ? knownOptions : answerForm, threadBlock]
+        : [threadBlock, factsUnknown ? knownOptions : answerForm]}
       {menu.overlays}
     </>
   );

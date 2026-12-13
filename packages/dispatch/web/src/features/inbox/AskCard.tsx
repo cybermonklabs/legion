@@ -1,5 +1,6 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
+  createContext,
   type ReactNode,
   useCallback,
   useContext,
@@ -38,6 +39,11 @@ import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
+
+/** Set by a host that draws a card for a question whose own facts could not be read (a retired
+ *  document's decision whose readiness failed): every card under it offers nothing that needs
+ *  those facts - no answer, Change answer, menu, reply or Hand on. */
+export const AskFactsUnknown = createContext(false);
 
 export interface AskCardProps {
   artifactSlug?: string;
@@ -137,6 +143,7 @@ export function AskCard({
   threadOn,
   sourceRetired = false,
 }: AskCardProps): ReactNode {
+  const factsUnknown = useContext(AskFactsUnknown);
   // Only a card on screen or near it reads its thread, so a refresh of every query (an
   // incomplete replay's) asks nothing for the cards a long page holds out of sight. Such a card
   // keeps the thread it holds, which the refresh marks stale, and reads it once it comes near.
@@ -307,6 +314,7 @@ export function AskCard({
         quote={threadQuote}
         thread={threadQuery}
         threadOn={threadOn}
+        showComposer={!factsUnknown}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
@@ -319,6 +327,7 @@ export function AskCard({
       artifactSlug={artifactSlug}
       ask={ask}
       documentLink={documentLink}
+      factsUnknown={factsUnknown}
       form={form}
       frame={frame}
       kindWords={false}

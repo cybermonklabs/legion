@@ -42,7 +42,6 @@ import {
   surfaceBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { AskOptionList } from "../ask-body/AskOptionList";
 import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
@@ -64,12 +63,13 @@ import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
+import { AskFactsUnknown } from "./AskCard";
 import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
 import {
   type DocumentThreadPlacement,
   DocumentThreadPlacementContext,
 } from "./document-thread-placement";
-import { type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { holdSection, type SectionHold } from "./pane-placement";
 
 /**
@@ -1067,8 +1067,22 @@ function DocumentPaneBody({
     if (thread !== undefined) {
       return underBlock ? null : thread.alone(<ThreadHost hold={holdAlone} />, fallsBack);
     }
-    if (unreadable && decisionAsk !== undefined) {
-      return <UnreadableDecision ask={decisionAsk} paneBody={paneBody} />;
+    if (unreadable) {
+      // The press's own fall-back, drawn with nothing that needs the unknown facts, and out of
+      // the open: a failed open has no result to time.
+      return (
+        <div data-inbox-pane-body={paneBody} data-inbox-pane-fallback="">
+          <p className={`text-sm font-medium ${textMutedOnSurfaceMuted}`}>
+            This document is retired.
+          </p>
+          <p className={`mt-1 mb-2 text-sm ${dangerText}`}>
+            This question's facts could not be read.
+          </p>
+          <InboxOpenContext value={undefined}>
+            <AskFactsUnknown value>{fallback}</AskFactsUnknown>
+          </InboxOpenContext>
+        </div>
+      );
     }
     if (failed && !retired) return fallback;
     if (
@@ -1218,57 +1232,6 @@ function DocumentPaneBody({
     >
       {body}
     </PaneFrame>
-  );
-}
-
-/**
- * A decision in a retired document whose own facts could not be read: the question the ask row
- * holds, its options and its answer as they stand, the retirement and the failure. Every action
- * a decision offers needs those facts, so none is offered, and nothing here is the open's result.
- */
-function UnreadableDecision({
-  ask,
-  paneBody,
-}: {
-  ask: Ask & Pick<AskWithTrees, "question_tree">;
-  paneBody: DocumentPaneProps["paneBody"];
-}): ReactNode {
-  const source = textSourceOf("ask", ask.id, ask.issue_key);
-  return (
-    <div data-inbox-pane-body={paneBody} data-inbox-pane-fallback="">
-      <section
-        aria-label="Decision"
-        className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
-      >
-        <p className={`text-sm font-medium ${textMutedOnSurfaceMuted}`}>
-          This document is retired.
-        </p>
-        <p className={`mt-1 text-sm ${dangerText}`}>This question's facts could not be read.</p>
-        <div className="mt-2" data-ask-question="">
-          {markdownText({
-            markdown: ask.question,
-            source,
-            surface: "ask-card-question",
-            tree: ask.question_tree,
-          })}
-        </div>
-        {ask.options === null || ask.options.length === 0 ? null : (
-          <div className="mt-3">
-            <AskOptionList
-              options={ask.options}
-              rowClassName={surfaceBg}
-              selected={ask.answer?.selected ?? []}
-              source={source}
-            />
-          </div>
-        )}
-        {ask.answer === null || ask.answer.text === null || ask.answer.text === "" ? null : (
-          <div className={`mt-2 text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-answer="">
-            {markdownText({ markdown: ask.answer.text, source, surface: "answered-ask" })}
-          </div>
-        )}
-      </section>
-    </div>
   );
 }
 

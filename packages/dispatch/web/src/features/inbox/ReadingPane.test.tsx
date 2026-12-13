@@ -4009,7 +4009,9 @@ async function expectUnreadable(
     expect(within(fallback).queryByRole("button", { name })).toBeNull();
   }
   expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
-  expect(view.container.querySelector(inboxOpenResultSelector(ask.id, "ask"))).toBeNull();
+  // The press's own fall-back: the question's card, never the early form or the placed block.
+  expect(fallback.querySelector(`[data-ask-card="${ask.id}"]`)).not.toBeNull();
+  expect(view.container.querySelector(`[data-inbox-decision="${ask.id}"]`)).toBeNull();
   await settleWithNoRoom(runtime);
 }
 
@@ -4023,6 +4025,26 @@ test("a decision in a retired document whose other disposition is unknown shows 
   } finally {
     view.unmount();
     readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision's Reply row whose readiness read fails, in a retired document, shows its own fall-back with nothing that needs its facts, and no room", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "readiness failed" })
+  );
+  const retirement = spyOn(api, "artifactRetired").mockResolvedValue(true);
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await expectUnreadable(view, runtime, ask);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    retirement.mockRestore();
     asks.mockRestore();
   }
 });
