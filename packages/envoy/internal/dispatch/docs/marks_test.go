@@ -409,6 +409,70 @@ func TestEditsBesideAPlainWebAddressInTheirParagraphAreAccepted(t *testing.T) {
 	}
 }
 
+// A strong whose run forms only beside whitespace or punctuation, beside a character the readers
+// decode as U+FFFD as a reference, keeps its range across a save and a reload: the paragraph as a
+// browser edit leaves it, saved by an edit in another paragraph, is stored with an empty link
+// between the character and the run (packages/proof-editor/src/inline-attention.ts), and a new
+// document made from what was stored holds the same text and marks.
+func TestAStrongBesideACharacterThatStaysAsItIsKeepsItsRangeAcrossASaveAndAReload(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *pmdoc.Node { return &pmdoc.Node{Type: "text", Text: value} }
+	strong := func(value string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "text", Text: value, Marks: []pmdoc.Mark{{Type: "strong"}}}
+	}
+	runs := func(paragraph *pmdoc.Node) []string {
+		var out []string
+		for _, child := range paragraph.Children {
+			var marks []string
+			for _, mark := range child.Marks {
+				marks = append(marks, mark.Type)
+			}
+			out = append(out, fmt.Sprintf("%q %v", child.Text, marks))
+		}
+		return out
+	}
+	for _, test := range []struct {
+		name string
+		runs []*pmdoc.Node
+	}{
+		{"U+0085 before", []*pmdoc.Node{text("x\u0085"), strong("!Zed"), text(" y")}},
+		{"U+0085 after", []*pmdoc.Node{text("y "), strong("Zed!"), text("\u0085x")}},
+		{"U+1FFFE before", []*pmdoc.Node{text("a\U0001FFFE"), strong("!x"), text("b")}},
+		{"U+1FFFE after", []*pmdoc.Node{text("a"), strong("x!"), text("\U0001FFFEb")}},
+		{"U+10FFFF before", []*pmdoc.Node{text("Alpha\U0010FFFF"), strong("\u00a0text"), text("Omega")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want := runs(&pmdoc.Node{Type: "paragraph", Children: test.runs})
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Placeholder.\n\nThe quick fox.\n")
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[0].Children = test.runs
+				return tree
+			})
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "quick", With: "slow"}}, alice, nil); err != nil {
+				t.Fatalf("edit the other paragraph: %v", err)
+			}
+			stored := documentText(t, service, artifactID)
+			if !strings.Contains(stored, "[]()") {
+				t.Errorf("stored %q holds no empty link", stored)
+			}
+			reloaded, reloadedID := newTestService(t)
+			seedServiceText(t, reloaded, reloadedID, stored)
+			for label, tree := range map[string]*pmdoc.Node{
+				"the saved document":                     liveTree(t, service, artifactID),
+				"the document made from what was stored": liveTree(t, reloaded, reloadedID),
+			} {
+				if got := runs(tree.Children[0]); !slices.Equal(got, want) {
+					t.Errorf("%s holds %v, want %v (stored %q)", label, got, want, stored)
+				}
+			}
+		})
+	}
+}
+
 // Rejecting a browser insert in code gives back the code the insert started from, in a typed block
 // as anywhere: a reject is not read back.
 func TestRejectSuggestionInCodeGivesBackTheCode(t *testing.T) {
