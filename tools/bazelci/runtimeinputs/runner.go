@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -72,6 +73,8 @@ type Host struct {
 	// OMP selects the optional dedicated installation; Home supplies ~ and shared-root exclusions.
 	OMP  string
 	Home string
+	// Required selects expensive declarations that must not affect other jobs' identities.
+	Required []string
 }
 
 // CurrentHost reads Host from this process: PATH, or /bin:/usr/bin when it is unset;
@@ -99,6 +102,10 @@ func CurrentHost() (Host, error) {
 // its real path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
 	r := newRunner(host)
+	browser := slices.Contains(host.Required, "browser_runtime")
+	if browser {
+		r.libraryPaths = map[string][]string{}
+	}
 	omp, err := r.omp(host.OMP)
 	if err != nil {
 		return nil, err
@@ -142,7 +149,7 @@ func Runner(host Host) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	value := map[string]any{
 		"schema":        1,
 		"machine":       host.Machine,
 		"tools":         tools,
@@ -152,11 +159,17 @@ func Runner(host Host) (map[string]any, error) {
 		"python":        python,
 		"docker_daemon": daemon,
 		"compiler":      compiler,
-	}, nil
+	}
+	if browser {
+		value["browser_runtime"], err = r.browserRuntime()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return value, nil
 }
 
-// runner holds one computation's caches: no file is read twice, nor a program's libraries
-// resolved twice.
+// Sharing caches avoids rehashing files or resolving a program's libraries for each declaration.
 type runner struct {
 	host Host
 	// digests are by the file's device, inode, size and modification time, so the hard links
@@ -164,9 +177,11 @@ type runner struct {
 	digests map[fileKey]fileDigest
 	// libraries are by the program's real path.
 	libraries map[string]map[string]string
-	hash      hash.Hash
-	buf       []byte
-	sum       [sha256.Size]byte
+	// Preserve loader spellings in the original selected scan, before resolution erases aliases.
+	libraryPaths map[string][]string
+	hash         hash.Hash
+	buf          []byte
+	sum          [sha256.Size]byte
 	// emptyLibraries is the one read-only library value of every program that is not ELF.
 	emptyLibraries map[string]string
 }
@@ -211,6 +226,10 @@ func (r *runner) executableInputs(path string) (map[string]any, error) {
 // resolvedLibraries returns the libraries ldd resolves for an ELF program, by their real paths:
 // the loader's actual files, not a package version. A program that is not ELF has none.
 func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string, error) {
+	return r.resolvedLibrariesVisiting(program, elf, nil)
+}
+
+func (r *runner) resolvedLibrariesVisiting(program string, elf bool, visit func(string) error) (libraries map[string]string, err error) {
 	if !elf {
 		return r.emptyLibraries, nil
 	}
@@ -227,7 +246,17 @@ func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string,
 	if err != nil && !errors.As(err, &exit) {
 		return nil, inspectionError(err)
 	}
-	libraries := map[string]string{}
+	libraries = map[string]string{}
+	if visit != nil {
+		// A dependency can lead back to this program through a different loader alias.
+		// Share the in-progress map so that cycle reuses this scan and its final value.
+		r.libraries[program] = libraries
+		defer func() {
+			if err != nil {
+				delete(r.libraries, program)
+			}
+		}()
+	}
 	for line := range bytes.SplitSeq(out, []byte("\n")) {
 		if bytes.Contains(line, []byte("=> not found")) {
 			return nil, fmt.Errorf("%s: unresolved runtime library: %s", program, bytes.TrimSpace(line))
@@ -236,15 +265,24 @@ func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string,
 		if match == nil {
 			continue
 		}
-		real, err := resolve(string(match[1]))
+		reported := string(match[1])
+		real, err := resolve(reported)
 		if err != nil {
 			return nil, err
+		}
+		if visit != nil {
+			if err := visit(reported); err != nil {
+				return nil, err
+			}
 		}
 		digest, err := r.digest(real, nil)
 		if err != nil {
 			return nil, err
 		}
 		libraries[real] = digest.sum
+		if r.libraryPaths != nil {
+			r.libraryPaths[program] = append(r.libraryPaths[program], reported)
+		}
 	}
 	r.libraries[program] = libraries
 	return libraries, nil

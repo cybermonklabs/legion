@@ -51,7 +51,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&opts.verify, "verify", false, "refuse missing, invalid or stale LEGION_CHECKOUT_STATE")
 	flags.StringVar(&opts.lane, "lane", "", "prepared browser lane: full, pull-request or references")
 	flags.StringVar(&opts.bazelrc, "bazelrc", "", "services only: write identities to this absolute path as test:ci --test_env lines instead of printing them")
-	flags.Func("require", "required runner input (repeatable)", func(name string) error {
+	flags.Func("require", "required runner input (repeatable); browser_runtime also declares the host screenshot browser, fonts, locale and timezone", func(name string) error {
 		if !runtimeinputs.ValidRequirement(name) {
 			return fmt.Errorf("unknown runner input: %s", name)
 		}
@@ -196,6 +196,7 @@ func identities(opts options) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		host.Required = opts.require
 		value, err := runtimeinputs.Runner(host)
 		if err != nil {
 			return "", err

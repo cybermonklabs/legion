@@ -183,6 +183,26 @@ Compiler banners, temporary object names and derived `.cache`, `__pycache__`, `.
 Runtime probes and Docker inspection commands have a 10-second timeout; an unavailable or timed-out optional daemon remains absent.
 Missing optional tools or an unreachable Docker daemon are recorded as absent; a set but invalid `LEGION_TEST_OMP` is an error.
 The optional `setup-bazel` input `require-tools` takes space-separated tool names, including `omp`, `python`, `libpq` and `docker_daemon`, and fails before tests if any is unavailable (`runtime-inputs runner --require <name>` is repeatable).
+
+The additional `browser_runtime` requirement opts the same runner computation into the host inputs of `docs/site/media/shots.ts`.
+It is selected only by `runner --require browser_runtime`, or the existing `require-tools: browser_runtime` setup input; without that requirement, the field is omitted and the existing identity is unchanged.
+The installed Playwright registry chooses the screenshot executable and its dedicated payload directory, including the normal HOME/XDG default, relative `PLAYWRIGHT_BROWSERS_PATH`, and its `0` mode.
+No browser is launched, installed or relocated while computing the identity.
+The declaration holds every payload file, executable modes, loader-resolved library bytes, and current loader candidates for the native browser's additional PCI, Wayland, XCB shared-memory and VA library families.
+The captured VA accesses were negative lookups only; a missing VA library remains absent, while a newly resolvable candidate contributes its bytes.
+Font families and local aliases come from the dashboard stylesheet, the editor stylesheet and their CSS imports, including Tailwind's defaults.
+Fontconfig inspection records its configuration list, font catalog and ordered family fallback results, together with configuration includes, font directories, existing cache bytes and every resolved font file.
+The inspection programs and their library bytes are inputs too.
+The locale closure includes the native locale directories and archive, alias files, encoding-conversion configuration/modules, and explicit `LOCPATH` or `GCONV_PATH` roots.
+Timezone inputs include the selected zone or POSIX-rule file, local-time aliases and timezone lookup tables.
+Lookup environment values retain their original spelling and distinguish unset from empty; no locale, timezone or font setting is changed by the writer.
+The browser closure follows file and directory links with their text and resolved targets, and refuses missing required inputs, broad roots, cycles, unsupported inputs or unreadable files.
+Across the complete declaration it refuses more than 8,192 visited entries or 1,073,741,824 file bytes, with a separate 1,048,576-byte limit on each discovery response and configuration parse.
+The successful native capture consumed 226 distinct paths; the captured hashed classes, excluding the separate static-only library class, totalled 312,660,242 bytes.
+The entry limit rounds up 32 times that path count, and the byte limit rounds up twice that byte count, to allow the conservative discovered closure without an unbounded host scan.
+These measurements choose refusal bounds, not a completeness claim: observer accesses, static library inspection and successful native reads are separate evidence.
+This API alone changes no workflow, target, native command or cache eligibility; real native capture and screenshot comparison still gate the docs migration.
+
 For a target-owned container, `runtime-inputs services --docker-images-json '{"judge":"example/judge@sha256:<64 lowercase hex digits>"}'` inspects the pinned platform image and hashes its configuration defaults.
 Combine it with `--settings-json '{"judge":{"cpus":"2","memory":"4g","read_only":true}}'` to include run settings under the same logical name; supply no credentials or connection addresses.
 The configured action does not accept `docker-images` or service-settings inputs.

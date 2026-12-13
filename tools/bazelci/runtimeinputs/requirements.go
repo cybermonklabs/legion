@@ -8,7 +8,7 @@ import (
 
 // ValidRequirement reports whether name is a runner --require subject.
 func ValidRequirement(name string) bool {
-	return slices.Contains(runnerTools[:], name) || name == "omp" || name == "python" || name == "libpq" || name == "docker_daemon"
+	return slices.Contains(runnerTools[:], name) || name == "omp" || name == "python" || name == "libpq" || name == "docker_daemon" || name == "browser_runtime"
 }
 
 // Require refuses unavailable inputs without treating a client executable as its daemon
@@ -22,7 +22,7 @@ func Require(value map[string]any, names []string) error {
 		}
 		available := tools[name]
 		switch name {
-		case "omp", "python", "docker_daemon":
+		case "omp", "python", "docker_daemon", "browser_runtime":
 			available = value[name]
 		case "libpq":
 			python, _ := value["python"].(map[string]any)

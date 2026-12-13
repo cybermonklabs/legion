@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -14,6 +15,7 @@ const commandTimeout = 10 * time.Second
 
 var errInspectionTimeout = errors.New("runtime input inspection timed out")
 var errInspection = errors.New("could not inspect a required runtime input")
+var errInspectionOutputLimit = errors.New("runtime input inspection output byte limit exceeded")
 
 // command bounds every external inspection, including waiting for inherited output pipes.
 // Callers never expose command arguments, captured output or exec errors to the environment log.
@@ -22,6 +24,10 @@ func command(dir string, env []string, name string, args ...string) ([]byte, []b
 }
 
 func commandWithin(timeout time.Duration, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+	return commandWithinLimit(timeout, -1, dir, env, name, args...)
+}
+
+func commandWithinLimit(timeout time.Duration, limit int64, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -46,10 +52,24 @@ func commandWithin(timeout time.Duration, dir string, env []string, name string,
 	}
 	var out, diagnostic bytes.Buffer
 	done := make(chan error, 2)
-	go func() { _, err := out.ReadFrom(stdout); done <- err }()
-	go func() { _, err := diagnostic.ReadFrom(stderr); done <- err }()
+	read := func(buffer *bytes.Buffer, pipe io.Reader) {
+		if limit >= 0 {
+			pipe = io.LimitReader(pipe, limit+1)
+		}
+		n, err := buffer.ReadFrom(pipe)
+		if limit >= 0 && n > limit {
+			err = errInspectionOutputLimit
+			cancel()
+		}
+		done <- err
+	}
+	go read(&out, stdout)
+	go read(&diagnostic, stderr)
 	first, second := <-done, <-done
 	err = cmd.Wait()
+	if errors.Is(first, errInspectionOutputLimit) || errors.Is(second, errInspectionOutputLimit) {
+		return nil, nil, errInspectionOutputLimit
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	} else if err == nil {
