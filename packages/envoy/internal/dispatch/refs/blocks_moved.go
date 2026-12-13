@@ -72,6 +72,9 @@ type indexedSource struct {
 	refused  bool
 	sums     []string
 	children map[earlierPlace]earlierChildren
+	// visits counts the blocks childrenOf reads and the places it looks up, so a test can hold
+	// placement to work linear in the sibling count without timing it.
+	visits int
 }
 
 // The write's read-back belongs to its exact rendering, so a read of other bytes is not shared,
@@ -120,6 +123,7 @@ func (s *indexedSource) childrenOf(above int, sum string) earlierChildren {
 	if s.children == nil {
 		s.children = make(map[earlierPlace]earlierChildren, len(s.read.Blocks))
 		for index, block := range s.read.Blocks {
+			s.visits++
 			if block.From < 0 {
 				continue
 			}
@@ -134,6 +138,7 @@ func (s *indexedSource) childrenOf(above int, sum string) earlierChildren {
 			s.children[place] = children
 		}
 	}
+	s.visits++
 	return s.children[earlierPlace{parent: above, sum: sum}]
 }
 
