@@ -1,0 +1,2269 @@
+diff --git a/.github/ci/jobs/BUILD.bazel b/.github/ci/jobs/BUILD.bazel
+index 0e4f17000..308135054 100644
+--- a/.github/ci/jobs/BUILD.bazel
++++ b/.github/ci/jobs/BUILD.bazel
+@@ -1265,6 +1265,7 @@ job_steps_test(
+         "//.github/scripts:edited-migrations-base.sh",
+         "//.github/scripts:fetch-depth-if-shallow.sh",
+         "//:go_work",
++        "//bazel/history:names.sh",
+         "//packages/envoy:go.mod",
+     ],
+ )
+@@ -1341,6 +1342,7 @@ job_steps_test(
+         ":action_install_changie",
+         ":action_setup_bazel",
+         "//:.github/workflows/ci-job-test.yaml",
++        "//bazel/history:names.sh",
+     ],
+ )
+ 
+diff --git a/.github/scripts/BUILD.bazel b/.github/scripts/BUILD.bazel
+index 6421943bf..019cd4d6e 100644
+--- a/.github/scripts/BUILD.bazel
++++ b/.github/scripts/BUILD.bazel
+@@ -1100,30 +1100,27 @@ harness_test(
+     ],
+ )
+ 
+-# Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
+-# packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
+-# listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
+-# with the changie the job's install-changie step puts on PATH.
++# Job tooling-checks: render the real fragments at the named HEAD with the job's changie.
++# The wrapper supplies only the declared Git objects, not the checkout's worktree or history.
+ harness_test(
+     name = "release_push_fold_check",
+-    src = "release-push.sh",
++    src = "//bazel/history:with-history.sh",
+     args = [
++        "$(rootpath @history_changelog//:facts.json)",
++        "--",
++        "$(rootpath :release-push.sh)",
+         "fold-check",
+         "@.github/changelog-packages",
+     ],
+-    checkout = True,
+     data = [
+         "ci-tools.sh",
++        "release-push.sh",
+         "//:.github/changelog-packages",
+         "//:.github/ci-tools.yaml",
+         "//.github/actions/install-changie:all_files",
+-        "//packages/claude-envoy:changelog",
+-        "//packages/contracts:changelog",
+-        "//packages/daemon:changelog",
+-        "//packages/envoy:changelog",
+-        "//packages/envoy-client:changelog",
+-        "//packages/pi-envoy:changelog",
+-        "//packages/pi-legion:changelog",
++        "//bazel/history:materialize.py",
++        "@history_changelog//:facts",
++        "@history_changelog//:facts.json",
+     ],
+     tags = ["no-sandbox"],
+ )
+@@ -1337,6 +1334,7 @@ exports_files(
+     visibility = [
+         "//.github/ci/jobs:__pkg__",
+         "//bazel:__pkg__",
++        "//bazel/history:__pkg__",
+         "//docs/site:__pkg__",
+         "//packages/daemon:__pkg__",
+         "//packages/dispatch:__pkg__",
+@@ -1352,6 +1350,7 @@ exports_files(
+         "//.github/actions/architecture-check:__pkg__",
+         "//.github/ci/jobs:__pkg__",
+         "//bazel:__pkg__",
++        "//bazel/history:__pkg__",
+     ],
+ )
+ 
+diff --git a/.github/workflows/ci-job-test.yaml b/.github/workflows/ci-job-test.yaml
+index c749996ba..b4aacfedb 100644
+--- a/.github/workflows/ci-job-test.yaml
++++ b/.github/workflows/ci-job-test.yaml
+@@ -369,6 +369,9 @@ jobs:
+ 
+       # The fragment fold renders this checkout's own fragments with changie.
+       - uses: ./.github/actions/install-changie
++      - name: Name the changelog history inputs
++        id: history
++        run: bazel/history/names.sh --head-only >> "$GITHUB_OUTPUT"
+ 
+       - name: Set up Bazel
+         uses: ./.github/actions/setup-bazel
+@@ -381,13 +384,18 @@ jobs:
+       # it (packages/claude-envoy/scripts/verify-build.sh), so a source that job would refuse fails
+       # here and not every release; its build input list against what the build reads
+       # (release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers scripts/build-inputs.txt); every
+-      # changelog fragment of every listed package rendered (`release-push.sh fold-check`, in the
+-      # checkout: nothing renders a fragment between the merge and the release that first ships
+-      # it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
++      # changelog fragment of every listed package rendered (`release-push.sh fold-check`, from
++      # declared history: nothing renders a fragment between the merge and the release that first
++      # ships it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
+       # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
+       # own Bun and install.
+       - name: Run the reached tooling checks with Bazel
+         uses: ./.github/actions/bazel-test
++        env:
++          LEGION_HISTORY_HEAD: ${{ steps.history.outputs.LEGION_HISTORY_HEAD }}
++          LEGION_HISTORY_BASE: ${{ steps.history.outputs.LEGION_HISTORY_BASE }}
++          LEGION_HISTORY_GIT_DIR: ${{ steps.history.outputs.LEGION_HISTORY_GIT_DIR }}
++          LEGION_HISTORY_SHALLOW: ${{ steps.history.outputs.LEGION_HISTORY_SHALLOW }}
+         with:
+           workflow: ${{ job.workflow_file_path }}
+           job: tooling-checks
+diff --git a/.github/workflows/ci-job-text-checks.yaml b/.github/workflows/ci-job-text-checks.yaml
+index 1c9dc4744..891d6fb31 100644
+--- a/.github/workflows/ci-job-text-checks.yaml
++++ b/.github/workflows/ci-job-text-checks.yaml
+@@ -110,6 +110,7 @@ jobs:
+         //packages/daemon/internal/textcheck:textcheck_claims_walk_test
+         //packages/daemon/internal/textcheck:textcheck_repository_walk_test
+         //tools/...
++        //bazel/history:history_test
+         //packages/envoy/internal/dispatch/api:api_source_guards_test
+         //packages/envoy/internal/dispatch/api:api_repository_walk_test
+         //packages/daemon/internal/supervise:supervise_table_pins_test
+@@ -156,10 +157,10 @@ jobs:
+       # rename keeping the first to finish among that target's tests. .bazelrc passes the runner's
+       # PATH to every test (`test --test_env=PATH`), jj's and Bun's among it.
+       # tools/moves/registry's TestRegistryMoves holds the head to each move map it adds over
+-      # origin/main and fails when it cannot read origin/main or the merge base. It runs in the
+-      # checkout (its target is tagged no-sandbox), which is one commit deep and holds no
+-      # origin/main, so the step before the Bazel run points origin/main at the commit this run's
+-      # tree lands onto. The base script fetches the first parent on a pull request, the merge base
++      # origin/main and fails when it cannot read origin/main or the merge base. The job's checkout
++      # is one commit deep and holds no origin/main, so the step before the Bazel run points
++      # origin/main at the commit this run's tree lands onto and names the history inputs.
++      # The base script fetches the first parent on a pull request, the merge base
+       # with main on a merge group and on a branch dispatch, and migration-base on a main dispatch.
+       # --require-ancestor also connects a shallow HEAD to the pinned migration-base.
+       # On a merge group and on a manual main run the registry test checks each registry-changing
+@@ -169,16 +170,23 @@ jobs:
+       - uses: ./.github/actions/install-jj
+       - uses: ./.github/actions/setup-bun
+       - name: Point origin/main at the commit this run's tree lands onto
++        id: history
+         env:
+           MIGRATION_BASE: ${{ inputs.migration-base }}
+         run: |
+           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
+           git update-ref refs/remotes/origin/main "$base"
++          bazel/history/names.sh >> "$GITHUB_OUTPUT"
+       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
+       # the Dispatch API's static source guards, the supervise table's two pure pins, and the
+       # whole-tree tests the header names.
+       - name: Run the reached text checks with Bazel
+         uses: ./.github/actions/bazel-test
++        env:
++          LEGION_HISTORY_HEAD: ${{ steps.history.outputs.LEGION_HISTORY_HEAD }}
++          LEGION_HISTORY_BASE: ${{ steps.history.outputs.LEGION_HISTORY_BASE }}
++          LEGION_HISTORY_GIT_DIR: ${{ steps.history.outputs.LEGION_HISTORY_GIT_DIR }}
++          LEGION_HISTORY_SHALLOW: ${{ steps.history.outputs.LEGION_HISTORY_SHALLOW }}
+         with:
+           workflow: ${{ job.workflow_file_path }}
+           job: text-checks
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 4bd12773a..df9275d63 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -703,6 +703,7 @@ filegroup(
+         "//bazel/bun:all_files",
+         "//bazel/deb:all_files",
+         "//bazel/go:all_files",
++        "//bazel/history:all_files",
+         "//bazel/sh:all_files",
+         "//bazel/tools:all_files",
+         "//docs/site:all_files",
+diff --git a/MODULE.bazel b/MODULE.bazel
+index c3b6d5fb3..e154370dc 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -11,6 +11,20 @@ bazel_dep(name = "gazelle", version = "0.54.0")
+ # else its copy, held to the row's digest (bazel/ci_tools.bzl).
+ ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
+ 
++# The history checks consume real objects keyed by names.sh's resolved commit ids.
++git_facts = use_repo_rule("//bazel/history:repositories.bzl", "git_facts")
++
++git_facts(
++    name = "history_changelog",
++    mode = "changelog",
++    packages = "//:.github/changelog-packages",
++)
++
++git_facts(
++    name = "history_moves",
++    mode = "moves",
++)
++
+ ci_tools_archive(
+     name = "nats_server_linux_amd64",
+     build_file_content = 'exports_files(["nats-server"])',
+@@ -58,6 +72,14 @@ go_deps.gazelle_override(
+     path = "github.com/pulumi/appdash",
+ )
+ 
++# Export the Storage module's two upstream signing fixtures without replacing its generated Go
++# rules. go_deps still takes the module version and checksum from go.work's modules.
++go_deps.module_override(
++    patch_strip = 1,
++    patches = ["//patches:cloud_storage-conformance-fixtures.patch"],
++    path = "cloud.google.com/go/storage",
++)
++
+ # pg_query_go's root package holds libpg_query's generated parse-tree types, which
+ # internal/pgmigrate reads, and, in pg_query.go (built only with cgo), the Scan and Parse that call
+ # the cgo parser in its parser package, which the claims walk (packages/daemon/internal/textcheck/
+diff --git a/bazel/history/BUILD.bazel b/bazel/history/BUILD.bazel
+new file mode 100644
+index 000000000..c632ade12
+--- /dev/null
++++ b/bazel/history/BUILD.bazel
+@@ -0,0 +1,33 @@
++load("//bazel/sh:defs.bzl", "harness_test")
++
++exports_files(
++    [
++        "materialize.py",
++        "names.sh",
++        "pack.py",
++        "repositories.bzl",
++        "with-history.sh",
++    ],
++    visibility = ["//visibility:public"],
++)
++
++# Job text-checks: real Git and jj scratch histories, the pack closure, and refusal on missing objects.
++harness_test(
++    name = "history_test",
++    src = "history.test.sh",
++    data = [
++        "materialize.py",
++        "names.sh",
++        "pack.py",
++        "with-history.sh",
++        "//.github/scripts:release-push.sh",
++        "//.github/scripts:test-lib.sh",
++    ],
++)
++
++# Every file of this package, for the root tree aggregate.
++filegroup(
++    name = "all_files",
++    srcs = glob(["**"]),
++    visibility = ["//visibility:public"],
++)
+diff --git a/bazel/history/history.test.sh b/bazel/history/history.test.sh
+new file mode 100755
+index 000000000..ebcb8d2d4
+--- /dev/null
++++ b/bazel/history/history.test.sh
+@@ -0,0 +1,319 @@
++#!/usr/bin/env bash
++# Real Git and jj fixtures. No command opens or writes the enclosing checkout's repository.
++set -euo pipefail
++shopt -s inherit_errexit
++script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++root=$(cd "$script_dir/../.." && pwd)
++# shellcheck source=.github/scripts/test-lib.sh
++source "$root/.github/scripts/test-lib.sh"
++work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:?Set TMPDIR outside any checkout}}/history-test.XXXXXX")
++trap 'rm -rf "$work"' EXIT
++for name in "${!GIT_@}" "${!JJ_@}"; do unset "$name"; done
++export HOME=$work/home XDG_CONFIG_HOME=$work/home/config XDG_STATE_HOME=$work/home/state
++export XDG_CACHE_HOME=$work/home/cache
++mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$work/tmp"
++export TMPDIR=$work/tmp
++export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
++export GIT_AUTHOR_NAME='history test' GIT_AUTHOR_EMAIL=history@example.invalid
++export GIT_COMMITTER_NAME='history test' GIT_COMMITTER_EMAIL=history@example.invalid
++export GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' GIT_COMMITTER_DATE='2000-01-01T00:00:00Z'
++export JJ_CONFIG=$work/jj.toml
++export LEGION_HISTORY_HEAD='' LEGION_HISTORY_BASE='' LEGION_HISTORY_GIT_DIR='' LEGION_HISTORY_SHALLOW=''
++printf '[user]\nname = "history test"\nemail = "history@example.invalid"\n' > "$JJ_CONFIG"
++printf 'packages/p\n' > "$work/packages"
++command -v jj >/dev/null || { echo 'history.test.sh: jj is required for the two workspace cases' >&2; exit 1; }
++
++g() { local dir=$1; shift; git -C "$dir" "$@"; }
++j() { local dir=$1; shift; (cd "$dir" && jj --color=never --no-pager "$@"); }
++resolve() { (cd "$1" && "$script_dir/names.sh" "${@:2}"); }
++export_names() {
++  local output name value
++  output=$(resolve "$@")
++  while IFS='=' read -r name value; do export "$name=$value"; done <<< "$output"
++}
++init_repo() {
++  local dir=$1
++  mkdir -p "$dir"
++  g "$dir" init -q --template= -b main
++  mkdir -p "$dir/packages/p/.changes/unreleased" "$dir/tools/moves/registry/old" "$dir/outside"
++  printf 'changesDir: .changes\nunreleasedDir: unreleased\n' > "$dir/packages/p/.changie.yaml"
++  printf 'kind: Fixed\nbody: a real fragment\n' > "$dir/packages/p/.changes/unreleased/f.yaml"
++  printf '{"id":"old"}\n' > "$dir/tools/moves/registry/old/manifest.json"
++  printf 'payload not read without a move\n' > "$dir/outside/source.txt"
++  g "$dir" add -A
++  g "$dir" commit -q -m base
++}
++generate() {
++  local output=$1 mode=${2:-moves}
++  (cd "$work" && python3 "$script_dir/pack.py" --mode "$mode" --packages "$work/packages" --output "$output")
++}
++materialize() { (cd "$work" && python3 "$script_dir/materialize.py" "$1/facts.json" "$2"); }
++has_object() { g "$1" cat-file -e "$2" 2>/dev/null && echo true || echo false; }
++pack_digest() { (cd "$1" && sha256sum facts.json pack-*.idx pack-*.pack); }
++commit_tree() {
++  local dir=$1 message=$2 tree=$3
++  shift 3
++  printf '%s\n' "$message" | g "$dir" commit-tree "$tree" "$@"
++}
++
++plain=$work/plain
++init_repo "$plain"
++base=$(g "$plain" rev-parse HEAD)
++g "$plain" update-ref refs/remotes/origin/main "$base"
++mkdir -p "$plain/outside/nested"
++printf 'unrelated branch edit\n' > "$plain/outside/nested/unrelated.txt"
++g "$plain" add -A
++g "$plain" commit -q -m unrelated
++head=$(g "$plain" rev-parse HEAD)
++store=$(g "$plain" rev-parse --absolute-git-dir)
++
++echo 'case: plain git names the real checkout, not inherited pod Git settings'
++export_names "$plain"
++check 'HEAD is git rev-parse HEAD' "$(is "$LEGION_HISTORY_HEAD" "$head")"
++check 'base is refs/remotes/origin/main' "$(is "$LEGION_HISTORY_BASE" "$base")"
++check 'store is git --absolute-git-dir' "$(is "$LEGION_HISTORY_GIT_DIR" "$store")"
++check 'no shallow file has the fixed key' "$(is "$LEGION_HISTORY_SHALLOW" none)"
++poisoned=$(cd "$plain" && GIT_DIR="$work/no-store" GIT_WORK_TREE="$work/no-tree" GIT_INDEX_FILE="$work/no-index" \
++  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.bare GIT_CONFIG_VALUE_0=true "$script_dir/names.sh")
++check 'pointing and injected configuration do not change names' "$(is "$poisoned" "$(resolve "$plain")")"
++export_names "$plain" --head-only
++check 'head-only leaves base empty' "$(is "$LEGION_HISTORY_BASE" '')"
++export_names "$plain"
++
++echo 'case: jj names its single @- in colocated and non-colocated workspaces'
++for mode in colocate no-colocate; do
++  dir=$work/jj-$mode
++  mkdir -p "$dir"
++  j "$dir" git init "--$mode" .
++  printf 'committed jj bytes\n' > "$dir/tracked.txt"
++  j "$dir" describe -m committed
++  j "$dir" new
++  expected=$(j "$dir" log --no-graph -r @- -T 'commit_id')
++  expected_store=$(j "$dir" git root)
++  expected_store=$(realpath "$expected_store")
++  if [ "$mode" = colocate ]; then colocated_head=$expected; fi
++  export_names "$dir"
++  check "$mode HEAD is jj @-" "$(is "$LEGION_HISTORY_HEAD" "$expected")"
++  check "$mode store is jj git root" "$(is "$LEGION_HISTORY_GIT_DIR" "$expected_store")"
++  check "$mode has no invented origin/main" "$(is "$LEGION_HISTORY_BASE" '')"
++  printf 'uncommitted worktree bytes\n' > "$dir/tracked.txt"
++  export_names "$dir"
++  check "$mode worktree edits do not change the named parent" "$(is "$LEGION_HISTORY_HEAD" "$expected")"
++done
++
++echo 'case: checkout selection matches the innermost git or jj checkout'
++inner=$work/jj-colocate/inner
++g "$work/jj-colocate" worktree add -q --detach "$inner" "$colocated_head"
++g "$inner" commit -q --allow-empty -m inner-git
++expected=$(g "$inner" rev-parse HEAD)
++export_names "$inner"
++check 'a git worktree inside jj uses git HEAD' "$(is "$LEGION_HISTORY_HEAD" "$expected")"
++mkdir -p "$plain/inner-jj"
++j "$plain/inner-jj" git init --no-colocate .
++printf 'inner jj\n' > "$plain/inner-jj/inner.txt"
++j "$plain/inner-jj" describe -m inner-jj
++j "$plain/inner-jj" new
++expected=$(j "$plain/inner-jj" log --no-graph -r @- -T 'commit_id')
++export_names "$plain/inner-jj"
++check 'a jj workspace inside git uses jj @-' "$(is "$LEGION_HISTORY_HEAD" "$expected")"
++check 'the nested jj store is jj git root' "$(is "$LEGION_HISTORY_GIT_DIR" "$(realpath "$(j "$plain/inner-jj" git root)")")"
++
++echo 'case: no registry change packs path closure, not unrelated blobs'
++export_names "$plain"
++generate "$work/no-change"
++materialize "$work/no-change" "$work/no-change-repo"
++check 'the exact commit id survives' "$(is "$(g "$work/no-change-repo" rev-parse HEAD)" "$head")"
++check 'the checker can diff unrelated nested directories without their blobs' \
++  "$(is "$(g "$work/no-change-repo" diff-tree -r --no-renames --name-only "$base" HEAD)" "$(g "$plain" diff-tree -r --no-renames --name-only "$base" "$head")")"
++check 'registry blobs are readable' "$(is "$(g "$work/no-change-repo" show HEAD:tools/moves/registry/old/manifest.json)" '{"id":"old"}')"
++outside=$(g "$plain" rev-parse "$head:outside/source.txt")
++nested_blob=$(g "$plain" rev-parse "$head:outside/nested/unrelated.txt")
++check 'the nested edit needs tree objects, not its blob' "$(is "$(has_object "$work/no-change-repo" "$nested_blob")" false)"
++check 'an unrelated blob is omitted' "$(is "$(has_object "$work/no-change-repo" "$outside")" false)"
++check 'the raw commit is unchanged' "$(is "$(g "$work/no-change-repo" cat-file commit "$head")" "$(g "$plain" cat-file commit "$head")")"
++
++echo 'case: the same named ids generate identical bytes despite live ref and worktree edits'
++g "$plain" update-ref refs/remotes/origin/main "$head"
++printf 'worktree-only bytes\n' > "$plain/packages/p/.changes/unreleased/f.yaml"
++generate "$work/repeat"
++check 'facts, pack and index have identical sha256 values' "$(is "$(pack_digest "$work/no-change")" "$(pack_digest "$work/repeat")")"
++g "$plain" update-ref refs/remotes/origin/main "$base"
++leaked=false
++if grep -RFq -- "$store" "$work/no-change"; then leaked=true; fi
++check 'generated files contain no source Git directory' "$(is "$leaked" false)"
++
++echo 'case: changelog closure holds the committed config and fragments alone'
++generate "$work/changelog" changelog
++materialize "$work/changelog" "$work/changelog-repo"
++check 'committed fragment, not worktree bytes, is readable' \
++  "$(is "$(g "$work/changelog-repo" show HEAD:packages/p/.changes/unreleased/f.yaml)" $'kind: Fixed\nbody: a real fragment')"
++check 'the config is readable' "$(is "$(g "$work/changelog-repo" show HEAD:packages/p/.changie.yaml)" $'changesDir: .changes\nunreleasedDir: unreleased')"
++check 'the unrelated registry blob is omitted' \
++  "$(is "$(has_object "$work/changelog-repo" "$(g "$plain" rev-parse HEAD:tools/moves/registry/old/manifest.json)")" false)"
++
++echo 'case: an omitted tree makes the unchanged fold checker fail before rendering'
++victim=$(g "$plain" rev-parse HEAD:packages/p/.changes)
++# Repack the real generated objects minus one required tree. No Git command is replaced.
++python3 - "$work/changelog" "$work/broken" "$work/changelog-repo" "$victim" <<'PY'
++import json
++from pathlib import Path
++import subprocess
++import sys
++source, destination, repo, victim = sys.argv[1:]
++destination = Path(destination)
++destination.mkdir()
++facts = json.loads((Path(source) / "facts.json").read_text())
++objects = subprocess.check_output(["git", "-C", repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).decode().split()
++objects = "".join(oid + "\n" for oid in sorted(objects) if oid != victim).encode()
++pack = subprocess.check_output(["git", "-C", repo, "pack-objects", "--no-reuse-object", "--no-reuse-delta", "--window=0", "--threads=1", str(destination / "pack")], input=objects).decode().strip()
++facts["pack"] = "pack-" + pack + ".pack"
++(destination / "facts.json").write_text(json.dumps(facts) + "\n")
++PY
++mkdir -p "$work/runfiles/_main/bazel/history" "$work/runfiles/_main/.github" "$work/bin" "$work/consumer-tmp"
++cp "$script_dir/materialize.py" "$work/runfiles/_main/bazel/history/materialize.py"
++cp "$work/packages" "$work/runfiles/_main/.github/changelog-packages"
++# fold-check probes for changie before reading Git. This poison executable must never run:
++# the missing tree must stop the real checker before it can ask changie to render anything.
++cat > "$work/bin/changie" <<'SH'
++#!/usr/bin/env bash
++echo 'history harness: unexpected changie invocation' >&2
++exit 99
++SH
++chmod +x "$work/bin/changie"
++status=0
++out=$(cd "$work" && PATH="$work/bin:$PATH" TEST_TMPDIR="$work/consumer-tmp" TEST_SRCDIR="$work/runfiles" \
++  "$script_dir/with-history.sh" "$work/broken/facts.json" -- "$root/.github/scripts/release-push.sh" \
++  fold-check @.github/changelog-packages 2>&1) || status=$?
++check 'the consumer fails' "$(is "$status" 1)"
++check 'the unchanged checker reports a failed fragment listing' "$(contains "$out" 'listing the fragments of packages/p at HEAD failed')"
++check 'the missing object did not reach rendering' "$(is "$(contains "$out" 'unexpected changie invocation')" false)"
++
++echo 'case: unset names produce absent facts and a test-time refusal naming names.sh'
++(cd "$work" && env -u LEGION_HISTORY_HEAD -u LEGION_HISTORY_BASE -u LEGION_HISTORY_GIT_DIR -u LEGION_HISTORY_SHALLOW \
++  python3 "$script_dir/pack.py" --mode moves --output "$work/absent")
++absent=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["absent"])' "$work/absent/facts.json")
++check 'facts mark the history absent' "$(is "$absent" True)"
++status=0
++out=$(materialize "$work/absent" "$work/absent-repo" 2>&1) || status=$?
++check 'absent facts fail at consumer time' "$(is "$status" 1)"
++check 'the refusal names the local resolver' "$(contains "$out" 'bazel/history/names.sh')"
++
++echo 'case: a present-empty shallow file remains present'
++empty=$work/empty-shallow
++init_repo "$empty"
++: > "$empty/.git/shallow"
++export_names "$empty"
++generate "$work/empty-shallow-facts"
++materialize "$work/empty-shallow-facts" "$work/empty-shallow-repo"
++check 'the empty shallow file is preserved' "$(is "$([ -f "$work/empty-shallow-repo/.git/shallow" ] && echo true || echo false)" true)"
++check 'source and consumer report the same shallow state' \
++  "$(is "$(g "$empty" rev-parse --is-shallow-repository)" "$(g "$work/empty-shallow-repo" rev-parse --is-shallow-repository)")"
++
++echo 'case: a shallow store keeps its exact boundaries and disconnected-history answer'
++shallow=$work/shallow
++(cd "$work" && git clone -q --no-local --depth=1 "file://$plain" "$shallow")
++g "$shallow" fetch -q --depth=1 "$plain" "$base"
++g "$shallow" update-ref refs/remotes/origin/main "$base"
++export_names "$shallow"
++expected=$(sha256sum < "$shallow/.git/shallow")
++check 'the shallow key hashes the actual file bytes' "$(is "$LEGION_HISTORY_SHALLOW" "${expected%% *}")"
++generate "$work/shallow-facts"
++materialize "$work/shallow-facts" "$work/shallow-repo"
++check 'the consumer remains shallow' "$(is "$(g "$work/shallow-repo" rev-parse --is-shallow-repository)" true)"
++check 'source and consumer traverse identical commits' \
++  "$(is "$(g "$shallow" rev-list HEAD origin/main | sort)" "$(g "$work/shallow-repo" rev-list HEAD origin/main | sort)")"
++check 'source and consumer have identical shallow commits' \
++  "$(is "$(sort "$shallow/.git/shallow")" "$(sort "$work/shallow-repo/.git/shallow")")"
++status=0
++g "$work/shallow-repo" merge-base HEAD origin/main > "$work/merge-base" || status=$?
++check 'no merge base remains a refusal, not a manufactured boundary' "$(is "$status" 1)"
++g "$shallow" fetch -q --unshallow "$plain"
++status=0
++out=$(generate "$work/stale-shallow" 2>&1) || status=$?
++check 'a changed shallow file refuses the old key' "$(is "$status" 1)"
++check 'the refusal asks for new resolved names' "$(contains "$out" 'shallow file changed')"
++
++echo 'case: criss-cross history preserves every merge base'
++export_names "$plain"
++tree=$(g "$plain" rev-parse "$base^{tree}")
++a=$(commit_tree "$plain" a "$tree" -p "$base")
++b=$(commit_tree "$plain" b "$tree" -p "$base")
++a2=$(commit_tree "$plain" a2 "$tree" -p "$a" -p "$b")
++b2=$(commit_tree "$plain" b2 "$tree" -p "$b" -p "$a")
++export LEGION_HISTORY_HEAD=$a2 LEGION_HISTORY_BASE=$b2
++generate "$work/criss-cross"
++materialize "$work/criss-cross" "$work/criss-cross-repo"
++check 'both merge bases survive unchanged' \
++  "$(is "$(g "$work/criss-cross-repo" merge-base --all HEAD origin/main | sort)" "$(printf '%s\n%s\n' "$a" "$b" | sort)")"
++
++echo 'case: a side branch below the merge base keeps its parents'
++side=$(commit_tree "$plain" side "$tree" -p "$base")
++merge=$(commit_tree "$plain" merge "$tree" -p "$head" -p "$side")
++export LEGION_HISTORY_HEAD=$merge LEGION_HISTORY_BASE=$head
++generate "$work/side-branch"
++materialize "$work/side-branch" "$work/side-branch-repo"
++check 'the main merge base stays singular' "$(is "$(g "$work/side-branch-repo" merge-base --all HEAD origin/main)" "$head")"
++check 'the side branch still joins below that base' \
++  "$(is "$(g "$work/side-branch-repo" merge-base HEAD^2 origin/main)" "$base")"
++check 'all reachable parents remain readable' \
++  "$(is "$(g "$plain" rev-list "$merge" "$head" | sort)" "$(g "$work/side-branch-repo" rev-list HEAD origin/main | sort)")"
++
++echo 'case: a registry-changing range includes the full required snapshots'
++# Restore the worktree's fragment before making the move commit.
++printf 'kind: Fixed\nbody: a real fragment\n' > "$plain/packages/p/.changes/unreleased/f.yaml"
++mkdir -p "$plain/tools/moves/registry/20000101000000-rename"
++printf '{"id":"20000101000000-rename","kind":"file_rename","sources":["outside/source.txt"],"destinations":["outside/moved.txt"],"reads":["outside"],"writes":["outside"]}\n' \
++  > "$plain/tools/moves/registry/20000101000000-rename/manifest.json"
++mv "$plain/outside/source.txt" "$plain/outside/moved.txt"
++# Do not add the independent nested jj fixture to this Git fixture.
++g "$plain" add outside tools/moves/registry packages/p
++g "$plain" commit -q -m move
++move=$(g "$plain" rev-parse HEAD)
++printf 'after the move\n' > "$plain/outside/after.txt"
++g "$plain" add outside
++g "$plain" commit -q -m after
++export_names "$plain"
++generate "$work/changed"
++materialize "$work/changed" "$work/changed-repo"
++check 'the unrelated base blob is present when a transform needs full trees' "$(has_object "$work/changed-repo" "$outside")"
++for snapshot in "$base" "$head" "$move" "$LEGION_HISTORY_HEAD"; do
++  expected=$(g "$plain" ls-tree -r "$snapshot")
++  actual=$(g "$work/changed-repo" ls-tree -r "$snapshot")
++  check "snapshot $snapshot keeps its complete tree" "$(is "$actual" "$expected")"
++  g "$work/changed-repo" read-tree "$snapshot"
++  check "snapshot $snapshot has the blobs write-tree needs" \
++    "$(is "$(g "$work/changed-repo" write-tree)" "$(g "$plain" rev-parse "$snapshot^{tree}")")"
++done
++
++echo 'case: a registry file edit without a new map packs the changed pair, not full snapshots'
++edit=$work/registry-edit
++init_repo "$edit"
++g "$edit" update-ref refs/remotes/origin/main "$(g "$edit" rev-parse HEAD)"
++printf 'package registry_test\n' > "$edit/tools/moves/registry/extra_test.go"
++mkdir -p "$edit/outside/nested"
++printf 'edited beside the registry file\n' > "$edit/outside/nested/beside.txt"
++g "$edit" add -A
++g "$edit" commit -q -m 'registry file edit'
++export_names "$edit"
++generate "$work/registry-edit-facts"
++materialize "$work/registry-edit-facts" "$work/registry-edit-repo"
++check 'the changed pair diffs as in the source' \
++  "$(is "$(g "$work/registry-edit-repo" diff-tree -r --no-renames --name-only HEAD^1 HEAD)" "$(g "$edit" diff-tree -r --no-renames --name-only HEAD^1 HEAD)")"
++check 'the edited registry file is readable' "$(is "$(g "$work/registry-edit-repo" show HEAD:tools/moves/registry/extra_test.go)" 'package registry_test')"
++check 'a blob beside the edit is not packed without a new map' \
++  "$(is "$(has_object "$work/registry-edit-repo" "$(g "$edit" rev-parse HEAD:outside/nested/beside.txt)")" false)"
++check 'an untouched blob is not packed without a new map' \
++  "$(is "$(has_object "$work/registry-edit-repo" "$(g "$edit" rev-parse HEAD:outside/source.txt)")" false)"
++
++echo 'case: a missing source object is an error, never an empty result'
++missing=$work/missing
++init_repo "$missing"
++export_names "$missing"
++victim=$(g "$missing" rev-parse HEAD:packages/p/.changes/unreleased/f.yaml)
++rm -- "$missing/.git/objects/${victim:0:2}/${victim:2}"
++status=0
++out=$(generate "$work/missing-facts" changelog 2>&1) || status=$?
++check 'packing refuses a missing blob' "$(is "$status" 1)"
++check 'the failure names the missing object' "$(contains "$out" "$victim")"
++
++summary 'history names, deterministic object closure, scratch consumers, and missing-history refusals'
+diff --git a/bazel/history/materialize.py b/bazel/history/materialize.py
+new file mode 100755
+index 000000000..b25bc88b5
+--- /dev/null
++++ b/bazel/history/materialize.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++"""Materialize declared history facts in a writable scratch Git repository."""
++
++import json
++import os
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import sys
++
++
++def materialize(facts_path, destination):
++    facts_path = Path(facts_path).absolute()
++    facts = json.loads(facts_path.read_text())
++    if facts.get("schema") != 1:
++        raise ValueError("unsupported history facts schema")
++    if facts.get("absent") or not facts.get("head"):
++        raise ValueError("history facts are absent; export bazel/history/names.sh output before running Bazel")
++    oid = re.compile(r"[0-9a-f]{40}")
++    for commit in [facts["head"]] + ([facts["base"]] if facts["base"] else []) + (facts["shallow"] or []):
++        if not oid.fullmatch(commit):
++            raise ValueError("history facts hold an invalid commit id")
++    pack = facts["pack"]
++    if not re.fullmatch(r"pack-[0-9a-f]{40}\.pack", pack):
++        raise ValueError("history facts hold an invalid pack name")
++    destination = Path(destination).absolute()
++    destination.mkdir(parents=True, exist_ok=True)
++    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
++    env.update(
++        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1",
++        GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", LC_ALL="C",
++    )
++
++    def git(*args):
++        subprocess.run(
++            ["git", "-c", "core.attributesFile=" + os.devnull, *args],
++            cwd=destination, env=env, check=True,
++        )
++
++    git("init", "-q", "--template=", "-b", "history")
++    objects = destination / ".git" / "objects" / "pack"
++    objects.mkdir(parents=True, exist_ok=True)
++    for name in (pack, pack[:-5] + ".idx"):
++        shutil.copyfile(facts_path.parent / name, objects / name)
++    if facts["shallow"] is not None:
++        (destination / ".git" / "shallow").write_text("".join(commit + "\n" for commit in facts["shallow"]))
++    git("update-ref", "--no-deref", "HEAD", facts["head"])
++    if facts["base"]:
++        git("update-ref", "refs/remotes/origin/main", facts["base"])
++
++
++def main():
++    if len(sys.argv) != 3:
++        print("usage: materialize.py <facts.json> <empty scratch directory>", file=sys.stderr)
++        return 2
++    try:
++        materialize(sys.argv[1], sys.argv[2])
++    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
++        print("history materialize: " + str(error), file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/bazel/history/names.sh b/bazel/history/names.sh
+new file mode 100755
+index 000000000..f2be7c5d7
+--- /dev/null
++++ b/bazel/history/names.sh
+@@ -0,0 +1,63 @@
++#!/usr/bin/env bash
++# Resolve the checkout's names once, before Bazel reads the history repositories.
++# Output is four NAME=value lines, for GITHUB_OUTPUT or env $(bazel/history/names.sh) bazel test.
++set -euo pipefail
++
++head_only=false
++case ${1:-} in
++  '') ;;
++  --head-only) head_only=true; shift ;;
++  *) echo 'usage: names.sh [--head-only]' >&2; exit 2 ;;
++esac
++[ "$#" -eq 0 ] || { echo 'usage: names.sh [--head-only]' >&2; exit 2; }
++
++# A pod's GIT_DIR, configuration and index must not select another checkout.
++for name in "${!GIT_@}"; do unset "$name"; done
++export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
++export GIT_NO_REPLACE_OBJECTS=1 LC_ALL=C
++
++within() { [[ $1 == "$2" || $1 == "$2/"* ]]; }
++git_root='' git_dir='' jj_root=''
++if git_info=$(git -c core.attributesFile=/dev/null rev-parse --show-toplevel --absolute-git-dir 2>/dev/null); then
++  mapfile -t git_paths <<< "$git_info"
++  [ "${#git_paths[@]}" -eq 2 ] || { echo 'names.sh: git did not name one checkout and one store' >&2; exit 1; }
++  git_root=$(realpath "${git_paths[0]}")
++  git_dir=${git_paths[1]}
++fi
++if jj_root=$(jj --color=never --no-pager root 2>/dev/null); then
++  jj_root=$(realpath "$jj_root")
++else
++  jj_root=
++fi
++# Match gitx.Open: an inner git checkout wins over an enclosing jj workspace.
++if [ -n "$jj_root" ] && { [ -z "$git_root" ] || within "$jj_root" "$git_root"; }; then
++  head=$(jj -R "$jj_root" --color=never --no-pager log --no-graph -r @- -T 'commit_id ++ "\n"')
++  if [ -z "$git_root" ] || ! within "$git_root" "$jj_root"; then
++    git_dir=$(jj -R "$jj_root" --color=never --no-pager git root)
++  fi
++else
++  [ -n "$git_dir" ] || { echo 'names.sh: this directory is in no git checkout or jj workspace' >&2; exit 1; }
++  head=$(git --git-dir="$git_dir" rev-parse --verify 'HEAD^{commit}')
++fi
++[[ $head =~ ^[0-9a-f]{40}$ ]] || { echo 'names.sh: the checkout head must name exactly one 40-hex commit' >&2; exit 1; }
++git_dir=$(realpath "$git_dir")
++# Shell word splitting in env $(...) cannot represent a store path with whitespace.
++[[ $git_dir != *[$' \t\r\n']* ]] || { echo 'names.sh: the git store path must contain no whitespace' >&2; exit 1; }
++base=
++if ! "$head_only"; then
++  status=0
++  git --git-dir="$git_dir" show-ref --verify --quiet refs/remotes/origin/main || status=$?
++  case $status in
++    0) base=$(git --git-dir="$git_dir" rev-parse --verify 'refs/remotes/origin/main^{commit}') ;;
++    1) ;;
++    *) echo 'names.sh: reading refs/remotes/origin/main failed' >&2; exit "$status" ;;
++  esac
++fi
++shallow_file=$(git --git-dir="$git_dir" rev-parse --path-format=absolute --git-path shallow)
++shallow=none
++if [ -f "$shallow_file" ]; then
++  shallow=$(sha256sum < "$shallow_file")
++  shallow=${shallow%% *}
++fi
++printf 'LEGION_HISTORY_HEAD=%s\nLEGION_HISTORY_BASE=%s\nLEGION_HISTORY_GIT_DIR=%s\nLEGION_HISTORY_SHALLOW=%s\n' \
++  "$head" "$base" "$git_dir" "$shallow"
+diff --git a/bazel/history/pack.py b/bazel/history/pack.py
+new file mode 100755
+index 000000000..7ff25b691
+--- /dev/null
++++ b/bazel/history/pack.py
+@@ -0,0 +1,291 @@
++#!/usr/bin/env python3
++"""Pack the real Git objects read by the two history checks, without reading a worktree."""
++
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import subprocess
++import sys
++import tempfile
++
++
++NAMES = ("HEAD", "BASE", "GIT_DIR", "SHALLOW")
++REGISTRY = b"tools/moves/registry"
++OID = re.compile(r"[0-9a-f]{40}")
++
++
++def git_environment():
++    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
++    env.update(
++        GIT_CONFIG_NOSYSTEM="1",
++        GIT_CONFIG_GLOBAL=os.devnull,
++        GIT_ATTR_NOSYSTEM="1",
++        GIT_NO_REPLACE_OBJECTS="1",
++        GIT_NO_LAZY_FETCH="1",
++        LC_ALL="C",
++    )
++    return env
++
++
++class Store:
++    def __init__(self, directory, cwd, env):
++        self.command = ["git", "--git-dir=" + directory, "-c", "core.attributesFile=" + os.devnull]
++        self.cwd = cwd
++        self.env = env
++        self.batch = None
++        self.trees = {}
++        self.roots = {}
++        self.objects = set()
++        self.expanded = set()
++
++    def run(self, *args, input=None, allowed=(0,)):
++        result = subprocess.run(
++            self.command + list(args), cwd=self.cwd, env=self.env,
++            input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
++        )
++        if result.returncode not in allowed:
++            raise RuntimeError("git " + " ".join(args) + ": " + result.stderr.decode(errors="replace").strip())
++        return result
++
++    def object(self, oid, kind):
++        if self.batch is None:
++            self.batch = subprocess.Popen(
++                self.command + ["cat-file", "--batch"], cwd=self.cwd, env=self.env,
++                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
++            )
++        self.batch.stdin.write(oid.encode("ascii") + b"\n")
++        self.batch.stdin.flush()
++        header = self.batch.stdout.readline().split()
++        if len(header) != 3 or header[1] != kind:
++            raise RuntimeError("cannot read " + kind.decode() + " object " + oid)
++        size = int(header[2])
++        content = self.batch.stdout.read(size)
++        if len(content) != size or self.batch.stdout.read(1) != b"\n":
++            raise RuntimeError("incomplete Git object " + oid)
++        return content
++
++    def close(self):
++        if self.batch is not None:
++            self.batch.stdin.close()
++            self.batch.stdout.close()
++            if self.batch.wait() != 0:
++                raise RuntimeError("git cat-file failed")
++
++    def tree(self, oid):
++        if oid not in self.trees:
++            content = self.object(oid, b"tree")
++            entries = {}
++            offset = 0
++            while offset < len(content):
++                space = content.index(b" ", offset)
++                end = content.index(b"\0", space)
++                mode = content[offset:space]
++                name = content[space + 1:end]
++                child = content[end + 1:end + 21]
++                if len(child) != 20:
++                    raise RuntimeError("incomplete tree object " + oid)
++                entries[name] = (mode, child.hex())
++                offset = end + 21
++            self.trees[oid] = entries
++        return self.trees[oid]
++
++    def root(self, commit):
++        if commit not in self.roots:
++            header = self.object(commit, b"commit").split(b"\n", 1)[0]
++            if not header.startswith(b"tree ") or not OID.fullmatch(header[5:].decode("ascii")):
++                raise RuntimeError("commit has no tree: " + commit)
++            self.roots[commit] = header[5:].decode("ascii")
++        return self.roots[commit]
++
++    def subtree(self, oid):
++        self.objects.add(oid)
++        if oid in self.expanded:
++            return
++        self.expanded.add(oid)
++        for mode, child in self.tree(oid).values():
++            if mode == b"40000":
++                self.subtree(child)
++            elif mode != b"160000":  # A gitlink names another repository, not one of this store's objects.
++                self.objects.add(child)
++
++    def diff_trees(self, before, after):
++        """Keep only the changed trees read by recursive diff-tree --name-only, not their blobs."""
++        for oid in (before, after):
++            if oid is not None:
++                self.objects.add(oid)
++        if before == after:
++            return
++        old = self.tree(before) if before is not None else {}
++        new = self.tree(after) if after is not None else {}
++        for name in old.keys() | new.keys():
++            left, right = old.get(name), new.get(name)
++            if left == right:
++                continue
++            left_tree = left[1] if left is not None and left[0] == b"40000" else None
++            right_tree = right[1] if right is not None and right[0] == b"40000" else None
++            if left_tree is not None or right_tree is not None:
++                self.diff_trees(left_tree, right_tree)
++
++    def path(self, commit, path):
++        """Keep ancestor trees even when path is absent, so absence is a real tree read."""
++        oid = self.root(commit)
++        self.objects.add(oid)
++        parts = path.split(b"/")
++        for index, part in enumerate(parts):
++            entry = self.tree(oid).get(part)
++            if entry is None:
++                return None
++            mode, oid = entry
++            if mode == b"160000":
++                return (mode, oid)
++            self.objects.add(oid)
++            if index + 1 == len(parts):
++                if mode == b"40000":
++                    self.subtree(oid)
++                return (mode, oid)
++            if mode != b"40000":
++                return None
++        raise AssertionError("an object path must not be empty")
++
++
++def shallow_bytes(store):
++    name = store.run("rev-parse", "--path-format=absolute", "--git-path", "shallow").stdout.decode().strip()
++    path = Path(name)
++    return path.read_bytes() if path.exists() else None
++
++
++def shallow_key(content):
++    return "none" if content is None else hashlib.sha256(content).hexdigest()
++
++
++def moves(store, head, base):
++    tips = [head] + ([base] if base else [])
++    # Keep the entire reachable commit graph, not a graph cut at a merge base.
++    # A side branch can join below that base. Cutting it changes merge-base's answer.
++    lines = store.run("rev-list", "--parents", *tips).stdout.decode().splitlines()
++    parents = {}
++    for line in lines:
++        commit, *ancestors = line.split()
++        parents[commit] = ancestors
++    store.objects.update(parents)
++    bases = []
++    if base:
++        result = store.run("merge-base", "--all", head, base, allowed=(0, 1))
++        if result.returncode == 1 and result.stdout.strip():
++            raise RuntimeError("git merge-base failed with output")
++        bases = result.stdout.decode().split()
++    if not bases:
++        # No artificial boundary or empty registry can replace the checker's real refusal.
++        for tip in tips:
++            store.objects.add(store.root(tip))
++        return
++
++    # Every merge base is an ancestor of base, so base..head is a subset of this range.
++    ranges = set(store.run("rev-list", head, "--not", *bases).stdout.decode().split())
++    selected = ranges | set(bases) | set(tips)
++    # Path-limited log compares each range commit with its parents, including a parent below
++    # a merge base on a side branch. Those parents need their registry trees too.
++    selected.update(parent for commit in ranges for parent in parents[commit])
++    registry = {commit: store.path(commit, REGISTRY) for commit in sorted(selected)}
++
++    def maps(commit):
++        """The registry directory names, as manifest.RegistryIDs lists them with ls-tree -d."""
++        entry = registry[commit] if commit else None
++        if entry is None or entry[0] != b"40000":
++            return set()
++        return {name for name, (mode, _) in store.tree(entry[1]).items() if mode == b"40000"}
++
++    # check.holdTo diffs each pair it checks (CheckUnedited, always) and reads both full trees only
++    # for a pair whose later side adds a map (CheckRegenerates). Head mode checks each merge base
++    # with head; committed-range mode checks each registry-changing commit with its first parent.
++    pairs = [(merge_base, head) for merge_base in bases]
++    for commit in sorted(ranges):
++        first = parents[commit][0] if parents[commit] else None
++        if registry[commit] != (registry[first] if first else None):
++            pairs.append((first, commit))
++    snapshots = set()
++    for before, after in pairs:
++        store.diff_trees(store.root(before) if before else None, store.root(after))
++        if maps(after) - maps(before):
++            snapshots.update(commit for commit in (before, after) if commit)
++    for commit in sorted(snapshots):
++        store.subtree(store.root(commit))
++
++
++def generate(args):
++    output = Path(args.output).absolute()
++    output.mkdir(parents=True, exist_ok=True)
++    values = {name: os.environ.get("LEGION_HISTORY_" + name, "") for name in NAMES}
++    # The fold check reads HEAD's tree alone, never origin/main, so its facts name no base.
++    head, base = values["HEAD"], values["BASE"] if args.mode == "moves" else ""
++    facts = {"schema": 1, "git_version": "", "head": head, "base": base, "shallow": None, "pack": ""}
++    if not all(values[name] for name in ("HEAD", "GIT_DIR", "SHALLOW")):
++        facts.update(absent=True, head="", base="")
++    else:
++        if not OID.fullmatch(head) or (base and not OID.fullmatch(base)):
++            raise RuntimeError("history names must be 40-hex commit ids from bazel/history/names.sh")
++        env = git_environment()
++        store = Store(values["GIT_DIR"], output, env)
++        original = shallow_bytes(store)
++        if shallow_key(original) != values["SHALLOW"]:
++            raise RuntimeError("the shallow file changed; export bazel/history/names.sh output again")
++        shallow = [] if original is None else original.decode("ascii").splitlines()
++        if any(not OID.fullmatch(commit) for commit in shallow):
++            raise RuntimeError("the store's shallow file holds an invalid commit id")
++        facts["git_version"] = store.run("--version").stdout.decode().strip()
++        facts["shallow"] = None if original is None else sorted(shallow)
++        # Freeze precisely the named shallow bytes while walking. Never deepen or cut history.
++        with tempfile.TemporaryDirectory(prefix=".history-", dir=output) as temporary:
++            frozen = Path(temporary) / "shallow"
++            frozen.write_bytes(original or b"")
++            env["GIT_SHALLOW_FILE"] = str(frozen)
++            try:
++                if args.mode == "moves":
++                    moves(store, head, base)
++                else:
++                    store.objects.add(head)
++                    packages = Path(args.packages).read_text().split()
++                    if not packages:
++                        raise RuntimeError("the changelog package list is empty")
++                    pattern = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*")
++                    for package in packages:
++                        if not pattern.fullmatch(package):
++                            raise RuntimeError("invalid changelog package directory: " + package)
++                        for suffix in ("/.changie.yaml", "/.changes/unreleased"):
++                            store.path(head, (package + suffix).encode("ascii"))
++                objects = "".join(oid + "\n" for oid in sorted(store.objects)).encode("ascii")
++                packed = store.run(
++                    "-c", "pack.writeReverseIndex=false", "pack-objects",
++                    "--no-reuse-object", "--no-reuse-delta", "--window=0", "--threads=1",
++                    "--compression=9", "--index-version=2", "--max-pack-size=0", str(output / "pack"), input=objects,
++                ).stdout.decode().strip()
++                if not OID.fullmatch(packed):
++                    raise RuntimeError("git pack-objects did not name exactly one pack")
++                facts["pack"] = "pack-" + packed + ".pack"
++            finally:
++                store.close()
++        del env["GIT_SHALLOW_FILE"]
++        if shallow_bytes(store) != original:
++            raise RuntimeError("the shallow file changed during packing; export bazel/history/names.sh output again")
++    (output / "facts.json").write_text(json.dumps(facts, sort_keys=True, separators=(",", ":")) + "\n")
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--mode", required=True, choices=("changelog", "moves"))
++    parser.add_argument("--packages", default="")
++    parser.add_argument("--output", required=True)
++    args = parser.parse_args()
++    try:
++        generate(args)
++    except (OSError, ValueError, RuntimeError) as error:
++        print("history pack: " + str(error), file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/bazel/history/repositories.bzl b/bazel/history/repositories.bzl
+new file mode 100644
+index 000000000..2928be211
+--- /dev/null
++++ b/bazel/history/repositories.bzl
+@@ -0,0 +1,40 @@
++"""Real Git objects keyed by names.sh's commit ids and shallow-file digest."""
++
++_NAMES = [
++    "LEGION_HISTORY_HEAD",
++    "LEGION_HISTORY_BASE",
++    "LEGION_HISTORY_GIT_DIR",
++    "LEGION_HISTORY_SHALLOW",
++]
++
++def _git_facts_impl(rctx):
++    # getenv registers each dependency, including unset and empty values. Never resolve a ref
++    # here: query and bazel-diff must load without access to a checkout's history.
++    names = {name: rctx.getenv(name, "") for name in _NAMES}
++    generator = rctx.path(rctx.attr._generator)
++    rctx.read(rctx.attr._generator)
++    arguments = ["python3", str(generator), "--mode", rctx.attr.mode, "--output", str(rctx.path("."))]
++    if rctx.attr.packages:
++        packages = rctx.path(rctx.attr.packages)
++        rctx.read(rctx.attr.packages)
++        arguments += ["--packages", str(packages)]
++    result = rctx.execute(arguments, environment = names, timeout = 180)
++    if result.return_code:
++        fail("git_facts: %s" % result.stderr)
++    rctx.file("BUILD.bazel", """exports_files(["facts.json"], visibility = ["//visibility:public"])
++filegroup(
++    name = "facts",
++    srcs = ["facts.json"] + glob(["pack-*.pack", "pack-*.idx"], allow_empty = True),
++    visibility = ["//visibility:public"],
++)
++""", executable = False)
++
++git_facts = repository_rule(
++    implementation = _git_facts_impl,
++    attrs = {
++        "mode": attr.string(mandatory = True, values = ["changelog", "moves"]),
++        "packages": attr.label(allow_single_file = True),
++        "_generator": attr.label(default = "//bazel/history:pack.py", allow_single_file = True),
++    },
++    doc = "The real objects needed by a history checker, or absent facts when names.sh was not exported.",
++)
+diff --git a/bazel/history/with-history.sh b/bazel/history/with-history.sh
+new file mode 100755
+index 000000000..fd56a90f8
+--- /dev/null
++++ b/bazel/history/with-history.sh
+@@ -0,0 +1,36 @@
++#!/usr/bin/env bash
++# Run an unchanged checker against the declared history, never the ambient checkout.
++# Usage: with-history.sh <facts.json runfile> -- <program runfile> [<argument>...]
++set -euo pipefail
++
++usage='usage: with-history.sh <facts.json> -- <program> [<argument>...]'
++facts=${1:?$usage}
++[ "${2:-}" = -- ] || { echo "$usage" >&2; exit 2; }
++program=${3:?$usage}
++shift 3
++root=${TEST_SRCDIR:+$TEST_SRCDIR/_main}
++root=${root:-$PWD}
++script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++if [ -n "${TEST_SRCDIR:-}" ]; then script_dir=$TEST_SRCDIR/_main/bazel/history; fi
++[[ $facts == /* ]] || facts=$root/$facts
++[[ $program == /* ]] || program=$root/$program
++
++for name in "${!GIT_@}"; do unset "$name"; done
++export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
++export GIT_NO_REPLACE_OBJECTS=1 LC_ALL=C
++scratch=$(mktemp -d "${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/history.XXXXXX")
++python3 "$script_dir/materialize.py" "$facts" "$scratch"
++arguments=()
++for argument in "$@"; do
++  if [[ $argument == @* ]]; then
++    file=$root/${argument#@}
++    [ -f "$file" ] && [ -r "$file" ] || { echo "with-history.sh: cannot read argument file $file" >&2; exit 1; }
++    # read returns 1 at EOF, just as checkout.sh's @file expansion does.
++    read -r -d '' -a words < "$file" || true
++    arguments+=("${words[@]}")
++  else
++    arguments+=("$argument")
++  fi
++done
++cd "$scratch"
++exec "$program" "${arguments[@]}"
+diff --git a/docs/testing/running-tests-with-bazel.md b/docs/testing/running-tests-with-bazel.md
+index 4ef635a61..7295dd283 100644
+--- a/docs/testing/running-tests-with-bazel.md
++++ b/docs/testing/running-tests-with-bazel.md
+@@ -17,6 +17,23 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
+ Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
+ targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+ A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
++The two history consumers, `//tools/moves/registry:registry_test` and `//.github/scripts:release_push_fold_check`, read generated Git facts instead of the live checkout.
++Before each local run, resolve their commit ids and shallow state from the repository root:
++
++```sh
++env $(bazel/history/names.sh) bazel test //tools/moves/registry:registry_test //.github/scripts:release_push_fold_check
++```
++
++The resolver uses Git's `HEAD`, or jj's single `@-`, and `refs/remotes/origin/main` when present.
++It selects the innermost checkout and ignores inherited `GIT_*` settings.
++Its four `NAME=value` lines also work as GitHub step outputs.
++The store path must contain no whitespace for shell word splitting in `env $(...)`.
++The repository rules key the facts on those names and the shallow-file digest, not worktree files.
++They still load without the names, so queries and affected-target selection need no history.
++The consumers then fail on absent facts and name the resolver.
++Both checks keep their `no-sandbox` and `external` tags.
++The fold check still needs the job's installed changie on `PATH`.
++
+ The worker image carries Bazel:
+ `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
+ A Bazel at another version is not there and cannot be downloaded there:
+diff --git a/packages/claude-envoy/.changes/unreleased/pr8932-declared-test-inputs.yaml b/packages/claude-envoy/.changes/unreleased/pr8932-declared-test-inputs.yaml
+new file mode 100644
+index 000000000..13aeb3c2b
+--- /dev/null
++++ b/packages/claude-envoy/.changes/unreleased/pr8932-declared-test-inputs.yaml
+@@ -0,0 +1,5 @@
++kind: Fixed
++body: Use declared NATS and listener executable inputs for the Bazel channel-stall test.
++time: 2026-12-11T10:36:50Z
++custom:
++    Issue: pr8932
+diff --git a/packages/claude-envoy/BUILD.bazel b/packages/claude-envoy/BUILD.bazel
+index bcd29b702..876649eb1 100644
+--- a/packages/claude-envoy/BUILD.bazel
++++ b/packages/claude-envoy/BUILD.bazel
+@@ -152,20 +152,22 @@ bun_script_test(
+ 
+ # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
+ # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
+-# bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
+-# caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
+-# runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
+-# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
++# bin/envoy-channel.ts against the Envoy stack, using declared natsd and listener binaries.
++# It still runs outside the sandbox and retains its network requirement.
+ bun_test(
+     name = "bun_test_stall",
+     srcs = ["tests/envoy-channel-stall.test.ts"],
+     data = _TEST_DATA + [
+         "//:go_work",
+         "//packages/envoy:envoy_stack_go_srcs",
++        "//packages/envoy/cmd/listener",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+     env = {
+         "LEGION_E2E_DISPATCH_STACK": "1",
+         "LEGION_E2E_ENVOY_STACK": "1",
++        "LEGION_ENVOY_STACK_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
++        "LEGION_ENVOY_STACK_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+     },
+     script = "test:stall",
+     tags = [
+@@ -224,17 +226,6 @@ exports_files(
+     ],
+ )
+ 
+-# The package's changelog configuration and the fragments it has not released, for the check that
+-# renders each fragment (//.github/scripts:release_push_fold_check).
+-filegroup(
+-    name = "changelog",
+-    srcs = [".changie.yaml"] + glob(
+-        [".changes/unreleased/**"],
+-        allow_empty = True,
+-    ),
+-    visibility = ["//.github/scripts:__pkg__"],
+-)
+-
+ # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+ filegroup(
+     name = "all_files",
+diff --git a/packages/contracts/BUILD.bazel b/packages/contracts/BUILD.bazel
+index ed5869cf1..7da3af144 100644
+--- a/packages/contracts/BUILD.bazel
++++ b/packages/contracts/BUILD.bazel
+@@ -217,17 +217,6 @@ exports_files(
+     visibility = ["//:__pkg__"],
+ )
+ 
+-# The package's changelog configuration and the fragments it has not released, for the check that
+-# renders each fragment (//.github/scripts:release_push_fold_check).
+-filegroup(
+-    name = "changelog",
+-    srcs = [".changie.yaml"] + glob(
+-        [".changes/unreleased/**"],
+-        allow_empty = True,
+-    ),
+-    visibility = ["//.github/scripts:__pkg__"],
+-)
+-
+ # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+ filegroup(
+     name = "all_files",
+diff --git a/packages/daemon/.changes/unreleased/pr8932-declared-test-inputs.yaml b/packages/daemon/.changes/unreleased/pr8932-declared-test-inputs.yaml
+new file mode 100644
+index 000000000..ea304172f
+--- /dev/null
++++ b/packages/daemon/.changes/unreleased/pr8932-declared-test-inputs.yaml
+@@ -0,0 +1,5 @@
++kind: Fixed
++body: Declare the pinned Storage module's signing-conformance fixtures as Bazel test inputs instead of locating them through the native Go module cache.
++time: 2026-12-11T10:36:50Z
++custom:
++    Issue: pr8932
+diff --git a/packages/daemon/BUILD.bazel b/packages/daemon/BUILD.bazel
+index a7513cc26..3eff86d3d 100644
+--- a/packages/daemon/BUILD.bazel
++++ b/packages/daemon/BUILD.bazel
+@@ -560,18 +560,6 @@ go_srcs(
+     deps = ["//packages/daemon/cmd/legion"],
+ )
+ 
+-# The module's changelog configuration and the fragments it has not released, for the check that
+-# renders each fragment (//.github/scripts:release_push_fold_check).
+-# keep
+-filegroup(
+-    name = "changelog",
+-    srcs = [".changie.yaml"] + glob(
+-        [".changes/unreleased/**"],
+-        allow_empty = True,
+-    ),
+-    visibility = ["//.github/scripts:__pkg__"],
+-)
+-
+ # The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which
+ # daemon-pane.ts runs with `go run -overlay` inside this module (bazel/go:srcs.bzl): their
+ # targets are visible inside this module alone, so the go_srcs lives here.
+diff --git a/packages/daemon/internal/repocache/fakegcs/BUILD.bazel b/packages/daemon/internal/repocache/fakegcs/BUILD.bazel
+index c872f467d..f61ee05a4 100644
+--- a/packages/daemon/internal/repocache/fakegcs/BUILD.bazel
++++ b/packages/daemon/internal/repocache/fakegcs/BUILD.bazel
+@@ -15,10 +15,17 @@ go_library(
+ go_test(
+     name = "fakegcs_test",
+     srcs = ["fake_test.go"],
+-    data = glob(["testdata/**"]),
++    data = glob(["testdata/**"]) + [
++        "@com_google_cloud_go_storage//internal/test/conformance:service-account",
++        "@com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json",
++    ],  # keep
+     embed = [":fakegcs"],
+-    # Its tests start NATS containers through the runner's Docker (testnats), and run the host go
+-    # in the checkout (testcheckout) with the runner's module cache.
++    env = {
++        "LEGION_STORAGE_SERVICE_ACCOUNT": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:service-account)",
++        "LEGION_STORAGE_V4_SIGNATURES": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json)",
++    },  # keep
++    # Its tests serve an in-process HTTP double; the signing fixtures are declared inputs from
++    # the pinned Storage module.
+     tags = [
+         "no-sandbox",
+         "requires-network",
+diff --git a/packages/daemon/internal/repocache/fakegcs/fake_test.go b/packages/daemon/internal/repocache/fakegcs/fake_test.go
+index 77b153316..d150619d2 100644
+--- a/packages/daemon/internal/repocache/fakegcs/fake_test.go
++++ b/packages/daemon/internal/repocache/fakegcs/fake_test.go
+@@ -457,18 +457,19 @@ func TestCloudStorageResponseFixtures(t *testing.T) {
+ // own published answers, so that the double cannot agree with a producer that has the scheme wrong:
+ // each row of the pinned Storage module's V4 conformance file that signs a path-style GET of an
+ // object over the host header alone, the "Simple GET" row first, with the inactive dummy key that
+-// module publishes beside it, read from the module's own directory (no copy of the key is kept
+-// here). For each, the canonical request and the string to sign the verifier builds are the row's,
+-// and a verifier at the row's time takes the row's address. Then it refuses the Simple GET address
++// module publishes beside it, from declared runfiles under Bazel and the module's directory under
++// native Go (no copy of either fixture is kept here). For each, the canonical request and the
++// string to sign the verifier builds are the row's, and a verifier at the row's time takes the
++// row's address. Then it refuses the Simple GET address
+ // with one query value changed, a parameter added, the path or the host changed, other signed
+ // headers, a wrong scope, another signer, no signature, and at a clock past its expiry; it takes an
+ // address the pinned client signs with the dummy key now. Last, the double's own signer: an address
+ // storage.SignedURL makes through the double's signBlob downloads the object's exact bytes with no
+ // Authorization header, and altered, expired and foreign addresses are refused.
+ func TestCloudStorageV4Conformance(t *testing.T) {
+-	module := storageModuleDir(t)
+-	rows := readVectors(t, filepath.Join(module, "internal", "test", "conformance", "v4_signatures.json"))
+-	dummy := readDummyAccount(t, filepath.Join(module, "internal", "test", "conformance", "service-account"))
++	vectors, account := storageConformanceFiles(t)
++	rows := readVectors(t, vectors)
++	dummy := readDummyAccount(t, account)
+ 	known := Verifier{Signers: map[string]*rsa.PublicKey{dummy.email: &dummy.key.PublicKey}}
+ 	simple, ok := rows["Simple GET"]
+ 	if !ok {
+@@ -1034,7 +1035,7 @@ type dummyAccount struct {
+ 	key   *rsa.PrivateKey
+ }
+ 
+-// readDummyAccount reads the dummy service account's key file from the module's directory.
++// readDummyAccount reads the dummy service account's upstream key file.
+ func readDummyAccount(t *testing.T, path string) dummyAccount {
+ 	t.Helper()
+ 	var file struct {
+@@ -1066,11 +1067,25 @@ func fixtureAt(t *testing.T, path string) []byte {
+ 	return data
+ }
+ 
+-// storageModuleDir is the directory of the cloud.google.com/go/storage module this module pins, as
+-// go list reads it from the module cache, run in the checkout's directory of this package (the
+-// working directory under go test; under Bazel the runfiles tree holds no module, testcheckout).
+-func storageModuleDir(t *testing.T) string {
++// storageConformanceFiles names the pinned Storage module's signing vectors and dummy account.
++// Under Bazel, the target supplies their declared runfile paths; a missing or invalid input fails
++// without looking in the host's module cache. Native go test keeps its module lookup.
++func storageConformanceFiles(t *testing.T) (vectors, account string) {
+ 	t.Helper()
++	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" || os.Getenv("TEST_TARGET") != "" {
++		if !filepath.IsAbs(srcdir) {
++			t.Fatalf("Bazel's TEST_SRCDIR must be absolute, got %q", srcdir)
++		}
++		resolve := func(name string) string {
++			t.Helper()
++			path := os.Getenv(name)
++			if !filepath.IsLocal(path) {
++				t.Fatalf("%s must name a declared Storage fixture runfile, got %q", name, path)
++			}
++			return filepath.Join(srcdir, path)
++		}
++		return resolve("LEGION_STORAGE_V4_SIGNATURES"), resolve("LEGION_STORAGE_SERVICE_ACCOUNT")
++	}
+ 	goTool, err := exec.LookPath("go")
+ 	if err != nil {
+ 		t.Fatalf("find the go command, which reads where the pinned Storage module is: %v", err)
+@@ -1086,7 +1101,8 @@ func storageModuleDir(t *testing.T) string {
+ 	if err != nil || module == "" {
+ 		t.Fatalf("go list names no directory of the pinned Storage module (%v): is it in the module cache?", err)
+ 	}
+-	return module
++	conformance := filepath.Join(module, "internal", "test", "conformance")
++	return filepath.Join(conformance, "v4_signatures.json"), filepath.Join(conformance, "service-account")
+ }
+ 
+ // requireKnownAnswer fails the test unless the canonical request and the string to sign the
+diff --git a/packages/envoy-client/.changes/unreleased/pr8932-declared-test-inputs.yaml b/packages/envoy-client/.changes/unreleased/pr8932-declared-test-inputs.yaml
+new file mode 100644
+index 000000000..08a186900
+--- /dev/null
++++ b/packages/envoy-client/.changes/unreleased/pr8932-declared-test-inputs.yaml
+@@ -0,0 +1,5 @@
++kind: Fixed
++body: Use declared NATS, listener and auth-callout executables as Bazel stack-test inputs, with native build fallbacks outside Bazel.
++time: 2026-12-11T10:36:50Z
++custom:
++    Issue: pr8932
+diff --git a/packages/envoy-client/BUILD.bazel b/packages/envoy-client/BUILD.bazel
+index e69b1147c..ce27342f6 100644
+--- a/packages/envoy-client/BUILD.bazel
++++ b/packages/envoy-client/BUILD.bazel
+@@ -103,20 +103,22 @@ bun_script_test(
+ )
+ 
+ # The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
+-# each. They run against real stacks the test files start: the host go builds each stack's
+-# commands in packages/envoy (test/envoy-stack.ts,
+-# test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
+-# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
+-# reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
+-# and GOPROXY); the Dispatch stack reads the job's Postgres service through
+-# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
+-# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
+-# step passes with --test_env) and builds neither.
++# each. Envoy-only targets start their declared natsd and listener binaries. Dispatch targets
++# still build their commands with the host go (test/dispatch-stack.ts and
++# test/ci-results-stack.ts), so they hold the stack's go_srcs and //:go_work and read the job's
++# Go caches. The Dispatch stack reads the job's Postgres through DISPATCH_TEST_DATABASE_URL.
++# All current tags remain: declaring binaries does not change network or sandbox requirements.
+ _STALL_ENV = {
+     "LEGION_E2E_DISPATCH_STACK": "1",
+     "LEGION_E2E_ENVOY_STACK": "1",
+ }
+ 
++_ENVOY_STACK_ENV = dict(
++    _STALL_ENV,
++    LEGION_ENVOY_STACK_LISTENER = "$(rlocationpath //packages/envoy/cmd/listener)",
++    LEGION_ENVOY_STACK_NATSD = "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
++)
++
+ _STALL_TAGS = [
+     "no-sandbox",
+     "requires-network",
+@@ -131,8 +133,10 @@ bun_test(
+     data = _TEST_DATA + [
+         "//:go_work",
+         "//packages/envoy:envoy_stack_go_srcs",
++        "//packages/envoy/cmd/listener",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+-    env = _STALL_ENV,
++    env = _ENVOY_STACK_ENV,
+     script = "test:stall:nats",
+     tags = _STALL_TAGS,
+ )
+@@ -146,8 +150,10 @@ bun_test(
+     data = _TEST_DATA + [
+         "//:go_work",
+         "//packages/envoy:envoy_stack_go_srcs",
++        "//packages/envoy/cmd/listener",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+-    env = _STALL_ENV,
++    env = _ENVOY_STACK_ENV,
+     script = "test:stall:session",
+     tags = _STALL_TAGS,
+ )
+@@ -168,8 +174,8 @@ bun_test(
+ )
+ 
+ # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the broker credential
+-# test on a hub behind the auth service (one test, by name), which builds the auth callout service
+-# beside the hub.
++# test on a hub behind the auth service (one test, by name), which starts declared natsd and
++# auth callout service binaries.
+ bun_test(
+     name = "bun_test_nats_credential",
+     srcs = ["src/__tests__/nats-credential.test.ts"],
+@@ -181,8 +187,14 @@ bun_test(
+     data = _TEST_DATA + [
+         "//:go_work",
+         "//packages/envoy:nats_credential_go_srcs",
++        "//packages/envoy/internal/testnats/cmd/calloutd",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+-    env = _STALL_ENV,
++    env = dict(
++        _STALL_ENV,
++        LEGION_ENVOY_STACK_CALLOUTD = "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
++        LEGION_ENVOY_STACK_NATSD = "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
++    ),
+     script = None,
+     tags = _STALL_TAGS,
+ )
+@@ -223,8 +235,10 @@ bun_test(
+     data = _TEST_DATA + [
+         "//:go_work",
+         "//packages/envoy:envoy_stack_go_srcs",
++        "//packages/envoy/cmd/listener",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+-    env = _STALL_ENV,
++    env = _ENVOY_STACK_ENV,
+     script = "test:newer-subject",
+     tags = _STALL_TAGS,
+ )
+@@ -321,17 +335,6 @@ exports_files(
+     ],
+ )
+ 
+-# The package's changelog configuration and the fragments it has not released, for the check that
+-# renders each fragment (//.github/scripts:release_push_fold_check).
+-filegroup(
+-    name = "changelog",
+-    srcs = [".changie.yaml"] + glob(
+-        [".changes/unreleased/**"],
+-        allow_empty = True,
+-    ),
+-    visibility = ["//.github/scripts:__pkg__"],
+-)
+-
+ # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+ filegroup(
+     name = "all_files",
+diff --git a/packages/envoy-client/README.md b/packages/envoy-client/README.md
+index 9a14321cf..b0e63626e 100644
+--- a/packages/envoy-client/README.md
++++ b/packages/envoy-client/README.md
+@@ -373,9 +373,9 @@ means carrying the patch to the new version.
+ `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
+ tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
+ open at that moment without closing either side, and which records when each connection was
+-accepted, first subscribed and closed; a real natsd and listener that each stack builds with
+-`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
+-`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
++accepted, first subscribed and closed; a real natsd and listener started from declared executable
++paths, from the directory `LEGION_ENVOY_STACK_BIN` names, or built with `go build` from
++`packages/envoy` into the stack's scratch directory (its `monitorUrl` is natsd's monitoring port); and
+ `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
+ `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
+ each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
+@@ -403,16 +403,17 @@ command: its first command's guard, 45000 ms, is far shorter than the stack's st
+ natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+ to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+ 
+-`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
+-`listener` built from this checkout (from `packages/envoy`,
+-`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
+-and builds nothing, and refuses to start when the value is not absolute or either binary is not a
+-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
+-step before its Bazel step, which passes the variable to each target it runs
+-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
+-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
+-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+-that builds the two itself can take longer under load than the guard leaves it.
++The Bazel targets set `LEGION_ENVOY_STACK_NATSD` and `LEGION_ENVOY_STACK_LISTENER` to their declared executables.
++Set both or neither.
++Relative paths resolve under `TEST_SRCDIR`, and each path must name a regular file.
++These paths take precedence over `LEGION_ENVOY_STACK_BIN`, so the tests start the declared bytes and build neither command.
++The credential suite uses `LEGION_ENVOY_STACK_NATSD` and `LEGION_ENVOY_STACK_CALLOUTD` for its separate auth-callout hub.
++
++For a native run, `LEGION_ENVOY_STACK_BIN` can name an absolute directory holding `natsd` and `listener` built from this checkout.
++Build them from `packages/envoy` with `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`, then add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above.
++The stack refuses a relative directory or a missing regular-file binary.
++The scripts' guards are sized on prebuilt stacks.
++A start that builds the two commands itself can take longer under load than the guard leaves it.
+ 
+ `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
+ a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
+diff --git a/packages/envoy-client/src/__tests__/nats-credential.test.ts b/packages/envoy-client/src/__tests__/nats-credential.test.ts
+index 3a76f26fa..9e4617056 100644
+--- a/packages/envoy-client/src/__tests__/nats-credential.test.ts
++++ b/packages/envoy-client/src/__tests__/nats-credential.test.ts
+@@ -27,6 +27,7 @@ import {
+   buildGoBinaries,
+   envoyStackEnabled,
+   natsdAddresses,
++  resolveDeclaredBinary,
+   STOP_GRACE_MS,
+   stopProcess,
+   useEnvoyStackDirectory,
+@@ -48,6 +49,8 @@ import {
+ } from "../nats-credential";
+ import { natsBrokerStandIns } from "./broker-stand-ins";
+ 
++const { LEGION_ENVOY_STACK_NATSD, LEGION_ENVOY_STACK_CALLOUTD } = process.env;
++
+ // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
+ // is a hang guard, not a verdict, for every row of this file that states none of its own.
+ setDefaultTimeout(HANG_GUARD_MS);
+@@ -373,6 +376,8 @@ describe("natsConnectionOptions with the broker token", () => {
+ });
+ 
+ const stackDirectory = useEnvoyStackDirectory();
++let declaredNatsd: string | undefined;
++let declaredCalloutd: string | undefined;
+ 
+ /** A natsd behind the real auth service, which asks `brokerUrl`'s introspection route about each
+  *  session token. `refusals` counts the clients natsd itself has refused so far, one
+@@ -398,7 +403,7 @@ async function natsdHealthy(log: string, signal: AbortSignal): Promise<boolean>
+ }
+ 
+ /** Starts a {@link CalloutHub} in its own directory under the stack directory, from the binaries
+- *  the describe's `beforeAll` built. Its waits for natsd and then calloutd to come up end at
++ *  the describe's `beforeAll` resolved or built. Its waits for natsd and then calloutd to come up end at
+  *  `deadline` (a `Date.now()` reading), the row's own: a slow start spends the row's bound, and
+  *  one that runs out fails naming the process that was not up. */
+ async function startCalloutHub(
+@@ -421,7 +426,7 @@ async function startCalloutHub(
+     const natsOut = openSync(natsLog, "a");
+     const natsd = Bun.spawn(
+       [
+-        path.join(bin, "natsd"),
++        declaredNatsd ?? path.join(bin, "natsd"),
+         ...["-p", "-1", "-m", "-1"],
+         ...["-store_dir", path.join(work, "nats-store"), "-callout-keys", keys],
+       ],
+@@ -437,7 +442,7 @@ async function startCalloutHub(
+     const calloutOut = openSync(calloutLog, "a");
+     const calloutd = Bun.spawn(
+       [
+-        path.join(bin, "calloutd"),
++        declaredCalloutd ?? path.join(bin, "calloutd"),
+         ...["-keys", keys, "-nats", natsUrl],
+         ...["-introspect", `${brokerUrl}/v1/oauth/introspect`],
+       ],
+@@ -515,6 +520,19 @@ describe.skipIf(!envoyStackEnabled)(
+   "a session's connection to a hub behind the auth service",
+   () => {
+     beforeAll(async () => {
++      if (LEGION_ENVOY_STACK_NATSD || LEGION_ENVOY_STACK_CALLOUTD) {
++        if (!LEGION_ENVOY_STACK_NATSD || !LEGION_ENVOY_STACK_CALLOUTD) {
++          throw new Error(
++            "LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_CALLOUTD must both be set"
++          );
++        }
++        declaredNatsd = resolveDeclaredBinary("LEGION_ENVOY_STACK_NATSD", LEGION_ENVOY_STACK_NATSD);
++        declaredCalloutd = resolveDeclaredBinary(
++          "LEGION_ENVOY_STACK_CALLOUTD",
++          LEGION_ENVOY_STACK_CALLOUTD
++        );
++        return;
++      }
+       await buildGoBinaries({
+         bin: path.join(stackDirectory, "bin"),
+         packages: ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/calloutd"],
+diff --git a/packages/envoy-client/test/envoy-stack.ts b/packages/envoy-client/test/envoy-stack.ts
+index 6dcbab06e..7674ad082 100644
+--- a/packages/envoy-client/test/envoy-stack.ts
++++ b/packages/envoy-client/test/envoy-stack.ts
+@@ -7,22 +7,46 @@ import type { Subprocess } from "bun";
+ import { z } from "zod";
+ 
+ // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
+-// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
+-// listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
+-// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
+-// envoy-session-stall job links them once there in a step before its Bazel step, which passes the
+-// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN), so none of those suites
+-// links them beside rows that read real clocks.
+-const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
++// Declared natsd and listener paths take precedence over LEGION_ENVOY_STACK_BIN and local builds.
++// Bazel sets both paths relative to TEST_SRCDIR. Non-Bazel callers may still use an absolute
++// LEGION_ENVOY_STACK_BIN directory holding natsd and listener, or build them from this checkout.
++const {
++  LEGION_E2E_ENVOY_STACK,
++  LEGION_ENVOY_STACK_BIN,
++  LEGION_ENVOY_STACK_NATSD,
++  LEGION_ENVOY_STACK_LISTENER,
++  TEST_SRCDIR,
++} = process.env;
+ 
+ /**
+- * Whether the tests that run a real natsd and Envoy listener run: they build both with Go, which
+- * a Bun-only job lacks, or start them from the directory `LEGION_ENVOY_STACK_BIN` names and need
+- * no `go`, so they run only where `LEGION_E2E_ENVOY_STACK=1` says one of the two is there. With
+- * it set, a missing `go` or a failed build fails the test instead of skipping it.
++ * Whether the tests that run a real natsd and Envoy listener run. They need declared binaries,
++ * the directory `LEGION_ENVOY_STACK_BIN` names, or Go to build both from this checkout.
++ * `LEGION_E2E_ENVOY_STACK=1` enables them. A missing binary, missing Go or failed build fails
++ * the test instead of skipping it.
+  */
+ export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
+ 
++/** Resolves a declared executable, relative to Bazel's runfiles root unless already absolute. */
++export function resolveDeclaredBinary(
++  variableName: string,
++  rawValue: string | undefined
++): string | undefined {
++  if (!rawValue) return undefined;
++  let resolved = rawValue;
++  if (!path.isAbsolute(rawValue)) {
++    if (!TEST_SRCDIR) {
++      throw new Error(
++        `${variableName}=${JSON.stringify(rawValue)} needs TEST_SRCDIR for a relative path`
++      );
++    }
++    resolved = path.join(TEST_SRCDIR, rawValue);
++  }
++  if (statSync(resolved, { throwIfNoEntry: false })?.isFile() !== true) {
++    throw new Error(`${variableName}=${JSON.stringify(resolved)} is not a regular file`);
++  }
++  return resolved;
++}
++
+ /**
+  * A natsd with JetStream and an Envoy listener on it, both on loopback ports of their own. natsd
+  * listens on a loopback address it claims for itself (127.0.0.1 off Linux), which it names in its
+@@ -422,9 +446,10 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
+ /**
+  * Starts natsd (JetStream on) and the listener on loopback ports, and resolves once the
+  * listener's /healthz answers healthy and natsd holds the `ENVOY_NOTIFICATIONS` stream. Throws,
+- * naming why, when `LEGION_ENVOY_STACK_BIN` is nonempty but does not name an absolute directory
+- * with both binaries as regular files, `go` is missing for a local build, a build fails or
+- * either process does not come up. The NATS server runs with no authorization at all, so every
++ * naming why, when declared binaries are incomplete or invalid, `LEGION_ENVOY_STACK_BIN` is
++ * nonempty but does not name an absolute directory with both binaries as regular files, `go`
++ * is missing for a local build, a build fails or either process does not come up.
++ * The NATS server runs with no authorization at all, so every
+  * client may do anything, and the listener holds the grant this checkout's
+  * `infra/core.ListenerPermissions` renders, which answers every registration `consumer`.
+  *
+@@ -453,26 +478,38 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
+   // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+   const stopping = options.signal === undefined ? {} : { signal: options.signal };
+   try {
+-    let bin: string;
+-    if (LEGION_ENVOY_STACK_BIN) {
+-      bin = LEGION_ENVOY_STACK_BIN;
+-      const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+-      if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+-      const missing = ["natsd", "listener"].filter(
+-        (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
+-      );
+-      if (missing.length > 0) {
+-        throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
++    if (Boolean(LEGION_ENVOY_STACK_NATSD) !== Boolean(LEGION_ENVOY_STACK_LISTENER)) {
++      throw new Error("LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_LISTENER must both be set");
++    }
++    let natsdBinary = resolveDeclaredBinary("LEGION_ENVOY_STACK_NATSD", LEGION_ENVOY_STACK_NATSD);
++    let listenerBinary = resolveDeclaredBinary(
++      "LEGION_ENVOY_STACK_LISTENER",
++      LEGION_ENVOY_STACK_LISTENER
++    );
++    if (natsdBinary === undefined || listenerBinary === undefined) {
++      let bin: string;
++      if (LEGION_ENVOY_STACK_BIN) {
++        bin = LEGION_ENVOY_STACK_BIN;
++        const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
++        if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
++        const missing = ["natsd", "listener"].filter(
++          (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
++        );
++        if (missing.length > 0) {
++          throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
++        }
++      } else {
++        bin = path.join(work, "bin");
++        await buildGoBinaries({
++          bin,
++          packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
++          stack: "Envoy",
++          binaries: "natsd and the listener",
++          ...stopping,
++        });
+       }
+-    } else {
+-      bin = path.join(work, "bin");
+-      await buildGoBinaries({
+-        bin,
+-        packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
+-        stack: "Envoy",
+-        binaries: "natsd and the listener",
+-        ...stopping,
+-      });
++      natsdBinary = path.join(bin, "natsd");
++      listenerBinary = path.join(bin, "listener");
+     }
+     const natsHome = path.join(work, "nats-home");
+     const listenerHome = path.join(work, "listener-home");
+@@ -484,7 +521,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
+     // monitoring at all.
+     const natsArgs = ["-p", "-1", "-m", "-1", "-store_dir", path.join(work, "nats-store")];
+     const natsd = startServer({
+-      command: [path.join(bin, "natsd"), ...natsArgs],
++      command: [natsdBinary, ...natsArgs],
+       env: { ...bunCacheOff, PATH, HOME: natsHome },
+       log: natsLog,
+     });
+@@ -514,12 +551,13 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
+     const monitor = `http://${addresses.monitor}`;
+ 
+     const listenerLog = path.join(work, "listener.log");
++    const listenerCommand = [listenerBinary];
+     const { child: listener, port: listenerPort } = await startOnHeldPort(
+       "listener",
+       "ENVOY_LISTEN_FD",
+       options.portChosen,
+       (port) => ({
+-        command: [path.join(bin, "listener")],
++        command: listenerCommand,
+         // The caller's environment last, so a test may replace a setting of the stack's own.
+         env: {
+           PATH,
+diff --git a/packages/envoy/BUILD.bazel b/packages/envoy/BUILD.bazel
+index a216b1f55..ea2f07018 100644
+--- a/packages/envoy/BUILD.bazel
++++ b/packages/envoy/BUILD.bazel
+@@ -1201,18 +1201,6 @@ filegroup(
+     visibility = ["//scripts:__pkg__"],
+ )
+ 
+-# The module's changelog configuration and the fragments it has not released, for the check that
+-# renders each fragment (//.github/scripts:release_push_fold_check).
+-# keep
+-filegroup(
+-    name = "changelog",
+-    srcs = [".changie.yaml"] + glob(
+-        [".changes/unreleased/**"],
+-        allow_empty = True,
+-    ),
+-    visibility = ["//.github/scripts:__pkg__"],
+-)
+-
+ # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
+ # (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
+ # keep
+diff --git a/packages/envoy/internal/testnats/cmd/calloutd/BUILD.bazel b/packages/envoy/internal/testnats/cmd/calloutd/BUILD.bazel
+index f32bf8f5d..d84da4d1e 100644
+--- a/packages/envoy/internal/testnats/cmd/calloutd/BUILD.bazel
++++ b/packages/envoy/internal/testnats/cmd/calloutd/BUILD.bazel
+@@ -17,7 +17,10 @@ go_library(
+ go_binary(
+     name = "calloutd",
+     embed = [":calloutd_lib"],
+-    visibility = ["//packages/envoy:__subpackages__"],
++    visibility = [
++        "//packages/envoy:__subpackages__",
++        "//packages/envoy-client:__pkg__",
++    ],  # keep
+ )
+ 
+ go_test(
+diff --git a/packages/envoy/internal/testnats/cmd/natsd/BUILD.bazel b/packages/envoy/internal/testnats/cmd/natsd/BUILD.bazel
+index 9eb9c7339..3d0604e5e 100644
+--- a/packages/envoy/internal/testnats/cmd/natsd/BUILD.bazel
++++ b/packages/envoy/internal/testnats/cmd/natsd/BUILD.bazel
+@@ -16,7 +16,12 @@ go_library(
+ go_binary(
+     name = "natsd",
+     embed = [":natsd_lib"],
+-    visibility = ["//packages/envoy:__subpackages__"],
++    visibility = [
++        "//packages/claude-envoy:__pkg__",
++        "//packages/envoy:__subpackages__",
++        "//packages/envoy-client:__pkg__",
++        "//packages/pi-envoy:__pkg__",
++    ],  # keep
+ )
+ 
+ go_test(
+diff --git a/packages/pi-envoy/.changes/unreleased/pr8932-declared-test-inputs.yaml b/packages/pi-envoy/.changes/unreleased/pr8932-declared-test-inputs.yaml
+new file mode 100644
+index 000000000..f94e43bbd
+--- /dev/null
++++ b/packages/pi-envoy/.changes/unreleased/pr8932-declared-test-inputs.yaml
+@@ -0,0 +1,5 @@
++kind: Fixed
++body: Use declared stack executables for Bazel stall, role-topic and role-takeover tests while retaining native build fallbacks.
++time: 2026-12-11T10:36:50Z
++custom:
++    Issue: pr8932
+diff --git a/packages/pi-envoy/BUILD.bazel b/packages/pi-envoy/BUILD.bazel
+index 70c342b64..1ad9d69ca 100644
+--- a/packages/pi-envoy/BUILD.bazel
++++ b/packages/pi-envoy/BUILD.bazel
+@@ -73,12 +73,9 @@ bun_script_test(
+ )
+ 
+ # The session-stall job's suites of this package: each starts the Envoy stack of
+-# packages/envoy-client/test/envoy-stack.ts, whose natsd and listener the host go builds in
+-# packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
+-# //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
+-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). In the job they, and the role takeover
+-# smoke below, start the natsd and listener the job links before Bazel runs
+-# (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
++# packages/envoy-client/test/envoy-stack.ts, using declared natsd and listener binaries.
++# The role takeover smoke below uses the same declared binaries. All three targets retain their
++# sandbox and network tags.
+ 
+ # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
+ # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
+@@ -100,10 +97,14 @@ bun_test(
+     data = _TEST_DATA + [
+         "//:go_work",
+         "//packages/envoy:envoy_stack_go_srcs",
++        "//packages/envoy/cmd/listener",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+     env = {
+         "LEGION_E2E_DISPATCH_STACK": "1",
+         "LEGION_E2E_ENVOY_STACK": "1",
++        "LEGION_ENVOY_STACK_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
++        "LEGION_ENVOY_STACK_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+     },
+     tags = [
+         "no-sandbox",
+@@ -120,10 +121,14 @@ bun_test(
+     data = _TEST_DATA + [
+         "//:go_work",
+         "//packages/envoy:envoy_stack_go_srcs",
++        "//packages/envoy/cmd/listener",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+     env = {
+         "LEGION_E2E_DISPATCH_STACK": "1",
+         "LEGION_E2E_ENVOY_STACK": "1",
++        "LEGION_ENVOY_STACK_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
++        "LEGION_ENVOY_STACK_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+     },
+     tags = [
+         "no-sandbox",
+@@ -132,13 +137,11 @@ bun_test(
+ )
+ 
+ # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the role takeover smoke
+-# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd and the
+-# listener with the host go as test/envoy-stack.ts does,
+-# and drives each row with real clients: Oh My Pi Envoy extension instances
+-# (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
+-# channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on
+-# PATH and the install's nats package. It runs outside the sandbox for its Go build, as the suites
+-# above do.
++# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It starts declared
++# natsd and listener binaries and drives each row with real clients: Oh My Pi Envoy extension
++# instances (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the
++# Claude Code channel server (packages/claude-envoy/bin/envoy-channel.ts). It needs bun, curl and
++# jq on PATH and the install's nats package. Its sandbox and network tags remain unchanged.
+ bun_script_test(
+     name = "smoke_role_takeover",
+     command = [
+@@ -149,8 +152,14 @@ bun_script_test(
+         "//:go_work",
+         "//packages/claude-envoy:channel_server",
+         "//packages/envoy:envoy_stack_go_srcs",
++        "//packages/envoy/cmd/listener",
++        "//packages/envoy/internal/testnats/cmd/natsd",
+     ],
+     directory = "",
++    env = {
++        "LEGION_ENVOY_STACK_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
++        "LEGION_ENVOY_STACK_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
++    },
+     tags = [
+         "no-sandbox",
+         "requires-network",
+@@ -182,17 +191,6 @@ exports_files(
+     visibility = ["//:__pkg__"],
+ )
+ 
+-# The package's changelog configuration and the fragments it has not released, for the check that
+-# renders each fragment (//.github/scripts:release_push_fold_check).
+-filegroup(
+-    name = "changelog",
+-    srcs = [".changie.yaml"] + glob(
+-        [".changes/unreleased/**"],
+-        allow_empty = True,
+-    ),
+-    visibility = ["//.github/scripts:__pkg__"],
+-)
+-
+ # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+ filegroup(
+     name = "all_files",
+diff --git a/packages/pi-envoy/scripts/smoke-role-takeover.sh b/packages/pi-envoy/scripts/smoke-role-takeover.sh
+index fb08e9384..878929c9e 100755
+--- a/packages/pi-envoy/scripts/smoke-role-takeover.sh
++++ b/packages/pi-envoy/scripts/smoke-role-takeover.sh
+@@ -6,13 +6,13 @@
+ # dispatch://INFRA-404/spec); and that once a session holding a role restarts, the role lookup
+ # and the session listing name the same holder (INFRA-2747).
+ #
+-# It builds natsd (packages/envoy/internal/testnats/cmd/natsd) and the listener
+-# (packages/envoy/cmd/listener) from this checkout with `go build`, or starts them from the
+-# directory `LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets (`--base-rev`
+-# and `--listener-bin` still choose the listener), and runs both on loopback ports of its own,
+-# exactly as packages/envoy-client/test/envoy-stack.ts does; natsd listens on a loopback address
+-# it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log. It then drives
+-# each row with real client processes:
++# It starts declared LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_LISTENER binaries when set.
++# Relative paths are resolved under TEST_SRCDIR. Otherwise it uses the absolute directory
++# LEGION_ENVOY_STACK_BIN names or builds both from this checkout with `go build`.
++# `--base-rev` and `--listener-bin` still choose the listener before either environment setting.
++# Both services run on loopback ports of their own, as packages/envoy-client/test/envoy-stack.ts
++# does. natsd claims its own loopback address (127.0.0.1 off Linux), which the smoke reads from
++# its log. It then drives each row with real client processes:
+ #
+ #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
+ #     each loading this checkout's extensions/envoy.ts against the stand-in host the package's own
+@@ -21,9 +21,10 @@
+ #     `claude` process, spawned and driven over MCP by scripts/role-takeover/claude-client.ts,
+ #     which is also the parent whose handoff file a `/clear` writes.
+ #
+-# No model provider, no credential and no container: `go` and `bun`. Every client reaches the
+-# listener through a recording proxy of its own (scripts/role-takeover/listener-proxy.ts), so what
+-# each client sent and what the listener answered it is read from a log rather than inferred.
++# No model provider, no credential and no container. Go is needed only when a binary must be built.
++# Every client reaches the listener through a recording proxy
++# (scripts/role-takeover/listener-proxy.ts). Its log records what each client sent and what the
++# listener answered.
+ #
+ # The listener runs with a live window of seconds (`session_live_window`), because every row now
+ # turns on whether a claim's holder is still answering for it: a holder renews its claim by
+@@ -91,8 +92,8 @@
+ # run waits out the 90 s and refuses with "the listener reported no address it serves on".
+ #
+ # `--listener-bin <path>` runs that built listener in place of building one, so a control can run
+-# a scratch build; natsd is still built from this checkout, or started from the directory
+-# `LEGION_ENVOY_STACK_BIN` names. A path that is not an executable file is refused, and so is
++# a scratch build. natsd comes from LEGION_ENVOY_STACK_NATSD, LEGION_ENVOY_STACK_BIN or a local
++# build, in that order. A path that is not an executable file is refused, and so is
+ # `--listener-bin` beside `--base-rev`, since each chooses the listener.
+ #
+ # SMOKE_DROP_ROLE_FROM_COPY=1 turns the INFRA-2747 row into its own control (c-live-restart of
+@@ -229,7 +230,37 @@ if [[ -n "$listener_bin" ]]; then
+ fi
+ readonly listener_bin
+ 
+-readonly stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
++resolve_declared_binary() {
++  local variable_name=$1 binary=$2
++  [[ -n "$binary" ]] || return 0
++  if [[ "$binary" != /* ]]; then
++    [[ -n "${TEST_SRCDIR:-}" ]] ||
++      refuse "${variable_name} needs TEST_SRCDIR for a relative path: ${binary}"
++    binary="${TEST_SRCDIR}/${binary}"
++  fi
++  [[ -f "$binary" && -x "$binary" ]] ||
++    refuse "${variable_name}=${binary} is not an executable regular file"
++  printf '%s' "$binary"
++}
++
++declared_natsd="${LEGION_ENVOY_STACK_NATSD:-}"
++declared_listener="${LEGION_ENVOY_STACK_LISTENER:-}"
++if [[ -z "$listener_bin" && -z "$base_rev" ]] &&
++  { [[ -n "$declared_natsd" && -z "$declared_listener" ]] ||
++    [[ -z "$declared_natsd" && -n "$declared_listener" ]]; }; then
++  refuse "LEGION_ENVOY_STACK_NATSD and LEGION_ENVOY_STACK_LISTENER must both be set"
++fi
++declared_natsd="$(resolve_declared_binary LEGION_ENVOY_STACK_NATSD "$declared_natsd")"
++declared_listener="$(resolve_declared_binary LEGION_ENVOY_STACK_LISTENER "$declared_listener")"
++readonly declared_natsd declared_listener
++
++stack_bin=""
++# Read the directory fallback only when one of the selected binaries needs it.
++if [[ -z "$declared_natsd" ]] ||
++  [[ -z "$listener_bin" && -z "$base_rev" && -z "$declared_listener" ]]; then
++  stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
++fi
++readonly stack_bin
+ if [[ -n "$stack_bin" ]]; then
+   [[ "$stack_bin" == /* ]] ||
+     refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
+@@ -255,7 +286,10 @@ readonly drop_role_from_copy
+ [[ -n "${EPOCHREALTIME:-}" ]] || refuse "bash 5 or later is required (EPOCHREALTIME)"
+ 
+ required=(bun curl jq)
+-[[ -n "$stack_bin" && -z "$base_rev" ]] || required=(go "${required[@]}")
++if [[ -z "$declared_natsd" && -z "$stack_bin" ]] ||
++  [[ -z "$listener_bin" && ( -n "$base_rev" || ( -z "$declared_listener" && -z "$stack_bin" ) ) ]]; then
++  required=(go "${required[@]}")
++fi
+ [[ -z "$base_rev" ]] || required+=(jj git tar)
+ for tool in "${required[@]}"; do
+   command -v "$tool" >/dev/null 2>&1 || refuse "${tool} is required"
+@@ -413,7 +447,10 @@ if [[ -n "$base_rev" ]]; then
+ fi
+ readonly listener_source
+ 
+-if [[ -n "$stack_bin" ]]; then
++if [[ -n "$declared_natsd" ]]; then
++  natsd_exe="$declared_natsd"
++  note "natsd is ${natsd_exe} (LEGION_ENVOY_STACK_NATSD)"
++elif [[ -n "$stack_bin" ]]; then
+   natsd_exe="${stack_bin}/natsd"
+   note "natsd is ${natsd_exe} (LEGION_ENVOY_STACK_BIN)"
+ else
+@@ -428,6 +465,10 @@ if [[ -n "$listener_bin" ]]; then
+   listener_exe="$listener_bin"
+   listener_under_test="the listener at ${listener_bin}"
+   note "the listener is ${listener_bin} (--listener-bin); every client is this working copy's"
++elif [[ -n "$declared_listener" && -z "$base_rev" ]]; then
++  listener_exe="$declared_listener"
++  listener_under_test="the listener at ${listener_exe}"
++  note "the listener is ${listener_exe} (LEGION_ENVOY_STACK_LISTENER)"
+ elif [[ -n "$stack_bin" && -z "$base_rev" ]]; then
+   listener_exe="${stack_bin}/listener"
+   listener_under_test="the listener at ${listener_exe}"
+diff --git a/packages/pi-legion/BUILD.bazel b/packages/pi-legion/BUILD.bazel
+index a58081a84..ffc77f2fe 100644
+--- a/packages/pi-legion/BUILD.bazel
++++ b/packages/pi-legion/BUILD.bazel
+@@ -223,17 +223,6 @@ exports_files(
+     ],
+ )
+ 
+-# The package's changelog configuration and the fragments it has not released, for the check that
+-# renders each fragment (//.github/scripts:release_push_fold_check).
+-filegroup(
+-    name = "changelog",
+-    srcs = [".changie.yaml"] + glob(
+-        [".changes/unreleased/**"],
+-        allow_empty = True,
+-    ),
+-    visibility = ["//.github/scripts:__pkg__"],
+-)
+-
+ # The changelog configuration the release harness copies into the packages of its fixtures
+ # (//.github/scripts:release_push_test).
+ exports_files(
+diff --git a/patches/cloud_storage-conformance-fixtures.patch b/patches/cloud_storage-conformance-fixtures.patch
+new file mode 100644
+index 000000000..eb13a76e4
+--- /dev/null
++++ b/patches/cloud_storage-conformance-fixtures.patch
+@@ -0,0 +1,13 @@
++diff --git a/internal/test/conformance/BUILD.bazel b/internal/test/conformance/BUILD.bazel
++--- a/internal/test/conformance/BUILD.bazel
+++++ b/internal/test/conformance/BUILD.bazel
++@@ -0,0 +1,9 @@
+++# The upstream non-Go fixtures consumed by fakegcs's V4 conformance test.
+++exports_files(
+++    [
+++        "service-account",
+++        "v4_signatures.json",
+++    ],
+++    visibility = ["//visibility:public"],
+++)
+++
+diff --git a/tools/moves/README.md b/tools/moves/README.md
+index e1d427dd2..30df2eeaf 100644
+--- a/tools/moves/README.md
++++ b/tools/moves/README.md
+@@ -293,6 +293,17 @@ For each added map, it applies that map to the head's merge-base tree with `orig
+ It compares the generated tree with the head, excluding the map's own registry directory.
+ Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
+ In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
++For the Bazel target, resolve the same names before each run from the repository root:
++
++```bash
++env $(bazel/history/names.sh) bazel test //tools/moves/registry:registry_test
++```
++
++Bazel packs the real commit objects and the trees and blobs the checker needs.
++The test materializes them in a temporary writable repository and runs the same map checks there.
++It reads neither the checkout's worktree nor its live Git store.
++Without the exported names, the generated facts are absent and the test fails with a message naming `bazel/history/names.sh`.
++
+ On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
+ The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
+ It does not include unrelated edits from another pull request in the move's comparison.
+diff --git a/tools/moves/registry/BUILD.bazel b/tools/moves/registry/BUILD.bazel
+index 1bdf996ac..4e2bae446 100644
+--- a/tools/moves/registry/BUILD.bazel
++++ b/tools/moves/registry/BUILD.bazel
+@@ -1,11 +1,7 @@
+ load("//bazel/go:defs.bzl", "go_test")
+ 
+-# TestRegistryMoves reads the checkout's git history (each registry directory the head adds over
+-# its merge base with origin/main, which text-checks' step before the Bazel run points at the commit
+-# the run's tree lands onto), so it runs outside the sandbox, in the directory its test file's link
+-# resolves to (TestMain). A move's map is a file of this package, so a change to one reaches
+-# the target through its all_files. GITHUB_EVENT_NAME and GITHUB_REF choose its mode: a merge
+-# group and a manual run on main check each registry-changing commit against its own first parent.
++# The real checker reads declared Git objects from @history_moves in a writable scratch repo.
++# GITHUB_EVENT_NAME and GITHUB_REF still choose head or committed-range mode.
+ # CI_COMPARISON_KIND=none, the no-base fact
+ # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), skips the check of the maps
+ # against a base (registry_test.go says why).
+@@ -15,6 +11,15 @@ go_test(
+         "registry_test.go",
+         "report_test.go",
+     ],
++    data = [
++        "//bazel/history:materialize.py",
++        "@history_moves//:facts",
++        "@history_moves//:facts.json",
++    ],  # keep
++    env = {
++        "LEGION_HISTORY_FACTS": "$(rlocationpath @history_moves//:facts.json)",
++        "LEGION_HISTORY_MATERIALIZER": "$(rlocationpath //bazel/history:materialize.py)",
++    },  # keep
+     env_inherit = [
+         "CI_COMPARISON_KIND",
+         "GITHUB_EVENT_NAME",
+diff --git a/tools/moves/registry/registry_test.go b/tools/moves/registry/registry_test.go
+index bb0ca02c3..93ce87b8b 100644
+--- a/tools/moves/registry/registry_test.go
++++ b/tools/moves/registry/registry_test.go
+@@ -5,6 +5,8 @@ package registry_test
+ import (
+ 	"context"
+ 	"os"
++	"os/exec"
++	"path/filepath"
+ 	"strings"
+ 	"testing"
+ 
+@@ -36,7 +38,7 @@ func TestRegistryMoves(t *testing.T) {
+ 		t.Skipf("this run has no base (CI_COMPARISON_KIND=none): no registry map is checked against a base, and %s is not read in its place", main)
+ 	}
+ 	ctx := context.Background()
+-	report, err := registryReport(ctx)
++	report, err := registryReport(ctx, historyDir(t))
+ 	if err != nil {
+ 		var formatted strings.Builder
+ 		refuse.Print(&formatted, err)
+@@ -53,23 +55,50 @@ func TestRegistryMoves(t *testing.T) {
+ // dispatch on main, whose range can hold several registry commits. In both, the text-checks job
+ // has pointed origin/main at the commit the run lands onto: main's commit under the group, or the
+ // manual run's migration-base.
+-func registryReport(ctx context.Context) (check.Report, error) {
++func registryReport(ctx context.Context, dir string) (check.Report, error) {
+ 	event := os.Getenv("GITHUB_EVENT_NAME")
+ 	if event == "merge_group" || (event == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main") {
+-		r, err := gitx.Open(ctx, ".")
++		r, err := gitx.Open(ctx, dir)
+ 		if err != nil {
+ 			return check.Report{}, err
+ 		}
+ 		return check.MergedRange(ctx, r, "HEAD", main)
+ 	}
+-	return check.Head(ctx, ".", main)
++	return check.Head(ctx, dir, main)
+ }
+ 
+-// TestMain runs the tests in the checkout's directory of this package, whose history
+-// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
+-// test in its runfiles tree of links to the target's files, the directory this file's link
+-// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
+-// another repository's history changes into it itself (report_test.go).
++// historyDir is the checkout TestRegistryMoves reads: under plain go test the checkout's own
++// directory of this package, and under Bazel a writable scratch repository holding only the Git
++// objects the target declares (LEGION_HISTORY_FACTS, bazel/history/pack.py). The test calls it
++// after its no-base gate, so a run with no base runs no git.
++func historyDir(t *testing.T) string {
++	t.Helper()
++	facts := os.Getenv("LEGION_HISTORY_FACTS")
++	if facts == "" {
++		return "."
++	}
++	runfile := func(path string) string {
++		if filepath.IsAbs(path) {
++			return path
++		}
++		return filepath.Join(os.Getenv("TEST_SRCDIR"), path)
++	}
++	dir := t.TempDir()
++	// The shared materializer strips inherited GIT_* variables before every Git child.
++	out, err := exec.Command("python3", runfile(os.Getenv("LEGION_HISTORY_MATERIALIZER")), runfile(facts), dir).CombinedOutput()
++	if err != nil {
++		t.Fatalf("materializing the declared history: %v\n%s", err, out)
++	}
++	return dir
++}
++
++// TestMain runs the tests in the checkout's directory of this package under plain go test,
++// whose history TestRegistryMoves reads. Under Bazel, which runs the test in its runfiles tree,
++// the declared history replaces the checkout (historyDir). report_test.go changes into its own
++// repositories.
+ func TestMain(m *testing.M) {
+-	testcheckout.Main(m, "registry_test.go")
++	if os.Getenv("LEGION_HISTORY_FACTS") == "" {
++		testcheckout.Main(m, "registry_test.go")
++	}
++	os.Exit(m.Run())
+ }
+diff --git a/tools/moves/registry/report_test.go b/tools/moves/registry/report_test.go
+index 77d983712..e58100a54 100644
+--- a/tools/moves/registry/report_test.go
++++ b/tools/moves/registry/report_test.go
+@@ -97,7 +97,7 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
+ 			testrepo.Git(t, dir, "update-ref", "refs/remotes/origin/main", tc.originMain)
+ 			testrepo.Git(t, dir, "checkout", "-q", "--detach", tc.head)
+ 
+-			report, err := registryReport(ctx)
++			report, err := registryReport(ctx, ".")
+ 			if tc.refusal != "" {
+ 				var refusal *refuse.Refusal
+ 				if !errors.As(err, &refusal) || refusal.Kind != tc.refusal {
+@@ -145,14 +145,14 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
+ 			t.Setenv("GITHUB_EVENT_NAME", event)
+ 			t.Setenv("GITHUB_REF", "refs/heads/main")
+ 			testrepo.Git(t, dir, "update-ref", "refs/remotes/origin/main", side)
+-			_, err := registryReport(ctx)
++			_, err := registryReport(ctx, ".")
+ 			var refusal *refuse.Refusal
+ 			if !errors.As(err, &refusal) || refusal.Kind != "base-not-first-parent" {
+ 				t.Fatalf("registryReport with a second-parent base = %v; want base-not-first-parent", err)
+ 			}
+ 
+ 			testrepo.Git(t, dir, "update-ref", "-d", "refs/remotes/origin/main")
+-			if _, err := registryReport(ctx); err == nil || !strings.Contains(err.Error(), main) {
++			if _, err := registryReport(ctx, "."); err == nil || !strings.Contains(err.Error(), main) {
+ 				t.Fatalf("registryReport with no origin/main = %v; want a read failure naming %s", err, main)
+ 			}
+ 		})

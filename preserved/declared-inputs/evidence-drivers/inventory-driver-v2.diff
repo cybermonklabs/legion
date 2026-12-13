@@ -1,0 +1,208 @@
+--- /legion/scratch/tmp/infra-8855-preparation.ust0qbmf/declared_input_inventory.v1.py	2026-12-13 05:10:11.354056199 +0000
++++ /legion/scratch/tmp/infra-8855-preparation.ust0qbmf/declared_input_inventory.py	2026-12-13 05:43:12.162452595 +0000
+@@ -22,6 +22,7 @@
+ PARSING_ONLY = "//.github/ci/jobs:envoy-e2e-local_steps"
+ RETIREMENT_COMMIT = "1e1d303357fd92b72400f67afb22ea0fcd539011"
+ COLLECTOR = ".github/actions/bazel-test:test-results.jsonl"
++LIST_SHA256 = "48f0e0bc47e7bad32c47508a45b3fb8185320a940a7730a795abb617a3809819"
+ 
+ 
+ class Invalid(ValueError):
+@@ -113,15 +114,51 @@
+         require(match.group(1) == digest,
+                 f"{path}: LIST header sha256 {match.group(1)} differs from body sha256 {digest}")
+     rows = array(decode(body_bytes.decode("utf-8")), str(path), nonempty=True)
+-    require(len(rows) == 92, f"{path}: expected 92 retained LIST rows, got {len(rows)}")
+     labels, seen = [], set()
+     for i, row in enumerate(rows):
+         label = label_at(object_at(row, f"LIST[{i}]").get("label"), f"LIST[{i}].label")
+         require(label not in seen, f"LIST: duplicate label {label}")
+         seen.add(label)
+         labels.append(label)
++    require(len(rows) == 96, f"{path}: expected 96 retained LIST rows, got {len(rows)}")
++    require(digest == LIST_SHA256,
++            f"{path}: expected reviewed LIST v5 sha256 {LIST_SHA256}, got {digest}")
+     return {"path": str(path), "header": header, "content_sha256": digest, "rows": rows}, labels
+ 
++
++def partition_rows(path, labels, selected_pr):
++    selected_pr = text(selected_pr, "--pr")
++    document = schema(load(path), str(path))
++    pull_requests = object_at(document.get("pull_requests"), "partition.pull_requests")
++    require(bool(pull_requests), "partition.pull_requests: missing PR ROWS map")
++    require(selected_pr in pull_requests, f"--pr {selected_pr!r}: unknown selected PR")
++    issues = []
++    owners = defaultdict(list)
++    label_set = set(labels)
++    for pr, rows in pull_requests.items():
++        text(pr, "partition.pull_requests key")
++        rows = array(rows, f"partition.pull_requests[{pr!r}]")
++        if not rows:
++            issues.append(f"{pr}: empty PR ROWS cannot pass")
++        seen = set()
++        for number, label in enumerate(rows):
++            label = label_at(label, f"partition.pull_requests[{pr!r}][{number}]")
++            if label in seen:
++                issues.append(f"{label}: duplicate label in PR {pr} ROWS")
++            seen.add(label)
++            owners[label].append(pr)
++            if label not in label_set:
++                issues.append(f"{label}: outside retained LIST in PR {pr} ROWS")
++    for label, prs in owners.items():
++        if len(set(prs)) > 1:
++            issues.append(f"{label}: overlap across PR ROWS {', '.join(prs)}")
++    for label in labels:
++        if label not in owners:
++            issues.append(f"{label}: missing from every PR ROWS")
++    return {"complete": not issues, "issues": issues, "path": str(path), "document": document,
++            "selected_pr": selected_pr, "rows": pull_requests[selected_pr]}
++
++
+ def audited(row, where, issues):
+     status = row.get("audit_status")
+     if status != "audited":
+@@ -144,6 +181,8 @@
+ def source_inventory(document, labels, matched_base):
+     audit_issues, declaration_issues, expected = [], [], []
+     label_set = set(labels)
++    if not labels:
++        audit_issues.append("selected PR ROWS is empty; an empty source population cannot pass")
+     if document.get("matched_base") is not None:
+         commit(document["matched_base"], "inventory.matched_base")
+     targets = array(document.get("targets"), "inventory.targets")
+@@ -156,7 +195,7 @@
+             where = label
+             require(label not in seen, f"{label}: duplicate source inventory row")
+             seen.add(label)
+-            require(label in label_set, f"{label}: not in retained LIST (no replacement or extra label permitted)")
++            require(label in label_set, f"{label}: not in selected PR ROWS (no replacement or extra label permitted)")
+             audited(row, where, audit_issues)
+             inputs = array(row.get("inputs"), where + ".inputs", nonempty=True)
+             ids, kinds = set(), set()
+@@ -255,11 +294,12 @@
+     return path
+ 
+ 
+-def observed_executions(path, labels, expected_commit):
++def observed_executions(path, labels, expected_commit, all_labels):
+     document = schema(load(path), str(path))
+     require(document.get("commit") == expected_commit, "observed.commit differs from inventory.commit")
+     base = Path(path).resolve().parent
+     label_set = set(labels)
++    all_label_set = set(all_labels)
+     issues, rows, contexts, receipts = [], [], [], []
+     captures = array(document.get("captures"), "observed.captures", nonempty=True)
+     seen_ids, seen_paths = set(), set()
+@@ -275,7 +315,8 @@
+             seen_ids.add(capture_id)
+             platform = known_identity(capture.get("platform"), at + ".platform")
+             configuration = known_identity(capture.get("configuration"), at + ".configuration")
+-            require(capture.get("collector") == COLLECTOR, f"{at}: use existing {COLLECTOR} output, not raw reports")
++            require(capture.get("collector") == COLLECTOR,
++                    f"{at}: only historical {COLLECTOR} output is supported; no unpublished cut interface or raw reports")
+             strings(capture.get("command"), at + ".command")
+             evidence = [str(referenced_file(item, base, at + ".evidence"))
+                         for item in array(capture.get("evidence"), at + ".evidence", nonempty=True)]
+@@ -293,7 +334,7 @@
+                 issues.append(f"{at}: {problem}")
+             receipts.append({"capture": capture, "records_path": str(records), "evidence_paths": evidence})
+             held = 0
+-            for line_number, raw in enumerate(records.read_text(encoding="utf-8").splitlines(keepends=True), 1):
++            for line_number, raw in enumerate(records.read_bytes().decode("utf-8").splitlines(keepends=True), 1):
+                 if not raw.strip():
+                     continue
+                 held += 1
+@@ -307,6 +348,7 @@
+                     record["record"] = value
+                     if label not in label_set:
+                         record["reason"] = ("parsing-only target is not execution evidence" if label == PARSING_ONLY
++                                            else "outside selected PR ROWS; context only" if label in all_label_set
+                                             else "outside retained LIST; context only")
+                         contexts.append(record)
+                         continue
+@@ -340,13 +382,15 @@
+     return document, issues, rows, contexts, receipts
+ 
+ 
+-def runtime_result(path, labels, source_commit, expected, declaration_proved):
++def runtime_result(path, labels, source_commit, expected, declaration_proved, all_labels):
+     result = {"state": "not_observed", "passed": False, "issues": [], "executions": [],
+-              "context_records": [], "receipts": [], "missing": [], "unexpected": []}
++              "context_records": [], "receipts": [], "missing": [], "unexpected": [],
++              "collector_contract": {"collector": COLLECTOR, "status": "historical",
++                                     "cut_interface": "not_established"}}
+     if path is not None:
+         result["state"] = "refused"
+         try:
+-            document, issues, rows, contexts, receipts = observed_executions(path, labels, source_commit)
++            document, issues, rows, contexts, receipts = observed_executions(path, labels, source_commit, all_labels)
+             result.update(issues=issues, executions=rows, context_records=contexts, receipts=receipts,
+                           observed_document=document)
+         except (Invalid, OSError, ValueError, TypeError) as error:
+@@ -389,7 +433,8 @@
+     return record
+ 
+ 
+-def reconcile(path, labels, repo, matched_base):
++def reconcile(path, listing, repo, matched_base):
++    labels = [row["label"] for row in listing["rows"]]
+     result = {"requested": path is not None, "passed": False, "issues": [], "rows": [], "ancestry": None}
+     if path is None:
+         return result
+@@ -408,12 +453,19 @@
+         require(len(retired) == 2 and not set(retired).intersection(label_set),
+                 "LIST and the two source retirements overlap or are incomplete")
+         result["bound_source_data"] = baseline
++        result["populations"] = {
++            "original_retained": [row["label"] for row in listing["rows"] if row["set"] == "204"],
++            "v5_additions": [row["label"] for row in listing["rows"] if row["set"] == "401c644a"],
++            "retired": list(retired),
++        }
+         document = schema(load(path), str(path))
+         require(document.get("matched_base") == matched_base, "retirements.matched_base differs from --matched-base")
+         rows = array(document.get("rows"), "retirements.rows")
+         result["rows"] = rows
+-        if len(rows) != 94:
+-            issues.append(f"retirements.rows: expected exactly 94 historical rows, got {len(rows)}")
++        expected_count = len(labels) + len(retired)
++        if len(rows) != expected_count:
++            issues.append(f"retirements.rows: expected exactly {expected_count} historical rows "
++                          f"({len(labels)} retained LIST + {len(retired)} retired), got {len(rows)}")
+         seen = set()
+         for number, row in enumerate(rows):
+             at = f"retirements.rows[{number}]"
+@@ -452,6 +504,8 @@
+ def main(argv=None):
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--list", required=True, type=Path, dest="list_path")
++    parser.add_argument("--partition", required=True, type=Path, help="explicit issue PR-to-ROWS JSON map")
++    parser.add_argument("--pr", required=True, help="selected PR key in --partition")
+     parser.add_argument("--inventory", required=True, type=Path)
+     parser.add_argument("--observed", type=Path)
+     parser.add_argument("--retirements", type=Path)
+@@ -468,15 +522,21 @@
+         if args.repo is not None:
+             require(args.repo.is_absolute() and args.repo.is_dir(), "--repo must be an explicit absolute repository directory")
+         listing, labels = read_list(args.list_path)
++        partition = partition_rows(args.partition, labels, args.pr)
++        report["partition"] = partition
+         document = schema(load(args.inventory), str(args.inventory))
+         source_commit = commit(document.get("commit"), "inventory.commit")
+-        audit, declarations, expected = source_inventory(document, labels, args.matched_base)
+-        runtime = runtime_result(args.observed, labels, source_commit, expected, declarations["proved"])
+-        retirements = reconcile(args.retirements, labels, args.repo, args.matched_base)
++        audit, declarations, expected = source_inventory(document, partition["rows"], args.matched_base)
++        if not partition["complete"]:
++            audit["complete"] = False
++            audit["issues"].append("issue PR ROWS partition is incomplete or invalid")
++            declarations["proved"] = False
++        runtime = runtime_result(args.observed, partition["rows"], source_commit, expected, declarations["proved"], labels)
++        retirements = reconcile(args.retirements, listing, args.repo, args.matched_base)
+         report.update(list=listing, inventory=document, source_audit=audit, declarations=declarations,
+                       expected_executions=expected, runtime=runtime, runtime_pass=runtime["passed"], retirements=retirements)
+         selected = {"source-audit": audit["complete"], "declarations": declarations["proved"], "runtime": runtime["passed"]}[args.proof]
+-        report["satisfied"] = selected and (not retirements["requested"] or retirements["passed"])
++        report["satisfied"] = partition["complete"] and selected and (not retirements["requested"] or retirements["passed"])
+     except (Invalid, OSError, ValueError, TypeError, KeyError) as error:
+         report["input_errors"].append(str(error))
+     output = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"

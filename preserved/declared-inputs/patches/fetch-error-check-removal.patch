@@ -1,0 +1,22 @@
+--- a/packages/envoy/consumernames/forced_order_test.go
++++ b/packages/envoy/consumernames/forced_order_test.go
+@@ -84,9 +84,6 @@
+ 	for msg := range batch.Messages() {
+ 		msgs = append(msgs, msg)
+ 	}
+-	if err := batch.Error(); err != nil {
+-		t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered %d of %d)", t.Name(), natsserver.VERSION, name, err, len(msgs), protocolMessages)
+-	}
+ 	if len(msgs) != protocolMessages {
+ 		t.Fatalf("%s delivered %d of %d", name, len(msgs), protocolMessages)
+ 	}
+@@ -174,9 +171,6 @@
+ 				seqs = append(seqs, meta.Sequence.Stream)
+ 			}
+ 			_ = msg.Ack()
+-		}
+-		if err := batch.Error(); err != nil {
+-			t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered sequences %v)", t.Name(), natsserver.VERSION, name, err, seqs)
+ 		}
+ 	}
+ 	slices.Sort(seqs)

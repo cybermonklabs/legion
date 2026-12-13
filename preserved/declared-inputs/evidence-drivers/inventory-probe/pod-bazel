@@ -1,0 +1,3 @@
+#!/bin/sh
+# Bazel with the pod startup options.
+exec bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m "$@"

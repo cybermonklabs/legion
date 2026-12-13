@@ -1,0 +1,8 @@
+#!/bin/sh
+# The pod Bazel, whose query refuses to fetch a repository missing from the output base.
+here=$(dirname "$0")
+if [ "$1" = query ]; then
+  shift
+  exec "$here/pod-bazel" query --nofetch "$@"
+fi
+exec "$here/pod-bazel" "$@"
