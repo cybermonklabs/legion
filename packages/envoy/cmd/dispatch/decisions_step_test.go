@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -23,8 +25,11 @@ import (
 // answers no member at all, and neither does a step whose boot pass alone has run, since the boot
 // counts nothing (docs.DecisionStep.Boot: the count reads tables the boot must not wait on). Once
 // the first tick has run over a database with nothing owed, the member reads 0, and once a project
-// stores a list of gated steps that holds `decisions`, the next tick reads 1. Each count logs the
-// three parts beside the total, which is where an operator reads which part is owed.
+// stores a list of gated steps that holds `decisions`, with the project.created its write appends,
+// the next tick reads 1: a count that read zero is read again only after an event of a write that
+// can move it (docs.DecisionStep's recountOwed), and each of Dispatch's writers of the list appends
+// one. Each count logs the three parts beside the total, which is where an operator reads which
+// part is owed.
 func TestHealthzAnswersWhatTheDecisionsStepOwes(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -79,10 +84,24 @@ func TestHealthzAnswersWhatTheDecisionsStepOwes(t *testing.T) {
 	}
 	countLine("after the first tick", "owed=0 decisions_documents=0 answers_left_spec=0 gated_steps_lists=0 commit=c0ffee")
 
-	if _, err := database.Pool.Exec(ctx, `
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the project's write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
 		insert into projects (key, name, default_assignee, gated_steps) values ('GATE', 'Gated', 'alice', '{decisions,spec}')
 	`); err != nil {
 		t.Fatalf("store a list of gated steps holding decisions: %v", err)
+	}
+	gate := "GATE"
+	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
+		ProjectKey: &gate, Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]string{"key": gate},
+	}); err != nil {
+		t.Fatalf("append the project.created of GATE: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the project's write: %v", err)
 	}
 	if err := step.Tick(ctx); err != nil {
 		t.Fatalf("run a tick of the step: %v", err)
