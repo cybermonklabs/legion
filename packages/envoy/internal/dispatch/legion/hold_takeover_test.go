@@ -250,11 +250,13 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 // message holds (read-rule-cases state S0h), on a rig whose client window is 200 ms, and answers the
 // rig, INFRA's daemon, the holder's stream sequence, the intake's clock as the holder was published,
 // the moment the starting read is due on that clock, and the rig's hold of the holder's first
-// hand-back (first). INFRA's take-over read is good at 10. A write of INFRA's own URL a moment
-// later finds no message holding a read, so it resets the cursor (row 6.2), and its wake finds the
-// starting read not due, since the good read began less than a minute before, and held by no
-// message: it defers one call for the end of that minute (Intake.startLater). From then on the
-// daemon stalls every read, which fails at its stall and moves the intake's clock RequestTimeout
+// hand-back (first). INFRA's take-over read is good at 10. A moment later INFRA's setting is
+// deleted and its URL written again: the delete resets the cursor and leaves the bus as the
+// project's source, so the write names another source and resets it too (resetCursor), and the
+// cursor follows no daemon with no store recorded as one of a daemon named before. The write's
+// wake finds the starting read not due, since the good read began less than a minute before, and
+// held by no message: it defers one call for the end of that minute (Intake.startLater). From then
+// on the daemon stalls every read, which fails at its stall and moves the intake's clock RequestTimeout
 // on, as in TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes. With left of that minute to
 // go, INFRA's message at 12 calls for the starting read, which is not due (row 3.2): it holds the
 // read and goes back to the stream for what is left of the minute. The rig withholds that
@@ -274,16 +276,19 @@ func startingReadHeld(t *testing.T, left time.Duration) (rig *intakeRig, daemon 
 	requireWholeRead(t, wholeReadsOf(t, rig.database, "INFRA")[0], ReadReasonStart, true)
 	due = lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
 
+	if deleted, err := DeleteSettings(t.Context(), rig.database.Pool, "INFRA"); err != nil || !deleted {
+		t.Fatalf("delete INFRA's setting: deleted %v, %v", deleted, err)
+	}
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		t.Fatalf("write INFRA's setting again with its own URL: %v", err)
 	}
 	rig.wakeUp()
-	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq != nil || c.stateID != nil || c.readOwed || c.readHolder != nil {
-		t.Fatalf("INFRA's cursor after a write of its own URL that found no holder is %s, want it reset: no sequence, no store, nothing owed and no holder", c)
+	if c := cursorOf(t, rig.database, "INFRA"); c.stateURL != "" || c.lastSeq != nil || c.stateID != nil || c.readOwed || c.readHolder != nil || c.previousStateID != nil {
+		t.Fatalf("INFRA's cursor after a delete of its setting and a write of its URL is %s, want it reset: following no daemon, no sequence, no store, nothing owed, no holder and no store recorded", c)
 	}
-	rig.awaitDeferredCalls(1, "the wake of the write of INFRA's own URL")
+	rig.awaitDeferredCalls(1, "the wake of the write of INFRA's URL after the delete")
 	if deferred := rig.clock.deferredCalls(); deferred != 1 {
-		t.Fatalf("the intake deferred %d calls by the write of INFRA's own URL, want the one call of its wake: the take-over found the starting read due", deferred)
+		t.Fatalf("the intake deferred %d calls by the write of INFRA's URL after the delete, want the one call of its wake: the take-over found the starting read due", deferred)
 	}
 
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })

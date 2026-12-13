@@ -43,24 +43,23 @@ const holdAtLeast = time.Second
 // bound holds for the message across every take-over. Neither a take-over's call for the read nor a
 // settings change's makes a read while the message holds it, a starting read's included, and
 // neither defers a call for it (cursor.readFor, Intake.startingPoint), so neither adds a read to
-// the hold. A write of the setting, a delete
-// included, either leaves the holder and its count as they are or ends the hold, by the rule that
-// resetCursor and cursor.reset hold whole (read-rule-cases rows 6.1 to 6.5), so no write starts the
-// count again. A message whose hold a write ended is acknowledged unapplied at its next delivery
-// (outcomeReleased), and another message may then hold the read from a count of 1. A holder that
-// has gone back stateMaxHolds times holds the read no more: its next delivery is acknowledged; on
-// the project's runner it makes the read first where it is due (readFor), and on its crowded key it
-// makes none (judgeCrowded). Where a read is still owed then, for the reasons the cursor holds
-// (readReasons, as afterRead and owe leave them), the cursor names no holder from then on
-// (readAnswer.release), and the read waits for the project's next message, boot, settings change or
-// take-over, which makes it once it is due, as R3 makes every failed read. A read waits 70 s at
-// the most (the snapshot's accept and transfer bounds, or the accept bound and the address read's
-// RequestTimeout), so each message holds the durable's ack floor below it for about 13 minutes at
-// the most, however many take-overs and writes of the setting there are, and a take-over replays
-// at most that long of messages (consumerConfig). One case is past that bound: a write of another
-// URL or a delete that ends a hold while maxReleasedHolders messages released before it are all
-// still out, whose oldest record then goes (cursor.reset), so that message may hold a read again
-// for about 13 minutes more.
+// the hold. A write of the setting, a delete included, either leaves the holder and its count as
+// they are or ends the hold, by the rule that resetCursor and cursor.reset hold whole, so no write
+// starts the count again. A message whose hold a write ended is acknowledged unapplied at its next
+// delivery (outcomeReleased), and another message may then hold the read from a count of 1. A
+// holder that has gone back stateMaxHolds times holds the read no more: its next delivery is
+// acknowledged; on the project's runner it makes the read first where it is due (readFor), and on
+// its crowded key it makes none (judgeCrowded). Where a read is still owed then, for the reasons
+// the cursor holds (readReasons, as afterRead and owe leave them), the cursor names no holder from
+// then on (readAnswer.release), and the read waits for the project's next message, boot, settings
+// change or take-over, which makes it once it is due, as R3 makes every failed read. A read waits
+// 70 s at the most (the snapshot's accept and transfer bounds, or the accept bound and the address
+// read's RequestTimeout), so each message holds the durable's ack floor below it for about 13
+// minutes at the most, however many take-overs and writes of the setting there are, and a
+// take-over replays at most that long of messages (consumerConfig). One case is past that bound: a
+// write of another URL or a delete that ends a hold while maxReleasedHolders messages released
+// before it are all still out, whose oldest record then goes (cursor.reset), so that message may
+// hold a read again for about 13 minutes more.
 const stateMaxHolds = 10
 
 // owedRead is a whole read to make: the read source whose daemon it reads, the reason its
@@ -164,10 +163,11 @@ func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq 
 // oweAgain records on project's cursor, through db, each of reasons that the cursor does not owe
 // yet, in reasons' order, after the reasons it owes, as owe appends one: what a whole read that the
 // intake cut short leaves owed (Intake.readWhole), what a message taken or refused by a fill owes
-// (Intake.fillOne), and an address read a take-over joins to a message's hold (Intake.startingPoint).
-// It writes only where the cursor still follows identity (ReadSource.Identity): a write or a
-// delete of the setting resets the cursor to follow no daemon, with no read owed, and the reset
-// calls for a starting read. It leaves the holder and its count of hand-backs as they are.
+// (Intake.fillOne), an address read a take-over joins to a message's hold (Intake.startingPoint),
+// and the address read a write of the same address owes (resetCursor). It writes only where the
+// cursor still follows identity (ReadSource.Identity): every other write or a delete of the
+// setting resets the cursor to follow no daemon, with no read owed, and the reset calls for a
+// starting read. It leaves the holder and its count of hand-backs as they are.
 func oweAgain(ctx context.Context, db Execer, project, identity string, reasons []string) error {
 	if _, err := db.Exec(ctx, `
 		update legion_event_cursors
@@ -836,25 +836,27 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 // resetCursor is what settingWritten does to project's cursor for a write of stateURL, inside tx,
 // where before is the daemon the project's read source named before the write (its address, or
 // BusIdentity where it had none) and stateURL is "" for a delete. With cursor.reset it holds the
-// whole rule of what a write of the setting, a delete included, does to the cursor (read-rule-cases
-// rows 6.1 to 6.5): it locks the cursor, and then either leaves it as it is or writes the cursor the
-// write resets it to (cursor.reset, writeCursor) and deletes the parts held for it and the pending
-// snapshot of a read that kept the cursor where it stood (dropPending), whose events the reset
-// cursor no longer takes.
+// whole rule of what a write of the setting, a delete included, does to the cursor: it locks the
+// cursor, and then either leaves it where it stands or writes the cursor the write resets it to
+// (cursor.reset, writeCursor) and deletes the parts held for it and the pending snapshot of a read
+// that kept the cursor where it stood (dropPending), whose events the reset cursor no longer takes.
 //   - It writes nothing for a project with no cursor, which has no starting point already. The
 //     write took the project's read-source lock before it read the setting (PutSettings,
 //     DeleteSettings), so no transaction that inserts a cursor (lockCursor) is open meanwhile: it
 //     finds a cursor such a transaction committed.
-//   - It leaves the cursor as it is for a write of the URL the setting named already (before)
-//     while a message holds the owed read, whether the cursor follows that URL or no daemon yet
-//     (rows 6.1 and 6.1b): the cursor keeps its holder, its count of hand-backs, its reasons, its
-//     skipped record and its held parts. The held read is a whole read of the same URL, so it is
-//     the read the write calls for: the holder's redelivery makes it, the write's wake joins it
-//     and defers no call (cursor.readFor, Intake.startingPoint), and the hold's bound
-//     (stateMaxHolds) stands.
-//   - It resets the cursor for every other write: a write of the same URL that finds no holder
-//     (row 6.2), a write of another URL (rows 6.3, 6.3b and 6.4), a write of an address onto a
-//     project recorded from a snapshot, and a delete (row 6.5), which forgets the project's daemon
+//   - It leaves the cursor where it stands for a write of the URL the setting named already
+//     (before), typed or retired, whoever holds the read and whatever read is in flight: the
+//     cursor keeps its sequence, store, run and stream position, its reasons, its holder and its
+//     count of hand-backs, its skipped record, its held parts and its pending snapshot, so no move
+//     the stream holds past the cursor is lost. Where the cursor follows that URL, the write owes
+//     the read of the address (ReadReasonAddress) once, after the reasons it owes (oweAgain): a
+//     message that holds the owed read makes it at its redelivery, a read in flight that lands good
+//     answers it (cursor.afterRead), and otherwise the write's wake makes it once it is due or
+//     defers one call to the end of the minute (Intake.startingPoint, cursor.readFor). That read is
+//     made where no sequence gap stands, so it keeps the cursor where it stands (cursor.keeps). A
+//     cursor that follows no daemon yet still owes its starting read, which reads that URL.
+//   - It resets the cursor for every other write: a write of another URL, a write of an address
+//     onto a project recorded from a snapshot, and a delete, which forgets the project's daemon
 //     whoever held the read. The cursor it leaves follows no daemon, so it is no starting point
 //     (cursor.follows), until a whole read of the source the write leaves is recorded: the read the
 //     write's wake makes once it is due (ReadReasonStart), the read of a message that holds it
@@ -864,8 +866,11 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 //     read source's, and the project's next message makes its starting read, of the bus.
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
-	if err != nil || !current.exists || (stateURL != "" && before == stateURL && current.readHolder != nil) {
+	if err != nil || !current.exists {
 		return err
+	}
+	if stateURL != "" && before == stateURL {
+		return oweAgain(ctx, tx, project, stateURL, []string{ReadReasonAddress})
 	}
 	if err := writeCursor(ctx, tx, project, current.reset(stateURL)); err != nil {
 		return err
