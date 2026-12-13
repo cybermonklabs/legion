@@ -189,6 +189,13 @@ func fieldRowIsLoneCRForm(form string) bool {
 	}
 }
 
+func fieldRowIdemKey(entry identifierInventoryEntry, form string, seq int64) string {
+	if !entry.Keyed {
+		return ""
+	}
+	return fmt.Sprintf("idref-%s-%s-%d", entry.ID, form, seq)
+}
+
 func fieldRowDeterministicUUID(seed string) string {
 	sum := sha256.Sum256([]byte("l3242-uuid-" + seed))
 	var u uuid.UUID
@@ -408,7 +415,7 @@ func fieldRowEnsureDaemonToken(t *testing.T, stack *identifierRoleStack, project
 		stack.Rig.broker.Says(token, ciphertoken.Introspection{
 			Active:       true,
 			Session:      "legion-daemon:" + project,
-			Service:      "idref-daemon-" + project,
+			Person:       idRefPersonEmail,
 			ProjectScope: ciphertoken.ProjectScopeNamed,
 			Projects:     []string{project},
 			Scope:        ciphertoken.ScopeLegionStatus,
@@ -588,6 +595,7 @@ func fieldRowPathEscape(s string) string {
 
 func fieldRowBindDynamicResponse(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
+	fieldRowBindRequestPath(t, built, leftStack, rightStack, binder)
 	if len(leftAns.body) == 0 || len(rightAns.body) == 0 {
 		return
 	}
@@ -605,7 +613,93 @@ func fieldRowBindDynamicResponse(t *testing.T, built *identifierBuiltRequest, le
 	fieldRowWalkAndBind(t, "$", "", lVal, rVal, leftStack, rightStack, built, binder)
 }
 
+type fieldRowBindingResource struct {
+	Table string
+	Key   string
+	Value any
+}
+
+func fieldRowObjectResource(obj map[string]any, parent fieldRowBindingResource) fieldRowBindingResource {
+	id := obj["id"]
+	switch {
+	case obj["key"] != nil && obj["primary_artifact_id"] != nil:
+		return fieldRowBindingResource{Table: "issues", Key: "key", Value: obj["key"]}
+	case obj["slug"] != nil && id != nil:
+		return fieldRowBindingResource{Table: "artifacts", Key: "id", Value: id}
+	case obj["screenshots"] != nil && obj["check_block_id"] != nil && id != nil:
+		return fieldRowBindingResource{Table: "check_results", Key: "id", Value: id}
+	case obj["sessions"] != nil && obj["updated_by"] != nil && id != nil:
+		return fieldRowBindingResource{Table: "delivery_session_groups", Key: "id", Value: id}
+	case obj["program"] != nil && obj["repo"] != nil && id != nil:
+		return fieldRowBindingResource{Table: "deploys", Key: "id", Value: id}
+	case obj["recipients"] != nil && id != nil:
+		return fieldRowBindingResource{Table: "broadcasts", Key: "id", Value: id}
+	case obj["deliveries"] != nil && obj["body"] != nil && id != nil:
+		return fieldRowBindingResource{Table: "messages", Key: "id", Value: id}
+	case obj["deploy_workflow_path"] != nil && obj["deploy_repo"] != nil:
+		return fieldRowBindingResource{Table: "delivery_settings"}
+	}
+	return parent
+}
+
+func fieldRowTimestampSource(t *testing.T, stack *identifierRoleStack, built *identifierBuiltRequest, obj map[string]any, res fieldRowBindingResource, key string) (time.Time, string, bool) {
+	t.Helper()
+	ctx := context.Background()
+	var actual time.Time
+	table, column := res.Table, key
+	var query string
+	var args []any
+	switch {
+	case res.Table == "artifacts" && key == "latest_version_at":
+		query = `SELECT created_at FROM artifact_versions WHERE artifact_id = $1::uuid ORDER BY number DESC LIMIT 1`
+		args = []any{res.Value}
+		table, column = "artifact_versions", "created_at"
+	case res.Table == "artifacts" && key == "created_at" && obj["number"] != nil:
+		query = `SELECT created_at FROM artifact_versions WHERE artifact_id = $1::uuid AND number = $2`
+		args = []any{res.Value, obj["number"].(json.Number).String()}
+		table = "artifact_versions"
+	case res.Table != "" && fieldRowIsTimestampKey(key):
+		if res.Key == "" {
+			query = fmt.Sprintf(`SELECT %s FROM %s`, column, table)
+		} else {
+			query = fmt.Sprintf(`SELECT %s FROM %s WHERE %s::text = $1`, column, table, res.Key)
+			args = []any{fmt.Sprint(res.Value)}
+		}
+	case key == "since" && strings.Contains(built.Path, "/followers/"):
+		query = `SELECT since FROM ask_followers WHERE session_id = $1`
+		args = []any{obj["session_id"]}
+		table = "ask_followers"
+	case key == "written_at" && strings.Contains(built.Path, "/controller"):
+		parts := strings.Split(strings.SplitN(built.Path, "?", 2)[0], "/")
+		if len(parts) >= 6 {
+			query = `SELECT written_at FROM project_controllers WHERE project_key = $1`
+			args = []any{parts[4]}
+			table = "project_controllers"
+		}
+	}
+	if query == "" {
+		return time.Time{}, "", false
+	}
+	if err := stack.Pool.QueryRow(ctx, query, args...).Scan(&actual); err != nil {
+		t.Fatalf("%s bind source %s.%s: %v", stack.Role, table, column, err)
+	}
+	return actual, table + "." + column, true
+}
+
+func fieldRowConfirmID(t *testing.T, stack *identifierRoleStack, table, id string) {
+	t.Helper()
+	var exists bool
+	if err := stack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id::text = $1)`, id).Scan(&exists); err != nil || !exists {
+		t.Fatalf("%s generated identifier has no %s.id row: exists=%v err=%v", stack.Role, table, exists, err)
+	}
+}
+
 func fieldRowWalkAndBind(t *testing.T, path, key string, lVal, rVal any, leftStack, rightStack *identifierRoleStack, built *identifierBuiltRequest, binder *identifierIDBinder) {
+	t.Helper()
+	fieldRowBindValues(t, path, key, lVal, rVal, nil, nil, fieldRowBindingResource{}, fieldRowBindingResource{}, leftStack, rightStack, built, binder)
+}
+
+func fieldRowBindValues(t *testing.T, path, key string, lVal, rVal any, lObj, rObj map[string]any, lRes, rRes fieldRowBindingResource, leftStack, rightStack *identifierRoleStack, built *identifierBuiltRequest, binder *identifierIDBinder) {
 	t.Helper()
 	switch lv := lVal.(type) {
 	case map[string]any:
@@ -613,9 +707,24 @@ func fieldRowWalkAndBind(t *testing.T, path, key string, lVal, rVal any, leftSta
 		if !ok {
 			return
 		}
+		lRes = fieldRowObjectResource(lv, lRes)
+		rRes = fieldRowObjectResource(rv, rRes)
 		for k, lChild := range lv {
 			if rChild, exists := rv[k]; exists {
-				fieldRowWalkAndBind(t, path+"."+k, k, lChild, rChild, leftStack, rightStack, built, binder)
+				lChildRes, rChildRes := lRes, rRes
+				switch k {
+				case "actor", "author", "created_by", "updated_by", "recorded_by", "act", "credential":
+					lChildRes, rChildRes = fieldRowBindingResource{}, fieldRowBindingResource{}
+				}
+				if k == "version" {
+					if art, ok := lv["artifact"].(map[string]any); ok {
+						lChildRes = fieldRowObjectResource(art, lRes)
+					}
+					if art, ok := rv["artifact"].(map[string]any); ok {
+						rChildRes = fieldRowObjectResource(art, rRes)
+					}
+				}
+				fieldRowBindValues(t, path+"."+k, k, lChild, rChild, lv, rv, lChildRes, rChildRes, leftStack, rightStack, built, binder)
 			}
 		}
 	case []any:
@@ -624,29 +733,40 @@ func fieldRowWalkAndBind(t *testing.T, path, key string, lVal, rVal any, leftSta
 			return
 		}
 		for i := range lv {
-			fieldRowWalkAndBind(t, fmt.Sprintf("%s[%d]", path, i), key, lv[i], rv[i], leftStack, rightStack, built, binder)
+			fieldRowBindValues(t, fmt.Sprintf("%s[%d]", path, i), key, lv[i], rv[i], lObj, rObj, lRes, rRes, leftStack, rightStack, built, binder)
 		}
 	case string:
 		rv, ok := rVal.(string)
-		if !ok {
+		if !ok || lv == rv {
 			return
 		}
 		if fieldRowIsTimestampKey(key) {
-			if lt, err := time.Parse(time.RFC3339Nano, lv); err == nil {
-				if rt, err := time.Parse(time.RFC3339Nano, rv); err == nil {
-					built.TimestampPaths[path] = identifierTimestampBinding{
-						SourceColumn:  path,
-						LeftExpected:  lt,
-						RightExpected: rt,
-					}
-					return
-				}
+			lt, source, lOK := fieldRowTimestampSource(t, leftStack, built, lObj, lRes, key)
+			rt, rSource, rOK := fieldRowTimestampSource(t, rightStack, built, rObj, rRes, key)
+			if lOK && rOK && source == rSource {
+				built.TimestampPaths[path] = identifierTimestampBinding{SourceColumn: source, LeftExpected: lt, RightExpected: rt}
 			}
+			return
 		}
-		if lv != rv && fieldRowIsUUIDKey(key, lv, rv) {
-			built.IDPaths[path] = path
-			if err := binder.BindPair(lv, rv, path); err != nil {
-				t.Fatalf("bind %s (%s <-> %s): %v", path, lv, rv, err)
+		table := ""
+		if key == "id" && lRes.Table == rRes.Table {
+			table = lRes.Table
+		}
+		switch key {
+		case "primary_artifact_id", "verification_artifact_id", "plan_artifact_id", "check_artifact_id", "artifact_id":
+			table = "artifacts"
+		case "message_id":
+			table = "messages"
+		case "token_id":
+			table = "agent_tokens"
+		}
+		if table != "" {
+			fieldRowConfirmID(t, leftStack, table, lv)
+			fieldRowConfirmID(t, rightStack, table, rv)
+			source := table + ".id"
+			built.IDPaths[path] = source
+			if err := binder.BindPair(lv, rv, source); err != nil {
+				t.Fatalf("bind %s from %s: %v", path, source, err)
 			}
 		}
 	case json.Number:
@@ -654,30 +774,87 @@ func fieldRowWalkAndBind(t *testing.T, path, key string, lVal, rVal any, leftSta
 		if !ok || lv.String() == rv.String() {
 			return
 		}
-		if key == "event_ids" || key == "id" || strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_seq") || key == "seq" {
-			built.IDPaths[path] = path
-			if err := binder.BindPair(lv.String(), rv.String(), path); err != nil {
-				t.Fatalf("bind %s (%s <-> %s): %v", path, lv.String(), rv.String(), err)
+		table := ""
+		if key == "event_ids" {
+			table = "events"
+		} else if key == "id" && lRes.Table == "deploys" && rRes.Table == "deploys" {
+			table = "deploys"
+		}
+		if table != "" {
+			fieldRowConfirmID(t, leftStack, table, lv.String())
+			fieldRowConfirmID(t, rightStack, table, rv.String())
+			source := table + ".id"
+			built.IDPaths[path] = source
+			if err := binder.BindPair(lv.String(), rv.String(), source); err != nil {
+				t.Fatalf("bind %s from %s: %v", path, source, err)
 			}
 		}
 	}
 }
 
 func fieldRowIsTimestampKey(key string) bool {
-	if key == "since" || key == "at" || key == "deployed_at" || key == "written_at" || key == "recorded_at" {
-		return true
-	}
-	return strings.HasSuffix(key, "_at")
+	return key == "since" || key == "at" || strings.HasSuffix(key, "_at")
 }
 
-func fieldRowIsUUIDKey(key, lv, rv string) bool {
-	if _, err := uuid.Parse(lv); err != nil {
-		return false
+func fieldRowBindRequestPath(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, binder *identifierIDBinder) {
+	t.Helper()
+	path := strings.Split(strings.SplitN(built.Path, "?", 2)[0], "/")
+	if len(path) < 5 {
+		return
 	}
-	if _, err := uuid.Parse(rv); err != nil {
-		return false
+	var rightID, leftID, source string
+	var naturalKey, naturalValue string
+	switch path[3] {
+	case "asks":
+		rightID, source = path[4], "asks.id"
+		if err := rightStack.Pool.QueryRow(context.Background(), `SELECT issue_key, question FROM asks WHERE id = $1::uuid`, rightID).Scan(&naturalKey, &naturalValue); err != nil {
+			t.Fatalf("read H ask path identity: %v", err)
+		}
+		if err := leftStack.Pool.QueryRow(context.Background(), `SELECT id::text FROM asks WHERE issue_key = $1 AND question = $2`, naturalKey, naturalValue).Scan(&leftID); err != nil {
+			t.Fatalf("read B ask path identity: %v", err)
+		}
+	case "comments":
+		rightID, source = path[4], "comments.id"
+		if err := rightStack.Pool.QueryRow(context.Background(), `SELECT issue_key, body FROM comments WHERE id = $1::uuid`, rightID).Scan(&naturalKey, &naturalValue); err != nil {
+			t.Fatalf("read H comment path identity: %v", err)
+		}
+		if err := leftStack.Pool.QueryRow(context.Background(), `SELECT id::text FROM comments WHERE issue_key = $1 AND body = $2`, naturalKey, naturalValue).Scan(&leftID); err != nil {
+			t.Fatalf("read B comment path identity: %v", err)
+		}
+	case "artifacts":
+		rightID, source = path[4], "artifacts.id"
+		if err := rightStack.Pool.QueryRow(context.Background(), `SELECT COALESCE(issue_key, ''), ref_key FROM artifacts WHERE id = $1::uuid`, rightID).Scan(&naturalKey, &naturalValue); err != nil {
+			t.Fatalf("read H artifact path identity: %v", err)
+		}
+		if err := leftStack.Pool.QueryRow(context.Background(), `SELECT id::text FROM artifacts WHERE COALESCE(issue_key, '') = $1 AND ref_key = $2`, naturalKey, naturalValue).Scan(&leftID); err != nil {
+			t.Fatalf("read B artifact path identity: %v", err)
+		}
+	case "session-groups":
+		rightID, source = path[4], "delivery_session_groups.id"
+		if err := rightStack.Pool.QueryRow(context.Background(), `SELECT name FROM delivery_session_groups WHERE id = $1::uuid`, rightID).Scan(&naturalValue); err != nil {
+			t.Fatalf("read H session group path identity: %v", err)
+		}
+		if err := leftStack.Pool.QueryRow(context.Background(), `SELECT id::text FROM delivery_session_groups WHERE name = $1`, naturalValue).Scan(&leftID); err != nil {
+			t.Fatalf("read B session group path identity: %v", err)
+		}
+	case "delivery":
+		if len(path) >= 6 && path[4] == "session-groups" {
+			rightID, source = path[5], "delivery_session_groups.id"
+			if err := rightStack.Pool.QueryRow(context.Background(), `SELECT name FROM delivery_session_groups WHERE id = $1::uuid`, rightID).Scan(&naturalValue); err != nil {
+				t.Fatalf("read H v1 session group path identity: %v", err)
+			}
+			if err := leftStack.Pool.QueryRow(context.Background(), `SELECT id::text FROM delivery_session_groups WHERE name = $1`, naturalValue).Scan(&leftID); err != nil {
+				t.Fatalf("read B v1 session group path identity: %v", err)
+			}
+		} else {
+			return
+		}
+	default:
+		return
 	}
-	return key == "id" || strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_ids")
+	if err := binder.BindPair(leftID, rightID, source); err != nil {
+		t.Fatalf("bind request path from %s: %v", source, err)
+	}
 }
 
 func fieldRowBindIssueAfterComparison(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {

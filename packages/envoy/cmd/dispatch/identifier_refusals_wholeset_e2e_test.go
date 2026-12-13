@@ -150,7 +150,7 @@ func famWholeSetSeedDirectSQL(t *testing.T, stack *identifierRoleStack) {
 
 	linkIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set links legacy issue")
 	if _, err := stack.Pool.Exec(ctx,
-		`INSERT INTO issue_external_links (issue_key, url) VALUES ($1, $2), ($1, $3)`,
+		`INSERT INTO issue_external_links (issue_key, url, kind) VALUES ($1, $2, 'url'), ($1, $3, 'url')`,
 		linkIssue, famWholeSetLegacyURL, "https://example.test/clean/existing"); err != nil {
 		t.Fatal(err)
 	}

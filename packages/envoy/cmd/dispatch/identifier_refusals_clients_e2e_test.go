@@ -446,6 +446,15 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 			if ans.status != http.StatusCreated {
 				t.Fatalf("%s browser-fixture: status=%d, want 201 (body=%s)", stack.Role, ans.status, string(ans.body))
 			}
+			var storedName string
+			if err := stack.Pool.QueryRow(context.Background(),
+				`SELECT name FROM artifacts WHERE issue_key = $1 ORDER BY created_at DESC LIMIT 1`, issueKey).Scan(&storedName); err != nil {
+				t.Fatalf("%s read stored browser artifact name: %v", stack.Role, err)
+			}
+			_, crlf, lone := countCRStats(storedName)
+			if lone || crlf != 1 {
+				t.Fatalf("%s browser-fixture stored name expected CRLF (crlf=%d lone=%v)", stack.Role, crlf, lone)
+			}
 		}
 		runOn(t, head)
 		if base != nil {
@@ -753,6 +762,10 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		if err != nil || res.ExitCode == 0 || out.Unsettled || out.Kind != "refusal" || out.Code != "INVALID_ARTIFACT" {
 			t.Errorf("first-attempt-refused: CLI exit=%d outcome=%+v err=%v, want settled refusal INVALID_ARTIFACT", res.ExitCode, out, err)
 		}
+		if strings.Contains(string(res.Stdout), "CLIFIRSTL") || strings.Contains(string(res.Stdout), "CLIFIRSTR") ||
+			strings.Contains(string(res.Stderr), "CLIFIRSTL") || strings.Contains(string(res.Stderr), "CLIFIRSTR") {
+			t.Errorf("first-attempt-refused: CLI output leaked lone-CR identifier side tokens")
+		}
 		assertEffectSnapshotEqual(t, "client/first-attempt-refused", before, after)
 	})
 
@@ -785,6 +798,9 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		out, err := famClientParseOutcome(res.Stdout, res.Stderr, res.ExitCode)
 		if err != nil || res.ExitCode == 0 || !out.Unsettled || out.Kind != "unsettled-refusal" || out.Code != "INVALID_ARTIFACT" || out.Attempts != 2 {
 			t.Errorf("lost-refusal: CLI exit=%d outcome=%+v err=%v, want DispatchWriteUnsettledError (unsettled-refusal, INVALID_ARTIFACT, 2 attempts)", res.ExitCode, out, err)
+		}
+		if strings.Contains(string(res.Stdout), "CLILOSTRL") || strings.Contains(string(res.Stdout), "CLILOSTRR") {
+			t.Errorf("lost-refusal: CLI output leaked lone-CR identifier side tokens")
 		}
 		assertEffectSnapshotEqual(t, "client/lost-refusal", before, after)
 	})
@@ -831,6 +847,9 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		out, err := famClientParseOutcome(res.Stdout, res.Stderr, res.ExitCode)
 		if err != nil || res.ExitCode == 0 || !out.Unsettled || out.Kind != "unsettled-refusal" || out.Code != "INVALID_ARTIFACT" || out.Attempts != 2 {
 			t.Errorf("lost-warning-build-answer: CLI exit=%d outcome=%+v err=%v, want DispatchWriteUnsettledError (unsettled-refusal, INVALID_ARTIFACT, 2 attempts)", res.ExitCode, out, err)
+		}
+		if strings.Contains(string(res.Stdout), leftTok) || strings.Contains(string(res.Stdout), rightTok) {
+			t.Errorf("lost-warning-build-answer: CLI output leaked lone-CR identifier side tokens")
 		}
 		assertEffectSnapshotEqual(t, "client/lost-warning-build-answer(post-attempt1)", beforeRetry, afterRetry)
 

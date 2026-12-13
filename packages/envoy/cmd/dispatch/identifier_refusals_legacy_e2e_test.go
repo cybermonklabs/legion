@@ -361,7 +361,7 @@ func famLegacySeedDirectSQL(t *testing.T, stack *identifierRoleStack) {
 	}
 
 	linkIssue, _ := fieldRowCreateIssue(t, stack, famLegacyProject, "Legacy external link issue")
-	if _, err := stack.Pool.Exec(ctx, `INSERT INTO issue_external_links (issue_key, url) VALUES ($1, $2)`, linkIssue, famLegacyLink); err != nil {
+	if _, err := stack.Pool.Exec(ctx, `INSERT INTO issue_external_links (issue_key, url, kind) VALUES ($1, $2, 'url')`, linkIssue, famLegacyLink); err != nil {
 		t.Fatal(err)
 	}
 
@@ -578,12 +578,22 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 				t.Fatalf("GET v1 issue artifact: status=%d", ans1.status)
 			}
 			var doc1 struct {
-				Artifact struct {
-					Name string `json:"name"`
-				} `json:"artifact"`
+				Name string `json:"name"`
 			}
-			if err := json.Unmarshal(ans1.body, &doc1); err != nil || doc1.Artifact.Name != famLegacyIssueDoc {
+			if err := json.Unmarshal(ans1.body, &doc1); err != nil || doc1.Name != famLegacyIssueDoc {
 				t.Fatalf("v1 issue artifact name did not preserve exact CR bytes (err=%v)", err)
+			}
+
+			ansPath := getJSON(t, "/api/v1/issues/"+st.docIssue+"/artifacts/"+fieldRowPathEscape(famLegacyIssueDoc))
+			if ansPath.status != http.StatusOK {
+				t.Fatalf("GET v1 issue artifact by exact filename: status=%d", ansPath.status)
+			}
+			var docByName struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(ansPath.body, &docByName); err != nil || docByName.ID != st.issueDocID || docByName.Name != famLegacyIssueDoc {
+				t.Fatalf("v1 filename lookup did not match exact legacy CR document (err=%v)", err)
 			}
 
 			ans2 := getJSON(t, "/api/v2/projects/"+famLegacyProject+"/artifacts?slug="+url.QueryEscape(st.projDocSlug))
@@ -625,6 +635,15 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			if err := json.Unmarshal(ans.body, &doc); err != nil || doc.Name != famLegacyIssueDoc || doc.Name == lfName {
 				t.Fatalf("artifact name must preserve exact CR distinct from LF spelling")
+			}
+
+			lfPath := getJSON(t, "/api/v1/issues/"+st.docIssue+"/artifacts/"+fieldRowPathEscape(lfName))
+			if lfPath.status != http.StatusNotFound {
+				t.Fatalf("v1 filename lookup with LF spelling status=%d, want 404", lfPath.status)
+			}
+			lfProj := getJSON(t, "/api/v2/projects/"+famLegacyProject+"/artifacts?slug="+url.QueryEscape(strings.ReplaceAll(famLegacyProjDoc, "\r", "\n")))
+			if lfProj.status != http.StatusOK || strings.Contains(string(lfProj.body), st.projDocID) {
+				t.Fatalf("v2 project artifact lookup with LF filename must not match legacy CR document (status=%d)", lfProj.status)
 			}
 		})
 	})
@@ -909,17 +928,21 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 				t.Fatalf("GET issue results: status=%d", ans.status)
 			}
 			var out struct {
-				Results []struct {
-					ID          string   `json:"id"`
-					Screenshots []string `json:"screenshots"`
-				} `json:"results"`
+				Checks []struct {
+					Results []struct {
+						ID          string   `json:"id"`
+						Screenshots []string `json:"screenshots"`
+					} `json:"results"`
+				} `json:"checks"`
 			}
 			if err := json.Unmarshal(ans.body, &out); err != nil {
 				t.Fatal(err)
 			}
-			for _, r := range out.Results {
-				if r.ID == st.resultID {
-					return r.Screenshots
+			for _, chk := range out.Checks {
+				for _, r := range chk.Results {
+					if r.ID == st.resultID {
+						return r.Screenshots
+					}
 				}
 			}
 			t.Fatalf("result %s not found in GET /api/v1/issues/%s/results", st.resultID, st.resultIssue)
