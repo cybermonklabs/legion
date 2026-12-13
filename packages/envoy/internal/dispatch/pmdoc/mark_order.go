@@ -29,10 +29,12 @@ const (
 // the next text still carries (keepingOpen). marksByReach also keeps them open, then opens
 // outermost the mark the texts after it carry furthest (byReach). marksReopened closes the marks a
 // text shares with the one before and opens them again inside its new ones (reopening).
-// marksLinksInside writes a link's mark inside the others (linksInside). following is ordered
-// with next as the marks written open before it, so next is ordered first, and each order moves a
-// code span's mark innermost itself (codeInnermost), since the ordering after it reads its result
-// that way.
+// marksLinksInside, which only a formula attention writing takes, keeps the already-open marks as
+// marksAsWritten does there and then writes a link's mark inside the others (linksInside), as the
+// browser editor lifts each attention run out of a link label of its base writing. following is
+// ordered with next as the marks written open before it, so next is ordered first, and each order
+// moves a code span's mark innermost itself (codeInnermost), since the ordering after it reads its
+// result that way.
 func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, formulaAttention bool) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
@@ -62,7 +64,8 @@ func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, esc
 		next = reopening(active, next)
 		following = reopening(next, following)
 	case marksLinksInside:
-		next, following = linksInside(next), linksInside(following)
+		next = linksInside(continuingMarks(active, next))
+		following = linksInside(continuingMarks(next, following))
 	}
 	return next, following
 }
@@ -86,24 +89,45 @@ func linksInside(marks []Mark) []Mark {
 	return marks
 }
 
-// Milkdown keeps already-open marks outside newly opened ones. Formula planning and writing must
-// share that nesting: closing attention before a new link can produce a different valid writing.
-// A code span does not carry its mark across nodes in Milkdown.
+// continuingMarks orders marks, the marks a text of a formula attention writing is written under,
+// in place as the browser editor's serializer (Milkdown's SerializerState) orders them, since
+// closing attention before a new link or mark can give another valid writing: the longest run of
+// active, the marks written open before it, from the outermost, whose every mark the text carries
+// stays open outside the rest, but for a code span's mark, which Milkdown carries across no node;
+// the marks the text opens follow in editorMarkRank's order. An open mark the writer spells with
+// `_` (withAttentionMarkers) is the text's mark as the node holds it.
 func continuingMarks(active, marks []Mark) []Mark {
-	for index, mark := range active[:sharedOpenMarks(active, marks)] {
-		if mark.Type == "inlineCode" {
+	kept := 0
+	for _, open := range active {
+		if written, ok := open.Attrs.Core.(underscoreMarker); ok {
+			open.Attrs.Core = written.core
+		}
+		at := slices.IndexFunc(marks[kept:], func(next Mark) bool { return sameMark(open, next) })
+		if open.Type == "inlineCode" || at < 0 {
 			break
 		}
-		at := slices.IndexFunc(marks[index:], func(next Mark) bool { return sameMark(mark, next) })
-		if at == 0 {
-			continue
-		}
-		at += index
+		at += kept
 		carried := marks[at]
-		copy(marks[index+1:at+1], marks[index:at])
-		marks[index] = carried
+		copy(marks[kept+1:at+1], marks[kept:at])
+		marks[kept] = carried
+		kept++
 	}
+	slices.SortStableFunc(marks[kept:], func(a, b Mark) int {
+		return cmp.Compare(editorMarkRank(a.Type), editorMarkRank(b.Type))
+	})
 	return marks
+}
+
+// editorMarkRank is renderMarkRank with emphasis before strong: Milkdown opens marks of one
+// priority in the order of the editor's schema, which registers emphasis first.
+func editorMarkRank(markType string) int {
+	switch markType {
+	case "emphasis":
+		return 1
+	case "strong":
+		return 2
+	}
+	return renderMarkRank(markType)
 }
 
 // keepingOpen orders marks, the marks a text is written under, so that no mark it or the text

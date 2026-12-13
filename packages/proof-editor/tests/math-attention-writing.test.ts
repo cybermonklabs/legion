@@ -108,13 +108,15 @@ test("a palette beside a text's own underscore keeps the writer's markers", asyn
 // Strikethrough is a third attention kind, planned, referenced and separated as strong and
 // emphasis are; a run a link label cannot hold is written outside the label; no reference beside an
 // attention run is the base writer's own hexadecimal one; a mark's edge space stays inside it as a
-// decimal reference. Both writers write Go's text of each row, which reads back as its tree
-// through a second save.
+// decimal reference; marks open in the serializer's order, an open mark outside the ones a text
+// opens. Both writers write Go's text of each row, which reads back as its tree through a second
+// save.
 for (const list of [
   "attention_strikes",
   "attention_link_labels",
   "attention_references",
   "mark_edge_spaces",
+  "attention_mark_orders",
 ] as const) {
   test(`Go's ${list} rows are written alike and read back`, async () => {
     const reader = await creatingEngine();

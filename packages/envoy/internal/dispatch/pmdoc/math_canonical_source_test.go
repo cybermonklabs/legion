@@ -1094,6 +1094,7 @@ type mathCanonicalSourceFile struct {
 	AttentionReferences               []mathWrittenTree                `json:"attention_references"`
 	MarkEdgeSpaces                    []mathWrittenTree                `json:"mark_edge_spaces"`
 	AttentionCells                    []mathWrittenTree                `json:"attention_cells"`
+	AttentionMarkOrders               []mathWrittenTree                `json:"attention_mark_orders"`
 	NamedTexts                        []mathNamedTextRow               `json:"named_texts"`
 	CellVerbArguments                 []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
 	FenceEndings                      []mathFenceEndingRow             `json:"fence_endings"`
@@ -1137,6 +1138,7 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	file.AttentionReferences = sharedWrittenTrees(mathAttentionReferenceRows())
 	file.MarkEdgeSpaces = sharedWrittenTrees(mathMarkEdgeSpaceRows())
 	file.AttentionCells = sharedWrittenTrees(mathAttentionCellRows())
+	file.AttentionMarkOrders = sharedWrittenTrees(mathAttentionMarkOrderRows())
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1774,6 +1776,7 @@ func TestMathAttentionWrittenTreesReadBack(t *testing.T) {
 		{"decimal-references", mathAttentionReferenceRows},
 		{"mark-edge-spaces", mathMarkEdgeSpaceRows},
 		{"cell-edge-spaces", mathAttentionCellRows},
+		{"mark-orders", mathAttentionMarkOrderRows},
 	} {
 		t.Run(family.name, func(t *testing.T) {
 			for _, build := range mathBuilds {
@@ -2202,6 +2205,52 @@ func TestMathAttentionLinkOrderWithoutAFormulaKeepsItsWriting(t *testing.T) {
 			}}}}
 			requireWrittenTreeReadsBack(t, mathKeptTreeRow("a link crossing attention without a formula",
 				tree, "**a**[**~**&#98;](/target)\n"))
+		})
+	}
+}
+
+// mathAttentionMarkOrderRows are texts whose marks both writers open as the browser editor's
+// serializer does: a mark still open stays outside the marks a text opens, emphasis opens outside
+// strong, a link split by the links-inside writing keeps a strikethrough open across it, and the
+// planner reads the first text's marks in that order too, so a delimiter after a link's resource
+// takes the reference the letter beside it needs.
+func mathAttentionMarkOrderRows() []mathWrittenTreeRow {
+	text, link := mathAttentionText, mathAttentionLink
+	afterFormula, _ := mathAttentionMarkerTrees()
+	code := func(value string, kinds ...string) *Node { return text(value, append(kinds, "inlineCode")...) }
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow("strong emphasis before a strong link",
+			afterFormula(text("a", "strong", "emphasis"), link(text("b", "strong"))), "$x$\n\n***a***[**b**](/target)\n"),
+		mathKeptTreeRow("strong emphasis before an emphasized link",
+			afterFormula(text("a", "strong", "emphasis"), link(text("b", "emphasis"))), "$x$\n\n***a**[b](/target)*\n"),
+		mathKeptTreeRow("strong emphasis before a strong strikethrough",
+			afterFormula(text("a", "strong", "emphasis"), text("b", "strong", "strike_through")), "$x$\n\n***a*****~~b~~**\n"),
+		mathKeptTreeRow("strong emphasis before strong code",
+			afterFormula(text("a", "strong", "emphasis"), code("b", "strong")), "$x$\n\n***&#97;*****`b`**\n"),
+		mathKeptTreeRow("an emphasized link between strong emphasis and a letter",
+			afterFormula(text("a", "strong", "emphasis"), link(text("b", "emphasis")), text("c")), "$x$\n\n***a**[b](/target)*&#99;\n"),
+		mathKeptTreeRow("a strikethrough link around an emphasized one",
+			afterFormula(link(text("a", "strike_through")), link(text("b", "emphasis", "strike_through")), link(text("c"))),
+			"$x$\n\n~~[a](/target)*[b](/target)*~~[c](/target)\n"),
+	}
+}
+
+// TestMathAutolinkTheAngleReadersRefuseStaysBare: a document holding a formula writes a URL
+// autolink in brackets only where CommonMark's autolink takes its text, so a URL holding an ASCII
+// control or DEL keeps its bare writing, which reads back as the same link.
+func TestMathAutolinkTheAngleReadersRefuseStaysBare(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, url := range []string{"https://e.example/a\u0001b", "https://e.example/a\u007fb"} {
+				tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+					{Type: "math_inline", Children: mathText("x")}, {Type: "text", Text: " "},
+					{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}}},
+				}}}}
+				requireWrittenTreeReadsBack(t, mathKeptTreeRow(fmt.Sprintf("%q", url), tree, "$x$ "+url+"\n"))
+			}
 		})
 	}
 }

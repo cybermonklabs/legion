@@ -68,6 +68,7 @@ export interface MathCanonicalData {
   attention_references: MathWrittenTree[];
   mark_edge_spaces: MathWrittenTree[];
   attention_cells: MathWrittenTree[];
+  attention_mark_orders: MathWrittenTree[];
   named_texts: {
     paragraph: string;
     markdown: string;

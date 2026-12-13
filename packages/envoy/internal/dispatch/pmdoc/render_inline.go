@@ -328,10 +328,11 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool) mathAttentionPlan {
 	marks := make([][]Mark, len(nodes))
 	for index, node := range nodes {
 		if len(node.Marks) > 0 {
-			marks[index] = writtenMarks(node, escapePipes, true)
+			var active []Mark
 			if index > 0 {
-				marks[index] = continuingMarks(marks[index-1], marks[index])
+				active = marks[index-1]
 			}
+			marks[index] = continuingMarks(active, writtenMarks(node, escapePipes, true))
 		}
 	}
 	written := make([]mathEdges, len(nodes))
@@ -1132,9 +1133,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			if isAngleURLLink(n, marks, escapePipes) || (spelling.angleURLs || bounded[n] || r.holdsFormula) && isBareURLLink(n, marks, escapePipes) {
+			if isAngleURLLink(n, marks, escapePipes) || (spelling.angleURLs || bounded[n] || r.holdsFormula && angleAutolinkable(n.Text)) && isBareURLLink(n, marks, escapePipes) {
 				// An autolink's text is literal to both parsers, so it takes no escape. A document
-				// holding a formula writes it in brackets, as the browser editor does.
+				// holding a formula writes it in brackets, as the browser editor does, wherever the
+				// angle-bracket readers read it so.
 				r.writeSyntax("<" + n.Text + ">")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue

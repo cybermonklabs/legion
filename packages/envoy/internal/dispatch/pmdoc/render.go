@@ -1076,6 +1076,14 @@ func isAngleURLLink(node *Node, marks []Mark, escapePipes bool) bool {
 	return false
 }
 
+// angleAutolinkable reports whether value holds no character CommonMark's autolink refuses
+// between `<` and `>`: an ASCII control, a space, `<`, `>` or DEL. The browser editor's writer
+// writes a link as an autolink only then (mdast-util-to-markdown's formatLinkAsAutolink), and
+// micromark reads one only then.
+func angleAutolinkable(value string) bool {
+	return !strings.ContainsFunc(value, func(char rune) bool { return char <= ' ' || char == '<' || char == '>' || char == 0x7f })
+}
+
 // escapeLinkDestination writes a link's href as its destination (escapeDestination), an ampersand
 // that would open a character reference written as `&amp;`, so a stored destination such as
 // `x?a=1&amp;amp;b=2` keeps its bytes.
