@@ -16,16 +16,21 @@ import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
+import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { BodyFrame } from "../body-frame/BodyFrame";
 import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
+import { CanonicalOutlineProvider } from "../outline/CanonicalOutlineProvider";
+import type { CanonicalTreeRead, OutlineView } from "../outline/outline-source";
 import type { Preset } from "../page-words";
 import { FollowingReaderActsProvider } from "../reader-acts";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
+import { ViewRowSlot } from "./view-row";
 
 /**
  * What the stage's unit tests share (`stage.test.tsx`, `view-decisions-slot.test.tsx`,
@@ -75,6 +80,83 @@ export function AddressedStage({ filled, held, issue, views }: StageProps): Reac
       <StageSlot filled={filled} issue={issue} route={route} views={views} />
     </ProvidersSlot>
   );
+}
+
+/** The page's view row and stage at the address the router holds, under the page's own
+ *  providers, as the page's root draws them (`IssueOutlinePage.tsx`), with the route read from the
+ *  address at each draw. Like the shell and every other reader of the address, the root draws
+ *  again whenever the address changes. It logs each draw's address to `located` when supplied.
+ *  The stage draws `views`, followed by `children` under the same page providers. */
+export function ViewRowAndStage({
+  canonical = false,
+  children,
+  issue,
+  located,
+  views,
+}: {
+  readonly canonical?: boolean;
+  readonly children?: ReactNode;
+  readonly issue: IssueDetails;
+  readonly located?: string[];
+  readonly views?: ViewSlots;
+}): ReactNode {
+  const { pathname, search } = useLocation();
+  located?.push(pathname);
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`${pathname} names no route`);
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      {canonical ? (
+        <CanonicalOutlineProvider issue={issue} route={route}>
+          <ViewRowSlot issue={issue} route={route} />
+          <BodyFrame>
+            <StageSlot issue={issue} route={route} views={views} />
+          </BodyFrame>
+          {children}
+        </CanonicalOutlineProvider>
+      ) : (
+        <>
+          <ViewRowSlot issue={issue} route={route} />
+          <StageSlot issue={issue} route={route} views={views} />
+          {children}
+        </>
+      )}
+    </ProvidersSlot>
+  );
+}
+
+/** The stage reads, replies read and desktop viewport the view row and stage draw from, stubbed.
+ *  Answers what puts each back in reverse order. `reads` supplies the stage stubs instead of
+ *  installing them. Pass `[]` to leave a caller's stage reads installed. */
+export function stubViewRowReads(reads: { mockRestore(): void }[] = stubReads()): () => void {
+  let restoreReplies: (() => void) | undefined;
+  let restoreViewport: (() => void) | undefined;
+  const restore = () => {
+    try {
+      restoreViewport?.();
+    } finally {
+      try {
+        restoreReplies?.();
+      } finally {
+        for (const read of reads) read.mockRestore();
+      }
+    }
+  };
+  try {
+    const replies = spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    restoreReplies = () => replies.mockRestore();
+    restoreViewport = stubViewport(DESKTOP_WIDTH);
+    return restore;
+  } catch (error) {
+    restore();
+    throw error;
+  }
 }
 
 /** What the app provides above the page, around `children`: the query client, here `client`,
@@ -279,5 +361,44 @@ export function stubReads(): { mockRestore(): void }[] {
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+  ];
+}
+
+const CANONICAL_VIEWS: Readonly<Record<OutlineView, true>> = {
+  conversation: true,
+  decisions: true,
+  graph: true,
+  plan: true,
+  spec: true,
+  verification: true,
+};
+
+function canonicalTreeAnswer(view: OutlineView): CanonicalTreeRead {
+  return {
+    comments_before: null,
+    converted: false,
+    counts: { decisions: 0, plan: 0, spec: 0, verification: 0 },
+    cursor: null,
+    document_nodes: [],
+    documents: {},
+    issue: KEY,
+    nodes: [],
+    remaining: 0,
+    tuples: [],
+    view,
+  };
+}
+
+/** Canonical tree read and login stubs for `ViewRowAndStage` with `canonical`. */
+export function stubCanonicalReads(): { mockRestore(): void }[] {
+  return [
+    spyOn(api, "fetch").mockImplementation(async (path: string) => {
+      const view = new URL(path, "https://dispatch.test").searchParams.get("view");
+      if (view !== null && Object.hasOwn(CANONICAL_VIEWS, view)) {
+        return canonicalTreeAnswer(view as OutlineView);
+      }
+      throw new Error(`unexpected api.fetch path in stage test: ${path}`);
+    }),
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
   ];
 }

@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -48,13 +48,18 @@ import { InShortSlot } from "./contents";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
-/** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
-export function BodySlot(props: SlotProps): ReactNode {
+export function BodySlot(
+  props: SlotProps & {
+    /** A tree read's Retry hand-off across the standalone view's replacement, not permission
+     *  for the independent read an unresolved target may need (`useAddressFallback`). */
+    readonly retryActs?: RefObject<AbortController | undefined>;
+  }
+): ReactNode {
   const page = usePageOutline();
   return page === undefined ? (
     <StandaloneBodySlot {...props} />
   ) : (
-    <CanonicalBodySlot {...props} outline={page.outline} />
+    <CanonicalBodySlot issue={props.issue} outline={page.outline} route={props.route} />
   );
 }
 
@@ -91,7 +96,13 @@ function CanonicalBodySlot({
   );
 }
 
-function StandaloneBodySlot({ issue, route }: SlotProps): ReactNode {
+function StandaloneBodySlot({
+  issue,
+  retryActs,
+  route,
+}: SlotProps & {
+  readonly retryActs?: RefObject<AbortController | undefined>;
+}): ReactNode {
   // The outline: the issue's one tree as the Conversation view leaves it, folded to the
   // frontier, in place of the rows drawn with every branch open before it. The spec's summary
   // callout is no row of it: its three sentences stand on the memo's surface, in the Contents
@@ -134,6 +145,7 @@ function StandaloneBodySlot({ issue, route }: SlotProps): ReactNode {
     root,
     route,
     search,
+    treeRetry: retryActs?.current,
   });
   const ancestor = fallback?.kind === "agents-only" ? fallback.ancestor : undefined;
   const ancestorNamed = useMemo(
@@ -149,8 +161,10 @@ function StandaloneBodySlot({ issue, route }: SlotProps): ReactNode {
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
   // Whether the reader has acted since they followed the address, after which the address's row
-  // drawn after the act does nothing to the page (`IssueTree`'s `addressActs`).
-  const acts = useFollowingReaderActs();
+  // drawn after the act does nothing to the page (`IssueTree`'s `addressActs`). A tree read's Retry
+  // may own its answer's landing instead, until an independent target read ends that hand-off.
+  const followingActs = useFollowingReaderActs();
+  const acts = retryActs?.current === undefined ? followingActs : retryActs;
   // A press of the Retry of an item's failed read (`ItemReadFailed`) reads the item again, and
   // the line its read answers with - the item gone, or the several items a short id names - is
   // drawn in place of the failure, Retry with it, so the focus Retry held falls to the page's

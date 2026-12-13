@@ -1,37 +1,38 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
+import { parseIssuePath } from "../../refs/page-routes";
 import { useMediaQuery } from "../../shell/useDialog";
 import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { usePageOutline } from "../outline/CanonicalOutlineProvider";
+import type { OutlineSource } from "../outline/outline-source";
 import { COUNTED_VIEWS } from "../outline/view-counts";
 import { useOutlineReads } from "../outline-reads";
-import { filterSignals, type PresetSignal } from "../presets";
+import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
+import { useFollowing } from "./following";
+import { useTakeViewPress, useViewPress } from "./view-press";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
- * four filter controls with signals from the issue's tree, and Threads with a count of its own -
- * and Keys (`IssuePresets.tsx`). Below 1024 px, with no view on, the Outline control stands
- * beside the one control (`contents-frame.tsx`). The row binds the views' chords
+ * four filter controls with totals from the held canonical answer, and Threads with a count of
+ * its own - and Keys (`IssuePresets.tsx`). Below 1024 px, with no view on, the Outline control
+ * stands beside the one control (`contents-frame.tsx`). The row binds the views' chords
  * (`useIssueKeymap.ts`).
  *
- * The filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
- * nodes missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no
- * decision `waiting` until the login answers, so the Decisions flag would omit decisions that
- * need review. Under a words filter (`?q=`) they wait for the names (`namesHeld`), since the
- * names supply the words of plan tasks and callouts. Without a words filter the counts do not
- * depend on the names.
+ * Canonical totals do not depend on the loaded rows, the words filter or a separate login or
+ * names read. A pending or failed first read leaves them unknown; a failed refresh keeps the
+ * held answer's totals. Standalone legacy renderers may supply state flags, never totals.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
  * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
@@ -45,10 +46,17 @@ import { useIssueKeymap } from "../useIssueKeymap";
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
  */
-export function ViewRowSlot(props: SlotProps): ReactNode {
-  const { issue, route } = props;
+export function ViewRowSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
-  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const { filter } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  return <ViewRowCounts filter={filter} issue={issue} />;
+}
+
+/** Counts follow the issue and the words filter, not the view selected by the address. */
+const ViewRowCounts = memo(function ViewRowCounts({
+  filter,
+  issue,
+}: Pick<SlotProps, "issue"> & { readonly filter: string }): ReactNode {
   const page = usePageOutline();
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
@@ -56,37 +64,69 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.
   const signals = useMemo(
     () =>
-      page === undefined &&
-      readsHeld &&
-      viewer !== undefined &&
-      (namesHeld || address.filter === "")
-        ? filterSignals(root, address.filter)
+      page === undefined && readsHeld && viewer !== undefined && (namesHeld || filter === "")
+        ? filterSignals(root, filter)
         : undefined,
-    [address.filter, namesHeld, page, readsHeld, root, viewer]
+    [filter, namesHeld, page, readsHeld, root, viewer]
   );
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
-  const threads = threadsSignal(waiting);
+  return (
+    <ViewRowControls
+      canonical={page !== undefined}
+      issue={issue}
+      signals={signals}
+      source={page?.outline.source}
+      threads={threadsSignal(waiting)}
+    />
+  );
+});
+
+/** Read the live route below the count boundary, as the row's key bindings do, and the press of
+ *  a view control the page's stage took and has not followed yet (`useViewPress`), whose view the
+ *  row draws as the one on from that press's own commit. The row hands each press of a control to
+ *  that stage (`useTakeViewPress`). */
+function ViewRowControls({
+  canonical,
+  issue,
+  signals,
+  source,
+  threads,
+}: Pick<SlotProps, "issue"> & {
+  readonly canonical: boolean;
+  readonly signals: Readonly<Record<Filter, PresetSignal>> | undefined;
+  readonly source: Pick<OutlineSource, "counts"> | undefined;
+  readonly threads: PresetSignal | undefined;
+}): ReactNode {
+  const { hash, pathname, search } = useLocation();
+  const following = useFollowing();
+  const press = useViewPress(following);
+  const takePress = useTakeViewPress();
+  const route = parseIssuePath(pathname, search);
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
+  if (route === undefined) return null;
+  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const active = press?.preset ?? address.preset;
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
       ref={row}
     >
       <IssuePresets
-        active={address.preset}
+        active={active}
         issueKey={issue.key}
         // The Outline control stands only beside the outline: every filter draws its own view, and
         // Dashboard draws none.
         outline={
-          paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
+          paned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
         }
         signals={signals}
-        source={page?.outline.source}
-        {...(page === undefined ? {} : { supportedViews: COUNTED_VIEWS })}
+        source={source}
+        {...(canonical ? { supportedViews: COUNTED_VIEWS } : {})}
+        takePress={takePress}
         threads={threads}
       />
     </div>

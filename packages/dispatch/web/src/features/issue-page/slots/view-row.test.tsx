@@ -1,12 +1,15 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { ApiError, api } from "../../../api/client";
-import { referenceTargetsQuery } from "../../../api/queries";
+import { issueQuery, referenceTargetsQuery } from "../../../api/queries";
 import type { AuthenticatedUser, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
@@ -143,6 +146,92 @@ function drawnCounts(container: HTMLElement): Record<string, string> {
     ])
   );
 }
+
+function AddressedViewRow(): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const issue = useQuery(issueQuery(KEY)).data;
+  if (route === undefined || issue === undefined) return null;
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <CanonicalOutlineProvider issue={issue} route={route}>
+        <ViewRowSlot issue={issue} route={route} />
+      </CanonicalOutlineProvider>
+    </ProvidersSlot>
+  );
+}
+
+test("canonical totals stay authoritative through preset and words changes, then follow a refreshed answer", async () => {
+  viewports.push(stubViewport(DESKTOP_WIDTH));
+  const user = userEvent.setup();
+  const client = newClient();
+  const reads = answerReads();
+  let counts = { decisions: 0, plan: 1, spec: 2, verification: 0 };
+  reads.tree.mockImplementation(async (path: string) => {
+    const view = new URL(path, "https://dispatch.test").searchParams.get("view");
+    return canonicalAnswer({
+      counts,
+      view: view === "plan" || view === "spec" || view === "conversation" ? view : "conversation",
+    });
+  });
+  client.setQueryData(issueQuery(KEY).queryKey, issueDetails());
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "plan")]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <AddressedViewRow />
+          <Link to={`${presetPath(KEY, "spec")}?q=lanterns`}>Lanterns</Link>
+          <Link to={`${presetPath(KEY, "spec")}?q=unmatched`}>Unmatched</Link>
+          <Link to={presetPath(KEY, "spec")}>Clear words</Link>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({ ...ANSWERED_COUNTS, plan: "1" })
+    );
+    await user.click(view.getByRole("button", { name: PRESET_NAMES.spec }));
+    expect(view.getByRole("button", { name: PRESET_NAMES.spec })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({ ...ANSWERED_COUNTS, plan: "1" })
+    );
+    for (const name of ["Lanterns", "Unmatched", "Clear words"]) {
+      await user.click(view.getByRole("link", { name }));
+      expect(drawnCounts(view.container)).toEqual({ ...ANSWERED_COUNTS, plan: "1" });
+    }
+    expect(reads.tree).toHaveBeenCalledTimes(2);
+
+    counts = { ...counts, spec: 3 };
+    await act(async () => client.invalidateQueries({ queryKey: canonicalOutlineKey(KEY) }));
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        ...ANSWERED_COUNTS,
+        plan: "1",
+        spec: "3",
+      })
+    );
+
+    await user.click(view.getByRole("button", { name: PRESET_NAMES.plan }));
+    expect(view.getByRole("button", { name: PRESET_NAMES.plan })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await user.keyboard("tp");
+    expect(view.getByRole("button", { name: PRESET_NAMES.conversation })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(reads.names).not.toHaveBeenCalled();
+    for (const legacy of reads.legacy) expect(legacy).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("the view row draws no totals or flags while the canonical read is out, then its authoritative totals", async () => {
   const reads = answerReads();
