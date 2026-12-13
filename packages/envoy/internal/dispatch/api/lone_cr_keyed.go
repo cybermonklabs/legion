@@ -15,8 +15,10 @@ import (
 
 type loneCRRule func(s *server, r *http.Request, caller model.Actor, human bool, body *keyedBody) error
 
+// bodyMayHoldJSONLoneCR reports whether raw can hold a lone CR inside a JSON string, where it can
+// only be written escaped: a raw CR byte there is not valid JSON.
 func bodyMayHoldJSONLoneCR(raw []byte) bool {
-	return bytes.IndexByte(raw, '\r') >= 0 ||
+	return bytes.Contains(raw, []byte(`\r`)) ||
 		bytes.Contains(raw, []byte(`\u000d`)) ||
 		bytes.Contains(raw, []byte(`\u000D`))
 }

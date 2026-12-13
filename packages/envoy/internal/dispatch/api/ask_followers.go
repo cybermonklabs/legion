@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // Ask followers: the sessions an ask's answer, edits, resolution, and replies reach
@@ -155,6 +156,16 @@ func (s *server) askFollowerActor(
 	// records it. A credential that acts as the addressed session follows it as it always did,
 	// recorded as that session, since that is its own act and no person's; nothing of what a
 	// session reads back changes.
+	if credentialProvesSession(actor) && actor.ID != sessionID && person &&
+		(lonecr.HoldsALoneCR(requestSessionSent(r)) || (named != nil && lonecr.HoldsALoneCR(named.ID))) {
+		// Refuse a lone-CR acting session on the other-session person branch before
+		// bearerSessionActor notes the broker session in the access log.
+		acting, ok := s.actingPerson(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		return actSessionFromBody(w, r, acting, named)
+	}
 	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:

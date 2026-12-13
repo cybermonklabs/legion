@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
@@ -389,6 +390,16 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		return s.actingPerson(w, r)
 	}
 	sessionID := r.PathValue("session_id")
+	if credentialProvesSession(caller) && caller.ID != sessionID && caller.Credential.Holds(model.ScopePerson) &&
+		(lonecr.HoldsALoneCR(requestSessionSent(r)) || (named != nil && lonecr.HoldsALoneCR(named.ID))) {
+		// Refuse a lone-CR acting session on the other-session person branch before
+		// bearerSessionActor notes the broker session in the access log.
+		acting, ok := s.actingPerson(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		return actSessionFromBody(w, r, acting, named)
+	}
 	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
