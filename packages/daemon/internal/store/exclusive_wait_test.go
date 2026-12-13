@@ -16,10 +16,8 @@ import (
 // write waits in the pool's fact gate, not at the database barrier, which is free once the gate
 // admits it. While it waits, the minute reading's oldest exclusive wait grows; after it commits,
 // the reading counts one wait at least as long as the age it read.
-//
-// Not parallel: the minute reading is process-wide, and a parallel test's exclusive take would
-// count in it.
 func TestTheMinuteLineTimesAnExclusiveWaitFromItsGateRequest(t *testing.T) {
+	// Not parallel: the minute reading is process-wide, and a parallel test's exclusive take would count in it.
 	pool := migratedStore(t).Pool()
 	pool.UseProject("project")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
