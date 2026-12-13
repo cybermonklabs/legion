@@ -148,10 +148,6 @@ func (m *Machine) closeAttempt(c *contextState) {
 }
 
 func (m *Machine) catchupAnswer(c *contextState, now time.Time, ans listenerwire.CatchupCatchupAnswer) {
-	if mb := c.roleReadOf(ans.RequestID); mb != nil {
-		m.roleReadAnswer(c, mb, now, ans)
-		return
-	}
 	a := c.attempt
 	if a == nil || a.closed || ans.RequestID != a.id {
 		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbCatchup))

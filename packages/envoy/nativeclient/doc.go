@@ -5,10 +5,11 @@
 // each receipt to the context's position in envoy_session_positions. The machine also reads each
 // role mailbox a context holds in stored order, shows the host each gap in it, and sends the role
 // service each role receipt, one at a time, a refused role copy's as a refusal receipt, whose dead
-// letter the role service stores; a Session holds no role until the role service serves the ordered
-// role catch-up endpoint, and Start refuses one (SessionConfig.Roles). It moves the session from
-// one context to another in the scope change's order, and retires every context when the session
-// itself ends.
+// letter the role service stores. A Session takes a role from its granted claim's canonical answer
+// (SessionConfig.Roles, Session.HoldRole), reads the role's frames on the context's live subject
+// with no role subscription, and reads a role mailbox in order through the ordered role read on the
+// context's connection. It moves the session from one context to another in the scope change's
+// order, and retires every context when the session itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries

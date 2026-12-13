@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -87,10 +88,10 @@ func TestRoleRetentionCase1AnExpiredGapOfARoleReadGoesBeforeTheCopyAboveIt(t *te
 	r := newRoleRig(t, 10)
 	r.connect()
 	r.items = []stored{roleCopy(30, 20)}
-	r.readGap = &native.CatchupGap{Kind: native.GapKindExpired, FirstSeq: 20}
+	r.readGaps = []native.FrameGap{scalarGap(native.GapKindExpired, 20)}
 
 	effects := r.push(roleCopy(30, 20))
-	if read := one[nativeclient.SendRoleCatchup](t, effects); *read.Request.MailboxSeq != 10 {
+	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Request.Position != 10 {
 		t.Fatalf("role read %+v, want the mailbox from its committed position 10", read.Request)
 	}
 	r.wantShown("gap expired 20", "copy 30")
@@ -124,7 +125,7 @@ func TestRoleRetentionCase2ALiveGapFrameOf20GoesBefore30UnderOneDigestForEveryKi
 
 			var s nativeclient.SendReceipt
 			if kind == native.GapKindExpired {
-				r.readGap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: 20}
+				r.readGaps = []native.FrameGap{scalarGap(native.GapKindRetention, 20)}
 				reconnect, tail := r.reconnect()
 				effects = append(effects, reconnect...)
 				read := r.tailed(tail, streamA)
@@ -331,12 +332,12 @@ func TestRoleRetentionCase6GapEvidenceAtOrBelowAMovedPositionIsReported(t *testi
 			t.Fatalf("role view %+v, want the lease's position 20", v)
 		}
 		tail := one[nativeclient.SendTail](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request.RequestID
-		r.readGap = &native.CatchupGap{Kind: native.GapKindExpired, FirstSeq: 20}
+		r.readGaps = []native.FrameGap{scalarGap(native.GapKindExpired, 20)}
 		effects := r.tailed(tail, streamA)
-		if read := one[nativeclient.SendRoleCatchup](t, effects); *read.Request.MailboxSeq != 20 {
+		if read := one[nativeclient.SendRoleCatchup](t, effects); read.Request.Position != 20 {
 			t.Fatalf("role read %+v, want the mailbox from 20", read.Request)
 		}
-		r.readGap = nil
+		r.readGaps = nil
 		r.items = []stored{roleCopy(30, 20)}
 		effects = append(effects, r.push(roleCopy(30, 20))...)
 		r.wantShown("gap expired 20", "copy 30")
@@ -503,7 +504,7 @@ func TestFrameIdentityCase6RoleFramesReachTheHostInStoredOrder(t *testing.T) {
 		t.Fatalf("delivered %v before copy 20 was read", got)
 	}
 	read := one[nativeclient.SendRoleCatchup](t, effects)
-	if *read.Request.MailboxSeq != 10 {
+	if read.Request.Position != 10 {
 		t.Fatalf("role read %+v, want the mailbox from 10", read.Request)
 	}
 	none[nativeclient.Deliver](t, r.run(r.live(r.liveRole(roleCopy(20, 10)))))
@@ -544,12 +545,14 @@ func TestARoleFrameWaitsForTheIdentityAndIsTakenOnlyAtTheHeldPair(t *testing.T) 
 	r.wantReceipt(effects, 20)
 }
 
-// NewMachine refuses a held role that names no role mailbox, and a role mailbox two contexts hold;
-// it takes the same role held by one context. The bug it catches is a machine whose role frames
-// could go to either of two contexts.
+// NewMachine refuses a held role that is not one subject token, held by another session, or whose
+// role mailbox two contexts hold; it takes the same role held by one context, and a granted claim
+// that names no project, which holds no role mailbox. The bugs it catches are a machine whose role
+// frames could go to either of two contexts, one that takes another session's lease, and one that
+// refuses the canonical claim of a scope that sees none of the role's projects.
 func TestNewMachineRefusesAHeldRoleItCannotRead(t *testing.T) {
 	t.Parallel()
-	held := nativeclient.HeldRole{Role: roleName, HolderGeneration: 1, HolderEpoch: 7, Projects: []nativeclient.RoleProject{{Project: roleProject}}}
+	held := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {}})
 	config := func(roles ...[]nativeclient.HeldRole) nativeclient.Config {
 		cfg := nativeclient.Config{
 			Session:      session,
@@ -561,13 +564,16 @@ func TestNewMachineRefusesAHeldRoleItCannotRead(t *testing.T) {
 		}
 		return cfg
 	}
+	badToken, otherHolder := held, held
+	badToken.Role = "a.b"
+	otherHolder.Claim.Holder.Session = "s2"
 	for _, tc := range []struct {
 		name string
 		cfg  nativeclient.Config
 		want string
 	}{
-		{"no project", config([]nativeclient.HeldRole{{Role: roleName}}), "names no project"},
-		{"no role token", config([]nativeclient.HeldRole{{Role: "a.b", Projects: held.Projects}}), "not one subject token"},
+		{"no role token", config([]nativeclient.HeldRole{badToken}), "not one subject token"},
+		{"another holder", config([]nativeclient.HeldRole{otherHolder}), `held by session "s2"`},
 		{"two contexts", config([]nativeclient.HeldRole{held}, []nativeclient.HeldRole{held}), "is held by contexts"},
 	} {
 		if _, err := nativeclient.NewMachine(tc.cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -576,5 +582,8 @@ func TestNewMachineRefusesAHeldRoleItCannotRead(t *testing.T) {
 	}
 	if _, err := nativeclient.NewMachine(config([]nativeclient.HeldRole{held}, nil)); err != nil {
 		t.Fatalf("NewMachine refused a role one context holds: %v", err)
+	}
+	if _, err := nativeclient.NewMachine(config([]nativeclient.HeldRole{heldRole(1, 7, map[string]listenerwire.RoleClaimProject{})})); err != nil {
+		t.Fatalf("NewMachine refused a granted claim that names no project: %v", err)
 	}
 }

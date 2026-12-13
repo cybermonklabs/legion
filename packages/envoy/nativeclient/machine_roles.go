@@ -3,10 +3,10 @@ package nativeclient
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -68,12 +68,17 @@ type roleMailbox struct {
 	project string
 	subject string
 
-	// committed is the project's committed role position. head is the last sequence the mailbox's
-	// stored order passed, at or above committed, and spans the retention descriptors the host
-	// recorded under stream, through which the traversal goes on (reach).
+	// committed is the project's committed role position, the claim's handled position or a
+	// receipt's success. head is the last sequence the mailbox's stored order passed, at or above
+	// committed, and spans the retention descriptors the host recorded under stream, through which
+	// the traversal goes on (reach).
 	committed uint64
 	head      uint64
 	spans     []span
+	// floor is the claim's expiry floor. The role service answers data above committed and at or
+	// below floor as expired gaps, never as data; it is neither a handled position nor gap evidence,
+	// so it moves no position and sends no receipt.
+	floor uint64
 	// stream is the mailbox_stream_id the traversal is bound to, "" until the context holds one;
 	// replacing is a new identity whose stream_replaced gap is owed.
 	stream    string
@@ -152,23 +157,24 @@ type receipt struct {
 	state   receiptState
 }
 
-// newRoleState is the state of held role h, or an error naming what h gets wrong.
-func newRoleState(h HeldRole) (*roleState, error) {
-	if len(h.Projects) == 0 {
-		return nil, fmt.Errorf("role %q names no project", h.Role)
+// newRoleState is the state of held role h of session sid, or an error naming what h gets wrong.
+func newRoleState(sid string, h HeldRole) (*roleState, error) {
+	if !native.ValidSubjectToken(h.Role) {
+		return nil, fmt.Errorf("role %q is not one subject token", h.Role)
 	}
-	r := &roleState{name: h.Role, generation: h.HolderGeneration, epoch: h.HolderEpoch}
-	for _, p := range h.Projects {
-		subject, err := native.RoleMailboxSubject(p.Project, h.Role)
+	if holder := h.Claim.Holder.Session; holder != sid {
+		return nil, fmt.Errorf("role %q is held by session %q, not %q", h.Role, holder, sid)
+	}
+	r := &roleState{name: h.Role, generation: h.Claim.HolderGeneration, epoch: h.Claim.HolderEpoch}
+	for _, project := range slices.Sorted(maps.Keys(h.Claim.Projects)) {
+		subject, err := native.RoleMailboxSubject(project, h.Role)
 		if err != nil {
 			return nil, err
 		}
-		if r.mailbox(subject) != nil {
-			return nil, fmt.Errorf("role %q names project %q twice", h.Role, p.Project)
-		}
-		r.mailboxes = append(r.mailboxes, &roleMailbox{role: r, project: p.Project, subject: subject, committed: p.Position, head: p.Position})
+		p := h.Claim.Projects[project]
+		r.mailboxes = append(r.mailboxes, &roleMailbox{role: r, project: project, subject: subject,
+			committed: p.HandledPosition, head: p.HandledPosition, floor: p.ExpiryFloor})
 	}
-	slices.SortFunc(r.mailboxes, func(a, b *roleMailbox) int { return cmp.Compare(a.project, b.project) })
 	return r, nil
 }
 
@@ -474,7 +480,7 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 		m.count(c, CountDuplicate, "")
 		return true
 	}
-	if waits(e, reach) {
+	if mb.waits(e, reach) {
 		return m.roleWait(c, mb, now)
 	}
 	mb.remove(i)
@@ -482,16 +488,18 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 	return true
 }
 
-// waits says entry e waits for the item its predecessor names, the mailbox's stored order being
-// passed to reach. A read answer's gap is placed in stored order and a retention descriptor goes
-// before the copies above its from, so neither waits; a scalar gap whose covered message is passed
-// is reported however its position was passed.
-func waits(e *entry, reach uint64) bool {
+// waits says entry e waits, the mailbox's stored order being passed to reach: a data copy for the
+// item its predecessor names, and one at or below the claim's expiry floor for the ordered read's
+// gap evidence, since the role service answers that data as an expired gap. A read answer's gap is
+// placed in stored order and a retention descriptor goes before the copies above its from, so
+// neither waits; a scalar gap whose covered message is passed is reported however its position was
+// passed.
+func (mb *roleMailbox) waits(e *entry, reach uint64) bool {
 	switch {
 	case !e.framed():
 		return false
 	case e.gap == nil:
-		return *e.frame.RolePredecessor > reach
+		return *e.frame.RolePredecessor > reach || e.frame.Sequence <= mb.floor
 	case e.gap.RoleGap.Form == native.GapFormRange:
 		return false
 	default:
@@ -533,7 +541,7 @@ func (m *Machine) endOfRoleRead(c *contextState, mb *roleMailbox, now time.Time)
 		return true
 	}
 	if i := mb.first(entryLive); i >= 0 {
-		if e, reach := mb.buf[i], mb.reach(); !(e.isCopy() && e.frame.Sequence <= reach) && waits(e, reach) {
+		if e, reach := mb.buf[i], mb.reach(); !(e.isCopy() && e.frame.Sequence <= reach) && mb.waits(e, reach) {
 			m.holdRoleRead(c, mb, now)
 			return true
 		}
@@ -670,10 +678,9 @@ func (m *Machine) sendRoleRead(c *contextState, mb *roleMailbox, now time.Time) 
 		mb.stream != c.held || mb.replacing != "" || mb.item != nil {
 		return
 	}
-	cursor := mb.reach()
-	req := listenerwire.CatchupCatchupRequest{RequestID: m.newRequestID(), MailboxSeq: &cursor}
-	mb.read = &roleRead{id: req.RequestID, head: cursor}
-	m.emit(SendRoleCatchup{Context: c.id, Project: mb.project, Role: mb.role.name, Request: req})
+	req := native.RoleCatchupRequest{Request: m.newRequestID(), Project: mb.project, Role: mb.role.name, Position: mb.reach()}
+	mb.read = &roleRead{id: req.Request, head: req.Position}
+	m.emit(SendRoleCatchup{Context: c.id, Request: req})
 	m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.periods.CatchupAnswer))
 }
 
@@ -691,54 +698,43 @@ func (m *Machine) endRoleRead(c *contextState, mb *roleMailbox) {
 	m.disarmTimer(mb.timer(c, TimerRoleRead))
 }
 
-// roleReadAnswer takes the answer of the mailbox's pending read. A complete answer's gap, gap
-// evidence at or below the cursor too, goes among the read's items before the first at or above
-// the sequence it covers.
-func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time, ans listenerwire.CatchupCatchupAnswer) {
+// roleReadAnswer takes the answer of the mailbox's pending read, which comes after the read's last
+// frame. An answer under another identity than the mailbox's waits for a tail answer, and one whose
+// last frame the read did not take completes nothing: the next attempt reads from the cursor. Each
+// gap of a complete answer, evidence at or below the cursor included, goes among the read's items
+// in stored order: a scalar gap before the first item at or above the sequence it covers, a
+// retention descriptor before the first item above its From.
+func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time, ans native.RoleCatchupAnswer) {
 	a := mb.read
 	m.closeRoleRead(c, mb)
-	ref, r := ans.Refusal, ans.Result
-	if ref != nil || r == nil {
-		mb.readHold = true
-		m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.refusalWait(c, ref)))
-		return
-	}
-	if r.MailboxStreamID != mb.stream || (r.Gap != nil && r.Gap.Kind == native.GapKindStreamReplaced) {
-		// The stream's identity changed during the read: a tail answer decides it first.
+	if ans.MailboxStreamID != mb.stream {
 		if c.tail == nil {
 			m.sendTail(c, now, tailIdentity)
 		}
 		return
 	}
-	if r.BoundEnded || r.LastFrameSeq != a.head {
-		return
-	}
-	g := r.Gap
-	if g == nil {
-		a.done = true
-		return
-	}
-	covered := g.FirstSeq
-	digest, err := native.GapDigest(mb.subject, r.MailboxStreamID, covered)
-	if err != nil {
-		m.count(c, CountRefusal, err.Error())
+	if ans.LastSeq != a.head {
 		return
 	}
 	a.done = true
-	e := &entry{state: entryChained, gap: &Gap{
-		Kind:            g.Kind,
-		MailboxStreamID: r.MailboxStreamID,
-		MailboxSubject:  mb.subject,
-		RoleGap:         &native.FrameGap{Kind: g.Kind, Form: native.GapFormScalar, CoveredSeq: &covered, Digest: digest},
-	}}
-	at := len(mb.buf)
-	for i, b := range mb.buf {
-		if b.state == entryChained && b.frame.Sequence >= covered {
-			at = i
-			break
+	for _, g := range ans.Gaps {
+		var above uint64
+		if g.Form == native.GapFormRange {
+			above = *g.From
+		} else {
+			above = *g.CoveredSeq - 1
 		}
+		rg := g
+		e := &entry{state: entryChained, gap: &Gap{Kind: g.Kind, MailboxStreamID: ans.MailboxStreamID, MailboxSubject: mb.subject, RoleGap: &rg}}
+		at := len(mb.buf)
+		for i, b := range mb.buf {
+			if b.state == entryChained && b.framed() && b.frame.Sequence > above {
+				at = i
+				break
+			}
+		}
+		mb.buf = slices.Insert(mb.buf, at, e)
 	}
-	mb.buf = slices.Insert(mb.buf, at, e)
 }
 
 // roleReadFailed takes a role read the driver could not send or that lost its answer: it is
@@ -889,11 +885,13 @@ func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) 
 	}
 }
 
-// roleHeld takes a claim answer's lease. At the pair the context holds, the committed positions
-// only rise. At another pair, or after the held pair ended, it is a new epoch: it inherits no
-// receipt and reads each mailbox again from the committed position its lease names.
+// roleHeld takes a granted claim's answer. At the pair the context holds, the committed positions
+// and expiry floors only rise. At another pair, or after the held pair ended, it is a new epoch: it
+// inherits no receipt and reads each mailbox again from the handled position the claim names.
+// Either way the claim's projects are the mailboxes the role holds: a project it no longer names
+// is dropped with its work.
 func (m *Machine) roleHeld(c *contextState, h HeldRole) {
-	next, err := newRoleState(h)
+	next, err := newRoleState(m.session, h)
 	if err != nil {
 		m.count(c, CountInvalidRole, err.Error())
 		return
@@ -913,39 +911,33 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 		}
 		return
 	}
-	if !r.ended && r.generation == h.HolderGeneration && r.epoch == h.HolderEpoch {
-		for _, n := range next.mailboxes {
-			mb := r.mailbox(n.subject)
-			if mb == nil {
-				n.role, n.stream, n.reading = r, c.held, true
-				r.mailboxes = append(r.mailboxes, n)
-				continue
-			}
-			mb.committed = max(mb.committed, n.committed)
-			mb.head = max(mb.head, mb.committed)
-		}
-		slices.SortFunc(r.mailboxes, func(a, b *roleMailbox) int { return cmp.Compare(a.project, b.project) })
-		return
+	same := !r.ended && r.generation == next.generation && r.epoch == next.epoch
+	if !same {
+		r.generation, r.epoch, r.ended = next.generation, next.epoch, false
 	}
-	r.generation, r.epoch, r.ended = h.HolderGeneration, h.HolderEpoch, false
 	old := r.mailboxes
 	r.mailboxes = nil
 	for _, n := range next.mailboxes {
 		mb := mailboxIn(old, n.subject)
-		if mb == nil {
+		switch {
+		case mb == nil:
 			mb = n
-			mb.stream = c.held
-		} else {
+			mb.stream, mb.reading = c.held, true
+		case same:
+			mb.committed = max(mb.committed, n.committed)
+			mb.head = max(mb.head, mb.committed)
+			mb.floor = max(mb.floor, n.floor)
+		default:
 			m.dropRoleWork(c, mb, "epoch")
-			mb.committed, mb.head = n.committed, n.committed
+			mb.committed, mb.head, mb.floor = n.committed, n.committed, n.floor
+			mb.reading = true
 		}
 		mb.role = r
-		mb.reading = true
 		r.mailboxes = append(r.mailboxes, mb)
 	}
 	for _, mb := range old {
 		if r.mailbox(mb.subject) == nil {
-			m.dropRoleWork(c, mb, "epoch")
+			m.dropRoleWork(c, mb, "scope")
 		}
 	}
 }
