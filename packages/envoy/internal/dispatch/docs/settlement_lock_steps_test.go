@@ -43,9 +43,9 @@ import (
 //     artifact.version and what the index stated, the block.invalid that flags the block, and the
 //     reason on the ask's node under the version's event (asks.PlanInvalidReasons);
 //   - a settlement that versions a decision a session wrote into the live document: the block
-//     index's nodes with the node of the session that wrote it in one statement (the typed-node
-//     pass planned into the block index, refs.PlanBlocks), its rows, and the decision's tie rows,
-//     all before the artifact.version and its facts;
+//     nodes, then the session author's node in its own owner section (the typed-node pass planned
+//     into the block index, refs.PlanBlocks), its rows, and the decision's tie rows, all before
+//     the artifact.version and its facts;
 //   - a settlement whose version holds again the text a person approved, while an approval request
 //     of the document is open: the block index, the request moved to the new version and its
 //     ask.edited, then the carry's answer of the request (answerApprovalAsk) - the approver's
@@ -294,13 +294,8 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 	}
 }
 
-// settledDecision is a settlement that versions a decision block a new session wrote into the live
-// document. The version's block index plans the typed-node pass with it (refs.PlanBlocks): its one
-// node write writes the blocks' nodes and the node of the session that introduced the decision
-// (through graphstore's AuthorFacts), in one statement in ascending (kind, id), then the block
-// rows, then the document's block_refs rows, the decision's tie among them, before the
-// artifact.version and what the pass stated under it. The session is new, so its node is held as
-// a row another transaction inserted and has not committed, in that same node statement.
+// Holding the new session row rather than graph_nodes lets the block-node write finish before
+// the owner section waits on the author's node (graphstore.UncausedTuple.ToActor).
 func (r *docsWriterRig) settledDecision() docsWriter {
 	return docsWriter{
 		name: "the typed-node pass in the block index",

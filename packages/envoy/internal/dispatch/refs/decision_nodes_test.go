@@ -685,3 +685,71 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 		})
 	}
 }
+
+func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	owner := "alice"
+	session := model.Actor{Kind: "session", ID: "ses_decider"}
+	proved := model.Actor{Kind: "session", ID: session.ID, Owner: &owner, Act: &model.ActorAct{Session: session.ID}}
+	for index, test := range []struct {
+		name           string
+		writer, author model.Actor
+		want           []string
+	}{
+		{"the body-named writer", session, session, []string{"authored_by", "decided_by"}},
+		{"the proved writer and its owner", session, proved, []string{"alias_of", "authored_by", "decided_by"}},
+		{"an earlier session", session, model.Actor{Kind: "session", ID: "ses_earlier"}, []string{"authored_by", "decided_by"}},
+		{"an earlier proved session", model.Actor{Kind: "session", ID: "ses_later"}, proved, []string{"alias_of", "authored_by", "decided_by"}},
+		{"a person", model.Actor{Kind: "user", ID: owner}, model.Actor{Kind: "user", ID: owner}, nil},
+		{"a person's proved session is not its author", session, model.Actor{Kind: "user", ID: owner, Act: &model.ActorAct{Session: session.ID}}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := newParentDocument(t, database, fmt.Sprintf("OWN%d", index), "notes")
+			version := renderTypedVersion(t, "::::decision{#d1}\nWe chose Postgres.\n\n"+
+				":::reading{#g1}\nEvery record goes in Postgres.\n:::\n::::\n")
+			written := document.writeVersion(t, 1, version.markdown, test.writer)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the typed plans: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			facts, err := versionFacts(ctx, tx, document.artifact, 1, version, writerSources(tx, document.artifact, test.author))
+			if err != nil {
+				t.Fatalf("read the typed facts: %v", err)
+			}
+			index, err := ReadBlockIndex(ctx, tx, document.artifact)
+			if err != nil {
+				t.Fatalf("read the block index: %v", err)
+			}
+			blocks, err := PlanBlocks(ctx, tx, index, BlockIndexMarkingRule, written.at, VersionBlocks{
+				ArtifactID: document.artifact, Record: facts.document, Number: 1, At: written.at,
+				Markdown: version.markdown, Blocks: version.blocks, Located: version.located,
+				Pointers: version.pointers, Typed: facts,
+			})
+			if err != nil {
+				t.Fatalf("plan the block index: %v", err)
+			}
+			deferred, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 1, written.at, facts, graphstore.Uncaused{})
+			if err != nil {
+				t.Fatalf("plan the deferred typed nodes: %v", err)
+			}
+			for _, plan := range []struct {
+				name  string
+				write graphstore.Uncaused
+			}{{"the block index", blocks.Stated()}, {"the deferred typed pass", deferred.Stated()}} {
+				var owned []string
+				for _, tuple := range plan.write.Tuples {
+					if tuple.ToActor {
+						owned = append(owned, tuple.Kind)
+					}
+				}
+				slices.Sort(owned)
+				if !slices.Equal(owned, test.want) {
+					t.Errorf("%s owns the facts %v, want %v", plan.name, owned, test.want)
+				}
+			}
+		})
+	}
+}

@@ -276,9 +276,10 @@ type UnheldLinks struct {
 // the source's references, and the write's other facts under the request role.
 //
 // ToActor marks a fact to the party the write is made in the name of, asserted or retracted: the
-// session author of what the write makes, the authored_by to it and the alias_of a credential
-// proved of it (AuthorFacts, which PlanAuthored marks), the person who answered an ask,
-// answered_by and decided_by (asks.Settle), and the session that follows an ask in a write of its
+// session author of what the write makes, its authored_by and alias_of (AuthorFacts, which
+// PlanAuthored marks), or a typed block's recorded session author, its authored_by or decided_by
+// and aliases (refs.TypedFacts, from docs.blockAuthors); the person who answered an ask,
+// answered_by and decided_by (asks.Settle); and the session that follows an ask in a write of its
 // own, its followed_by (asks.PlannedFollow, asks.Follow). Such a party need not be one the writer
 // sees: a session that a shared-token request names in its body is seen by no viewer but its own
 // while a project is private (access.SessionClause), and the approval carry answers an open approval
@@ -287,8 +288,9 @@ type UnheldLinks struct {
 // QueueCaused appends these facts as the owner, in the statements the cited ones go in, and the
 // write's node of each such far end (actorNodes) is written as the owner by QueueNodes and stated
 // and moved onto its cause as the owner by QueueCaused; the write's other facts and nodes stay
-// under the request role. The far end is the actor the request's route accepted, or the person of
-// the answer the settle writes, and never anything else the caller sent.
+// under the request role. The far end is the actor the request's route accepted, the person of
+// the answer the settle writes, or a retained block's recorded author, never an endpoint the
+// caller supplied.
 //
 // A batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow) parts none of
 // these facts and nodes from the rest. Every policy passes every row to the request role there,
@@ -372,9 +374,8 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 // each it makes or moves left marked for the append QueueCaused queues. It appends nothing. The
 // node of the party the write is made in the name of (UncausedTuple.ToActor, actorNodes) is
 // written as the owner (store.QueueAsOwner), by a node write of its own after the rest under the
-// same mark, each taking its rows in ascending (kind, id): such a node is a person's or a
-// session's, and the one other node a writer holding such a fact writes beside it is an ask's
-// (AskFacts), which sorts before both, so the two writes take their rows in the order one would.
+// same mark, each taking its rows in ascending (kind, id). An actor's nodes are a person's or a
+// session's; the ask and block nodes the author facts accompany sort before those.
 // On a batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow), that node
 // is written in the one node write of the rest (actorNodes), which takes its rows in that order.
 // The nodes, and the tuples read for a base attribute the writer states itself, are read when the

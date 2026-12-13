@@ -311,3 +311,39 @@ func (f TypedFacts) typedValues(versionAt time.Time) ([]graphstore.Node, []graph
 	}
 	return nodes, tuples
 }
+
+// A block's recorded session author can be hidden from a later writer, so these trusted
+// author facts need the same owner write as graphstore.PlanAuthored.
+func (f TypedFacts) markActorAuthors(tuples []graphstore.UncausedTuple) {
+	var sessions map[string]struct{}
+	for _, actor := range f.authored {
+		kind, id, _ := graphstore.AuthorOf(actor)
+		if kind != graphstore.KindSession {
+			continue
+		}
+		if sessions == nil {
+			sessions = make(map[string]struct{})
+		}
+		sessions[id] = struct{}{}
+	}
+	if len(sessions) == 0 {
+		return
+	}
+	for index := range tuples {
+		tuple := &tuples[index]
+		var session string
+		switch tuple.Kind {
+		case graphstore.TupleAuthoredBy, graphstore.TupleDecidedBy:
+			if tuple.ToKind == graphstore.KindSession {
+				session = tuple.ToID
+			}
+		case graphstore.TupleAliasOf:
+			if tuple.FromKind == graphstore.KindSession {
+				session = tuple.FromID
+			}
+		}
+		if _, authored := sessions[session]; authored {
+			tuple.ToActor = true
+		}
+	}
+}
