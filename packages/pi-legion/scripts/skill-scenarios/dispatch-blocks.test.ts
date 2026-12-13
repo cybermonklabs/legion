@@ -1985,7 +1985,9 @@ test("the upload-handler glue selects the form each uploadArtifactFor signature 
   expect(JSON.parse(called.stdout)).toBe("uploadArtifactFor probe");
   const mismatched = probe(uploadHandlerModule("withoutRecovery"), withRecovery.source);
   expect(mismatched.exitCode).not.toBe(0);
-  expect(mismatched.stderr).toContain("too many arguments in call to (&server{}).uploadArtifactFor");
+  expect(mismatched.stderr).toContain(
+    "too many arguments in call to (&server{}).uploadArtifactFor"
+  );
 });
 
 /** The pmdoc package's declarations the block-id glue reads, as a commit declares each, beside
