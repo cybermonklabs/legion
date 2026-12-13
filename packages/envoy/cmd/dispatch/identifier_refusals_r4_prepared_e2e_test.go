@@ -301,9 +301,11 @@ func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observat
 			leftParts, rightParts := strings.Split(leftKey, ","), strings.Split(rightKey, ",")
 			if leftKey != rightKey && len(leftParts) == len(rightParts) {
 				for part := range leftParts {
-					_, leftValue, _ := strings.Cut(leftParts[part], "=")
+					column, leftValue, _ := strings.Cut(leftParts[part], "=")
 					_, rightValue, _ := strings.Cut(rightParts[part], "=")
-					if leftValue != rightValue && r4PreparedUUIDText.MatchString(leftValue) && r4PreparedUUIDText.MatchString(rightValue) {
+					uuids := r4PreparedUUIDText.MatchString(leftValue) && r4PreparedUUIDText.MatchString(rightValue)
+					numbers := r4PreparedIDMember(column) && r4PreparedDigits(leftValue) && r4PreparedDigits(rightValue)
+					if leftValue != rightValue && (uuids || numbers) {
 						if err := cfg.IDBinder.BindPair(leftValue, rightValue, "table:"+table+" key"); err != nil {
 							return err
 						}
@@ -319,6 +321,94 @@ func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observat
 		}
 	}
 	return nil
+}
+
+func r4PreparedDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, c := range value {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// r4PreparedObserveRows adds each row query answers, one row_to_json text each, to obs as table,
+// keyed by keyColumns' values, and answers the decoded rows.
+func r4PreparedObserveRows(t *testing.T, obs *r4Observation, table string, keyColumns []string, s *r4PreparedStack, query string, args ...any) []map[string]any {
+	t.Helper()
+	rows, err := s.Pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("%s read %s: %v", s.Role, table, err)
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("%s scan %s: %v", s.Role, table, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s decode %s row: %v", s.Role, table, err)
+		}
+		columns := decoded.(map[string]any)
+		parts := make([]string, len(keyColumns))
+		for index, column := range keyColumns {
+			parts[index] = fmt.Sprintf("%s=%v", column, columns[column])
+		}
+		r4PreparedObserveRow(obs, table, strings.Join(parts, ","), columns)
+		out = append(out, columns)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s rows %s: %v", s.Role, table, err)
+	}
+	return out
+}
+
+// r4PreparedPermitCopies permits, at every answer and table location of obs that holds exactly
+// value, H to hold value with its lone CRs written as LF: the copies of one newly prepared value.
+func r4PreparedPermitCopies(rule string, obs *r4Observation, value string) []r4PermittedTransform {
+	if !r4PreparedHoldsLoneCR(value) {
+		return nil
+	}
+	var out []r4PermittedTransform
+	var walk func(path string, node any, found func(path string))
+	walk = func(path string, node any, found func(path string)) {
+		switch v := node.(type) {
+		case string:
+			if v == value {
+				found(path)
+			}
+		case map[string]any:
+			for key, member := range v {
+				walk(path+"."+key, member, found)
+			}
+		case []any:
+			for index, element := range v {
+				walk(fmt.Sprintf("%s[%d]", path, index), element, found)
+			}
+		}
+	}
+	for name, answer := range obs.Answers {
+		if decoded, err := decodeStrictJSON(answer.Body); err == nil {
+			walk("$", decoded, func(path string) {
+				out = append(out, r4PreparedLineFeedsAt(rule, r4JSONLocation(name, path)))
+			})
+		}
+	}
+	for table, rows := range obs.Tables {
+		for _, row := range rows {
+			for column, member := range row.Columns {
+				walk(column, member, func(path string) {
+					out = append(out, r4PreparedLineFeedsAt(rule, r4TableLocation(table, row.Key, path)))
+				})
+			}
+		}
+	}
+	return out
 }
 
 // r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under
@@ -344,77 +434,74 @@ func r4PreparedObserveRequestKey(t *testing.T, obs *r4Observation, table, rowKey
 	return true
 }
 
-// r4PreparedWithoutColumn is obs with column left out of every table row. The core comparator
-// applies no compatibility rule to table rows, so a column that WB-1's storage clause covers (B's
-// newly stored answer gains write_recipients) is compared between W and B through the answer that
-// carries the same bytes, not its stored copy.
-func r4PreparedWithoutColumn(obs *r4Observation, column string) *r4Observation {
-	out := *obs
-	out.Tables = map[string][]r4TableRow{}
-	for table, rows := range obs.Tables {
-		for _, row := range rows {
-			columns := maps.Clone(row.Columns)
-			delete(columns, column)
-			out.Tables[table] = append(out.Tables[table], r4TableRow{Key: row.Key, Columns: columns})
+// r4PreparedWB1Sent is compatibility list v1's WB-1 under its direct-message recipient pattern
+// for a write that sent one copy to each session: known, one attempted session item per copy with
+// no item session_id, whose one attempt names the copy's message, target and session, attempt 1,
+// not kept, in the write's mode, and the write's message.created events in id order. Message ids,
+// sessions, modes, attempt numbers and event ids come from base's stored rows; each attempt's state
+// is read from stated, the B answer or stored answer the rule is for, because it is a state of
+// the instant that answer was made. It answers false where stated carries no write_recipients.
+func r4PreparedWB1Sent(t *testing.T, base *r4Observation, stated []byte, eventsTable, deliveriesTable string) (identifierCompatibilityRule, bool) {
+	t.Helper()
+	var answered struct {
+		WriteRecipients *struct {
+			Items []struct {
+				Attempts []struct {
+					ItemID string `json:"item_id"`
+					State  string `json:"state"`
+				} `json:"attempts"`
+			} `json:"items"`
+		} `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(stated, &answered); err != nil || answered.WriteRecipients == nil {
+		return identifierCompatibilityRule{}, false
+	}
+	states := map[string]string{}
+	for _, item := range answered.WriteRecipients.Items {
+		for _, attempt := range item.Attempts {
+			states[attempt.ItemID] = attempt.State
 		}
 	}
-	return &out
+	want := &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	for _, row := range base.Tables[eventsTable] {
+		if row.Columns["type"] != "message.created" {
+			continue
+		}
+		id, err := row.Columns["id"].(json.Number).Int64()
+		if err != nil {
+			t.Fatalf("%s event id: %v", eventsTable, err)
+		}
+		want.EventIDs = append(want.EventIDs, id)
+	}
+	for _, row := range base.Tables[deliveriesTable] {
+		messageID, _ := row.Columns["message_id"].(string)
+		sessionID, _ := row.Columns["session_id"].(string)
+		delivery, _ := row.Columns["delivery"].(string)
+		attempt, err := row.Columns["attempt"].(json.Number).Int64()
+		if err != nil {
+			t.Fatalf("%s attempt: %v", deliveriesTable, err)
+		}
+		session := sessionID
+		want.Items = append(want.Items, expectedRecipientItem{
+			Kind: "session", ID: sessionID, State: "attempted",
+			Attempts: []expectedRecipientAttempt{{
+				ItemID: messageID, Target: "session:" + sessionID, State: states[messageID], Delivery: delivery,
+				SessionID: &session, Kept: false, Attempt: attempt,
+			}},
+		})
+	}
+	return identifierCompatibilityRule{ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: want}, true
 }
 
-// r4PreparedWB1 applies compatibility list v1's WB-1 to each named answer of B that carries
-// write_recipients: W's fresh object answer lacks the member, and B's holds exactly the recipients
-// B's own answer names.
-func r4PreparedWB1(t *testing.T, cfg *r4ComparisonConfig, base *r4Observation, names ...string) {
-	t.Helper()
-	if cfg.AnswerConfigs == nil {
-		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+// r4PreparedDecodeMember is the top-level member name of a JSON object body, nil when the body is
+// no object or lacks it.
+func r4PreparedDecodeMember(body []byte, name string) any {
+	decoded, err := decodeStrictJSON(body)
+	if err != nil {
+		return nil
 	}
-	for _, name := range names {
-		answer, ok := base.Answers[name]
-		if !ok {
-			continue
-		}
-		var top struct {
-			WriteRecipients *struct {
-				Known bool `json:"known"`
-				Items []struct {
-					Kind      string  `json:"kind"`
-					ID        string  `json:"id"`
-					State     string  `json:"state"`
-					SessionID *string `json:"session_id"`
-					Attempts  []struct {
-						ItemID    string  `json:"item_id"`
-						Target    string  `json:"target"`
-						State     string  `json:"state"`
-						Delivery  string  `json:"delivery"`
-						SessionID *string `json:"session_id"`
-						Kept      bool    `json:"kept"`
-						Attempt   int64   `json:"attempt"`
-					} `json:"attempts"`
-				} `json:"items"`
-				EventIDs []int64 `json:"event_ids"`
-			} `json:"write_recipients"`
-		}
-		if err := json.Unmarshal(answer.Body, &top); err != nil || top.WriteRecipients == nil {
-			continue
-		}
-		want := &expectedWriteRecipients{Known: top.WriteRecipients.Known, Items: []expectedRecipientItem{}, EventIDs: top.WriteRecipients.EventIDs}
-		for _, item := range top.WriteRecipients.Items {
-			expected := expectedRecipientItem{Kind: item.Kind, ID: item.ID, State: item.State, SessionID: item.SessionID}
-			for _, attempt := range item.Attempts {
-				expected.Attempts = append(expected.Attempts, expectedRecipientAttempt{
-					ItemID: attempt.ItemID, Target: attempt.Target, State: attempt.State, Delivery: attempt.Delivery,
-					SessionID: attempt.SessionID, Kept: attempt.Kept, Attempt: attempt.Attempt,
-				})
-			}
-			want.Items = append(want.Items, expected)
-		}
-		answerCfg := cfg.AnswerConfigs[name]
-		answerCfg.CompatRules = append(answerCfg.CompatRules, identifierCompatibilityRule{
-			ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: want,
-		})
-		cfg.AnswerConfigs[name] = answerCfg
-	}
+	object, _ := decoded.(map[string]any)
+	return object[name]
 }
 
 // r4PreparedJSONHoldsLoneCR reports whether any string a JSON body decodes to holds a lone CR.

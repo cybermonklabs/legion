@@ -172,6 +172,10 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 			body := r4PreparedJSON(t, map[string]any{"body": "R4 broadcast fixture", "delivery": "aside", "session_ids": ids})
 			s.quiesce(t, role.Name+" before broadcast "+prefix)
 			before := captureR4Probes(t, s.Probes)
+			var lastEvent int64
+			if err := s.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&lastEvent); err != nil {
+				t.Fatal(err)
+			}
 			answer := r4PreparedSendBroadcast(t, obs, prefix+"create", s, body, key, "")
 			wantStatus, wantCode := http.StatusCreated, ""
 			if refusal {
@@ -215,6 +219,18 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 			}
 			if !r4PreparedObserveRequestKey(t, obs, prefix+"request_keys", "idempotency_key="+key, s, key) {
 				t.Errorf("%s broadcast-title/%s %s: the keyed broadcast left no request_keys row", role.Name, name, prefix)
+			}
+			r4PreparedObserveRows(t, obs, prefix+"events", []string{"id"}, s, `
+				select row_to_json(r)::text from (
+					select id, type, actor, payload, notify from events where id > $1 order by id
+				) r`, lastEvent)
+			if broadcastID, _ := r4PreparedDecodeMember(answer.body, "id").(string); broadcastID != "" {
+				r4PreparedObserveRows(t, obs, prefix+"message_deliveries", []string{"message_id", "attempt"}, s, `
+					select row_to_json(r)::text from (
+						select d.message_id, d.attempt, d.delivery, d.session_id, d.state, d.error, d.duplicate
+						from message_deliveries d join messages m on m.id = d.message_id
+						where m.broadcast_id = $1 order by m.broadcast_position, d.attempt
+					) r`, broadcastID)
 			}
 			r4PreparedObserveListenerTitle(t, obs, prefix+"listener", s, variant.sessionID)
 			r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d status=%d", role.Name, name, index, answer.status),
@@ -280,18 +296,38 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, name string
 			}
 		}
 	}
+	// WB-1 covers the fresh create answer and, where the key holds that answer, its stored copy.
+	// new-recovery's stored answer is the recovered one and its replay answers from recovery,
+	// which compatibility list v1 maps to no broadcast route, so those take no rule.
 	var wToB r4ComparisonConfig
-	var wBase *r4Observation
 	if wObs != nil && bObs != nil {
-		wObs = r4PreparedWithoutColumn(wObs, "response")
-		wBase = r4PreparedWithoutColumn(bObs, "response")
-		var names []string
-		for answerName := range bObs.Answers {
-			names = append(names, answerName)
+		wToB.AnswerConfigs = map[string]identifierComparisonConfig{}
+		for index := range variants {
+			prefix := fmt.Sprintf("v%d|", index)
+			events, deliveries := prefix+"events", prefix+"message_deliveries"
+			if rule, ok := r4PreparedWB1Sent(t, bObs, bObs.Answers[prefix+"create"].Body, events, deliveries); ok {
+				answerCfg := wToB.AnswerConfigs[prefix+"create"]
+				answerCfg.CompatRules = append(answerCfg.CompatRules, rule)
+				wToB.AnswerConfigs[prefix+"create"] = answerCfg
+			}
+			if name != "fresh-201" {
+				continue
+			}
+			row := "idempotency_key=" + fmt.Sprintf("r4p-bc-%s-%d", name, index)
+			for _, stored := range bObs.Tables[prefix+"request_keys"] {
+				body, err := json.Marshal(stored.Columns["response"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rule, ok := r4PreparedWB1Sent(t, bObs, body, events, deliveries); ok && stored.Key == row {
+					wToB.TableCompatRules = append(wToB.TableCompatRules, r4TableCompatibilityRule{
+						Location: r4TableLocation(prefix+"request_keys", row, "response"), JSONPath: "$", Rule: rule,
+					})
+				}
+			}
 		}
-		r4PreparedWB1(t, &wToB, bObs, names...)
 	}
-	r4PreparedCompare(t, "broadcast-title/"+name, wObs, wBase, bObs, hObs, wToB, r4ComparisonConfig{Permitted: permitted})
+	r4PreparedCompare(t, "broadcast-title/"+name, wObs, nil, bObs, hObs, wToB, r4ComparisonConfig{Permitted: permitted})
 }
 
 // r4PreparedBroadcastHistorical has B store two identical broadcasts whose excluded session's
