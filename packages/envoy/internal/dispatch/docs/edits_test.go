@@ -1074,8 +1074,14 @@ func TestApplyOperationMovesABlockToAnAnchor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if markdown != test.want {
-				t.Fatalf("after %s = %q, want %q", test.name, markdown, test.want)
+			want := markdownReading(t, test.want)
+			if len(next.Children) != len(want.Children) || !markdownReading(t, markdown).Equal(want) {
+				t.Fatalf("after %s = %q, want its reading %q", test.name, markdown, test.want)
+			}
+			for index, child := range want.Children {
+				if child.ID() == "decision" && next.Children[index].ID() != "decision" {
+					t.Fatalf("after %s, block %d is %s %q, want the block decision there", test.name, index, next.Children[index].Type, next.Children[index].ID())
+				}
 			}
 		})
 	}
