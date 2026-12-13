@@ -1956,6 +1956,8 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
 var dispatchTestParallelism = 8
 
+var twoBuildCLIDir string
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
 // parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
@@ -1992,6 +1994,14 @@ func TestMain(m *testing.M) {
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if twoBuildCLIDir != "" {
+			if err := os.RemoveAll(twoBuildCLIDir); err != nil {
+				fmt.Fprintf(os.Stderr, "remove the current CLI bundle: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
