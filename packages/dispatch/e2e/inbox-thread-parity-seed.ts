@@ -184,7 +184,8 @@ export async function seedThreadParity(
     if (kind === "agent") {
       await sql(
         `delete from user_agent_read where login = 'alice' and session_id = ${sqlLiteral(THREAD_SESSION.session_id)}`,
-        `delete from user_agent_state where login = 'alice' and session_id = ${sqlLiteral(THREAD_SESSION.session_id)}`
+        `delete from user_agent_state where login = 'alice' and session_id = ${sqlLiteral(THREAD_SESSION.session_id)}`,
+        `delete from user_agent_reply_read where login = 'alice' and session_id = ${sqlLiteral(THREAD_SESSION.session_id)}`
       );
       await sql(`insert into user_agent_reply_read (login, session_id, reply_id)
         select 'alice', ${sqlLiteral(THREAD_SESSION.session_id)}, id from messages where id in (${ids.slice(0, 6).map(sqlLiteral).join(",")}) on conflict do nothing`);

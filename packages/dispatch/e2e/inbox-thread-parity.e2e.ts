@@ -368,6 +368,7 @@ for (const kind of [
         : undefined;
     const expectedAgent =
       agentRow?.kind === "agent" ? [...(agentRow.unread_reply_ids ?? [])].sort() : [];
+    if (kind === "agent") expect(expectedAgent).toEqual(thread.members.slice(6).sort());
     await page.addInitScript(() => {
       document.addEventListener("DOMContentLoaded", () => {
         const style = document.createElement("style");
@@ -511,17 +512,67 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
       surface: await readThreadSurface(page),
     });
     await sql("update projects set visibility = 'private' where key = 'PRESS'");
-    const denied = await context.request.get(`/api/v1/comments/${thread.id}`);
-    expect(denied.status()).toBe(404);
-    const deniedDocument = await context.request.get(
-      `/api/v1/artifacts/${seed.press.documentId}/comments`
+    const paths = [
+      `/api/v1/issues/${seed.press.issue}/comments`,
+      `/api/v1/artifacts/${seed.press.documentId}/comments`,
+      `/api/v1/comments/${thread.id}`,
+      `/api/v1/issues/${seed.press.issue}/messages/${seed.threads["issue-message"].id}`,
+      "/api/v1/me/replies?state=inbox",
+    ];
+    const sanitize = (value: unknown): Json => {
+      if (value === null || typeof value !== "object") return value as Json;
+      if (Array.isArray(value)) return value.map(sanitize);
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [
+          key,
+          /(?:^|_)(?:body|text|quote|question|title|summary|description|content|tree|preview|filename|name|url|path)(?:_|$)/.test(
+            key
+          )
+            ? "[redacted]"
+            : sanitize(item),
+        ])
+      );
+    };
+    const access = await Promise.all(
+      paths.map(async (path) => {
+        const response = await context.request.get(path);
+        const body = await response.json();
+        return { path, status: response.status(), body };
+      })
     );
-    expect(deniedDocument.status()).toBe(404);
-    const listed = await context.request.get("/api/v1/me/replies");
-    expect(JSON.stringify(await listed.json())).not.toContain(thread.id);
+    await info.attach("owner-access-responses", {
+      body: JSON.stringify(
+        access.map(({ path, status, body }) => ({ path, status, body: sanitize(body) })),
+        null,
+        2
+      ),
+      contentType: "application/json",
+    });
+    const listed = (access[4].body.rows ?? []).some(
+      (row: { thread_id?: string }) => row.thread_id === thread.id
+    );
+    const inboxRead = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox";
+    });
+    await page.reload();
+    await (await inboxRead).finished();
+    if (listed && access[readerKind === "issue-comment" ? 0 : 1].status === 200)
+      await openParityThread(page, seed, thread);
+    const threadDrawn = await inboxPane(page).locator(threadSelector(thread)).first().isVisible();
+    await info.attach("owner-access-inbox", {
+      body: JSON.stringify({ listed, threadDrawn }),
+      contentType: "application/json",
+    });
+    await expect(inboxPane(page).locator(threadSelector(thread))).toHaveCount(0);
+    expect(access[0].status).toBe(404);
+    expect(access[1].status).toBe(404);
+    expect(access[2].status).toBe(404);
+    expect(access[3].status).toBe(404);
+    expect(listed).toBe(false);
     records.push({
       key: `reader/${readerKind}/bob/access`,
-      evidence: { issue: denied.status(), document: deniedDocument.status(), listed: false },
+      evidence: { issue: access[2].status, document: access[1].status, listed, threadDrawn },
     });
     await writeParity(info, records);
   });
