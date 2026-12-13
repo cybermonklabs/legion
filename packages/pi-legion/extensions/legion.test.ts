@@ -22,6 +22,7 @@ import {
   isGithubDefaultBranchWorkflowSubject,
   LEGION_ROLES,
   type LegionRole,
+  type LegionStepRole,
   LISTENER_CALL_ATTEMPTS,
   roleToken,
   slackMentionTopic,
@@ -60,6 +61,7 @@ import type {
   RegisteredTool,
   SessionContext,
   ZodNumberProperty,
+  ZodStringProperty,
 } from "@legion/pi-shared/pi-types";
 import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
@@ -651,13 +653,14 @@ async function createPi(
   const models: HostModels = { set: [], current: "anthropic/claude-opus-5-5", failures: [] };
   const title: HostTitle = { set: [] };
   const activeTools = ["read", "task", "wait"];
-  const property = (): ZodNumberProperty => ({
+  const property = (): ZodNumberProperty & ZodStringProperty => ({
     optional: property,
     nullable: property,
     describe: property,
     int: property,
     min: property,
     max: property,
+    regex: property,
   });
   const optional = property;
   process.env.ENVOY_NATS_URL = "nats://nats-under-test:4222";
@@ -941,7 +944,7 @@ interface ClaimPane {
     readonly claimToken: string;
     readonly tree: IssueKey;
     readonly issue: IssueKey;
-    readonly role: LegionRole;
+    readonly role: LegionStepRole;
     readonly generation: number;
     readonly secret: string;
     readonly promptAgents: readonly string[];
@@ -991,7 +994,7 @@ interface ClaimPane {
  * carries when it starts. `bindEnvoy: false` loads legion.ts alone (`createPi`'s option). Nothing
  * runs until `start()`; `bootPane` is the started pane. */
 async function claimPane(options: {
-  readonly role: LegionRole;
+  readonly role: LegionStepRole;
   readonly tree?: IssueKey;
   readonly issue?: IssueKey;
   readonly sessionId?: string;
@@ -1299,6 +1302,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
+    // A role of the deployment (the deployment roles' contract entry), `checker`, works a step as a
+    // phase worker does.
+    const checker = classifySession({
+      LEGION_ROLE: "checker",
+      LEGION_TREE: "REPO-42",
+      LEGION_ISSUE: "REPO-43",
+    });
+    expect(checker).toEqual({
+      kind: "phase-worker",
+      role: "checker",
+      tree: "REPO-42",
+      issue: "REPO-43",
+    });
     expect(classifySession({})).toEqual({ kind: "not-legion" });
   });
   test("classifies the controller by LEGION_CONTROLLER alone, ignoring a redundant LEGION_ROLE=controller", () => {
@@ -1306,6 +1322,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       kind: "controller",
     });
   });
+  // A name outside the role grammar, `^[a-z][a-z0-9-]{0,31}$`, is no role: `explorer` would be a
+  // role of the deployment, a phase worker.
   test("rejects a LEGION_ROLE outside the issue-role grammar", () => {
     expect(() => classifySession({ LEGION_ROLE: "invalid_role", LEGION_TREE: "REPO-42" })).toThrow(
       'LEGION_ROLE "invalid_role" is not an issue role'
@@ -2856,7 +2874,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7086-7092`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:7111-7117`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -2984,18 +3002,18 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // The first run of a restored session stops before calling the model, as Oh My Pi's router
-    // stops a run that no route may serve. The plugin has not seen the restored refusal before, so
-    // only the stop pass says the run has no reply. The run sent no provider request, so it
-    // reports refused in the plugin's own words, with none of the restored refusal's code or
-    // status (`src/turn-outcome.ts`). The next run's request (`before_provider_request`) makes its
-    // end, with no reply either, clean.
+    // stops a run that no route may serve, and records the input it was stopped with. The plugin
+    // has not seen the restored refusal before, so only the stop pass says the run has no reply.
+    // The run owed a request for that input and sent none, so it reports refused in the plugin's
+    // own words, with none of the restored refusal's code or status (`src/turn-outcome.ts`). The
+    // next run's request (`before_provider_request`) makes its end, with no reply either, clean.
     test("a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal", async () => {
       const worker = await bootStalling({});
       const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
       const noReply = { ...settlingOn(""), last_assistant_message: undefined };
       await worker.starts();
       await hook(worker.handlers, "session_stop")(noReply, worker.context);
-      await worker.ends({ messages: [reply] });
+      await worker.ends({ messages: [reply, { role: "user" }] });
       expect(turnOutcomes(worker)).toHaveLength(1);
       expect(turnOutcomes(worker)[0]).toMatchObject({
         sequence: 1,
@@ -4597,7 +4615,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      */
     const capabilitySession = async (
       options: {
-        readonly role?: LegionRole;
+        readonly role?: LegionStepRole;
         readonly sessionId?: string;
         readonly idle?: () => boolean;
         readonly host?: Partial<CapabilityHost>;
@@ -4767,6 +4785,25 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await session.reported(1);
         expect(measurements(session.calls), `the ${role} measures at tick ${due}`).toBe(1);
       }
+    });
+
+    // A role of the deployment (the deployment roles' contract entry) comes due after the six, at
+    // the twelfth tick, so a pod's roles still start their attempts on ticks of their own.
+    test("a role of the deployment comes due after the six, at the twelfth tick", async () => {
+      const due = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.length;
+      expect(due).toBe(12);
+      const session = await capabilitySession({
+        role: "checker",
+        sessionId: "ses_capability_checker",
+      });
+
+      await ticks(session.pane, due - 1);
+      await drain();
+      expect(measurements(session.calls), `the checker measures before tick ${due}`).toBe(0);
+
+      await ticks(session.pane, 1);
+      await session.reported(1);
+      expect(measurements(session.calls), `the checker measures at tick ${due}`).toBe(1);
     });
 
     // Both budgets are timers of this process (`withinBudget` in `@legion/pi-shared/daemon-client`),

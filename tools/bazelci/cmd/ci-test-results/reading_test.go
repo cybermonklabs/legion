@@ -462,6 +462,30 @@ func TestValidateReadingTakesOneMergeRelativeWindow(t *testing.T) {
 	if err := m.validate(); err == nil {
 		t.Error("a reading with another binding declaration is accepted")
 	}
+	for _, c := range []struct {
+		name  string
+		field string
+	}{
+		{"moves", `[{"test":"TestMoved","from":"internal/base","to":"internal/head"}]`},
+		{"pull_request", `{"number":12,"base_ref":"main"}`},
+		{"suites", `[{"suite":"envoy-go","slow":false}]`},
+		{"input_exceptions", `[{"reports":["head"],"keys":["migration-base"]}]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := manifest("ci-reading-v23", readingInput{Start: "2026-12-08T15:08:03Z", Merges: 100})
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = append(raw[:len(raw)-1], []byte(`,"`+c.name+`":`+c.field+`}`)...)
+			if err := decodeStrict(raw, m); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.validate(); err == nil {
+				t.Errorf("a reading with %s is accepted", c.name)
+			}
+		})
+	}
 }
 
 func TestReadingFloorsKeepAThird(t *testing.T) {
@@ -504,10 +528,14 @@ func TestReadingOptionsRefuseWhatTheProfileDoesNotTake(t *testing.T) {
 	}{
 		{"proof", "kept-go-v9", reading, "no other profile takes it"},
 		{"proof", "race-api-976", reading, "no other profile takes it"},
+		{"proof", "same-suite-v1", reading, "no other profile takes it"},
+		{"proof", "runs-recorded-v1", reading, "no other profile takes it"},
 		{"proof", "ci-reading-v23", readingOptions{}, "needs --reading-limit"},
 		{"proof", "ci-reading-v18", reading, ""},
 		{"proof", "kept-go-v9", readingOptions{}, ""},
 		{"proof", "race-api-976", readingOptions{}, ""},
+		{"proof", "same-suite-v1", readingOptions{}, ""},
+		{"proof", "runs-recorded-v1", readingOptions{}, ""},
 		{"diagnose", "ci-reading-v23", readingOptions{cacheDir: "cache"}, "only record takes --cache-dir"},
 		{"record", "kept-go-v9", readingOptions{}, "record runs only a reading profile"},
 		{"record", "ci-reading-v23", readingOptions{cacheDir: "cache"}, ""},

@@ -91,7 +91,7 @@ func (m *proofManifest) validateReading() error {
 	}
 	declared := m.Binding
 	declared.Consumer, declared.Population = "", ""
-	if len(m.Sources) != 0 || len(m.Reports) != 0 || m.Race != nil || m.BaseSHA != "" || m.HeadSHA != "" || !reflect.DeepEqual(m.Options, readerOptions{}) || !reflect.DeepEqual(declared, consumerBinding{}) {
+	if len(m.Sources) != 0 || len(m.Reports) != 0 || m.Race != nil || len(m.Moves) != 0 || m.PullRequest != nil || len(m.Suites) != 0 || len(m.InputExceptions) != 0 || m.BaseSHA != "" || m.HeadSHA != "" || !reflect.DeepEqual(m.Options, readerOptions{}) || !reflect.DeepEqual(declared, consumerBinding{}) {
 		return fmt.Errorf("a reading profile takes only its reading window and the consumer and population, no sources, reports, commits, options or other binding")
 	}
 	w := m.Reading
