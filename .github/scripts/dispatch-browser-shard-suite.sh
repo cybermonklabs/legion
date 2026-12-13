@@ -5,7 +5,7 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs>
+#   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs>
 #
 # <shard> is this leg's number out of the job's legs, the shard job's `${{ matrix.shard }}`: it
 # is the `--shard` numerator below, and it names the blob report this leg writes, the row count
@@ -16,15 +16,12 @@
 # held to the `@pr` rows and whether it is held to the references lane's spec files.
 # An unknown lane ends the script. Each execution starts its own file store and uses a fresh
 # temporary directory, including when a references target follows a pull-request target.
-# <connections> is the connection limit each stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
 # <legs> is how many legs the shard job runs, its `${{ strategy.job-total }}`: the `--shard`
 # denominator below. The job's matrix is the one place the count is written, and this argument
 # is how it reaches Playwright
 # (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen).
 #
-# All four are arguments rather than keys of the step's `env:`, for the reason
+# All three are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives.
 #
@@ -32,29 +29,31 @@
 # config and reporter paths below are read from. The workflow bounds the target's execution.
 #
 # It reads $RUNNER_TEMP as the parent of its private runtime directory and $GITHUB_WORKSPACE
-# as the checkout holding the sampler and prepared binaries. Reports and diagnostic records
-# leave through $TEST_UNDECLARED_OUTPUTS_DIR, not through the caller's temporary directory.
+# as the checkout holding the sampler. Reports and diagnostic records leave through
+# $TEST_UNDECLARED_OUTPUTS_DIR, not through the caller's temporary directory. What Bazel built for
+# the leg, the web dist, the stacks' binaries, the connections each stack's Postgres must allow and
+# on the full lane the historical web dist, reaches it in the variables
+# .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP, $GITHUB_WORKSPACE and $TEST_UNDECLARED_OUTPUTS_DIR
-# set, and $DISPATCH_E2E_LEGACY_WEB_DIST too for the full lane:
-#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
+# Run from packages/dispatch, with $RUNNER_TEMP, $GITHUB_WORKSPACE, $TEST_UNDECLARED_OUTPUTS_DIR and
+# those variables set:
+#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 6
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
 # (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
 set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
-    "lane, the stacks' connection limit and the job's leg count:" \
+    "lane and the job's leg count:" \
     ".github/scripts/dispatch-browser-shard-suite.sh" \
-    "<shard> <pull-request|full|references> <connections> <legs>. It was given: $*"
+    "<shard> <pull-request|full|references> <legs>. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 4 ] || usage "$@"
+[ "$#" -eq 3 ] || usage "$@"
 shard=$1
 lane=$2
-connections=$3
-legs=$4
+legs=$3
 [[ "$legs" =~ ^[1-9][0-9]*$ ]] || {
   echo "::error::<legs> is the shard job's leg count, \${{ strategy.job-total }}, a positive" \
     "whole number, not '$legs'"
@@ -62,7 +61,8 @@ legs=$4
 }
 
 [ "$lane" != full ] ||
-  : "${DISPATCH_E2E_LEGACY_WEB_DIST:?prepare and declare the historical dashboard before running a full-lane shard}"
+  : "${DISPATCH_E2E_LEGACY_WEB_DIST:?the full lane reads the historical dashboard: run the target command, which starts with dispatch-browser-built-inputs.sh --legacy-web-build}"
+: "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
 # Keep socket paths short enough for the harness's Postgres Unix sockets. The runner's
 # temporary directory is short; Bazel's TEST_TMPDIR can exceed the socket path limit.
@@ -174,14 +174,6 @@ sampler=$!
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
-export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which run-server.sh, run-signin-issuer.sh and run-broker.sh
-# execute instead of building: the server and the sign-in issuer by their paths, the broker's
-# three by the directory that holds them.
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
-export DISPATCH_E2E_ISSUER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"

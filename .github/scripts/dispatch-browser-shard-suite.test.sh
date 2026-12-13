@@ -268,7 +268,7 @@ start_suite() {
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
       RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
       "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
-      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh 1 "$LANE" '\''${DISPATCH_E2E_PG_CONNECTIONS}'\'' 6'
+      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh 1 "$LANE" 6'
   ) > "$dir/log" 2>&1 &
   wrapper=$!
 }

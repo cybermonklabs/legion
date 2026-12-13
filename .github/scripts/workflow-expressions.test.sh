@@ -725,18 +725,18 @@ class BrowserProducerAdmission(unittest.TestCase):
         return {name for name, job in document["jobs"].items()
                 if runs(job, Evaluator(context), f"browser job {name}")}
 
-    def test_each_consumer_keeps_only_its_producers_and_merge(self):
+    def test_each_consumer_keeps_only_its_jobs_and_merge(self):
         for lane, unit, expected in (
             ("pull-request", None, set()),
-            ("pull-request", "ask-card", {"dashboard", "ask-card"}),
-            ("pull-request", "embedder", {"dashboard", "embedder"}),
-            ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
-            ("full", "visual", {"dashboard", "visual"}),
-            ("full", "multiprocess", {"dashboard", "multiprocess"}),
-            ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
-            ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("full", "embedder", {"dashboard", "embedder"}),
+            ("pull-request", "ask-card", {"ask-card"}),
+            ("pull-request", "embedder", {"embedder"}),
+            ("pull-request", "shard", {"shard", "merge"}),
+            ("pull-request", "references", {"shard", "merge-references"}),
+            ("full", "visual", {"visual"}),
+            ("full", "multiprocess", {"multiprocess"}),
+            ("full", "alone", {"alone", "merge"}),
+            ("full", "shard", {"shard", "merge"}),
+            ("full", "embedder", {"embedder"}),
             ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
@@ -744,8 +744,8 @@ class BrowserProducerAdmission(unittest.TestCase):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
-            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("pull-request", {"shard", "embedder", "ask-card", "merge"}),
+            ("full", {"shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
@@ -807,16 +807,8 @@ class BrowserProducerAdmission(unittest.TestCase):
                 if step.get("uses") == "./.github/actions/bazel-test":
                     self.assertLessEqual(set(step.get("with", {})), set(action["inputs"]))
 
-    def test_missing_producer_and_widened_merge_controls(self):
+    def test_widened_merge_control(self):
         units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
-        no_dashboard = yaml.safe_load(self.path.read_text())
-        gate = no_dashboard["jobs"]["dashboard"]["if"]
-        old = f"{units}['references'] != null || {units}['ask-card'] != null"
-        self.assertEqual(gate.count(old), 1)
-        no_dashboard["jobs"]["dashboard"]["if"] = gate.replace(old, f"{units}['references'] != null")
-        admitted = self.admitted(no_dashboard, self.context("pull-request", "ask-card"))
-        self.assertNotIn("dashboard", admitted)
-        self.assertIn("ask-card", admitted)
         no_selection = yaml.safe_load(self.path.read_text())
         gate = no_selection["jobs"]["merge"]["if"]
         old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"

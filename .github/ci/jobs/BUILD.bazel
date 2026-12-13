@@ -596,7 +596,6 @@ job_steps_test(
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-alone-record.sh",
         "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
@@ -610,12 +609,11 @@ job_steps_test(
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
         "//.github/scripts:fetch-main-history.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         # The shard job's step "Publish the declared Bun checkout install".
         "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
-        "//packages/dispatch:e2e/legacy-web-dist.ts",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
@@ -639,7 +637,6 @@ job_steps_test(
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
@@ -649,12 +646,11 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         # The shard job's step "Publish the declared Bun checkout install".
         "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
-        "//packages/dispatch:e2e/legacy-web-dist.ts",
         "//packages/envoy:go.mod",
     ],
 )

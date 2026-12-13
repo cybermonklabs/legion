@@ -15,10 +15,7 @@ runtime_inputs=$("$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" services \
 while IFS='=' read -r name value; do export "$name=$value"; done <<<"$runtime_inputs"
 out="$RUNNER_TEMP/bazel-test/$job-shard-$shard"
 mkdir -p "$out"
-legacy_flags=()
-[ "$lane" != full ] || legacy_flags+=(--test_env=DISPATCH_E2E_LEGACY_WEB_DIST)
 bazel test --config=ci \
-  "${legacy_flags[@]}" --test_env=DISPATCH_E2E_PG_CONNECTIONS \
   --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
   --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \
   --remote_download_outputs=all --build_event_json_file="$out/bep.json" \

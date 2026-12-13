@@ -207,20 +207,15 @@ func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
 	t.Setenv("BROWSER_IMAGE", "example/browser@sha256:"+strings.Repeat("a", 64))
 	t.Setenv("BROWSER_CONTAINER_OPTIONS", "--init")
 	for _, c := range []struct {
-		lane, connections, want string
-		unset                   []string
+		lane, want string
+		unset      []string
 	}{
-		{"references", "", "CONNECTIONS is not set", []string{"CONNECTIONS"}},
-		{"references", "many", `CONNECTIONS is "many", not a whole number`, nil},
-		{"pull-request", "100", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
-		{"pull-request", "100", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
-		{"full", "100", "DISPATCH_E2E_LEGACY_WEB_DIST is not set", []string{"DISPATCH_E2E_LEGACY_WEB_DIST"}},
-		// Every variable is set; the empty working directory holds none of the prepared bytes.
-		{"references", "100", "browser executable is missing or not executable: packages/envoy/out/dispatch-e2e-broker/dispatch", nil},
+		{"pull-request", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
+		{"references", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
+		// Every variable is set; the empty working directory holds none of the prepared contracts.
+		{"full", "browser runtime input is missing or empty: packages/contracts/dist", nil},
 	} {
 		t.Run(c.want, func(t *testing.T) {
-			t.Setenv("CONNECTIONS", c.connections)
-			t.Setenv("DISPATCH_E2E_LEGACY_WEB_DIST", "/nowhere/web")
 			for _, name := range c.unset {
 				t.Setenv(name, "")
 				os.Unsetenv(name)

@@ -17,10 +17,8 @@
 // "dispatch-browser" that a Dispatch browser shard of <lane> (full, pull-request or references)
 // starts itself, for services' --images-json and --settings-json
 // (runtimeinputs.BrowserService). It runs from the checkout's root and reads the environment:
-// CONNECTIONS, the connection limit of each stack's PostgreSQL; BROWSER_IMAGE and
-// BROWSER_CONTAINER_OPTIONS, the shard job's container image and options; on the full lane
-// DISPATCH_E2E_LEGACY_WEB_DIST, the historical dashboard's directory; and PATH, for the leg's
-// tools. The PostgreSQL server is runtimeinputs.PostgreSQLServerBinaries.
+// BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container image and options, and
+// PATH, for the leg's tools. The PostgreSQL server is runtimeinputs.PostgreSQLServerBinaries.
 //
 // Exit codes: 0 done, 1 a failure, 2 a usage error. Only the lines go to standard output;
 // a failure prints none of them and leaves the --bazelrc file as it was.
@@ -34,7 +32,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
@@ -130,14 +127,6 @@ func browser(lane string) (string, error) {
 		}
 		return value, nil
 	}
-	text, err := required("CONNECTIONS")
-	if err != nil {
-		return "", err
-	}
-	connections, err := strconv.Atoi(text)
-	if err != nil {
-		return "", fmt.Errorf("browser: CONNECTIONS is %q, not a whole number", text)
-	}
 	image, err := required("BROWSER_IMAGE")
 	if err != nil {
 		return "", err
@@ -146,20 +135,12 @@ func browser(lane string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var legacy string
-	if lane == "full" {
-		if legacy, err = required("DISPATCH_E2E_LEGACY_WEB_DIST"); err != nil {
-			return "", err
-		}
-	}
 	images, settings, err := runtimeinputs.BrowserService(runtimeinputs.Browser{
 		Lane:             lane,
 		Root:             ".",
 		Path:             os.Getenv("PATH"),
 		Image:            image,
 		ContainerOptions: options,
-		Connections:      connections,
-		LegacyDashboard:  legacy,
 		PostgreSQLBin:    runtimeinputs.PostgreSQLServerBinaries,
 	})
 	if err != nil {
