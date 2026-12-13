@@ -218,6 +218,7 @@ async function checkLoad(
   side: "base" | "head",
   seen: Set<number>
 ): Promise<void> {
+  // The init script fixes this load-time record before page scripts; waiting cannot change it.
   const load = await page.evaluate(() => window.__dispatchShallowLoad);
   if (load === undefined) {
     reading.problems.push(`the ${side} has no load-time viewport record`);
