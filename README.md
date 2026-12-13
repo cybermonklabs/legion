@@ -165,3 +165,9 @@ No file on this branch came from a Bun run in this pod after 09:50:12Z: every Bu
 - A cursor declared before the commit and fetched after it does not see the row.
 - With `-c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'`, or the startup option `default_transaction_isolation`, the second statement does not see the row, and an insert is refused as in a read-only transaction.
 - `statement_timeout` applies to each statement: under a 1.5 s timeout, two statements of 1 s each pass in one 2 s transaction, and one statement of 2 s is cancelled.
+
+## Client stand-ins (c-clients)
+
+`clients/standins.sh <repo> <package>@<version>...` groups published client builds by the code that reads asks, carries text and marks, and encodes edits: each build's tag commit, the SHA-256 of its published `dist/dispatch.js`, the tree ids at that commit of `packages/contracts/src`, `packages/envoy-client/src` and `packages/pi-envoy/extensions` (AskGate's sources), and, with `STANDINS_MODULES=<dir>`, the SHA-256 of each contracts and envoy-client module inside the bundle.
+`clients/sample/` is its run on `pi-envoy@22.0.0` and `claude-envoy@7.0.0`, both tagged at `main` `49c6a355`: their bundles differ (each host bundles with its own build, which keeps other unused exports), while every ask-reading module (`dispatch-block-reader.ts`, `dispatch-block-ref.ts`, `askgate-new-asks.ts`, `typed-block-opener.ts`, `text-asks.ts`, `decision-blocks.ts`) has one hash in both.
+The builds to group come from the deployment's inventory (`daemon-release-gate.sh --clients`, `legacy-subjects-gate.sh`), which an INFRA agent reads.
