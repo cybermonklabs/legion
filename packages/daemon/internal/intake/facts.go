@@ -3709,9 +3709,10 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	var result Result
 	var marked bool
-	scope, overridden := scopeOf(fact)
+	// The fallback census leaves out a fact whose scope a test seam chose (UseScopeOverride).
+	_, overridden := scopeOf(fact)
 	ctx = treelock.WithFact(ctx, strings.TrimPrefix(fmt.Sprintf("%T", fact), "intake."), !overridden)
-	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), scope, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), ScopeOf(fact), func(ctx context.Context, tx pgx.Tx) error {
 		result, marked = Result{}, false
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {

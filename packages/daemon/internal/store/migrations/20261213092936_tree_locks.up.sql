@@ -108,6 +108,8 @@
 --   end loop;
 --   return null;
 -- end $$;
+-- drop trigger production_checks_tree_fence on production_checks;
+-- create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('tree', 'tree');
 -- delete from schema_version where version = 20261213092936;
 -- commit;
 drop function legion_take_trees(text, text[], text[], text[], text[], int[], text[], text[], text[]);
@@ -253,3 +255,8 @@ begin
   end if;
   return null;
 end $$;
+
+-- A production check's tree column names the tree its issue was in when the check opened, and a
+-- move leaves it stale, so the fence reads the row's issue instead (record's FenceClasses).
+drop trigger production_checks_tree_fence on production_checks;
+create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('issue', 'issue');
