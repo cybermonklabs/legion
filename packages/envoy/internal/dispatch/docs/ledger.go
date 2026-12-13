@@ -1937,6 +1937,19 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	return read.Tree
 }
 
+// versionReadOf is the positioned read the same read-back made (pmdoc.VersionRead), under
+// ReadBackOf's rule: only for the markdown that read-back read.
+func (l *Ledger) versionReadOf(artifactID, markdown string) *pmdoc.VersionRead {
+	if l == nil {
+		return nil
+	}
+	read, held := l.readBacks[artifactID]
+	if !held || read.Markdown != markdown {
+		return nil
+	}
+	return read.Read
+}
+
 // publish applies the committed transaction's live writes to their rooms and broadcasts them.
 // Each update is already durable, so the room's own persistence of it is suppressed. A room that
 // cannot take its update is failed, and reloads the durable document on its next access.

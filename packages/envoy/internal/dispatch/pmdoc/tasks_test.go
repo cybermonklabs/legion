@@ -90,9 +90,8 @@ func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 
 // A stored version whose table the Proof schema refuses still has its task items counted. The
 // shape is LEGION-130's stored spec on the first deploy: a code span holding bare pipes in a row
-// of a two-column table, which goldmark reads as six cells, so ParseRendering refuses the whole
-// document (markWideRows) and the reconciliation reported no progress at all for it; LEGION-36
-// and LEGION-179 failed the same way with three and five cells.
+// of a two-column table, which reads as six cells, and the reconciliation reported no progress at
+// all for it; LEGION-36 and LEGION-179 failed the same way with three and five cells.
 func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	t.Parallel()
 	const markdown = "## Requirements\n\n" +

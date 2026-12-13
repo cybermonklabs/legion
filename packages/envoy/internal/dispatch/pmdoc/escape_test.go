@@ -171,12 +171,6 @@ func TestRenderEscapesBlockFormsInAListNestedInABlockquote(t *testing.T) {
 	}
 }
 
-// GFM reads a single tilde as strikethrough too, and refuses a delimiter run of three: text
-// `~a~` came back struck, and struck text ending or starting with a tilde lost its strike. Such a
-// paragraph writes its tildes as references; a paragraph whose tildes pair with nothing - "about
-// ~200ms" - and an ordinary strikethrough keep the bytes they have always had. Runs of different
-// lengths pair by goldmark's rules though not the browser editor's, so they are written as
-// references too, which both read back.
 func TestRenderKeepsTildesAsTheyWereWritten(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
@@ -961,49 +955,49 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 	t.Parallel()
 	written := map[string]string{
 		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n": "See [`pmdoc.Parse` \\[source\\]](https://x.test) for details.\n",
-		"See [**RFC** [7231]](https://x.test) for details.\n": "See [**RFC** \\[7231\\]](https://x.test) for details.\n",
-		"As shown [[1]](https://a.test)[[2]](https://b.test).\n": "As shown [\\[1\\]](https://a.test)[\\[2\\]](https://b.test).\n",
-		"See [Issue [#42]](https://x.test) for details.\n": "See [Issue \\[#42\\]](https://x.test) for details.\n",
-		"*___*\n": "*\\_\\_\\_*\n",
-		"## ~~~ tildes\n": "## \\~\\~\\~ tildes\n",
+		"See [**RFC** [7231]](https://x.test) for details.\n":         "See [**RFC** \\[7231\\]](https://x.test) for details.\n",
+		"As shown [[1]](https://a.test)[[2]](https://b.test).\n":      "As shown [\\[1\\]](https://a.test)[\\[2\\]](https://b.test).\n",
+		"See [Issue [#42]](https://x.test) for details.\n":            "See [Issue \\[#42\\]](https://x.test) for details.\n",
+		"*___*\n":                           "*\\_\\_\\_*\n",
+		"## ~~~ tildes\n":                   "## \\~\\~\\~ tildes\n",
 		"Plain &#126;a&#126;&#126; text.\n": "Plain \\~a\\~\\~ text.\n",
-		"~~approx &#126;5~~\n": "~~approx \\~5~~\n",
-		"*[~~**é~~*\n": "*\\[~~\\*\\*é~~*\n",
+		"~~approx &#126;5~~\n":              "~~approx \\~5~~\n",
+		"*[~~**é~~*\n":                      "*\\[~~\\*\\*é~~*\n",
 		"x ~~\\_\\_\\*\\*é\\_b~~**\\ y [~~\\_\\_\\*\\*é\\_b~~**]\\(u) z\n": "x ~~\\_\\_\\*\\*é\\_b~~**\\ y \\[~~\\_\\_\\*\\*é\\_b~~**]\\(u) z\n",
-		"| a | b |\n| :--- | :--- |\n| ::1 | --- |\n": "| a   | b   |\n| :-- | :-- |\n| ::1 | --- |\n",
-		"<br is an element.\n": "\\<br is an element.\n",
+		"| a | b |\n| :--- | :--- |\n| ::1 | --- |\n":                      "| a   | b   |\n| :-- | :-- |\n| ::1 | --- |\n",
+		"<br is an element.\n":         "\\<br is an element.\n",
 		"<span class is not closed.\n": "\\<span class is not closed.\n",
-		"a | b | c\\\n--- | ---\n": "a | b | c\\\n\\--- | ---\n",
-		":::\n": "\\:::\n",
-		":: a note\n": "\\:: a note\n",
-		"The path is C:\\\n": "The path is C:\\\\\n",
-		"---\\\nnext\n": "\\---\\\nnext\n",
-		"***\\\nnext\n": "\\*\\*\\*\\\nnext\n",
-		"___\\\nnext\n": "\\_\\_\\_\\\nnext\n",
-		"<div\\\nnext\n": "\\<div\\\nnext\n",
-		"- Step one\n\n  ---\n- --dry-run skips the push\n": "* Step one\n\n  ***\n* \\--dry-run skips the push\n",
-		"1. Step one\n\n   ---\n2. -1 means unlimited\n": "1. Step one\n\n   ***\n2. -1 means unlimited\n",
-		"> - a\n>\n>   ---\n> - -b\n": "> * a\n>\n>   ***\n> * -b\n",
-		"- a\\\n  <br>\n- <- x\n": "* a\\\n  <br>\n* <- x\n",
-		":::callout{#c1 kind=\"note\" title=\"T\"}\n> :::\n:::\n": ":::callout{#c1 kind=\"note\" title=\"T\"}\n> \\:::\n:::\n",
-		"::::callout{#c1 kind=\"note\" title=\"T\"}\n- a\\\n  :::\n\n```\n:::\n```\n::::\n": "::::callout{#c1 kind=\"note\" title=\"T\"}\n* a\\\n  \\:::\n\n```\n:::\n```\n::::\n",
-		"::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   :::\n\n```\n:::\n```\n::::\n": "::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   \\:::\n\n```\n:::\n```\n::::\n",
-		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n": ":::callout{#c1 kind=\"note\" title=\"T\"}\n* \\:::\n:::\n",
-		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n": ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n* first\n* \\:::\n:::\n",
-		":::callout{#c1 kind=\"note\" title=\"T\"}\n1. :::\n:::\n": ":::callout{#c1 kind=\"note\" title=\"T\"}\n1. \\:::\n:::\n",
-		"- [ ] ::1 answers on port 80\n": "* [ ] \\::1 answers on port 80\n",
-		"- [x] ---\n": "* [x] \\---\n",
-		"- [ ] ~~~ tildes\n": "* [ ] \\~\\~\\~ tildes\n",
-		"- > :::callout{#e kind=\"note\" title=\"T\"}\n  > \n  > :::\n": "* > :::callout{#e kind=\"note\" title=\"T\"}\n  >\n  > :::\n",
-		":::callout{#t1 kind=\"note\" title=\"T\"}\n- ```\n  \n  ```\n:::\n": ":::callout{#t1 kind=\"note\" title=\"T\"}\n* ```\n  ```\n:::\n",
-		"x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n": "x[^f1]\n\n[^f1]: > ```\n    > ```\n",
-		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n": "x[^f2]\n\n[^f2]: > * a\n    >\n    >   ```\n    >   ```\n",
-		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n": "* :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > ```\n  :::\n",
-		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n": "* a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  ```\n  :::\n",
-		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n": "1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   ```\n   :::\n2. b\n",
-		"> - a\n>   - b\n>\n>   - c\n> - z\n": "> * a\n>   * b\n>\n>   * c\n> * z\n",
+		"a | b | c\\\n--- | ---\n":     "a | b | c\\\n\\--- | ---\n",
+		":::\n":                        "\\:::\n",
+		":: a note\n":                  "\\:: a note\n",
+		"The path is C:\\\n":           "The path is C:\\\\\n",
+		"---\\\nnext\n":                "\\---\\\nnext\n",
+		"***\\\nnext\n":                "\\*\\*\\*\\\nnext\n",
+		"___\\\nnext\n":                "\\_\\_\\_\\\nnext\n",
+		"<div\\\nnext\n":               "\\<div\\\nnext\n",
+		"- Step one\n\n  ---\n- --dry-run skips the push\n":                                                                      "* Step one\n\n  ***\n* \\--dry-run skips the push\n",
+		"1. Step one\n\n   ---\n2. -1 means unlimited\n":                                                                         "1. Step one\n\n   ***\n2. -1 means unlimited\n",
+		"> - a\n>\n>   ---\n> - -b\n":                                                                                            "> * a\n>\n>   ***\n> * -b\n",
+		"- a\\\n  <br>\n- <- x\n":                                                                                                "* a\\\n  <br>\n* <- x\n",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\n> :::\n:::\n":                                                                ":::callout{#c1 kind=\"note\" title=\"T\"}\n> \\:::\n:::\n",
+		"::::callout{#c1 kind=\"note\" title=\"T\"}\n- a\\\n  :::\n\n```\n:::\n```\n::::\n":                                      "::::callout{#c1 kind=\"note\" title=\"T\"}\n* a\\\n  \\:::\n\n```\n:::\n```\n::::\n",
+		"::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   :::\n\n```\n:::\n```\n::::\n":                                    "::::callout{#c1 kind=\"note\" title=\"T\"}\n1. a\\\n   \\:::\n\n```\n:::\n```\n::::\n",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n":                                                                ":::callout{#c1 kind=\"note\" title=\"T\"}\n* \\:::\n:::\n",
+		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n":                         ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n* first\n* \\:::\n:::\n",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\n1. :::\n:::\n":                                                               ":::callout{#c1 kind=\"note\" title=\"T\"}\n1. \\:::\n:::\n",
+		"- [ ] ::1 answers on port 80\n":                                                                                         "* [ ] \\::1 answers on port 80\n",
+		"- [x] ---\n":                                                                                                            "* [x] \\---\n",
+		"- [ ] ~~~ tildes\n":                                                                                                     "* [ ] \\~\\~\\~ tildes\n",
+		"- > :::callout{#e kind=\"note\" title=\"T\"}\n  > \n  > :::\n":                                                          "* > :::callout{#e kind=\"note\" title=\"T\"}\n  >\n  > :::\n",
+		":::callout{#t1 kind=\"note\" title=\"T\"}\n- ```\n  \n  ```\n:::\n":                                                     ":::callout{#t1 kind=\"note\" title=\"T\"}\n* ```\n  ```\n:::\n",
+		"x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n":                                                                            "x[^f1]\n\n[^f1]: > ```\n    > ```\n",
+		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n":                                                    "x[^f2]\n\n[^f2]: > * a\n    >\n    >   ```\n    >   ```\n",
+		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n":                                           "* :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > ```\n  :::\n",
+		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n":                                          "* a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  ```\n  :::\n",
+		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n":                              "1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   ```\n   :::\n2. b\n",
+		"> - a\n>   - b\n>\n>   - c\n> - z\n":                                                                                    "> * a\n>   * b\n>\n>   * c\n> * z\n",
 		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n": "ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title}\n    * a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
-		"Write to [a@b.test](mailto:a@b.test).\n": "Write to <a@b.test>.\n",
+		"Write to [a@b.test](mailto:a@b.test).\n":                                                                                "Write to <a@b.test>.\n",
 	}
 	for _, markdown := range []string{
 		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n",
@@ -1070,10 +1064,8 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		// sjawhar/legion#1464 wrote it.
 		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n",
 		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n",
-		// An empty code block in a typed block in a spread list item, in a document holding no shape
-		// this parser reads only as the browser editor does: that line spreads the item for the
-		// browser editor, which is spread already, and goldmark's looseness reads it here, so it
-		// stays as the writer before sjawhar/legion#1464 wrote it.
+		// An empty code block in a typed block in a spread list item: that line spreads the item,
+		// which is spread already, so it stays as the writer before sjawhar/legion#1464 wrote it.
 		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n",
 		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n",
 		// No blank lines after an item that ends in a list in a quote, where that list is spread by

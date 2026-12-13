@@ -9,18 +9,7 @@ import (
 )
 
 // MaxDocumentElements is how many elements one document's markdown may make, and the markdown one
-// caller write sends, weighed as nodeWeight weighs them and as an upload's parse counts them.
-// What a byte of markdown makes ranges from nothing to an element per byte, and every element costs
-// the server memory in each stage a write runs - goldmark's tree, the Proof tree, the renderer's
-// read-back of each run, the read-back of the whole document, the live document - and in every read
-// and settlement of the document it stores: a mebibyte of `)_` makes 786,432 of them and held a
-// gigabyte (LEGION-481). The heaviest document of each shape measured at this limit holds at most
-// about 220 MiB above the server's idle memory to store and settle (spans of `<b>*a*</b>`), and
-// 170 MiB to read (cmd/dispatch's memory tests, and the shapes the reviews measured beside them).
-// Over this repository's 618 markdown files (MeasureDocument), every one of 4 KiB or more weighs 1.5
-// to 379 elements a kibibyte, so prose passes to the 1 MiB cap and the densest, a comparison matrix,
-// to about 173 KiB; smaller files run denser, up to 1,421 a kibibyte for a 147-byte test fixture of
-// empty list items.
+// caller write sends, weighed as an upload's parse counts them.
 const MaxDocumentElements = 65_536
 
 // ErrTooManyElements is the refusal of markdown that makes more elements than one write may
@@ -60,26 +49,13 @@ func (c *elementCount) tooMany(what, passing string, line int, advice string) er
 		ErrTooManyElements, what, c.limit, passing, line, weights, advice)
 }
 
-// What elementWeight weighs each node of goldmark's tree, in units of an inline node's: the memory
-// the node costs at its worst, measured through the upload route. Every node the Proof tree makes
-// other than a text is an element of the live document carrying attributes - a block its id - and
-// costs about what two inline nodes do, so the markdown that makes one weighs at least two
-// (TestEveryNodeOfTheSchemaWeighsWhatItMakes): each node class weighed below that let the heaviest
-// document of it the limit admitted pass the 256 MiB a request may hold.
 const (
 	inlineWeight = 1
-	// autolinkWeight is an autolink: the text and the link mark the Proof tree makes of it, where
-	// goldmark keeps no text node.
+	// autolinkWeight is an autolink: the text and the link mark the Proof tree makes of it.
 	autolinkWeight = 2
 	// blockWeight is a block other than a table cell: the Proof block and the attributes it
 	// carries in the live document.
-	blockWeight = 3
-	// impliedBlockWeight is a block the Proof tree makes that goldmark's tree has no node for
-	// (impliedBlocks): the empty paragraph a list item, a quote, a footnote definition or a typed
-	// block holding nothing is read as holding, or a list item opening with another block holds
-	// ahead of it, and the empty row of a table with no body row. Weighed as nothing, the heaviest
-	// document of empty list items, quotes or footnote definitions the limit admitted held 220 to
-	// 236 MiB to store, two elements to every three it weighed, as inline HTML weighed as one did.
+	blockWeight        = 3
 	impliedBlockWeight = blockWeight
 	// tableCellWeight is a table cell: the cell, the paragraph and the text the Proof tree makes
 	// of it.
@@ -106,19 +82,12 @@ const (
 	// attribute, and an element with it in the live document. Weighed as one inline node, the
 	// heaviest document of `[^a]` the limit admitted held 262 to 316 MiB to store.
 	footnoteReferenceWeight = 2
-	// escapeWeight is a backslash escape or a character reference in a text: goldmark keeps it in
-	// its text node, so it makes no node there, but it spells a character - `_`, `~`, `[` - that
-	// the Proof tree holds bare and every rendering writes again, and the renderer reads each run
-	// back in a spelling that leaves such characters bare (inlineWithEscapes), where they make the
-	// delimiters and link openers they would unescaped: a mebibyte of `\~a`, `)\_`, `\)\_` or
-	// `\[a` weighed four elements and allocated 330 to 720 MiB to parse and 260 to 620 MiB to
-	// render, and the stored `\)\_` held 256 MiB to read cold and 973 MiB for four reads at once.
-	escapeWeight = 1
+	escapeWeight            = 1
 )
 
-// weighed is each weight elementWeight and nodeWeight give, as a refusal names it, in the order it
-// names them: the one list of the weights, which every refusal of a write's elements carries
-// (weights) and cmd/dispatch's README restates for its readers.
+// weighed is each weight above, as a refusal names it, in the order it names them: the one list
+// of the weights, which every refusal of a write's elements carries (weights) and cmd/dispatch's
+// README restates for its readers.
 var weighed = []struct {
 	what   string
 	weight int
@@ -158,9 +127,7 @@ const MaxDocumentBytes = contracts.MarkdownDocumentMaxBytes
 
 type DocumentSize struct {
 	Bytes int
-	// Elements is the markdown's weight when Counted. Goldmark stops building the tree once it has
-	// made nodeGuard times the limit, and then the markdown is not Counted: it makes more elements
-	// than the limit, by how many is unknown, and Elements is zero.
+	// Elements is the markdown's weight when Counted, and zero when it is not.
 	Elements int
 	Counted  bool
 }
@@ -219,11 +186,8 @@ func PlainTextEscapeWeight() int { return escapeWeight }
 // RefusePlainText is the refusal of texts, which a caller writes into a document as plain text -
 // an ask's question and its options - when their rendering's minimum weight would take the write
 // past its element limit: an element for each syntax character (plainTextSyntax) or lone carriage
-// return written as a reference, and lineFeedWeight for each line feed. Plain text is made into
-// nodes, rendered escaped and read back run by run (inlineWithEscapes) before any parse counts what it
-// makes: a 920 KB option description of `)_` held 417 MiB to render, and one of 330,000 lines
-// did not finish its write in twenty minutes. Nothing is charged here; the parse of the rendering
-// charges the write what it makes.
+// return written as a reference, and lineFeedWeight for each line feed. Nothing is charged here;
+// the parse of the rendering charges the write what it makes.
 func (b *WriteBudget) RefusePlainText(texts ...string) error {
 	weight := 0
 	for _, text := range texts {

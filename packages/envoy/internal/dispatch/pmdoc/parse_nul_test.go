@@ -23,13 +23,7 @@ var nulPlaces = map[string]string{
 }
 
 // Every reader of a caller's markdown reads a U+0000 as U+FFFD, as CommonMark requires of a reader
-// and the browser editor's parser does, wherever the character stands (nulPlaces): goldmark keeps
-// it as it is, so before this a write holding one was accepted into a tree holding a character the
-// markdown it is stored as does not carry, since the rendering writes U+FFFD (withNulsWritten).
-// The tree a read served and the bytes the version carried disagreed, and the write that left them
-// so was refused nowhere. The readers below share one entry (parseMarkdown), which ParseRendering
-// and ParseWithSourceStarts reach as well, and each tree's own rendering is written back with the
-// replacement in it.
+// and the browser editor's parser does, wherever the character stands (nulPlaces).
 func TestEveryReaderReadsNulAsReplacement(t *testing.T) {
 	t.Parallel()
 	for place, markdown := range nulPlaces {

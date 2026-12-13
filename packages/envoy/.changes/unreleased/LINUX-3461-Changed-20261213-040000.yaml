@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The block index compares a block whose bytes changed, or whose container changed, by how it
+  reads in place in the two versions, not by its bytes. A block that reads the same keeps its
+  changed version, so a version written in another build's spelling of the same document, such as
+  a build that writes with the editor's Markdown engine, moves no block it left alone. A block
+  whose earlier reading cannot be found keeps the byte rule.
+  The block index's pass over a document owed an index indexes a version another build stored in
+  the bytes that build stored, when they read as this build's rendering.
+time: 2026-12-13T04:00:00Z
+custom:
+  Issue: LINUX-3461

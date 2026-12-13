@@ -148,15 +148,15 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 		{row: `| A11 | new | z \|`, refusal: ErrTableWidth},
 		{row: `| A11 | new \| extra |`, stored: `| A11 | new \| extra |`},
 		{row: `| A11 | new \\| extra |`, refusal: ErrTableWidth},
-		// A space outside ASCII at the fragment's first or last edge is a cell's text to goldmark and
-		// to the browser editor's parser, as it is on the fragment's other lines: the browser reads
+		// A space outside ASCII at the fragment's first or last edge is a cell's text to the browser
+		// editor's parser, as it is on the fragment's other lines: the browser reads
 		// `| A11 | new |` then U+00A0 as three cells, and a U+00A0 before the row's first `|` moves
 		// A11 into the second column.
 		{row: "| A11 | new |\u00a0", refusal: ErrTableWidth},
 		{row: "\u00a0| A11 | new |", refusal: ErrTableWidth},
 		{row: "| A11 | x |\n| A12 | y |\u3000", refusal: ErrTableWidth},
 		{row: "| A11 | x |\u00a0\n| A12 | y |", refusal: ErrTableWidth},
-		// So are a vertical tab and a form feed, which goldmark's table transformer trims from no row.
+		// So are a vertical tab and a form feed.
 		{row: "| A11 | new |\v", refusal: ErrTableWidth},
 		{row: "| A11 | new |\f", refusal: ErrTableWidth},
 		{row: "\f| A11 | new |", refusal: ErrTableWidth},

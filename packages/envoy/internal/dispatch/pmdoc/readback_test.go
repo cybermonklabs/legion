@@ -15,8 +15,7 @@ import (
 // A document a caller writes is stored as its rendering, so one whose rendering does not read back
 // as the document is refused rather than stored: the next read of what was stored would give
 // another document, or refuse it. Each document here is read as the browser editor's engine reads
-// it, and each one's rendering reads back as another document (ErrMisreadRendering). Main refused
-// the third as unreadable (ErrRenderingRefused): goldmark could not read the rendering main wrote.
+// it, and each one's rendering reads back as another document (ErrMisreadRendering).
 func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]error{

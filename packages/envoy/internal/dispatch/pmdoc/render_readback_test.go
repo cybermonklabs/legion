@@ -911,20 +911,6 @@ const inlineWriterTreesPath = "../../../../proof-editor/tests/fixtures/inline-wr
 // (packages/proof-editor/tests/inline-unicode-boundaries.test.ts).
 const inlineTouchingEdgesPath = "../../../../proof-editor/tests/fixtures/inline-touching-edges.json"
 
-// A word under strong, emphasis or strikethrough that starts or ends with Unicode whitespace other
-// than a space - a tab (U+0009), U+00A0, U+3000 or U+FEFF - puts its delimiter run beside that
-// whitespace, where CommonMark's flanking rules open or close no run: written as it is, the run
-// reads back as literal delimiters and the mark is lost. Each fixture of the shared inventory is
-// one paragraph of plain text, a marked text and plain text, whose marked text holds such a
-// character at its start, its end or both, or is that character alone, in one of four contexts:
-// beside letters, at the paragraph's edges, right after a hard break, or beside a symbol outside
-// the Basic Multilingual Plane (U+1F600). Its text counts the hard break as one line feed. Its
-// seed, every character written as a numeric character reference and the hard break as a
-// backslash before a line feed, must first read in Go and in the engine as the fixture's tree, so
-// the inventory is one both readers can hold. Then each of this repository's three writers - Go's
-// Render, the live Proof editor (the engine's `serialize` answer) and its headless writer
-// (`serialize-headless`) - must write the tree as Markdown both read back as it: the same text,
-// every whitespace character in place and inside the mark.
 func TestRenderInlineUnicodeBoundaryFixtures(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineUnicodeBoundariesPath)

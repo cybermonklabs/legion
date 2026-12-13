@@ -27,11 +27,7 @@ const (
 // ASCII punctuation) and the control `https://x.y/a`, each in a paragraph after the text `see ` and
 // alone in a one-column table's body cell; one more row is `https://x.y/a|b` alone in that cell,
 // whose pipe ends the cell where it is written bare. CommonMark reads no escape inside an autolink
-// `<…>`, so a writer that escapes a backslash there writes another address. The writers are the
-// live Proof editor (gen.ts's `serialize`, its getMarkdown), the headless engine
-// (`serialize-headless`) and Go's Render; the readers are the browser editor's engine and Go's
-// Parse. A writer writes each reader's reading as it wrote the tree: Go with Render, the browser
-// writers through the reading's JSON.
+// `<…>`, so a writer that escapes a backslash there writes another address.
 //
 // Each row is named `autolink-backslash: <context> <address>`, the context `paragraph` or `table`
 // and the address as above.

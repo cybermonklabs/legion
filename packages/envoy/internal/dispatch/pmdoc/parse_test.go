@@ -247,11 +247,6 @@ func TestParsePreservesInlineHTMLAtom(t *testing.T) {
 
 // A document opening with `---` and no closing line is ordinary markdown, so its first line is
 // a thematic break and the text after it a paragraph, as the browser editor's parser reads it.
-// Goldmark's front-matter extension instead consumed an unclosed opener to the end of the input,
-// which lost every block after it: an `insert` of "---\n\nTwo." wrote nothing and reported
-// itself unchanged. (That parser, having tried the front matter to the end, then reads no list,
-// quote or footnote definition in the rest; the renderer never writes such a document, since a
-// rule opening one is written `***`.)
 func TestParseUnclosedFrontmatterOpenerIsAThematicBreak(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -339,9 +334,7 @@ func TestParseJoinsSoftLineBreaksWithSpaces(t *testing.T) {
 	}
 }
 
-// Goldmark appends a footnote's backlink to its last paragraph, or, when the definition ends in
-// another block, as a block after it. The backlink is the HTML renderer's decoration, not document
-// content, so a definition ending in code, a list, a quote, a rule or a typed block reads as the
+// A footnote definition ending in code, a list, a quote, a rule or a typed block reads as the
 // blocks it holds and writes back the same.
 func TestParseReadsAFootnoteDefinitionEndingInABlock(t *testing.T) {
 	t.Parallel()
@@ -393,8 +386,7 @@ func TestAPanicWhileReadingIsAnInternalErrorNotARefusal(t *testing.T) {
 // A run that can both open and close pairs by the lengths it has left once a pair used part of
 // it, as the browser editor's parser pairs it: after the strong pair, `***Note:****&#32;see
 // below*` leaves the closer's other `**` as text, and the opener's last `*` pairs with the final
-// one. Goldmark judges the lengths the runs were written with and pairs that `*` with the
-// closer, reading " see below" as emphasis alone.
+// one.
 func TestParsePairsARunByTheLengthsItHasLeft(t *testing.T) {
 	t.Parallel()
 	nodes, err := ParseInline("***Note:****&#32;see below*", NewWriteBudget())
@@ -603,10 +595,7 @@ func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *test
 
 // The browser editor's parser takes a fenced code block's own indentation off every line it
 // holds, and takes a line holding fewer columns of whitespace than that whole, so such a line is
-// an empty line of code. Goldmark fell back there to the line's first non-space position, which a
-// line of whitespace has none of, less the padding left of a tab a container's marker took part
-// of, so it started the line that many bytes before its text, inside the markers: `>    ```` over
-// `>` and a tab read `>\t` as the code.
+// an empty line of code.
 func TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode(t *testing.T) {
 	t.Parallel()
 	code := func(value string) *Node {
