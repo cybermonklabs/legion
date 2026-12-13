@@ -66,8 +66,11 @@ import {
   heldEditor,
   interactionScenario,
   mountHtmlFlowHost,
+  type NativeCycleStates,
+  type NativeDeleteToEmptyStates,
   nativeCycle,
   nativeCycles,
+  nativeDeleteToEmptyScenario,
   nativePaste,
   observeEditor,
   occurrences,
@@ -2184,6 +2187,8 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
     whitespaceHTML: {},
   };
   const priorityControls = new Map<string, Partial<Record<DispatchProcess, PriorityObservation>>>();
+  const nativeControls = new Map<string, NativeCycleStates>();
+  const deletionControls = new Map<string, NativeDeleteToEmptyStates>();
   for (const process of ["b", "a"] as const) {
     const context = await splitContext(browser, process, process);
     try {
@@ -2306,7 +2311,8 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
               await peerPage.goto(document.path);
               await heldEditor(documentEditor(peerPage));
               await observeEditor(editor);
-              await nativeCycle(
+              const key = `${history}-${fixture.key}-${cycle.ending}-${cycle.peerTiming}`;
+              const observed = await nativeCycle(
                 page,
                 editor,
                 fixture,
@@ -2314,8 +2320,10 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
                 cycle,
                 evidence,
                 process === "a",
-                { page: peerPage, editor: documentEditor(peerPage) }
+                { page: peerPage, editor: documentEditor(peerPage) },
+                nativeControls.get(key)
               );
+              if (process === "b") nativeControls.set(key, observed);
             } finally {
               await evidence.finish();
               await peerContext.close();
@@ -2325,6 +2333,50 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
             }
           }
         }
+      for (const history of ["local", "shared"] as const) {
+        const fixture = flowFixtures[1];
+        const document = await htmlFlowDocument(
+          process,
+          `Native keyboard deletion ${process} ${history}`,
+          history
+        );
+        const page = await context.newPage();
+        const peerContext = await splitContext(browser, process, process);
+        const peerPage = await peerContext.newPage();
+        const evidence = new FlowEvidence(page, info, `immutable-delete-${process}-${history}`);
+        try {
+          await preparePage(page);
+          await page.clock.install();
+          await page.goto(document.path);
+          const editor = documentEditor(page);
+          await heldEditor(editor);
+          await pauseClock(page);
+          await observeEditor(editor);
+          await produceNativeHistoryState(page, editor, fixture);
+          await preparePage(peerPage);
+          await peerPage.goto(document.path);
+          const peerEditor = documentEditor(peerPage);
+          await heldEditor(peerEditor);
+          await expect(peerEditor).toContainText(fixture.html.split("\n")[1] ?? "");
+          const observed = await nativeDeleteToEmptyScenario(
+            page,
+            editor,
+            fixture,
+            document.artifact,
+            evidence,
+            process === "a",
+            { page: peerPage, editor: peerEditor },
+            deletionControls.get(history)
+          );
+          if (process === "b") deletionControls.set(history, observed);
+        } finally {
+          await evidence.finish();
+          await peerContext.close();
+          await page.close();
+          // Resuming after both pages close cannot advance the next row's held timers.
+          await context.clock.resume();
+        }
+      }
       for (const scenario of saveScenarios) {
         await resetDatabase();
         const page = await context.newPage();

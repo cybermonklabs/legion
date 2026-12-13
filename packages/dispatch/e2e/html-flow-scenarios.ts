@@ -13,7 +13,14 @@ import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
-import { type CDPSession, expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import {
+  type CDPSession,
+  type ElementHandle,
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type { Plugin } from "vite";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -59,7 +66,7 @@ export interface ServiceText {
   token?: string;
   version?: number;
   unsettled?: boolean;
-  blocks?: { id: string; type: string; from: number; to: number }[];
+  blocks?: { id: string; type: string; from: number; to: number; embedding?: string }[];
 }
 
 export interface DurableRenderWitness {
@@ -597,11 +604,13 @@ export function expectFlow(doc: DocumentJSON, fixture: FlowFixture, words?: stri
   }
 }
 
-export function bothWriters(state: FlowSnapshot): {
+export type WriterReadings = {
   headless: string;
   liveReading: DocumentJSON;
   headlessReading: DocumentJSON;
-} {
+};
+
+export function bothWriters(state: FlowSnapshot): WriterReadings {
   return JSON.parse(
     execFileSync("bun", [fileURLToPath(import.meta.url), "--html-flow-headless"], {
       encoding: "utf8",
@@ -719,6 +728,10 @@ export async function observeEditor(editor: Locator): Promise<void> {
             args,
             doc: handle.view.state.doc.toJSON(),
             markdown: handle.getMarkdown(),
+            storedMarks: handle.view.state.storedMarks?.map((mark) => mark.toJSON()) ?? null,
+            effectiveMarks: (
+              handle.view.state.storedMarks ?? handle.view.state.selection.$from.marks()
+            ).map((mark) => mark.toJSON()),
           });
           return value;
         },
@@ -904,6 +917,7 @@ export async function controlledEmptyCompositionScenario(
     };
   });
   try {
+    // This settled editor instance cannot gain or lose its public lifecycle methods.
     const initial = await probe.evaluate((observation) => observation.read());
     expect(initial.history.length, "the settled fixture has an actual history").toBeGreaterThan(0);
     expect(initial.observedYDocs, "the settled fixture has an actual Yjs binding").toBeGreaterThan(
@@ -979,9 +993,15 @@ export async function controlledEmptyCompositionScenario(
       evidence,
       "durable state after supplementary controlled empty events"
     );
-    expect(storedAfter, "empty activity changes no stored document or rendering version").toEqual(
-      storedBefore
-    );
+    const content = (stored: typeof storedBefore) => ({
+      ...stored,
+      // Embedding status belongs to background indexing, not the document or its rendering.
+      blocks: stored.blocks?.map(({ embedding: _embedding, ...block }) => block),
+    });
+    expect(
+      content(storedAfter),
+      "empty activity changes no durable content, block identity, offsets, tree or version"
+    ).toEqual(content(storedBefore));
     await assertWriters(
       editor,
       fixture,
@@ -1001,7 +1021,10 @@ export type NativeCycle = {
   ending: "commit" | "cancel" | "empty";
   marked: boolean;
   text: string;
-  peerTiming: "none" | "empty-redraw" | "redraw-empty" | "empty-redraw-new";
+  /** `redraw-shorten`: while the native composition is active, the second client writes, its
+   *  redraw reaches this editor, and a native composition update shortens the words without
+   *  emptying them before the end command. */
+  peerTiming: "none" | "redraw-shorten";
 };
 
 export function nativeCycles(fixture: FlowFixture): NativeCycle[] {
@@ -1015,10 +1038,8 @@ export function nativeCycles(fixture: FlowFixture): NativeCycle[] {
   );
   if (fixture.key === "six")
     cycles.push(
-      { ending: "cancel", marked: true, text: "Zed", peerTiming: "empty-redraw" },
-      { ending: "empty", marked: true, text: "Zed", peerTiming: "empty-redraw" },
-      { ending: "cancel", marked: true, text: "Zed", peerTiming: "redraw-empty" },
-      { ending: "commit", marked: true, text: "Zed", peerTiming: "empty-redraw-new" }
+      { ending: "cancel", marked: true, text: "Zed", peerTiming: "redraw-shorten" },
+      { ending: "empty", marked: true, text: "Zed", peerTiming: "redraw-shorten" }
     );
   return cycles;
 }
@@ -1045,22 +1066,252 @@ export async function produceNativeHistoryState(
   if (ePair) await setItemSpread(editor, fixture.html, false);
 }
 
-async function emptyNativeWords(page: Page, editor: Locator, text: string): Promise<void> {
-  for (let index = 0; index < text.length; index++) await page.keyboard.press("Backspace");
-  await expect
-    .poll(
-      () =>
-        editor.evaluate((root) => {
-          const handle = window.__dispatchEditorHandles?.get(root);
-          if (!handle) throw new Error("the native composition editor disappeared");
-          return {
-            composing: handle.view.composing,
-            words: handle.view.state.selection.$from.parent.textContent,
-          };
-        }),
-      { message: "native deletion must empty the words without ending the IME session" }
-    )
-    .toEqual({ composing: true, words: "" });
+const AUTHORED_MARKS = [
+  { type: "strong", attrs: { marker: "*" } },
+  { type: "proofAuthored", attrs: { by: "human:alice", id: null } },
+];
+
+// A peer edit moves absolute positions without moving the caret relative to this HTML block.
+export type CaretPlace = {
+  empty: boolean;
+  sameHolder: boolean;
+  blocksBeforeHtml: number;
+  offset: number;
+  parentSize: number;
+};
+
+function caretBesideHtml(editor: Locator, value: string): Promise<CaretPlace> {
+  return editor.evaluate((root, value) => {
+    const handle = window.__dispatchEditorHandles?.get(root);
+    if (!handle) throw new Error("the caret editor has no test handle");
+    const { state } = handle.view;
+    let html: number | undefined;
+    state.doc.descendants((node, pos) => {
+      if (html === undefined && node.type.name === "html" && node.attrs.value === value) html = pos;
+    });
+    if (html === undefined) throw new Error(`the HTML value disappeared: ${value}`);
+    const $html = state.doc.resolve(html);
+    const { $from, empty } = state.selection;
+    return {
+      empty,
+      sameHolder: $from.depth === $html.depth && $from.node(-1) === $html.node(-1),
+      blocksBeforeHtml: $html.index(-1) - $from.index(-1),
+      offset: $from.parentOffset,
+      parentSize: $from.parent.content.size,
+    };
+  }, value);
+}
+
+export type PublicLifecycle = "unavailable" | "idle" | "pending";
+
+function publicLifecycle(
+  editor: Locator
+): Promise<{ composition: PublicLifecycle; emptyPreparation: PublicLifecycle }> {
+  return editor.evaluate((root) => {
+    const handle = window.__dispatchEditorHandles?.get(root);
+    if (!handle) throw new Error("the lifecycle editor has no test handle");
+    const read = (method: (() => Promise<void> | undefined) | undefined): PublicLifecycle =>
+      typeof method !== "function"
+        ? "unavailable"
+        : method.call(handle) === undefined
+          ? "idle"
+          : "pending";
+    return {
+      composition: read(handle.whenCompositionEnds),
+      emptyPreparation: read(handle.whenEmptyPreparationEnds),
+    };
+  });
+}
+
+function emptyParagraphBeforeHtml(doc: DocumentJSON, fixture: FlowFixture): DocumentJSON | null {
+  const html = occurrences(doc).find((one) => one.value === fixture.html);
+  if (html === undefined) throw new Error("the HTML occurrence disappeared");
+  const paragraph = html.path.slice(0, -1);
+  let holder = doc;
+  for (const index of paragraph.slice(0, -1))
+    holder = holder.content?.[index] ?? { type: "missing" };
+  const block = holder.content?.[(paragraph.at(-1) ?? 0) - 1];
+  return block?.type === "paragraph" && !block.content?.length ? block : null;
+}
+
+function expectNoNewEmptyFiller(
+  doc: DocumentJSON,
+  before: DocumentJSON,
+  fixture: FlowFixture,
+  when: string
+): void {
+  expect(
+    emptyParagraphBeforeHtml(doc, fixture),
+    `${when}: no new empty paragraph stands before the HTML in its holder`
+  ).toEqual(emptyParagraphBeforeHtml(before, fixture));
+}
+
+function blockIds(node: DocumentJSON): unknown[] {
+  return [node.attrs?.blockId, ...(node.content ?? []).flatMap(blockIds)];
+}
+
+function expectOwnedEmptyPreparation(
+  doc: DocumentJSON,
+  before: DocumentJSON,
+  fixture: FlowFixture,
+  when: string
+): void {
+  const prepared = emptyParagraphBeforeHtml(doc, fixture);
+  expect(prepared?.type, `${when}: an empty paragraph stands before the HTML`).toBe("paragraph");
+  expect(blockIds(before), `${when}: that empty paragraph is new`).not.toContain(
+    prepared?.attrs?.blockId
+  );
+}
+
+/** The repair makes its paragraph while it handles the first nonempty `insertCompositionText`
+ *  `beforeinput`, before the browser puts the candidate in the page. `observeEditor` listens after
+ *  the editor's own handlers, so the state it records for that event is the one the candidate
+ *  lands in. */
+function expectPreparedBeforeCandidate(
+  events: unknown[],
+  before: FlowSnapshot,
+  fixture: FlowFixture
+): void {
+  const recorded = events as {
+    kind: string;
+    inputType?: string;
+    data?: string | null;
+    doc?: DocumentJSON;
+  }[];
+  const first = recorded.find(
+    (event) =>
+      event.kind === "beforeinput" && event.inputType === "insertCompositionText" && !!event.data
+  );
+  if (first?.doc === undefined)
+    throw new Error("no nonempty native insertCompositionText beforeinput was observed");
+  expectOwnedEmptyPreparation(first.doc, before.doc, fixture, "the first nonempty beforeinput");
+}
+
+async function expectPreparedNativeWords(
+  editor: Locator,
+  state: FlowSnapshot,
+  fixture: FlowFixture,
+  original: DocumentJSON,
+  text: string,
+  marked: boolean
+): Promise<void> {
+  expectFlow(state.doc, fixture, text);
+  expect(
+    htmlParagraph(
+      state.doc,
+      occurrences(state.doc).find((one) => one.value === fixture.html)
+    ),
+    "the original HTML paragraph, including its identity and marks, is unchanged"
+  ).toEqual(original);
+  expect(state.from).toBe(state.to);
+  const caret = await editor.evaluate((root) => {
+    const handle = window.__dispatchEditorHandles?.get(root);
+    if (!handle) throw new Error("native caret editor is absent");
+    return {
+      paragraph: handle.view.state.selection.$from.parent.textContent,
+      offset: handle.view.state.selection.$from.parentOffset,
+    };
+  });
+  expect(caret).toEqual({ paragraph: text, offset: text.length });
+  if (marked) {
+    expect(state.marks, "active native storedMarks").toBeNull();
+    expect(state.effectiveMarks, "active native effective marks").toEqual(AUTHORED_MARKS);
+    expect(
+      await editor.evaluate((root) => {
+        const handle = window.__dispatchEditorHandles?.get(root);
+        if (!handle) throw new Error("the native text marks editor disappeared");
+        return handle.view.state.selection.$from.parent.content.toJSON();
+      }),
+      "the actual composed text keeps the complete ordered marks"
+    ).toEqual([{ type: "text", text, marks: AUTHORED_MARKS }]);
+  }
+}
+
+async function activeNativeBoundary(
+  editor: Locator,
+  fixture: FlowFixture,
+  evidence: FlowEvidence,
+  when: string,
+  words: string,
+  repaired: boolean,
+  original: DocumentJSON
+): Promise<FlowSnapshot> {
+  const state = await evidence.capture(editor, when);
+  expect(state.composing, `${when}: the native composition is still active`).toBe(true);
+  if (repaired) {
+    expectFlow(state.doc, fixture, words);
+    expect(
+      htmlParagraph(
+        state.doc,
+        occurrences(state.doc).find((one) => one.value === fixture.html)
+      ),
+      `${when}: the original HTML paragraph is unchanged`
+    ).toEqual(original);
+  }
+  return state;
+}
+
+function writeUnrelatedPeerWords(peerEditor: Locator, fixture: FlowFixture): Promise<DocumentJSON> {
+  return peerEditor.evaluate(
+    (root, word) => {
+      const handle = window.__dispatchEditorHandles?.get(root);
+      if (!handle) throw new Error("the unrelated peer editor disappeared");
+      const { view } = handle;
+      let insert: number | undefined;
+      view.state.doc.descendants((node, pos) => {
+        if (insert === undefined && node.isText && node.text?.includes(word))
+          insert = pos + node.text.indexOf(word) + word.length;
+      });
+      if (insert === undefined) throw new Error("the unrelated peer word disappeared");
+      view.dispatch(view.state.tr.insertText(" peer", insert));
+      return view.state.doc.toJSON() as DocumentJSON;
+    },
+    fixture.key === "reported" ? "z" : "before"
+  );
+}
+
+const EMPTY_NATIVE_MAIN_MARKS = {
+  before: {
+    marks: [{ type: "strong", attrs: { marker: "*" } }],
+    effectiveMarks: [{ type: "strong", attrs: { marker: "*" } }],
+  },
+  settled: { marks: AUTHORED_MARKS, effectiveMarks: AUTHORED_MARKS },
+};
+
+// Native settlement can retain candidate authorship that was absent before input.
+function expectMainSettledMarks(
+  states: { before: FlowSnapshot; settled: FlowSnapshot },
+  reference: { before: FlowSnapshot; settled: FlowSnapshot } | undefined,
+  sequence: string
+): void {
+  const expected = reference ?? EMPTY_NATIVE_MAIN_MARKS;
+  expect(
+    states.before.marks,
+    `${sequence}: the main reference's pre-input raw storedMarks`
+  ).toEqual(expected.before.marks);
+  expect(
+    states.before.effectiveMarks,
+    `${sequence}: the main reference's pre-input effective marks`
+  ).toEqual(expected.before.effectiveMarks);
+  expect(states.settled.marks, `${sequence}: main's settled raw storedMarks`).toEqual(
+    expected.settled.marks
+  );
+  expect(states.settled.effectiveMarks, `${sequence}: main's settled effective marks`).toEqual(
+    expected.settled.effectiveMarks
+  );
+}
+
+export interface NativeCycleStates {
+  before: FlowSnapshot;
+  beforeCaret: CaretPlace;
+  during: FlowSnapshot;
+  beforePeer: FlowSnapshot | undefined;
+  afterRedraw: FlowSnapshot | undefined;
+  beforeEnd: FlowSnapshot | undefined;
+  settled: FlowSnapshot;
+  settledCaret: CaretPlace;
+  undone: FlowSnapshot;
+  redone: FlowSnapshot;
 }
 
 export async function nativeCycle(
@@ -1071,15 +1322,13 @@ export async function nativeCycle(
   cycle: NativeCycle,
   evidence: FlowEvidence,
   repaired: boolean,
-  peer?: { page: Page; editor: Locator }
-): Promise<FlowSnapshot[]> {
+  peer?: { page: Page; editor: Locator },
+  reference?: NativeCycleStates
+): Promise<NativeCycleStates> {
   await selectHTML(editor, fixture.html);
   if (cycle.marked) await page.keyboard.press("ControlOrMeta+b");
   const before = await evidence.capture(editor, "before native composition");
-  const authoredMarks = [
-    { type: "strong", attrs: { marker: "*" } },
-    { type: "proofAuthored", attrs: { by: "human:alice", id: null } },
-  ];
+  const beforeCaret = await caretBesideHtml(editor, fixture.html);
   const original = htmlParagraph(
     before.doc,
     occurrences(before.doc).find((one) => one.value === fixture.html)
@@ -1109,38 +1358,8 @@ export async function nativeCycle(
         .poll(async () => JSON.stringify((await flowEditorSnapshot(editor)).doc))
         .toContain(cycle.text);
     const during = await evidence.capture(editor, "native composition active");
-    if (repaired && cycle.text) {
-      expectFlow(during.doc, fixture, cycle.text);
-      expect(
-        htmlParagraph(
-          during.doc,
-          occurrences(during.doc).find((one) => one.value === fixture.html)
-        ),
-        "the original HTML paragraph, including its identity and marks, is unchanged"
-      ).toEqual(original);
-      expect(during.from).toBe(during.to);
-      const caret = await editor.evaluate((root) => {
-        const handle = window.__dispatchEditorHandles?.get(root);
-        if (!handle) throw new Error("native caret editor is absent");
-        return {
-          paragraph: handle.view.state.selection.$from.parent.textContent,
-          offset: handle.view.state.selection.$from.parentOffset,
-        };
-      });
-      expect(caret).toEqual({ paragraph: cycle.text, offset: cycle.text.length });
-      if (cycle.marked) {
-        expect(during.marks, "active native storedMarks").toBeNull();
-        expect(during.effectiveMarks, "active native effective marks").toEqual(authoredMarks);
-        expect(
-          await editor.evaluate((root) => {
-            const handle = window.__dispatchEditorHandles?.get(root);
-            if (!handle) throw new Error("the native text marks editor disappeared");
-            return handle.view.state.selection.$from.parent.content.toJSON();
-          }),
-          "the actual composed text keeps the complete ordered marks"
-        ).toEqual([{ type: "text", text: cycle.text, marks: authoredMarks }]);
-      }
-    }
+    if (repaired && cycle.text)
+      await expectPreparedNativeWords(editor, during, fixture, original, cycle.text, cycle.marked);
     if (peer && cycle.text) {
       await expect
         .poll(async () => JSON.stringify((await flowEditorSnapshot(peer.editor)).doc))
@@ -1149,52 +1368,61 @@ export async function nativeCycle(
       evidence.add("actual second client during native composition", remote);
       if (repaired) expectFlow(remote.doc, fixture, cycle.text);
     }
-    if (peer && cycle.peerTiming !== "none") {
-      if (cycle.peerTiming !== "redraw-empty") await emptyNativeWords(page, editor, cycle.text);
-      await expect
-        .poll(async () => (await flowEditorSnapshot(editor)).composing, {
-          message: "empty native input ended composition before the peer timing under test",
-        })
-        .toBe(true);
-      await peer.editor.evaluate(
-        (root, word) => {
-          const handle = window.__dispatchEditorHandles?.get(root);
-          if (!handle) throw new Error("the unrelated peer editor disappeared");
-          const { view } = handle;
-          let insert: number | undefined;
-          view.state.doc.descendants((node, pos) => {
-            if (insert === undefined && node.isText && node.text?.includes(word))
-              insert = pos + node.text.indexOf(word) + word.length;
-          });
-          if (insert === undefined) throw new Error("the unrelated peer word disappeared");
-          view.dispatch(view.state.tr.insertText(" peer", insert));
-        },
-        fixture.key === "reported" ? "z" : "before"
+    const words = cycle.peerTiming === "none" ? cycle.text : cycle.text.slice(0, 1);
+    let beforePeer: FlowSnapshot | undefined;
+    let afterRedraw: FlowSnapshot | undefined;
+    let beforeEnd: FlowSnapshot | undefined;
+    if (peer && cycle.peerTiming === "redraw-shorten") {
+      if (repaired)
+        expectPreparedBeforeCandidate(
+          (await editorEvents(page)).slice(nativeEventStart),
+          before,
+          fixture
+        );
+      beforePeer = await activeNativeBoundary(
+        editor,
+        fixture,
+        evidence,
+        "native composition before the peer edit",
+        cycle.text,
+        repaired,
+        original
       );
+      await writeUnrelatedPeerWords(peer.editor, fixture);
       await expect(editor).toContainText("peer");
-      if (cycle.peerTiming === "redraw-empty") await emptyNativeWords(page, editor, cycle.text);
-      if (cycle.peerTiming === "empty-redraw-new")
-        await cdp.send("Input.imeSetComposition", {
-          text: "New",
-          selectionStart: 3,
-          selectionEnd: 3,
-        });
+      afterRedraw = await activeNativeBoundary(
+        editor,
+        fixture,
+        evidence,
+        "native composition after the peer redraw",
+        cycle.text,
+        repaired,
+        original
+      );
+      await cdp.send("Input.imeSetComposition", {
+        text: words,
+        selectionStart: words.length,
+        selectionEnd: words.length,
+      });
+      evidence.add("actual native shortening update", {
+        method: "Input.imeSetComposition",
+        text: words,
+      });
+      await expect
+        .poll(async () => JSON.stringify((await flowEditorSnapshot(editor)).doc), {
+          message: "the native composition update did not shorten the composed words",
+        })
+        .not.toContain(cycle.text);
     }
     if (fixture.child !== undefined || fixture.key === "last") {
       await page.clock.runFor(SAVE_WAIT);
-      const words =
-        cycle.peerTiming === "none"
-          ? cycle.text
-          : cycle.peerTiming === "empty-redraw-new"
-            ? "New"
-            : undefined;
       const saved = await storedDocument(
         page,
         artifact,
         evidence,
         "actual durable save and independent Go reading before native composition ends",
-        words ?? "peer",
-        words === undefined ? cycle.text : undefined
+        cycle.peerTiming === "none" ? words : "peer",
+        cycle.peerTiming === "none" ? undefined : cycle.text
       );
       if (repaired) {
         if (saved.markdown_tree === undefined)
@@ -1206,24 +1434,45 @@ export async function nativeCycle(
         ).toBe(true);
       }
     }
-    const endingText = cycle.peerTiming === "empty-redraw-new" ? "New" : cycle.text;
-    await endComposition(cdp, cycle.ending, endingText);
+    if (peer && cycle.peerTiming === "redraw-shorten")
+      beforeEnd = await activeNativeBoundary(
+        editor,
+        fixture,
+        evidence,
+        "native composition immediately before its end command",
+        words,
+        repaired,
+        original
+      );
+    evidence.add("actual native end command", {
+      ending: cycle.ending,
+      method: cycle.ending === "cancel" ? "Input.imeSetComposition" : "Input.insertText",
+      text: cycle.ending === "commit" ? words : "",
+    });
+    await endComposition(cdp, cycle.ending, words);
     await expect.poll(async () => (await flowEditorSnapshot(editor)).composing).toBe(false);
     const settled = await evidence.capture(editor, "native composition settled");
+    const settledCaret = await caretBesideHtml(editor, fixture.html);
     if (repaired) {
-      expect(
-        settled.effectiveMarks,
-        "native settlement retains the effective stored marks"
-      ).toEqual(before.effectiveMarks);
-      expectFlow(
-        settled.doc,
-        fixture,
-        cycle.ending === "commit" && endingText ? endingText : undefined
-      );
+      if (cycle.marked && cycle.peerTiming === "none") {
+        expect(
+          settled.marks,
+          "settled raw storedMarks of immutable main's same native sequence"
+        ).toEqual(cycle.ending === "commit" ? null : AUTHORED_MARKS);
+        expect(
+          settled.effectiveMarks,
+          "settled effective marks of immutable main's same native sequence"
+        ).toEqual(AUTHORED_MARKS);
+      }
+      expectFlow(settled.doc, fixture, cycle.ending === "commit" && words ? words : undefined);
       if (cycle.ending !== "commit")
         expect(occurrences(settled.doc).find((one) => one.value === fixture.html)?.spread).toBe(
           occurrences(before.doc).find((one) => one.value === fixture.html)?.spread
         );
+      if (cycle.peerTiming !== "none") {
+        expectNoNewEmptyFiller(settled.doc, before.doc, fixture, "settlement after the peer edit");
+        expect(settledCaret, "the caret returns to its place before the HTML").toEqual(beforeCaret);
+      }
     }
     await page.keyboard.press("ControlOrMeta+z");
     const undone = await evidence.capture(editor, "first native Undo");
@@ -1237,10 +1486,324 @@ export async function nativeCycle(
       for (const state of [settled, undone, redone])
         expect(JSON.stringify(state.doc)).toContain("peer");
       await expect(peer.editor).toContainText("peer");
-      if (repaired) expectFlow((await flowEditorSnapshot(peer.editor)).doc, fixture);
+      if (repaired) {
+        const remote = await flowEditorSnapshot(peer.editor);
+        expectFlow(remote.doc, fixture);
+        expectNoNewEmptyFiller(undone.doc, before.doc, fixture, "first native Undo");
+        expectNoNewEmptyFiller(redone.doc, before.doc, fixture, "first native Redo");
+        expectNoNewEmptyFiller(remote.doc, before.doc, fixture, "the second client");
+      }
     }
-    return [before, during, settled, undone, redone];
+    const states = {
+      before,
+      beforeCaret,
+      during,
+      beforePeer,
+      afterRedraw,
+      beforeEnd,
+      settled,
+      settledCaret,
+      undone,
+      redone,
+    };
+    if (repaired && cycle.peerTiming !== "none")
+      expectMainSettledMarks(states, reference, `native ${cycle.ending} after a peer redraw`);
+    return states;
   } finally {
+    await cdp.detach();
+  }
+}
+
+export interface NativeDeleteToEmptyStates {
+  before: FlowSnapshot;
+  beforeCaret: CaretPlace;
+  during: FlowSnapshot;
+  backspaces: FlowSnapshot[];
+  settled: FlowSnapshot;
+  settledCaret: CaretPlace;
+  settledLifecycle: SettlementObservation;
+  afterPeer: FlowSnapshot;
+  afterPeerLifecycle: SettlementObservation;
+  undone: FlowSnapshot;
+  undoneCaret: CaretPlace;
+  redone: FlowSnapshot;
+  redoneCaret: CaretPlace;
+  peer: FlowSnapshot;
+  writers: { when: string; state: FlowSnapshot; written: WriterReadings }[];
+  stored: { when: string; text: ServiceText }[];
+  events: unknown[];
+}
+
+export interface SettlementObservation {
+  syncBindingFound: boolean;
+  updates: { update: number[]; local: boolean; composing: boolean; doc: DocumentJSON }[];
+  compositionWasPending: boolean;
+  compositionResolved: boolean;
+  composition: PublicLifecycle;
+  emptyPreparation: PublicLifecycle;
+}
+
+// Keyboard deletion can end ProseMirror composition without compositionend; observe settlement
+// rather than inventing a native cancel or commit event.
+export async function nativeDeleteToEmptyScenario(
+  page: Page,
+  editor: Locator,
+  fixture: FlowFixture,
+  artifact: string,
+  evidence: FlowEvidence,
+  repaired: boolean,
+  peer: { page: Page; editor: Locator },
+  reference?: NativeDeleteToEmptyStates
+): Promise<NativeDeleteToEmptyStates> {
+  await selectHTML(editor, fixture.html);
+  await page.keyboard.press("ControlOrMeta+b");
+  const before = await evidence.capture(editor, "before native keyboard deletion composition");
+  const beforeCaret = await caretBesideHtml(editor, fixture.html);
+  const original = htmlParagraph(
+    before.doc,
+    occurrences(before.doc).find((one) => one.value === fixture.html)
+  );
+  const place = (doc: DocumentJSON) => {
+    const html = occurrences(doc).find((one) => one.value === fixture.html);
+    return { holder: html?.holder, path: html?.path, spread: html?.spread };
+  };
+  const eventStart = (await editorEvents(page)).length;
+  const probe = await editor.evaluateHandle((root) => {
+    const handle = window.__dispatchEditorHandles?.get(root);
+    if (!handle) throw new Error("the native deletion editor disappeared");
+    type ObservedDoc = {
+      on(name: "update", listener: (update: Uint8Array, origin: unknown) => void): void;
+      off(name: "update", listener: (update: Uint8Array, origin: unknown) => void): void;
+    };
+    const { view } = handle;
+    const docs = new Set<ObservedDoc>();
+    // The sync plugin key distinguishes local binding writes from peer updates.
+    let syncKey: unknown;
+    for (const plugin of view.state.plugins) {
+      const value = plugin.getState(view.state) as { doc?: ObservedDoc } | undefined;
+      if (!value?.doc) continue;
+      docs.add(value.doc);
+      syncKey = plugin.spec.key;
+    }
+    const updates: SettlementObservation["updates"] = [];
+    const updated = (update: Uint8Array, origin: unknown) =>
+      updates.push({
+        update: [...update],
+        local: syncKey !== undefined && origin === syncKey,
+        composing: view.composing,
+        doc: view.state.doc.toJSON() as DocumentJSON,
+      });
+    for (const doc of docs) doc.on("update", updated);
+    const lifecycle = (method: (() => Promise<void> | undefined) | undefined): PublicLifecycle =>
+      typeof method !== "function"
+        ? "unavailable"
+        : method.call(handle) === undefined
+          ? "idle"
+          : "pending";
+    let compositionWasPending = false;
+    let compositionResolved = false;
+    return {
+      watch: () => {
+        const pending =
+          typeof handle.whenCompositionEnds === "function"
+            ? handle.whenCompositionEnds()
+            : undefined;
+        compositionWasPending = pending !== undefined;
+        void pending?.then(() => {
+          compositionResolved = true;
+        });
+      },
+      read: (): SettlementObservation => ({
+        syncBindingFound: syncKey !== undefined && docs.size > 0,
+        updates: [...updates],
+        compositionWasPending,
+        compositionResolved,
+        composition: lifecycle(handle.whenCompositionEnds),
+        emptyPreparation: lifecycle(handle.whenEmptyPreparationEnds),
+      }),
+      stop: () => {
+        for (const doc of docs) doc.off("update", updated);
+      },
+    };
+  });
+  const cdp = await compose(page, "Zed");
+  try {
+    evidence.add("native keyboard deletion runtime and commands", {
+      ...(await cdp.send("Browser.getVersion")),
+      start: { method: "Input.imeSetComposition", text: "Zed" },
+      deletion: ["Backspace", "Backspace", "Backspace"],
+      endCommand: null,
+      peerEditBeforeDepletion: false,
+    });
+    await expect.poll(async () => (await flowEditorSnapshot(editor)).composing).toBe(true);
+    await expect
+      .poll(async () => JSON.stringify((await flowEditorSnapshot(editor)).doc))
+      .toContain("Zed");
+    const during = await evidence.capture(editor, "native keyboard deletion composition active");
+    const started = (await editorEvents(page)).slice(eventStart) as {
+      kind: string;
+      trusted?: boolean;
+    }[];
+    expect(
+      started.some((event) => event.kind === "compositionstart" && event.trusted),
+      "native IME needs a trusted browser compositionstart"
+    ).toBe(true);
+    if (repaired) {
+      expectPreparedBeforeCandidate(started, before, fixture);
+      await expectPreparedNativeWords(editor, during, fixture, original, "Zed", true);
+    }
+    await probe.evaluate((observation) => observation.watch());
+    const active = await probe.evaluate((observation) => observation.read());
+    evidence.add("native keyboard deletion lifecycle while composing", { ...active });
+    expect(active.syncBindingFound, "the editor's actual Yjs sync binding is observed").toBe(true);
+    const backspaces: FlowSnapshot[] = [];
+    for (const count of [1, 2, 3]) {
+      evidence.add("actual native keyboard command", { key: "Backspace", count });
+      await page.keyboard.press("Backspace");
+      backspaces.push(await evidence.capture(editor, `after native Backspace ${count}`));
+    }
+    await spendPageClock(
+      page,
+      SAVE_WAIT,
+      async () => (await flowEditorSnapshot(editor)).composing,
+      false,
+      "ProseMirror still composes after the third native Backspace, so this is not the observed keyboard deletion end"
+    );
+    if (repaired)
+      await expect
+        .poll(() => publicLifecycle(editor), {
+          message: "the public lifecycle never finished after the native deletion ended composing",
+        })
+        .toEqual({ composition: "idle", emptyPreparation: "idle" });
+    const settled = await evidence.capture(editor, "native keyboard deletion settled");
+    const settledCaret = await caretBesideHtml(editor, fixture.html);
+    const settledLifecycle = await probe.evaluate((observation) => observation.read());
+    evidence.add("native keyboard deletion settled update and lifecycle", {
+      ...settledLifecycle,
+      settledCaret,
+    });
+    expect(
+      settledLifecycle.updates.length,
+      "the deletion reaches the editor's actual Yjs state"
+    ).toBeGreaterThan(active.updates.length);
+    if (repaired) {
+      expect(settledLifecycle.compositionWasPending, "the lifecycle held the composition").toBe(
+        true
+      );
+      expect(settledLifecycle.compositionResolved, "the lifecycle promise resolved").toBe(true);
+      expectFlow(settled.doc, fixture);
+      expectNoNewEmptyFiller(settled.doc, before.doc, fixture, "native deletion settled");
+      expect(
+        place(settled.doc),
+        "the HTML keeps its item, its place and the item's spacing"
+      ).toEqual(place(before.doc));
+      expect(
+        htmlParagraph(
+          settled.doc,
+          occurrences(settled.doc).find((one) => one.value === fixture.html)
+        ),
+        "the original HTML paragraph, including its identity and marks, is unchanged"
+      ).toEqual(original);
+      expect(JSON.stringify(settled.doc), "the deleted words stay deleted").not.toContain("Zed");
+      expect(settledCaret, "the caret returns to its place before the HTML").toEqual(beforeCaret);
+    }
+    const writers: NativeDeleteToEmptyStates["writers"] = [];
+    const stored: NativeDeleteToEmptyStates["stored"] = [];
+    const readResults = async (when: string, state: FlowSnapshot, words?: string) => {
+      const written = bothWriters(state);
+      writers.push({ when, state, written });
+      evidence.add(`${when}: writers`, { ...written });
+      if (repaired) await assertWriters(editor, fixture, evidence, when);
+      const text = await storedDocument(page, artifact, evidence, `${when}: stored`, words, "Zed");
+      stored.push({ when, text });
+      if (repaired) {
+        if (text.markdown_tree === undefined)
+          throw new Error("the native deletion's stored read omitted its independent Go tree");
+        expectFlow(text.markdown_tree as DocumentJSON, fixture);
+        expectFlow(bothWriters({ ...state, markdown: text.markdown }).liveReading, fixture);
+      }
+    };
+    await readResults("native deletion settled before any peer edit", settled);
+    await expect
+      .poll(async () => (await flowEditorSnapshot(peer.editor)).doc, {
+        message: "the settled deletion never reached the second client before its later write",
+      })
+      .toEqual(settled.doc);
+    const beforePeerWrite = await probe.evaluate((observation) => observation.read());
+    const peerWritten = await writeUnrelatedPeerWords(peer.editor, fixture);
+    evidence.add("the second client's later unrelated write", { doc: peerWritten });
+    await expect(editor).toContainText("peer");
+    await page.clock.runFor(SAVE_WAIT);
+    const afterPeer = await evidence.capture(editor, "after the later peer redraw");
+    const afterPeerLifecycle = await probe.evaluate((observation) => observation.read());
+    evidence.add("updates after the later peer redraw", { ...afterPeerLifecycle });
+    if (repaired) {
+      expect(afterPeer.doc, "the later peer write neither resurrects nor normalizes").toEqual(
+        peerWritten
+      );
+      expect(
+        afterPeerLifecycle.updates
+          .slice(beforePeerWrite.updates.length)
+          .filter((update) => update.local),
+        "the editor writes nothing of its own in answer to the later peer write"
+      ).toEqual([]);
+      expect(afterPeerLifecycle.emptyPreparation).toBe("idle");
+    }
+    await readResults("native deletion after the later peer write", afterPeer, "peer");
+    await page.keyboard.press("ControlOrMeta+z");
+    const undone = await evidence.capture(editor, "first native Undo after native deletion");
+    const undoneCaret = await caretBesideHtml(editor, fixture.html);
+    if (repaired) await assertWriters(editor, fixture, evidence, "native deletion Undo writers");
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    const redone = await evidence.capture(editor, "first native Redo after native deletion");
+    const redoneCaret = await caretBesideHtml(editor, fixture.html);
+    if (repaired) await assertWriters(editor, fixture, evidence, "native deletion Redo writers");
+    evidence.add("native deletion history carets", { undoneCaret, redoneCaret });
+    await expect(peer.editor).toContainText("peer");
+    const remote = await evidence.capture(
+      peer.editor,
+      "second client after native deletion history"
+    );
+    if (repaired)
+      for (const [when, state] of [
+        ["first native Undo", undone],
+        ["first native Redo", redone],
+        ["the second client", remote],
+      ] as const) {
+        expectFlow(state.doc, fixture);
+        expectNoNewEmptyFiller(state.doc, before.doc, fixture, when);
+        expect(place(state.doc).holder, `${when}: the HTML keeps its item`).toEqual(
+          place(before.doc).holder
+        );
+        expect(JSON.stringify(state.doc), `${when}: the peer's write stays`).toContain(" peer");
+      }
+    const events = (await editorEvents(page)).slice(eventStart);
+    evidence.add("native deletion events, with no end classified", { events });
+    const states = {
+      before,
+      beforeCaret,
+      during,
+      backspaces,
+      settled,
+      settledCaret,
+      settledLifecycle,
+      afterPeer,
+      afterPeerLifecycle,
+      undone,
+      undoneCaret,
+      redone,
+      redoneCaret,
+      peer: remote,
+      writers,
+      stored,
+      events,
+    };
+    if (repaired)
+      expectMainSettledMarks(states, reference, "native marked keyboard deletion to empty");
+    return states;
+  } finally {
+    await probe.evaluate((observation) => observation.stop());
+    await probe.dispose();
     await cdp.detach();
   }
 }
@@ -1257,7 +1820,10 @@ export type SaveScenario = {
   interleaving: 1 | 2 | 3 | 4 | 5;
   fixture: "six" | "seven" | "last";
   end: SaveEnd;
-  empty?: boolean;
+  /** Absent: unmarked native composition. `native-marked`: native composition after bold is on.
+   *  `controlled-empty`: SUPPLEMENTARY page-script events make the repair's preparation and leave
+   *  it empty (`startControlledEmptyPreparation`); never native input. */
+  input?: "native-marked" | "controlled-empty";
   arrival?: "readable" | "unreadable";
   order?: "before-timer" | "after-timer";
   returnBase?: "A" | "B";
@@ -1274,44 +1840,52 @@ export const saveScenarios: SaveScenario[] = [
   ),
   ...(["readable", "unreadable"] as const).flatMap((arrival) =>
     (["before-timer", "after-timer"] as const).flatMap((order) =>
-      (["commit", "cancel", "pagehide", "disclosure", "virtualized"] as const).flatMap((end) => [
-        {
-          name: `arrival-${arrival}-${order}-${end}`,
-          interleaving: 4 as const,
-          fixture: "six" as const,
-          end,
-          arrival,
-          order,
-        },
-        ...(["A", "B"] as const).map((returnBase) => ({
-          name: `O-B-${returnBase}-${arrival}-${order}-${end}`,
-          interleaving: 4 as const,
-          fixture: "last" as const,
-          end,
-          arrival,
-          order,
-          returnBase,
-        })),
-      ])
+      (["commit", "cancel", "pagehide", "disclosure", "virtualized"] as const).flatMap((end) => {
+        const leave = end !== "commit" && end !== "cancel";
+        return [
+          {
+            name: `arrival-${arrival}-${order}-${end}${leave ? "-marked" : ""}`,
+            interleaving: 4 as const,
+            fixture: "six" as const,
+            end,
+            arrival,
+            order,
+            ...(leave ? { input: "native-marked" as const } : {}),
+          },
+          ...(["A", "B"] as const).map((returnBase) => ({
+            name: `O-B-${returnBase}-${arrival}-${order}-${end}${leave ? "-marked" : ""}`,
+            interleaving: 4 as const,
+            fixture: "last" as const,
+            end,
+            arrival,
+            order,
+            returnBase,
+            ...(leave ? { input: "native-marked" as const } : {}),
+          })),
+        ];
+      })
     )
   ),
   ...(["six", "last"] as const).flatMap((fixture) =>
     (["pagehide", "disclosure", "virtualized"] as const).flatMap((end) =>
-      [false, true].map((empty) => ({
-        name: `leave-${fixture}-${end}-${empty ? "empty" : "text"}`,
+      (["native-marked", "controlled-empty"] as const).map((input) => ({
+        name:
+          input === "controlled-empty"
+            ? `supplementary-controlled-empty-leave-${fixture}-${end}`
+            : `leave-${fixture}-${end}-marked`,
         interleaving: 5 as const,
         fixture,
         end,
-        empty,
+        input,
       }))
     )
   ),
   ...(["cancel", "pagehide", "disclosure", "virtualized"] as const).map((end) => ({
-    name: `empty-due-arrival-${end}`,
+    name: `supplementary-controlled-empty-due-arrival-${end}`,
     interleaving: 4 as const,
     fixture: "six" as const,
     end,
-    empty: true,
+    input: "controlled-empty" as const,
     dueEmpty: true,
     arrival: "readable" as const,
     order: "before-timer" as const,
@@ -1345,6 +1919,79 @@ export interface PriorityObservation {
 }
 export interface PriorityHost {
   open(page: Page, id: string): Promise<void>;
+}
+
+/** SUPPLEMENTARY, never native input: a page-script `compositionstart`, then a page-script
+ *  `insertCompositionText` `beforeinput` holding `Composed`, reach the editor's production
+ *  handlers, which make the repair's preparation. A script event has no default action, so no
+ *  text lands and the preparation stays empty while ProseMirror keeps the composition open. */
+async function startControlledEmptyPreparation(
+  editor: Locator,
+  evidence: FlowEvidence
+): Promise<void> {
+  const dispatched = await editor.evaluate(async (root) => {
+    const start = new CompositionEvent("compositionstart", { bubbles: true, data: "" });
+    const startAccepted = root.dispatchEvent(start);
+    // Browser-dispatched events reach the editor with a microtask checkpoint between them.
+    await Promise.resolve();
+    const input = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertCompositionText",
+      data: "Composed",
+      isComposing: true,
+    });
+    const inputAccepted = root.dispatchEvent(input);
+    return [
+      {
+        type: start.type,
+        data: start.data,
+        trusted: start.isTrusted,
+        defaultPrevented: start.defaultPrevented,
+        accepted: startAccepted,
+      },
+      {
+        type: input.type,
+        data: input.data,
+        inputType: input.inputType,
+        trusted: input.isTrusted,
+        defaultPrevented: input.defaultPrevented,
+        accepted: inputAccepted,
+      },
+    ];
+  });
+  evidence.add("SUPPLEMENTARY controlled DOM events through the production handlers", {
+    actuator: "page-script dispatchEvent, not native input",
+    events: dispatched,
+  });
+  expect(
+    dispatched.map((event) => event.trusted),
+    "the controlled events are script events"
+  ).toEqual([false, false]);
+}
+
+/** SUPPLEMENTARY, never native input: a page-script `compositionend` with no data, dispatched on
+ *  the editor root held from before the end, which may have left the page since. */
+async function dispatchControlledEnd(
+  root: ElementHandle<HTMLElement | SVGElement> | undefined,
+  evidence: FlowEvidence,
+  when: string
+): Promise<void> {
+  if (root === undefined) throw new Error("the controlled end has no held editor root");
+  evidence.add(
+    `SUPPLEMENTARY controlled ${when}, not native input`,
+    await root.evaluate((node) => {
+      const event = new CompositionEvent("compositionend", { bubbles: true, data: "" });
+      const accepted = node.dispatchEvent(event);
+      return {
+        type: event.type,
+        data: event.data,
+        trusted: event.isTrusted,
+        accepted,
+        connected: node.isConnected,
+      };
+    })
+  );
 }
 export async function priorityScenario(
   page: Page,
@@ -1495,17 +2142,54 @@ export async function priorityScenario(
   }
   if (scenario.interleaving === 3) await placeCaretIn(editor, "after", "before");
   else await selectHTML(editor, fixture.html);
+  if (scenario.input === "native-marked") await page.keyboard.press("ControlOrMeta+b");
+  const controlled = scenario.input === "controlled-empty";
   const chromeBefore = await accessChrome(editor);
   const beforeNative = await flowEditorSnapshot(editor);
-  const cdp = await compose(page, "Composed");
+  const startEvents = (await editorEvents(page)).length;
+  const cdp = controlled ? undefined : await compose(page, "Composed");
+  const nativeIme = (): CDPSession => {
+    if (cdp === undefined)
+      throw new Error("a SUPPLEMENTARY controlled preparation has no native composition to update");
+    return cdp;
+  };
   const allLocal: string[] = [];
   try {
-    if (scenario.empty) await emptyNativeWords(page, editor, "Composed");
+    if (controlled) await startControlledEmptyPreparation(editor, evidence);
     await expect.poll(async () => (await flowEditorSnapshot(editor)).composing).toBe(true);
-    const active = await evidence.capture(editor, "composition before saves");
+    const starts = (await editorEvents(page)).slice(startEvents) as {
+      kind: string;
+      trusted?: boolean;
+    }[];
+    expect(
+      starts.filter((event) => event.kind === "compositionstart").map((event) => event.trusted),
+      controlled
+        ? "the SUPPLEMENTARY start is one page-script event, never native input"
+        : "native IME starts with one trusted browser compositionstart"
+    ).toEqual([!controlled]);
+    const active = await evidence.capture(
+      editor,
+      controlled
+        ? "SUPPLEMENTARY controlled empty preparation before saves"
+        : "composition before saves"
+    );
     allLocal.push(active.markdown);
-    if (repaired && !scenario.empty && scenario.interleaving !== 3)
-      expectFlow(active.doc, fixture, "Composed");
+    if (repaired && controlled) {
+      expectOwnedEmptyPreparation(
+        active.doc,
+        beforeNative.doc,
+        fixture,
+        "SUPPLEMENTARY controlled preparation"
+      );
+      expect(
+        await caretBesideHtml(editor, fixture.html),
+        "the caret stands in the owned empty preparation"
+      ).toEqual({ empty: true, sameHolder: true, blocksBeforeHtml: 1, offset: 0, parentSize: 0 });
+      expect(
+        await publicLifecycle(editor),
+        "the public lifecycle holds the composition and its empty preparation"
+      ).toEqual({ composition: "pending", emptyPreparation: "pending" });
+    } else if (repaired && scenario.interleaving !== 3) expectFlow(active.doc, fixture, "Composed");
     releaseAnswer?.();
     const timer = async () => {
       const count = writes.length;
@@ -1521,8 +2205,8 @@ export async function priorityScenario(
         0,
         "the timer's actual requests settle"
       );
-      if (repaired && scenario.empty)
-        expect(writes.length, "empty preparation must hold the save").toBe(count);
+      if (repaired && controlled)
+        expect(writes.length, "the owned empty preparation holds the save").toBe(count);
       else if (repaired) {
         await expect
           .poll(() => writes.length)
@@ -1541,16 +2225,19 @@ export async function priorityScenario(
       evidence.add(label, { text, stored: await stored() });
       if (host) {
         const textWhileWaiting = (await flowEditorSnapshot(editor)).doc;
-        evidence.add("native input holds the timer while real peer reads arrive", {
-          doc: textWhileWaiting,
-        });
+        evidence.add(
+          controlled
+            ? "the SUPPLEMENTARY controlled preparation holds the timer while real peer reads arrive"
+            : "native input holds the timer while real peer reads arrive",
+          { doc: textWhileWaiting }
+        );
         for (
           let tick = 0;
           tick < 2 * Math.ceil((MIN_REFETCH_INTERVAL_MS + BATCH_WINDOW_MS) / 100) &&
           observations.at(-1)?.text !== text;
           tick++
         ) {
-          if (!scenario.empty) {
+          if (cdp) {
             const composingText = tick % 2 === 0 ? "Composed " : "Composed";
             await cdp.send("Input.imeSetComposition", {
               text: composingText,
@@ -1561,7 +2248,7 @@ export async function priorityScenario(
           await page.clock.runFor(100);
           await page.evaluate(() => Promise.resolve());
         }
-        if (!scenario.empty)
+        if (cdp)
           await cdp.send("Input.imeSetComposition", {
             text: "Composed",
             selectionStart: 8,
@@ -1579,7 +2266,7 @@ export async function priorityScenario(
     )
       await timer();
     if (scenario.order === "after-timer" && scenario.returnBase) holdingWrites = true;
-    if (scenario.interleaving === 1 && !scenario.empty) {
+    if (scenario.interleaving === 1 && cdp) {
       const landed = (await stored())?.description;
       await cdp.send("Input.imeSetComposition", {
         text: "Composed again",
@@ -1598,7 +2285,8 @@ export async function priorityScenario(
       if (scenario.returnBase) await peer(base, "peer B saved after O");
       if (scenario.returnBase !== "A") releaseWrites();
       if (scenario.returnBase === "B") {
-        await cdp.send("Input.imeSetComposition", {
+        const ime = nativeIme();
+        await ime.send("Input.imeSetComposition", {
           text: "Composed own",
           selectionStart: 12,
           selectionEnd: 12,
@@ -1613,7 +2301,7 @@ export async function priorityScenario(
         await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + BATCH_WINDOW_MS);
         if (repaired) await expect.poll(() => observations.at(-1)?.text).toBe(own);
         evidence.add("own write read back during composition", { text: own });
-        await cdp.send("Input.imeSetComposition", {
+        await ime.send("Input.imeSetComposition", {
           text: "Composed again",
           selectionStart: 14,
           selectionEnd: 14,
@@ -1633,7 +2321,12 @@ export async function priorityScenario(
         }
       }
     }
-    if (scenario.dueEmpty) await page.clock.runFor(SAVE_WAIT);
+    if (scenario.dueEmpty) {
+      const count = writes.length;
+      await page.clock.runFor(SAVE_WAIT);
+      if (repaired)
+        expect(writes.length, "the owned empty preparation holds the due timer save").toBe(count);
+    }
     if (repaired)
       expect(
         (await flowEditorSnapshot(editor)).composing,
@@ -1658,17 +2351,17 @@ export async function priorityScenario(
       stored: await stored(),
     });
     const settlementEventStart = (await editorEvents(page)).length;
-    if (scenario.end === "commit" || scenario.end === "cancel")
-      await endComposition(
-        cdp,
-        scenario.end,
-        scenario.empty
-          ? ""
-          : scenario.returnBase === "B" || scenario.interleaving === 1
-            ? "Composed again"
-            : "Composed"
-      );
-    else if (scenario.end === "permission") {
+    const heldRoot = controlled ? await editor.elementHandle() : undefined;
+    if (scenario.end === "commit" || scenario.end === "cancel") {
+      if (scenario.end === "cancel" && controlled)
+        await dispatchControlledEnd(heldRoot, evidence, "cancellation");
+      else
+        await endComposition(
+          nativeIme(),
+          scenario.end,
+          scenario.returnBase === "B" || scenario.interleaving === 1 ? "Composed again" : "Composed"
+        );
+    } else if (scenario.end === "permission") {
       const button = page.getByRole("button", { name: "Set canWrite false", exact: true });
       await button.evaluate((node) => {
         node.addEventListener(
@@ -1735,6 +2428,13 @@ export async function priorityScenario(
       const written = bothWriters({ ...active, markdown: server.description });
       expectFlow(written.liveReading, fixture);
     }
+    if (repaired && scenario.input !== undefined && scenario.interleaving === 5)
+      expect(
+        server?.description,
+        controlled
+          ? "the leave write stores the description without the owned preparation or its spacing"
+          : "the leave write stores the composed marked words"
+      ).toBe(controlled ? beforeNative.markdown : allLocal.at(-1));
     if (
       scenario.end === "pagehide" ||
       scenario.end === "disclosure" ||
@@ -1742,7 +2442,13 @@ export async function priorityScenario(
       scenario.end === "permission"
     ) {
       const count = writes.length;
-      await endComposition(cdp, "cancel");
+      if (cdp) await endComposition(cdp, "cancel");
+      else if (scenario.end !== "pagehide")
+        await dispatchControlledEnd(heldRoot, evidence, "late compositionend after the end");
+      else
+        evidence.add("SUPPLEMENTARY late controlled compositionend not sent", {
+          reason: "pagehide replaced the document that held the editor",
+        });
       await page.clock.runFor(SAVE_WAIT);
       if (repaired)
         expect(writes.length, "late compositionend must not repeat a leave save").toBe(count);
@@ -1773,7 +2479,7 @@ export async function priorityScenario(
     }
     if (repaired && scenario.arrival && (!scenario.returnBase || scenario.end === "permission")) {
       const expectedLocal =
-        scenario.end === "cancel" || scenario.empty ? beforeNative.markdown : allLocal.at(-1);
+        scenario.end === "cancel" || controlled ? beforeNative.markdown : allLocal.at(-1);
       if (
         expectedLocal !== undefined &&
         !writes.some((write) => write.status === 200 && write.text === expectedLocal)
@@ -1843,7 +2549,7 @@ export async function priorityScenario(
         writes,
         events: await editorEvents(page),
       });
-      const expectedLocal = scenario.empty ? beforeNative.markdown : allLocal.at(-1);
+      const expectedLocal = controlled ? beforeNative.markdown : allLocal.at(-1);
       const needsRecovery =
         expectedLocal !== undefined &&
         !writes.some((write) => write.status === 200 && write.text === expectedLocal);
@@ -1887,7 +2593,7 @@ export async function priorityScenario(
       writes,
       stored: await stored(),
     });
-    await cdp.detach();
+    await cdp?.detach();
   }
 }
 
@@ -2325,8 +3031,7 @@ export async function dependencyHistoryScenario(
   try {
     await expect.poll(async () => (await flowEditorSnapshot(editor)).composing).toBe(true);
     if (repaired) expectFlow((await flowEditorSnapshot(editor)).doc, fixture, "Zed");
-    await emptyNativeWords(page, editor, "Zed");
-    await expect(peerEditor).not.toContainText("Zed");
+    await expect(peerEditor).toContainText("Zed");
     await expect
       .poll(async () => (await flowEditorSnapshot(editor)).composing, {
         message: "the peer dependency must arrive during an active native composition",
@@ -2351,8 +3056,15 @@ export async function dependencyHistoryScenario(
       view.dispatch(view.state.tr.insert(insert, words));
     }, fixture.html);
     await expect(editor).toContainText("Peer words");
+    await expect
+      .poll(async () => (await flowEditorSnapshot(editor)).composing, {
+        message: "the peer redraw must retain the active nonempty native composition",
+      })
+      .toBe(true);
+    await evidence.capture(editor, "native peer dependency before cancellation");
     await endComposition(cdp, "cancel");
     const cancelled = await evidence.capture(editor, "cancel with a new peer dependency");
+    expect(JSON.stringify(cancelled.doc)).not.toContain("Zed");
     expect(JSON.stringify(cancelled.doc)).toContain("F-event");
     expect(JSON.stringify(cancelled.doc)).toContain("G-event");
     if (repaired) expectFlow(cancelled.doc, fixture);
@@ -2475,18 +3187,22 @@ export const permissionScenarios: SaveScenario[] = [
     .map(
       (scenario): SaveScenario => ({
         ...scenario,
-        name: `permission-${scenario.name}`,
+        name: `permission-${scenario.name}-marked`,
         end: "permission",
+        input: "native-marked",
       })
     ),
   ...(["six", "last"] as const).flatMap((fixture) =>
-    [false, true].map(
-      (empty): SaveScenario => ({
-        name: `permission-${fixture}-${empty ? "empty" : "text"}`,
+    (["native-marked", "controlled-empty"] as const).map(
+      (input): SaveScenario => ({
+        name:
+          input === "controlled-empty"
+            ? `supplementary-controlled-empty-permission-${fixture}`
+            : `permission-${fixture}-marked`,
         fixture,
-        empty,
         end: "permission",
         interleaving: 1,
+        input,
       })
     )
   ),

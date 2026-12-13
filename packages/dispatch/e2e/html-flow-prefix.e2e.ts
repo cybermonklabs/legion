@@ -33,6 +33,7 @@ import {
   mountHtmlFlowHost,
   nativeCycle,
   nativeCycles,
+  nativeDeleteToEmptyScenario,
   nativeDrop,
   nativePaste,
   observeEditor,
@@ -84,11 +85,13 @@ const lazyLines = readFileSync(
   "utf8"
 );
 
+// Numbered clipboard targets deliberately repeat a title, so they use the existing duplicate override.
 async function openDocument(
   browser: Browser,
   name: string,
   info: TestInfo,
-  history: "local" | "shared" = "local"
+  history: "local" | "shared" = "local",
+  repeatedTitle = false
 ) {
   let path: string;
   let artifact: string;
@@ -97,7 +100,11 @@ async function openDocument(
     path = `/projects/FLOW/documents/${created.artifact.slug}`;
     artifact = created.artifact.id;
   } else {
-    const issue = await createIssue({ project: "FLOW", title: name });
+    const issue = await createIssue({
+      project: "FLOW",
+      title: name,
+      ...(repeatedTitle ? { force: true } : {}),
+    });
     path = `/issues/${issue.key}/spec`;
     artifact = issue.primary_artifact_id;
   }
@@ -205,6 +212,37 @@ for (const history of ["local", "shared"] as const)
         }
       });
     }
+
+for (const history of ["local", "shared"] as const) {
+  // SLOW(>=2s): two real clients, a native IME start, three native Backspaces, the settled update, two stored room reads, native history and a later peer write.
+  test(`native marked keyboard deletion to empty leaves no owned preparation: ${history}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(60_000);
+    await createProject({ key: "FLOW", name: "Flow inputs" });
+    const fixture = flowFixtures[1];
+    const run = await openDocument(browser, `${history}-six-keyboard-deletion`, info, history);
+    let peer: Peer | undefined;
+    try {
+      await produceNativeHistoryState(run.page, run.editor, fixture);
+      peer = await openPeer(browser, run.path);
+      await expect(peer.editor).toContainText(fixture.html.split("\n")[1] ?? "");
+      await nativeDeleteToEmptyScenario(
+        run.page,
+        run.editor,
+        fixture,
+        run.artifact,
+        run.evidence,
+        true,
+        { page: peer.page, editor: peer.editor }
+      );
+    } finally {
+      await run.evidence.finish();
+      await peer?.context.close();
+      await run.context.close();
+    }
+  });
+}
 
 // SLOW(>=2s): Chromium-native keyboard, clipboard and pointer transfer each pass through a live document room.
 test("native keyboard clipboard and pointer words keep both paragraphs before flow HTML", async ({
@@ -685,11 +723,36 @@ test("flow history correspondence keeps inline controls inline and repairs resto
       );
       run.evidence.add("authored omitted blank and writer bytes", { authored, pure });
       await closeUndoCapture(run.page);
-      peer = await openPeer(browser, run.path);
-      await peer.editor.focus();
-      await peer.page.keyboard.press("ControlOrMeta+End");
-      await peer.page.keyboard.type(" peer");
-      await expect(run.editor).toContainText("peer");
+      const other = await openPeer(browser, run.path);
+      peer = other;
+      await expect
+        .poll(async () => (await flowEditorSnapshot(other.editor)).markdown, {
+          message: "the second client never loaded the authored document",
+        })
+        .toBe(authored.markdown);
+      await other.editor.evaluate((root) => {
+        const handle = window.__dispatchEditorHandles?.get(root);
+        if (!handle) throw new Error("the unrelated peer editor disappeared");
+        const { view } = handle;
+        const paragraph = view.state.schema.nodes.paragraph?.create(
+          { blockId: crypto.randomUUID() },
+          view.state.schema.text("peer")
+        );
+        if (!paragraph) throw new Error("the peer cannot create an ordinary words paragraph");
+        view.dispatch(view.state.tr.insert(view.state.doc.content.size, paragraph));
+      });
+      await expect
+        .poll(async () => (await flowEditorSnapshot(run.editor)).doc.content?.length, {
+          message: "the second client's new root paragraph never reached this editor",
+        })
+        .toBe((authored.doc.content?.length ?? 0) + 1);
+      // The peer append arrives as one Yjs update, already observed in the root-child count.
+      const withPeer = await flowEditorSnapshot(run.editor);
+      expect(
+        withPeer.doc.content?.slice(0, -1),
+        "the peer's new root paragraph leaves the authored blank and every HTML paragraph as it was"
+      ).toEqual(authored.doc.content);
+      expect(withPeer.doc.content?.at(-1)?.content?.map((part) => part.text)).toEqual(["peer"]);
       for (const [index, occurrence] of all.entries()) {
         const sameValueIndex = all
           .slice(0, index)
@@ -714,9 +777,16 @@ test("flow history correspondence keeps inline controls inline and repairs resto
           "<div>\nsix\n</div>": true,
           "<custom>\nseven\n</custom>": true,
         };
+        // The matrix's same-line checkbox prefixes make these atoms inline, unlike its task-block fixture.
+        const checkboxPrefixed =
+          input === sources.matrix &&
+          typeof baseline.doc.content?.[occurrence.path[0] ?? -1]?.content?.[
+            occurrence.path[1] ?? -1
+          ]?.attrs?.checked === "boolean";
         const expectedFlow =
           occurrence.only &&
           flowValues[occurrence.value] === true &&
+          !checkboxPrefixed &&
           !occurrence.holder.some((holder) => /^(heading|table_cell|table_header):/.test(holder));
         expect(now?.only).toBe(expectedFlow);
         await run.page.keyboard.press("ControlOrMeta+z");
@@ -914,7 +984,13 @@ test("native copy cut and repeated fresh clipboard paste preserve occurrence rol
         await source.page.keyboard.press("ControlOrMeta+x");
         await expect(source.editor).toHaveText("");
       }
-      const target = await openDocument(browser, `native-copy-target-${attempt}`, info);
+      const target = await openDocument(
+        browser,
+        `native-copy-target-${attempt}`,
+        info,
+        "local",
+        true
+      );
       try {
         await target.editor.focus();
         await target.page.keyboard.press("ControlOrMeta+v");
