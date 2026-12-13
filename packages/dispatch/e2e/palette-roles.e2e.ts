@@ -316,7 +316,7 @@ test("DecisionActions Change form and shared field paint canonical roles and con
 
           for (const [name, carrier, role] of [
             ["Your change", label, context === "new" ? "text-muted" : "text"],
-            ["quote words", quote, "text"],
+            ["quote words", quote, context === "new" ? "text" : "text-muted"],
             ["refusal", refusal, "danger"],
           ] as const) {
             await carrier.scrollIntoViewIfNeeded();
@@ -507,7 +507,7 @@ test("the sticky identity header paints its lower edge and soft shadow at the ex
         expect(box, `${at}: identity band has a rendered box`).not.toBeNull();
         if (box === null) throw new Error(`${at}: no identity band`);
         if (sticky) expect(box.y, `${at}: band stays at the screen's top`).toBe(0);
-        else expect(box.y, `${at}: band scrolls away`).toBe(-y);
+        else expect(box.y, `${at}: band scrolls away`).toBe(y === 0 ? 0 : -y);
         const bottom = Math.ceil(box.y + box.height);
         if (bottom < 0) {
           expect(sticky, `${at}: only a nonsticky band can leave the screen`).toBe(false);

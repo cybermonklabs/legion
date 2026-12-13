@@ -12,6 +12,7 @@
    the ask body's own width instead (`@container/ask-body`, `@max-[32rem]/ask-body`). */
 @theme {
   --container-ask-block-line: 36rem;
+  --size-outline-max: 1000px;
 }
 
 /* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */

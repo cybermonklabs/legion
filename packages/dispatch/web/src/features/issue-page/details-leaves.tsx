@@ -380,7 +380,7 @@ export function Row({
         <div className="flex min-w-0 items-start gap-2 text-text-muted">
           <span
             aria-hidden="true"
-            className={`w-4 shrink-0 text-center ${glyph === "blocked-by" ? "type-meta" : ""}`}
+            className={`w-5 shrink-0 text-center ${glyph === "blocked-by" ? "type-meta" : ""}`}
           >
             {glyph === undefined ? null : renderDetailsGlyph(glyph)}
           </span>

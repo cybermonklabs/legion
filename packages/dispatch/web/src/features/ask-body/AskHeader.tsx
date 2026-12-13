@@ -267,9 +267,13 @@ function DrawnAskHeader({
       <CardHeader
         issue={
           place === "block"
-            ? { kind: "item", title: "Decision" }
+            ? { kind: "item", title: "Decision", dataAttributes: marks?.pageChrome }
             : kindWords && ask?.kind === "approval"
-              ? { kind: "item", title: ASK_APPROVAL_WORDS.requested }
+              ? {
+                  kind: "item",
+                  title: ASK_APPROVAL_WORDS.requested,
+                  dataAttributes: marks?.pageChrome,
+                }
               : undefined
         }
         urgency={

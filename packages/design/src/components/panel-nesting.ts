@@ -21,13 +21,18 @@ const openPanels = new Map<HTMLElement, OpenPanel>();
 const openingHeard = new Set<(dialog: HTMLElement) => HTMLElement | undefined>();
 
 const dialogOrigins = new WeakMap<HTMLElement, Element>();
+const dialogOwnership = new WeakMap<HTMLElement, (node: Node | null) => boolean>();
 
 /** Opening notifications precede Base UI's initial focus, so closed panels return to their trigger. */
 export function tellPanelsDialogOpens(
   dialog: HTMLElement,
-  origin?: Element | null
+  origin?: Element | null,
+  ownsNode?: (node: Node | null) => boolean
 ): HTMLElement | undefined {
   if (origin) dialogOrigins.set(dialog, origin);
+  else dialogOrigins.delete(dialog);
+  if (ownsNode) dialogOwnership.set(dialog, ownsNode);
+  else dialogOwnership.delete(dialog);
   let returnTo: HTMLElement | undefined;
   for (const hear of [...openingHeard]) {
     const target = hear(dialog);
@@ -79,12 +84,15 @@ export function dialogOwnsFocus(dialog: HTMLElement, active: Element | null): bo
  */
 function staysOpenUnder(panel: HTMLElement, dialog: HTMLElement): boolean {
   const own = openPanels.get(panel);
+  const ownsNode = dialogOwnership.get(dialog);
   for (const [other, { anchor, inner }] of openPanels) {
     const origin = dialogOrigins.get(dialog);
+    const target = anchor();
     const owns =
       other.contains(dialog) ||
       (origin !== undefined && other.contains(origin)) ||
-      dialog.contains(anchor());
+      dialog.contains(target) ||
+      (ownsNode !== undefined && ownsNode(target));
     if (owns && (other === panel || inner.has(panel) || own?.inner.has(other) === true)) {
       return true;
     }

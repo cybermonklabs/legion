@@ -1,5 +1,5 @@
-import { putTheBoxAt } from "@legion/design/shell/readers-place";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
+import { putTheBoxAt } from "@legion/design/shell/readers-place";
 import { type RefObject, useEffect, useRef } from "react";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import type { MarginTab } from "./useMarginItems";

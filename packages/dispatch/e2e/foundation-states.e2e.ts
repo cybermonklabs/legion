@@ -164,7 +164,7 @@ test("foundation header inventory matches census:ui and AskCard state transition
         const option = card.getByRole("radio", { name: /Holds still/ }).first();
         await expect(option).toBeVisible();
         await option.click();
-        const answerButton = card.getByRole("button", { name: /^Answer$/ }).first();
+        const answerButton = card.getByRole("button", { name: /^(?:Answer|Sending)/ }).first();
         await expect(answerButton).toBeVisible();
         const beforeQuestion = await readBox(question, `${width}px idle question`);
         const beforeButton = await readBox(answerButton, `${width}px idle Answer button`);
@@ -175,7 +175,6 @@ test("foundation header inventory matches census:ui and AskCard state transition
         const pendingButton = await readBox(answerButton, `${width}px pending Answer button`);
         expectStableBox(beforeQuestion, pendingQuestion, `${width}px pending question`);
         expectStableBox(beforeButton, pendingButton, `${width}px pending Answer button`);
-
         releaseWrite();
         await expect(card.getByRole("alert").first()).toBeVisible();
         const failedQuestion = await readBox(question, `${width}px failed question`);

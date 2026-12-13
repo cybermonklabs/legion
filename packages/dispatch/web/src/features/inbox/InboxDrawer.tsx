@@ -1,6 +1,6 @@
 import { Dialog, DialogPopup } from "@legion/design";
-import { appKeymap, DIALOG_SCOPE } from "@legion/design/shell/keymap";
 import { useCloseOnNavigation } from "@legion/design/hooks/useCloseOnNavigation";
+import { appKeymap, DIALOG_SCOPE } from "@legion/design/shell/keymap";
 import { borderDefault, card } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef, useState } from "react";
 import { Inbox } from "./Inbox";

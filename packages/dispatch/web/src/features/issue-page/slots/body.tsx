@@ -136,7 +136,7 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
   return (
     <NoTooltips>
       <div
-        className="mx-auto flex w-full max-w-5xl min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
+        className="mx-auto flex w-full max-w-[var(--size-outline-max)] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
         data-issue-body=""
         ref={box}
       >

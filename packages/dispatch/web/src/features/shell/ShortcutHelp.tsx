@@ -1,11 +1,11 @@
 import { Dialog, DialogClose, DialogPopup, DialogTitle } from "@legion/design/components/Dialog";
 import { SearchBox } from "@legion/design/components/SearchBox";
+import { useCloseOnNavigation } from "@legion/design/hooks/useCloseOnNavigation";
 import {
   type KeyBindingDescription,
   type KeymapScope,
   keyTokens,
 } from "@legion/design/shell/keymap";
-import { useCloseOnNavigation } from "@legion/design/hooks/useCloseOnNavigation";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import { kbdHint, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo, useRef, useState } from "react";

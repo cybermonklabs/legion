@@ -91,7 +91,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const { onEditing, panels } = useOutlineEditing(issue);
   return (
     <NoTooltips>
-      <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto">
+      <div className="mx-auto flex w-full max-w-[var(--size-outline-max)] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto">
         <SpecFilterBody
           // The reader's acts since the address was followed, which the stage watches and the
           // body's landing reads: a reader who acted keeps the page as they left it.

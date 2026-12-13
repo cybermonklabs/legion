@@ -73,7 +73,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
       )}
       {threads ? null : (
         <div
-          className="sticky bottom-0 z-popup order-1 mx-auto mt-auto w-full max-w-5xl min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
+          className="sticky bottom-0 z-popup order-1 mx-auto mt-auto w-full max-w-[var(--size-outline-max)] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
           ref={wrapper}
         >
           <IssueComposer

@@ -126,10 +126,10 @@ async function pixelsIn(scope: Locator, clip: Box, checkpoint: string): Promise<
     }
     return { ok: true, reason: "ok" };
   }, clip);
-  expect(
-    visibility,
-    `${checkpoint}: the paint patch is clipped, covered or off screen`
-  ).toEqual({ ok: true, reason: "ok" });
+  expect(visibility, `${checkpoint}: the paint patch is clipped, covered or off screen`).toEqual({
+    ok: true,
+    reason: "ok",
+  });
   const read = await readBoxPixels(scope, clip);
   await test.info().attach(checkpoint, { body: read.png, contentType: "image/png" });
   return read;

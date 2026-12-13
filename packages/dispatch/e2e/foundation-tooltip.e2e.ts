@@ -260,11 +260,26 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
       const agentState = page.locator('[data-agent-name] [tabindex="0"]').first();
       await expectTooltipOnHoverAndFocus(page, agentState, "Agents SessionName");
 
-      // 3. Broadcasts page: MarkdownPreview tooltip on hover and keyboard focus.
+      // 3. Broadcasts page: MarkdownPreview hover (inside a row Link) and standalone Timestamp hover+focus.
       await page.goto("/agents/broadcasts");
       const preview = page.locator("[data-markdown-preview]").first();
-      await expectTooltipOnHoverAndFocus(page, preview, "Broadcasts MarkdownPreview");
-
+      await expect(preview, "Broadcasts MarkdownPreview: trigger visible").toBeVisible();
+      await page.mouse.move(0, 0);
+      await preview.hover();
+      const previewTooltip = page.getByRole("tooltip").first();
+      await expect(
+        previewTooltip,
+        'Broadcasts MarkdownPreview: hover opens role="tooltip"'
+      ).toBeVisible();
+      const previewId = await previewTooltip.getAttribute("id");
+      expect(previewId, "Broadcasts MarkdownPreview: hover tooltip has id").toBeTruthy();
+      expect((await preview.getAttribute("aria-describedby"))?.split(/\s+/u) ?? []).toContain(
+        previewId
+      );
+      await page.mouse.move(0, 0);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      const broadcastTime = page.locator('time[tabindex="0"]').first();
+      await expectTooltipOnHoverAndFocus(page, broadcastTime, "Broadcasts Timestamp");
       // 4. Classic issue page (outside NoTooltips): PinButton and Timestamp tooltips.
       await page.goto(`/issues/${issue.key}/activity?issue_page=old`);
       const pinButton = page.getByRole("button", { name: /^Pin$/ }).first();

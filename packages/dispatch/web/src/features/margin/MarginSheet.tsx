@@ -804,7 +804,7 @@ function ReviewPanel({
           {body}
           <aside
             aria-label={label}
-            className="fixed inset-x-0 bottom-0 z-popup xl:sticky xl:top-0 xl:z-auto xl:block xl:w-full"
+            className="fixed inset-x-0 bottom-0 z-0 xl:sticky xl:top-0 xl:z-auto xl:block xl:w-full"
             hidden={content.inDialog}
             ref={content.ordinaryRef}
           />

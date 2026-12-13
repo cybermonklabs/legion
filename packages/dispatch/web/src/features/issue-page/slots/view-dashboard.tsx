@@ -19,7 +19,7 @@ export function ViewDashboardSlot({ issue, onAddressDrawn }: ViewSlotProps): Rea
   // the words Dashboard draws take the page's link colour (`styles.css`). The view is in the
   // page's ink, as everything Dashboard draws inside it is (dispatch://INFRA-3940 R13).
   return (
-    <div className="mx-auto w-full max-w-5xl min-w-0 pb-6 text-text" data-dashboard="">
+    <div className="mx-auto w-full max-w-[var(--size-outline-max)] min-w-0 pb-6 text-text" data-dashboard="">
       <Suspense fallback={null}>
         <DashboardTab issueKey={issue.key} page="new" />
       </Suspense>

@@ -9,9 +9,9 @@ import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import type { ViewPanelProps } from "@legion/design/components/ViewPanel";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { useCloseOnNavigation } from "@legion/design/hooks/useCloseOnNavigation";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "@legion/design/shell/keymap";
 import { placeInView } from "@legion/design/shell/readers-place";
-import { useCloseOnNavigation } from "@legion/design/hooks/useCloseOnNavigation";
 import {
   badgeLow,
   selectedCardBg,

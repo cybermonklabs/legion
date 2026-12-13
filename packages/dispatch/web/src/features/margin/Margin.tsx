@@ -1,11 +1,11 @@
 import { Button } from "@legion/design/components/Button";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { dialogOpen } from "@legion/design/components/dialog-stack";
 import { armOnPress } from "@legion/design/components/focus-place";
 import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
 import { abortOnReaderAct } from "@legion/design/components/reader-acts";
-import { DIALOG_SCOPE, useKeymap } from "@legion/design/shell/keymap";
-import { dialogOpen } from "@legion/design/components/dialog-stack";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
+import { DIALOG_SCOPE, useKeymap } from "@legion/design/shell/keymap";
 import {
   borderDefault,
   focusVisibleRing,
@@ -420,7 +420,7 @@ function DetailsDrawer({
       }}
       restoreFocusTo={restorePhone}
     >
-      <OverlayModalProvider modal={phoneOpen}>
+      <OverlayModalProvider modal={open}>
         {createPortal(
           <aside
             aria-label={page?.words.details}
@@ -431,8 +431,8 @@ function DetailsDrawer({
             {...(phoneOpen ? {} : { [DETAILS_ATTRIBUTE]: "" })}
             {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
             hidden={!open}
+            tabIndex={phoneOpen ? -1 : undefined}
             ref={(element) => {
-              box.current = element;
             }}
             style={isPhoneViewport ? undefined : { width: `${width}px` }}
           >

@@ -1,8 +1,8 @@
 import { Button } from "@legion/design/components/Button";
 import { abortOnReaderAct, focusForFollowing } from "@legion/design/components/reader-acts";
 import { TreeRoot } from "@legion/design/components/Tree";
-import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
+import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -1316,7 +1316,7 @@ export function IssueTree({
               // (`CrumbName`), and it wraps rather than being cut again mid-word by its box; the
               // issue is named by its key, since the header above draws its title, and a node
               // with no words by its kind's word, never its id, which is no name a reader reads.
-              className="dispatch-inline-link min-h-0! min-w-0! max-w-full py-1 text-left font-normal underline [overflow-wrap:anywhere]"
+              className="dispatch-inline-link min-h-0! min-w-0! max-w-full border-0! py-1 text-left font-normal underline [overflow-wrap:anywhere]"
               data-crumb={above.id}
               key={above.id}
               // Before it zooms out, the press unfolds the path down to the row the reader is on,

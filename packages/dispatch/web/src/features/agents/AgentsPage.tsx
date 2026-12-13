@@ -25,10 +25,10 @@ import { LabelPill } from "@legion/design/components/Pill";
 import { Row } from "@legion/design/components/Row";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { AnchoringHold } from "@legion/design/shell/native-anchoring";
 import { placeInView } from "@legion/design/shell/readers-place";
 import { closestMatching, focusOnDocument } from "@legion/design/shell/roving";
-import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,

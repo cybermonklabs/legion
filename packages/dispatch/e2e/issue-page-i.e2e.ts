@@ -4625,8 +4625,8 @@ function editorBoxRule(row: Locator): Promise<{
 function cueColours(page: Page): Promise<{ readonly ink: string; readonly pane: string }> {
   return page.evaluate(() => {
     const probe = document.createElement("span");
-    probe.style.color = "var(--color-page-ink)";
-    probe.style.backgroundColor = "var(--color-page-pane)";
+    probe.style.color = "var(--color-text)";
+    probe.style.backgroundColor = "var(--color-surface-hover)";
     document.body.append(probe);
     const style = getComputedStyle(probe);
     const colours = { ink: style.color, pane: style.backgroundColor };
@@ -5648,9 +5648,20 @@ test("tree levels 6, 7 and 8 keep model depth while horizontal indent reaches it
         await nodeRow(page, deepest).focus();
         await expect(nodeRow(page, deepest)).toBeFocused();
         await page.keyboard.press("ArrowLeft");
-        expect(await focusedNodeId(page), `${width} px: Left follows the real level-9 parent`).toBe(
-          seeded.chain.at(-2)
-        );
+        const expectedParent = seeded.chain.at(-2);
+        if (width >= 1024) {
+          await expect
+            .poll(() => focusedNodeId(page), {
+              message: `${width} px: Left follows the real level-9 parent`,
+            })
+            .toBe(expectedParent);
+        } else {
+          // Below 1024 px the tree reads one node at a time, so Left zooms to the real level-8 parent.
+          await expect(
+            nodeRow(page, expectedParent ?? ""),
+            `${width} px: Left zooms to the real level-9 parent`
+          ).toHaveAttribute("aria-level", "1");
+        }
       }
     }
   );

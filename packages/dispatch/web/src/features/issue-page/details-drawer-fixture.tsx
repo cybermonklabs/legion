@@ -17,7 +17,7 @@ import { PAGE_WORDS } from "./NoTooltips";
 /** Real page surface data for cases with a document and no properties panel. */
 export const DETAILS_REGISTRATION: MarginRegistration = {
   documentUp: true,
-  panelHost: () => {},
+  panelHost: () => undefined,
   words: PAGE_WORDS,
 };
 

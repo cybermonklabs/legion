@@ -1,7 +1,7 @@
 import { Button, Dialog, DialogPopup } from "@legion/design";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
-import { placeInView, whatScrolls } from "@legion/design/shell/readers-place";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
+import { placeInView, whatScrolls } from "@legion/design/shell/readers-place";
 import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
@@ -679,7 +679,10 @@ export function ConversationTab({
           {/* All / Open / Closed, the one control over the list. It starts on All every visit: a
             reader who filtered yesterday still meets the whole conversation today. */}
           <div className="flex items-center justify-end">
-            <fieldset aria-label="Conversations" className="flex rounded-control border border-border-strong p-1">
+            <fieldset
+              aria-label="Conversations"
+              className="flex rounded-control border border-border-strong p-1"
+            >
               {FILTERS.map(({ label, value }) => (
                 <Button
                   aria-pressed={filter === value}
@@ -780,79 +783,78 @@ export function ConversationTab({
                 keepMounted
                 placement="left"
               >
-              <header className="flex items-center border-b border-border px-4 py-3">
-                <Button
-                  disabled={phone.cardReplySending}
-                  onClick={phone.leave}
-                  variant="ghost"
-                >
-                  Back
-                </Button>
-              </header>
-              {phoneThread === undefined ? null : (
-                // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
-                // Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
-                // controls from its head to its foot, the Tab stops that bring each part into view,
-                // and the arrow keys scroll the list from any of them.
-                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(var(--space-8)_*_4)]" tabIndex={-1}>
-                  <CommentTurn
-                    actionFailure={
-                      commentActions.actionFailure?.id === phoneThread.root.id
-                        ? commentActions.actionFailure
-                        : undefined
-                    }
-                    issueArtifacts={issueArtifacts}
-                    composerClassName={`fixed inset-x-0 bottom-0 z-modal border-t border-border bg-surface px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND}`}
-                    current={phoneThread.id === focus?.id}
-                    currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
-                    viewerLogin={viewerLogin}
-                    editingCommentId={editingIn.get(phoneThread.root.id)}
-                    expanded={openThreads.has(phoneThread.root.id)}
-                    forceExpanded
-                    hideReplyComposer={phoneReplyTargetsThread}
-                    hideUnreadMark
-                    isClosed={isClosed}
-                    issueKey={issueKey}
-                    item={phoneThread}
-                    isPhone
-                    key={phoneThread.id}
-                    onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
-                    onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
-                    onPhoneThreadToggle={phone.leave}
-                    onRetryAction={commentActions.retryItem}
-                    pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
-                    onPin={() => pinConversation(phoneThread.id)}
-                    onReply={phone.beginReply}
-                    pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
-                    register={phoneThreadIsNewest ? registerNewest : undefined}
-                    replyDisabled={composerSending}
-                    sendKey={sendKey}
-                    setExpanded={(open) => setThreadOpen(phoneThread.root.id, open)}
-                  />
-                </ol>
-              )}
-              {phone.replyTo === null ? null : (
-                <div hidden={!phoneReplyTargetsThread}>
-                  <MentionComposer
-                    box="phone-thread-composer"
-                    closed={isClosed}
-                    frame={`fixed inset-x-0 bottom-0 z-modal border-t border-border bg-surface px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND}`}
-                    intake={phone.threadIntake}
-                    listed={listed}
-                    mutationKey={phone.composerKey}
-                    onCancelReply={phone.cancelReply}
-                    onClose={phone.endReply}
-                    onSent={() => {
-                      phone.endReply();
-                      setOwnSendCount((count) => count + 1);
-                    }}
-                    owner={{ issueKey, kind: "issue" }}
-                    replyKept={phone.replyKept}
-                    replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
-                    replyTo={phone.replyTo}
-                  />
-                </div>
-              )}
+                <header className="flex items-center border-b border-border px-4 py-3">
+                  <Button disabled={phone.cardReplySending} onClick={phone.leave} variant="ghost">
+                    Back
+                  </Button>
+                </header>
+                {phoneThread === undefined ? null : (
+                  // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+                  // Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
+                  // controls from its head to its foot, the Tab stops that bring each part into view,
+                  // and the arrow keys scroll the list from any of them.
+                  <ol
+                    className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(var(--space-8)_*_4)]"
+                    tabIndex={-1}
+                  >
+                    <CommentTurn
+                      actionFailure={
+                        commentActions.actionFailure?.id === phoneThread.root.id
+                          ? commentActions.actionFailure
+                          : undefined
+                      }
+                      issueArtifacts={issueArtifacts}
+                      composerClassName={`fixed inset-x-0 bottom-0 z-modal border-t border-border bg-surface px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND}`}
+                      current={phoneThread.id === focus?.id}
+                      currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
+                      viewerLogin={viewerLogin}
+                      editingCommentId={editingIn.get(phoneThread.root.id)}
+                      expanded={openThreads.has(phoneThread.root.id)}
+                      forceExpanded
+                      hideReplyComposer={phoneReplyTargetsThread}
+                      hideUnreadMark
+                      isClosed={isClosed}
+                      issueKey={issueKey}
+                      item={phoneThread}
+                      isPhone
+                      key={phoneThread.id}
+                      onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
+                      onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
+                      onPhoneThreadToggle={phone.leave}
+                      onRetryAction={commentActions.retryItem}
+                      pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
+                      onPin={() => pinConversation(phoneThread.id)}
+                      onReply={phone.beginReply}
+                      pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
+                      register={phoneThreadIsNewest ? registerNewest : undefined}
+                      replyDisabled={composerSending}
+                      sendKey={sendKey}
+                      setExpanded={(open) => setThreadOpen(phoneThread.root.id, open)}
+                    />
+                  </ol>
+                )}
+                {phone.replyTo === null ? null : (
+                  <div hidden={!phoneReplyTargetsThread}>
+                    <MentionComposer
+                      box="phone-thread-composer"
+                      closed={isClosed}
+                      frame={`fixed inset-x-0 bottom-0 z-modal border-t border-border bg-surface px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND}`}
+                      intake={phone.threadIntake}
+                      listed={listed}
+                      mutationKey={phone.composerKey}
+                      onCancelReply={phone.cancelReply}
+                      onClose={phone.endReply}
+                      onSent={() => {
+                        phone.endReply();
+                        setOwnSendCount((count) => count + 1);
+                      }}
+                      owner={{ issueKey, kind: "issue" }}
+                      replyKept={phone.replyKept}
+                      replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
+                      replyTo={phone.replyTo}
+                    />
+                  </div>
+                )}
               </DialogPopup>
             </Dialog>
           )}

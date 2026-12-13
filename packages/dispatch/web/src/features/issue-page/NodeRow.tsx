@@ -1,4 +1,5 @@
 import { Button } from "@legion/design/components/Button";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import {
   type KindValue,
   Person,
@@ -20,7 +21,6 @@ import {
 } from "@legion/design/components/Row";
 import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import { moveTheScroll } from "@legion/design/shell/readers-place";
-import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,

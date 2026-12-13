@@ -1,4 +1,5 @@
 import { Button } from "@legion/design/components/Button";
+import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
 import { focusOnDocument } from "@legion/design/shell/roving";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
@@ -462,10 +463,11 @@ export function IssueMarginPanel({
   );
 
   return (
-    <div className="flex min-w-0 flex-col gap-3" ref={panel}>
-      <PropertySection
-        drawerBox={drawerBox}
-        headingRef={developmentHeading}
+    <OverlayModalProvider modal>
+      <div className="flex min-w-0 flex-col gap-3" ref={panel}>
+        <PropertySection
+          drawerBox={drawerBox}
+          headingRef={developmentHeading}
         name="development"
         sections={sections}
       >
@@ -950,6 +952,7 @@ export function IssueMarginPanel({
         issueKey={issue.key}
       />
       <DetailsHistory issue={issue} state={state} />
-    </div>
+      </div>
+    </OverlayModalProvider>
   );
 }

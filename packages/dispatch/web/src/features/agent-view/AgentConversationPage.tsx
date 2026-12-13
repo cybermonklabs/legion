@@ -12,9 +12,9 @@ import {
   SelectValue,
   Tooltip,
 } from "@legion/design";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
-import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   canvasText,

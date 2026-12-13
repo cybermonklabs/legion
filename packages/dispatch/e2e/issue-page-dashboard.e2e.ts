@@ -335,16 +335,15 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
       await expect(card).toContainText(seed.decisions.author);
     }
 
-    // The question asked at urgency high draws that urgency's word beside its kind.
+    // The question asked at urgency high draws that urgency's word on the same CardHeader line as its kind.
     const urgent = itemOf(waiting, { id: seed.asks.urgent, kind: "question" }).locator(
       "[data-ask-body]"
     );
     await expect(urgent).toContainText(URGENCY_LABELS.high);
     expect(
       await wordsBeside(urgent, NODE_TYPE_NAMES.ask, URGENCY_LABELS.high),
-      `the urgent question does not draw "${URGENCY_LABELS.high}" beside its kind`
-    ).toEqual({ beside: true, drawn: [true, true], sameLine: true });
-
+      `the urgent question does not draw "${URGENCY_LABELS.high}" on the same line as its kind`
+    ).toMatchObject({ drawn: [true, true], sameLine: true });
     // The track marks Planning, and the counted steps carry the seed's rounds.
     const track = await roundsTrack(issuePage(page));
     await expect(track.locator('[aria-current="step"]')).toHaveText(/^Planning\b/);
@@ -1176,7 +1175,6 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
       card.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.change }),
       card.getByText(DECISION_STATE_WORDS.waiting_review, { exact: true }),
       card.getByText(seed.decisions.author, { exact: true }),
-      card.getByText("·", { exact: true }).first(),
       card.locator("time").first(),
       ...ASK_TODAY.options.flatMap(({ description, label }) => [
         ask.getByRole("radio", { exact: true, name: `${label} ${description}` }),

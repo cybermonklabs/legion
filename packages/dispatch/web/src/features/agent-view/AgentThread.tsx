@@ -21,8 +21,8 @@ import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
 import { ROW_MARKER } from "@legion/design/components/row-marker";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
-import { placeInView } from "@legion/design/shell/readers-place";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
+import { placeInView } from "@legion/design/shell/readers-place";
 import {
   cardHoverBorder,
   selectedCardBg,

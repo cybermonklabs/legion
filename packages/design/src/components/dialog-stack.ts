@@ -36,9 +36,16 @@ export function registerOpenDialog(
   container: HTMLElement,
   ownership: DialogOwnership = {}
 ): () => void {
-  const returnTo = tellPanelsDialogOpens(container, ownership.panel?.());
-  if (returnTo) ownership.returnTo?.(returnTo);
   openDialogs.set(container, ownership);
+  const returnTo = tellPanelsDialogOpens(container, ownership.panel?.(), (node) => {
+    if (node === null) return false;
+    if (container.contains(node)) return true;
+    for (const child of openDialogs.keys()) {
+      if (child !== container && isAncestor(container, child) && child.contains(node)) return true;
+    }
+    return false;
+  });
+  if (returnTo) ownership.returnTo?.(returnTo);
   return () => {
     openDialogs.delete(container);
   };

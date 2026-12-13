@@ -28,6 +28,7 @@ import {
   useLastMarkedPlace,
 } from "@legion/design/components/SelectionBar";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -43,7 +44,6 @@ import {
   roveFocus,
   roveIndex,
 } from "@legion/design/shell/roving";
-import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
