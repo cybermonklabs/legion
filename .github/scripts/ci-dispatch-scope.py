@@ -53,7 +53,8 @@ def scope_of(document):
     classified = None
     if dispatch:
         if foreign_rerun:
-            refusal = "a re-run of the owner's merge train started by another account is refused"
+            refusal = (f"attempt {os.environ['GITHUB_RUN_ATTEMPT']} of the owner's merge train, "
+                       f"started by {os.environ['TRIGGERING_ACTOR']}, is refused")
         elif main and (job or release):
             refusal = "main dispatches accept neither job nor two-builds-previous"
         elif job and release:

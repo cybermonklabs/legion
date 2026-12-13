@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Fails a pull request, or a merge group, that would land a conflict with a pull request labelled
-# `priority`: a priority pull request merges first, and no other change makes it resolve a
-# conflict it did not make. `.github/workflows/ci.yaml#priority-conflicts` job runs this script on
-# every pull request and every merge group, and ci-ok needs that job, so its failure keeps the
-# change out of main.
+# Fails a pull request, merge group or TRAIN=true run that would land a conflict with a pull
+# request labelled `priority`: a priority pull request merges first, and no other change makes
+# it resolve a conflict it did not make. ci.yaml's priority-conflicts job runs this check, and
+# ci-ok needs that job, so its failure keeps the change out of main.
 #
 # Which change a run is:
 #   * pull_request: the pull request the payload names. The run's commit, GITHUB_SHA, is GitHub's
@@ -22,6 +21,10 @@
 #     checked here. That script
 #     refuses a commit whose subject names no pull request, and a range that does not hold the
 #     pull request the group's branch (merge_group.head_ref) names, and the check fails on either.
+#   * TRAIN=true: the train head, compared with edited-migrations-base.sh's merge base with main.
+#     train-members.sh binds every member's tested head through GitHub. Its integrated-merge
+#     column, not that head's last commit, attributes conflicts across the complete member change.
+#     An unread train shape fails rather than checking an incomplete member list.
 #   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.
 #
 # What it is checked against: every open pull request labelled `priority` that is approved
@@ -91,7 +94,9 @@
 #
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_EVENT_PATH  the event and the payload Actions wrote for it.
-#   GITHUB_SHA         the run's commit: a pull request's test merge, or a merge group's head.
+#   GITHUB_SHA         the run's commit: a pull request's test merge, group head or train head.
+#   TRAIN              true selects the train path; otherwise existing event handling applies.
+#   GITHUB_REF, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR  the base helper's train identity inputs.
 #   GH_TOKEN           the job's github.token, with `pull-requests: read`: the label read, through
 #                      gh-read.sh's gh_read, which waits out a spent budget within the job's
 #                      JOB_TIMEOUT_MINUTES and retries only transient or unclassified failures.
@@ -128,7 +133,7 @@ fail() {
 }
 
 event_name=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-if [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
+if [ "${TRAIN:-}" != true ] && [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
   echo "A $event_name run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check."
   exit 0
 fi
@@ -143,7 +148,11 @@ temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 # whose one group names the pull request's number: read from the merge group's head_ref.
 queue_branch='gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]{40}'
 
-if [ "$event_name" = pull_request ]; then
+if [ "${TRAIN:-}" = true ]; then
+  number=0
+  target=main
+  change="the merge train"
+elif [ "$event_name" = pull_request ]; then
   number=$(jq -r '.pull_request.number // ""' "$event")
   [[ $number =~ ^[0-9]+$ ]] || fail "the pull_request payload names no pull request number"
   target=$(jq -r '.pull_request.base.ref // ""' "$event")
@@ -213,7 +222,7 @@ pulls=$(jq -s -c 'unique_by(.number)
 is_priority() { jq -e --argjson number "$1" 'any(.[]; .number == $number)' <<<"$pulls" > /dev/null; }
 title_of() { jq -r --argjson number "$1" 'first(.[] | select(.number == $number) | .title)' <<<"$pulls"; }
 
-if [ "$event_name" = pull_request ] && is_priority "$number"; then
+if [ "${TRAIN:-}" != true ] && [ "$event_name" = pull_request ] && is_priority "$number"; then
   echo "#$number carries the label priority, and priority pull requests are not held to each other: nothing to check."
   exit 0
 fi
@@ -224,8 +233,15 @@ list=$(jq -r --argjson number "$number" \
 candidates=()
 [ -z "$list" ] || mapfile -t candidates <<<"$list"
 if [ "${#candidates[@]}" -eq 0 ]; then
-  echo "No open pull request labelled priority is approved or in the merge queue but #$number: nothing to check."
+  if [ "${TRAIN:-}" = true ]; then
+    echo "No open pull request labelled priority is approved or in the merge queue: nothing to check."
+  else
+    echo "No open pull request labelled priority is approved or in the merge queue but #$number: nothing to check."
+  fi
   exit 0
+fi
+if [ "${TRAIN:-}" = true ]; then
+  echo "Read the priority label: ${#candidates[@]} approved or queued candidate(s)."
 fi
 
 # A bare repository whose refs are the three the merges below name, and on a merge group HEAD,
@@ -251,7 +267,36 @@ fi
 echo "Fetched the commit of $change and ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
 
 own=("$number")
-if [ "$event_name" = pull_request ]; then
+if [ "${TRAIN:-}" = true ]; then
+  git -C "$repo" update-ref --no-deref HEAD "$head" ||
+    fail "git could not point the fetched repository's HEAD at $head, $unread"
+  if ! base=$(cd "$repo" && timeout -k 5 180 "$script_dir/edited-migrations-base.sh"); then
+    fail "edited-migrations-base.sh could not read the train's merge base with main within 180 s, $unread"
+  fi
+  if ! range=$(cd "$repo" && "$script_dir/train-members.sh" "$base" 2> "$work/entries.log"); then
+    cat "$work/entries.log" >&2
+    fail "train-members.sh could not tell which pull requests $change lands (its lines are above), $unread"
+  fi
+  cat "$work/entries.log"
+  entries=()
+  own=()
+  while read -r tested pull member_merge; do
+    entries+=("$member_merge $pull")
+    own+=("$pull")
+    echo "Train member #$pull at $tested (merge $member_merge)."
+  done <<<"$range"
+  number=${own[${#own[@]} - 1]}
+  change="the merge train of #$number"
+  change_commit=$head
+  every=yes
+  for pull in "${own[@]}"; do
+    is_priority "$pull" || every=no
+  done
+  if [ "$every" = yes ]; then
+    echo "Every pull request of $change (${own[*]/#/#}) carries the label priority, and priority pull requests are not held to each other: nothing to check."
+    exit 0
+  fi
+elif [ "$event_name" = pull_request ]; then
   if ! git -C "$repo" rev-parse --verify --quiet "$head^2" > /dev/null; then
     fail "GITHUB_SHA $head is no merge commit, so it is not GitHub's test merge of $change into its base, and this check cannot tell what $change changes"
   fi
@@ -552,7 +597,7 @@ for candidate in "${candidates[@]}"; do
     where="in a conflict git names no file for"
   fi
   through=''
-  if [ "$event_name" = merge_group ]; then
+  if [ "${TRAIN:-}" = true ] || [ "$event_name" = merge_group ]; then
     culprits=("$number")
     if [ "${#entries[@]}" -gt 1 ]; then
       blame "$pull" "$pull_head"

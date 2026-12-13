@@ -50,9 +50,8 @@ SCHEDULE_IF = "github.event_name == 'schedule'"
 TRAIN_DISPATCH = ("startsWith(github.ref, 'refs/heads/force-march/') "
                   "&& (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') "
                   "&& (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')")
-# A ci.yaml work job's term beside the merge-group attempt guard. A re-run of failed jobs or of
-# one job keeps changes' first-attempt outputs, so on another account's re-run of the owner's train
-# train is still 'true' and the job skips; changes says train only on a train's attempt.
+# A partial re-run that leaves changes unrequested keeps its latest outputs. The retained train
+# identity must not authorize another account's current attempt.
 TRAIN_RERUN_GUARD = ("needs.changes.outputs.train != 'true' || github.triggering_actor == 'sjawhar' "
                      "|| github.triggering_actor == 'sjawhar-agent[bot]'")
 MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF} || {TRAIN_DISPATCH}"

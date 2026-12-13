@@ -410,6 +410,7 @@ harness_test(
         "merge-group-entries.sh",
         "pr-title-check.sh",
         "test-lib.sh",
+        "train-members.sh",
     ],
 )
 
@@ -689,6 +690,7 @@ harness_test(
         "gh-read.sh",
         "merge-group-entries.sh",
         "test-lib.sh",
+        "train-members.sh",
     ],
 )
 
@@ -706,6 +708,7 @@ harness_test(
         "priority-conflicts.sh",
         "test-lib.sh",
         "testdata/gh-read/graphql-not-found-remaining-zero.stderr",
+        "train-members.sh",
     ],
 )
 
@@ -1355,6 +1358,7 @@ exports_files(
         "tool-fallback-nowhere-controls.sh",
         "tool-fallback-package-blobs.sh",
         "tool-fallback-row-call-sites.sh",
+        "train-members.sh",
         "worker-image-keep-tag.sh",
         "workflow_paths.py",
     ],

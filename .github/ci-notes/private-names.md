@@ -133,6 +133,43 @@ and ci.yaml's merge-group pr-title is public-only.
 Such text is public from the moment it is posted, and the squash merge takes the title alone,
 so the merge publishes nothing it adds.
 
+## Member text and priority checks on a merge train
+
+An owner's train attempt runs ci.yaml's public-only `pr-title` text checks for every member,
+as a native merge group does.
+Both `.github/scripts/find-pr-payload.sh` and `.github/scripts/priority-conflicts.sh` select
+`.github/scripts/train-members.sh` only when `TRAIN=true`.
+Other dispatches keep their existing behavior.
+
+The reader runs in a checkout whose `HEAD` is `GITHUB_SHA`.
+It accepts an optional base SHA already fetched by `edited-migrations-base.sh`; without one,
+it runs that helper within 180 seconds.
+The base must be the merge base of the train head with `main`.
+Its oldest-first rows are `<tested-head> <number> <member-merge>`.
+Text payloads retain the tested head, even when GitHub now names a newer head for that pull request.
+Conflict attribution uses the integrated member merge against its first parent, not the last commit
+of the tested head, which can contain several commits.
+The complete train is compared at its head against the base helper's merge base with `main`.
+
+A `gM` train holds one two-parent merge per member, either on the head's first-parent chain or
+on the second-parent chain of a top merge whose first parent is `main`.
+The member subject supplies a candidate number and tested-head prefix, but GitHub must bind that exact
+second-parent commit to the pull request in this repository.
+When commit associations no longer name a member, the reader checks only the missing bindings against
+those pull requests' current heads and paginated force-push events.
+A matching `beforeCommit` or `afterCommit` records a historical head even after a force push.
+Neither another pull request's head nor a number in a commit subject is sufficient evidence.
+The top merge's trailing pull request number belongs to `main`, not to the members.
+Association reads and train payload metadata reads batch up to 100 members per GraphQL call
+through `gh-read.sh`, under the existing job deadline.
+An incomplete GitHub answer or a head with no binding fails instead of checking a partial list.
+
+The older `g` server-side merge shape is refused by name.
+That graph can contain a member's tested head inside another member without a merge of its own,
+so enumerating its explicit second parents cannot establish a complete ordered member list.
+An unread graph fails both callers rather than passing a smaller group.
+No timeout or runner capacity is increased.
+
 ## Where the list comes from
 
 The private-names Environment holds PRIVATE_NAME_TERMS, and its branch policy admits main alone,

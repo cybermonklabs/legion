@@ -11,7 +11,7 @@ def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
   | ($mg | any(. == $job)) as $mg_only
   | (($out.held_back | try (fromjson | objects) catch empty) // {}) as $held
   | if ($out.refusal // "") != "" then
-      {selected: false, why: "dispatch refusal: \($out.refusal)"}
+      {selected: false, why: "recorded dispatch refusal: \($out.refusal)"}
     elif ($out.same_head_run // "") != "" then
       {selected: false, why: "same_head_run=\($out.same_head_run) did this head's work"}
     elif $value != "true" then

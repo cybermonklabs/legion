@@ -2492,10 +2492,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     merge_group_check_name gives it, no other job carries it or a name expression that can
     evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
     VERDICT_JOB must need every job of the file but itself and the exempt ones: a job outside its
-    needs: ends after the verdict that says nothing about it. A job EXEMPT_LIST names is outside
-    all of that: it is in no class, it needs no report step, and it must carry none, since ci-ok.sh
-    fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
-    workflow's report step reads. A job that can carry VERDICT_JOB, by any of the three names
+    needs: ends after the verdict that says nothing about it. Exempt pr-title and private-names
+    may be dependencies so their one-job re-runs schedule the refusal verdict, but their own check
+    runs still decide their results. Exempt jobs carry no report step or `ci-ok-changes`, the input
+    a called workflow's report step reads. A job that can carry VERDICT_JOB, by the names
     check_ci_ok_cancellation reads, must not call always() in its job-level `if:`.
 
     It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
@@ -2646,9 +2646,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {job_id}, so it reaches the "
                                             f"verdict while that job is still running and says nothing about it; add {job_id} to "
                                             f"its needs:"))
-        for job_id in sorted(set(needed) - want):
-            why = (f"{EXEMPT_LIST} holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job "
-                   f"in none of ci-ok's classes" if job_id in exempt else "it is no job of this file")
+        for job_id in sorted(set(needed) - want - ({"pr-title", "private-names"} & set(exempt) & set(jobs))):
+            why = (f"{EXEMPT_LIST} holds it outside ci-ok's accounting and it is neither pr-title nor "
+                   f"private-names, whose re-runs must schedule the refusal verdict"
+                   if job_id in exempt else "it is no job of this file")
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {job_id}, but {why}; drop it from "
                                             f"its needs:"))
     for job_id, job in jobs.items():
@@ -2656,12 +2657,11 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         if job_id == ROUTER_JOB:
             continue
         if job_id in exempt:
-            # An exempt job must report nothing: ci-ok.sh fails a result for a job in no class,
-            # and the job is in none.
+            # Their own check runs decide these jobs, so an early ci-ok post cannot report them.
             hands_changes = str((job.get("with") or {}).get("ci-ok-changes", "")) != ""
             if hands_changes or any((step or {}).get("uses") == REPORT_ACTION for step in job.get("steps") or []):
                 problems.append(error(WORKFLOW, f"job {job_id} is in {EXEMPT_LIST}, yet it reports to "
-                                                f"ci-ok, which fails a result for a job in none of its classes; drop the "
+                                                f"ci-ok despite its independent check; drop the "
                                                 f"{REPORT_ACTION} step and any `ci-ok-changes`, or drop {job_id} from "
                                                 f"{EXEMPT_LIST}"))
             continue

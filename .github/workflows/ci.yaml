@@ -288,6 +288,7 @@ jobs:
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          TRAIN: ${{ needs.changes.outputs.train }}
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -839,17 +840,18 @@ jobs:
           echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
           exit 1
 
-      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' || needs.changes.outputs.train == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
 
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
-        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' || needs.changes.outputs.train == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+          TRAIN: ${{ needs.changes.outputs.train }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   private-names:
@@ -923,6 +925,8 @@ jobs:
       - changes
       - lint
       - priority-conflicts
+      - pr-title
+      - private-names
       - ci-images
       - tool-fallback
       - tool-fallback-arm
@@ -1004,8 +1008,8 @@ jobs:
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
           exit 1
 
-      # A re-run of failed jobs or of one job keeps changes' first-attempt outputs, so the scope
-      # step's refusal of another account's re-run of a train does not run again: this step does.
+      # A partial re-run can retain changes' outputs without running its refusal again.
+      # Authorize this attempt before judging those retained outputs.
       - name: Refuse another account's re-run of the owner's merge train
         if: ${{ startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && github.triggering_actor != 'sjawhar' && github.triggering_actor != 'sjawhar-agent[bot]' }}
         run: |
@@ -1029,6 +1033,7 @@ jobs:
           PULL_REQUEST_ON_SCHEDULE: ${{ steps.classes.outputs.pull_request_on_schedule }}
           MERGE_GROUP_ONLY: ${{ steps.classes.outputs.merge_group_only }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
+          EXEMPT: ${{ steps.classes.outputs.exempt }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh

@@ -87,6 +87,8 @@
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
 #                      ci.yaml's jobs too, and check-workflow-files.sh (rule 16) refuses a job of that
 #                      file, but those CI_OK_EXEMPT names, that falls in none of the four classes.
+#   EXEMPT             optional JSON array from CI_OK_EXEMPT, default []: these dependencies make
+#                      one-job re-runs reach ci-ok, but their own checks decide their results.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
@@ -96,8 +98,10 @@
 #                      ci-ok-report action both already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
 #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.
-# A job of NEEDS that neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to
-# make of its result), and so does a job either of them names that is absent from NEEDS. It
+#   GITHUB_RUN_ATTEMPT, as Actions sets it: distinguish an earlier attempt's recorded train
+#                      refusal from one computed by this attempt.
+# A job of NEEDS that neither ALWAYS_RUN, SELECTED_BY nor EXEMPT names fails (ci-ok does not know
+# what to make of its result), as does a job either of the first two names that is absent from NEEDS. It
 # prints every job's result and whether it was selected, and an `::error::` for each failure
 # naming the job, its result and why.
 #
@@ -129,6 +133,11 @@ for input in NEEDS EVENT SELECTED_BY PULL_REQUEST_ONLY PULL_REQUEST_ON_SCHEDULE 
     exit 1
   fi
 done
+EXEMPT=${EXEMPT:-[]}
+if ! jq -e 'type == "array" and all(.[]; type == "string")' <<<"$EXEMPT" >/dev/null 2>&1; then
+  echo "::error::EXEMPT is not a JSON array of job names: $EXEMPT"
+  exit 1
+fi
 if ! jq -e 'type == "object"' <<<"$NEEDS" >/dev/null 2>&1; then
   echo "::error::NEEDS is not a JSON object: $NEEDS"
   exit 1
@@ -156,18 +165,23 @@ refusal=$(jq -r '.changes.outputs.refusal // ""' <<<"$NEEDS")
 same_head_run=$(jq -r '.changes.outputs.same_head_run // ""' <<<"$NEEDS")
 if [ -n "$refusal" ] || [ -n "$same_head_run" ]; then
   special_status=0
-  if ! jq -e --argjson selected "$SELECTED_BY" --argjson always "$ALWAYS_RUN" '
+  if ! jq -e --argjson selected "$SELECTED_BY" --argjson always "$ALWAYS_RUN" --argjson exempt "$EXEMPT" '
     . as $needs | .changes.result == "success"
     and .changes.outputs.planner_failed != "true"
     and all((($selected | keys_unsorted) + $always | unique | .[] | select(. != "changes"));
       $needs[.].result == "skipped")
-    and all(to_entries[] | select(.key != "changes"); .value.result == "skipped")
+    and all(to_entries[] | select(.key != "changes" and (.key as $job | $exempt | index($job) | not)); .value.result == "skipped")
     ' <<<"$NEEDS" >/dev/null; then
     echo "::error::refusal/same_head_run requires successful changes and every work job skipped"
     special_status=1
   fi
   if [ -n "$refusal" ]; then
-    echo "::error::dispatch refusal: $refusal"
+    train_refusal="^attempt ([0-9]+) of the owner's merge train, started by ([^,]+), is refused$"
+    if [[ $refusal =~ $train_refusal ]] && [ "${BASH_REMATCH[1]}" -lt "${GITHUB_RUN_ATTEMPT:-0}" ]; then
+      echo "::error::recorded dispatch refusal: $refusal; that attempt selected no train work. This attempt re-ran only part of the run; an owner's re-run of all jobs plans the train again."
+    else
+      echo "::error::dispatch refusal: $refusal"
+    fi
     exit 1
   fi
   if [ "$EVENT" != pull_request ] || ! [[ $same_head_run =~ ^[0-9]+$ ]] || [ "$same_head_run" = "$GITHUB_RUN_ID" ]; then
@@ -201,7 +215,7 @@ fi
 # fields of which endpoint, and why a job it cannot read that way is no kill), and the program
 # below reads each job it names as cancelled. A read GitHub refused leaves the list empty, with
 # that script's warning in the log, so every failure stands as a failure.
-mapfile -t failed < <(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS")
+mapfile -t failed < <(jq -r --argjson exempt "$EXEMPT" 'to_entries[] | select(.value.result == "failure" and (.key as $job | $exempt | index($job) | not)) | .key' <<<"$NEEDS")
 shutdown='[]'
 if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]}"); then
   shutdown=$(jq -R -s 'split("\n") | map(select(. != ""))' <<<"$killed_jobs")
@@ -279,7 +293,10 @@ include "ci-ok";
     if $result == "failure" and killed($job) then "cancelled" else $result end;
   def cut_off($job; $result):
     if $result == "skipped" then
-      "a skip here means the job's if: did not admit the run although changes chose it, a disagreement between the two the author must fix"
+      if $event == "workflow_dispatch" and $out.train == "true" then
+        "on the owner's merge train a skip can come from another account's attempt or from a job it needs that did not succeed: an owner's re-run of all jobs, or of this job once its needs succeed, runs it"
+      else "a skip here means the job's if: did not admit the run although changes chose it, a disagreement between the two the author must fix"
+      end
     elif $result == "cancelled" then
       if killed($job) then
         "a runner shutdown cut this one off: its check run carries the runner's \"has received a shutdown signal\" annotation and exit code 143, so GitHub took the machine away under the job rather than this change breaking anything, and \(if $event == "merge_group" then "adding the pull request to the merge queue again is the whole of the remedy: ci.yaml's \"Refuse a re-run attempt of a merge-group run\" step fails ci-ok on every attempt above the first, so re-running this run cannot pass" else "re-running the job is the whole of the remedy" end)"
@@ -322,7 +339,7 @@ include "ci-ok";
     end;
   . as $needs
   | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
-    ($needs | to_entries[] | rows(.key; .value.result // "absent")),
+    ($needs | to_entries[] | select(.key as $job | $exempt | index($job) | not) | rows(.key; .value.result // "absent")),
     ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
     (($needs | keys_unsorted[]) as $job | $held_names[$job][]?
      | ["not_run", "not run at this head: \(.) (reached by the tool, held back on a pull request; \(queue_runs))"])
@@ -330,7 +347,7 @@ include "ci-ok";
 JQ
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
   --argjson pr_schedule "$PULL_REQUEST_ON_SCHEDULE" --argjson mg "$MERGE_GROUP_ONLY" \
-  --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" \
+  --argjson always "$ALWAYS_RUN" --argjson exempt "$EXEMPT" --argjson shutdown "$shutdown" \
   --argjson held_names "$held_names" "$program" <<<"$NEEDS")
 
 errors=()

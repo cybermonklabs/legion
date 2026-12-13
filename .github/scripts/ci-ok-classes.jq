@@ -26,6 +26,8 @@
 #                      tests one for NOT 'true', with the outputs it tests: ci-ok cannot say which
 #                      class judges it, so ci-ok.sh fails its result and check-workflow-files.sh
 #                      refuses the file (rule 16).
+#   exempt             CI_OK_EXEMPT's jobs, including verdict dependencies whose own required
+#                      checks decide their result independently of ci-ok's accounting.
 # Every test of an output counts, a test that it is NOT 'true' among them: such a term skips the job
 # on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
 # or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's).
@@ -51,10 +53,9 @@ def pull_request_schedule_term:
 # The term identifying merge-group work, also required on the daily schedule.
 def merge_group_term: "github\\.event_name\\s*==\\s*'merge_group'";
 
-# The term that skips a job on another account's re-run of the owner's merge train, whose changes
-# outputs are kept from its first attempt. It names the changes output train, which selects no job:
-# every attempt an owner starts passes it, and on any other attempt the ci-ok job refuses the run
-# before its verdict, so ci-ok never judges a job by it.
+# A partial re-run can retain changes' latest outputs, so authorizing only the scope step would
+# let another account run selected work. This term authorizes the current attempt as well.
+# train identifies the run, not a selecting output.
 def train_rerun_term:
   "\\(\\s*needs\\.changes\\.outputs\\.train\\s*!=\\s*'true'\\s*\\|\\|\\s*github\\.triggering_actor\\s*==\\s*'sjawhar'"
   + "\\s*\\|\\|\\s*github\\.triggering_actor\\s*==\\s*'sjawhar-agent\\[bot\\]'\\s*\\)";
@@ -84,4 +85,5 @@ exempt as $exempt
    pull_request_on_schedule: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request_on_schedule) | .job],
    merge_group_only: [.[] | select(.classed and (.outputs | length) == 1 and .merge_group) | .job],
    always_run: [.[] | select(.classed and (.outputs | length) == 0) | .job],
-   unclassified: (map(select(.classed | not) | {key: .job, value: .outputs}) | from_entries)}
+   unclassified: (map(select(.classed | not) | {key: .job, value: .outputs}) | from_entries),
+   exempt: $exempt}

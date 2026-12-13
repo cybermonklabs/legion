@@ -22,6 +22,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The run starts that job and its prerequisites, with no unrelated jobs.
   A `force-march/` dispatch that any other account starts is a manual run like any other branch's, and so is a re-run of it.
   A re-run of the owner's train that any other account starts is refused, whether it re-runs the whole run, its failed jobs or one job: its `ci-ok` fails and names the refusal, and no work job starts.
+  If an owner's partial re-run retains another account's refusal or a skipped selected job, it still fails.
+  Its log identifies the recorded refusal or the skipped job; an owner's re-run of all jobs computes the train plan again.
   For the full browser lane, use `-f job=dispatch-browser`.
   A branch dispatch of `dispatch-browser-nightly.yaml` runs `re-record` but skips the full browser lane.
 
