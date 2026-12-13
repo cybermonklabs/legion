@@ -1,0 +1,147 @@
+diff --git a/packages/envoy/internal/dispatch/pmdoc/parse.go b/packages/envoy/internal/dispatch/pmdoc/parse.go
+index e1dca31dd..6212e36c6 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/parse.go
++++ b/packages/envoy/internal/dispatch/pmdoc/parse.go
+@@ -213,8 +213,16 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error)
+ // stored as (WrittenReadBack), or the refusal of a document that reads back otherwise
+ // (RefuseMisreadDocument), which ParseWritten and ParseWrittenAsReplacement share.
+ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
+-	read, misread, refused, err := documentMisread(doc)
+-	if err := refuseMisread(misread, refused, err); err != nil {
++	read, found, refused, err := documentMisread(doc)
++	if found.reason != "" && refused == nil && err == nil && zzAcceptMode != "" && zzSpreadAloneUnwritable(doc, read.Tree) {
++		if zzAcceptMode == "agree" {
++			doc = AgreeWithReadBack(&Node{Type: "doc"}, doc, 0, len(doc.Children)-1, false)
++			read, found, refused, err = documentMisread(doc)
++		} else {
++			found = misread{}
++		}
++	}
++	if err := refuseMisread(found, refused, err); err != nil {
+ 		return nil, WrittenReadBack{}, err
+ 	}
+ 	return doc, read, nil
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback.go b/packages/envoy/internal/dispatch/pmdoc/readback.go
+index 72cc5f901..189ff12bf 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback.go
+@@ -6,6 +6,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"maps"
++	"os"
+ 	"slices"
+ 	"sort"
+ 	"strings"
+@@ -212,14 +213,89 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
+ 	for _, stale := range misreads(previous, backBefore, drift) {
+ 		known[sameMisread{stale.id, stale.differs}] = true
+ 	}
++	var byID map[string]*Node
+ 	for _, found := range misreads(written, backAfter, drift) {
+ 		if found.id == "" || !known[sameMisread{found.id, found.differs}] {
++			if zzAcceptMode != "" && found.spreadAlone && found.id != "" {
++				if byID == nil {
++					byID = zzByID(after)
++				}
++				if zzEmptySublistGap(byID[found.id]) {
++					continue
++				}
++			}
+ 			return found, nil
+ 		}
+ 	}
+ 	return misread{}, nil
+ }
+ 
++// zzAcceptMode is LINUX-3830's probe of an acceptance-only build (not for merge): "" is the
++// switch as it stands; "keep" accepts a write whose rendering reads back otherwise only in the
++// spread of a list or item the writer cannot carry (zzEmptySublistGap) and keeps the tree as
++// written; "agree" gives a whole-document write the spread its rendering reads back with
++// (AgreeWithReadBack) and accepts it, and excuses the same misread on inserts and stored texts.
++var zzAcceptMode = os.Getenv("PMDOC_ZZ_ACCEPT")
++
++// zzEmptySublistGap reports whether node is a list item that holds a list ending in an empty item
++// with another block of the item after that list, or a list holding such an item: the gap the
++// writer writes without a blank line (proof-editor's nonInterruptingSublistJoin, endsInEmptyItem).
++func zzEmptySublistGap(node *Node) bool {
++	if node == nil {
++		return false
++	}
++	switch node.Type {
++	case "bullet_list", "ordered_list":
++		for _, item := range node.Children {
++			if zzEmptySublistGap(item) {
++				return true
++			}
++		}
++	case "list_item":
++		for index := 0; index+1 < len(node.Children); index++ {
++			list := node.Children[index]
++			if (list.Type != "bullet_list" && list.Type != "ordered_list") || len(list.Children) == 0 {
++				continue
++			}
++			last := list.Children[len(list.Children)-1]
++			if len(last.Children) == 1 && last.Children[0].Type == "paragraph" && len(last.Children[0].Children) == 0 {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++func zzByID(doc *Node) map[string]*Node {
++	byID := map[string]*Node{}
++	Walk(doc, func(node *Node) bool {
++		if id := node.ID(); id != "" {
++			byID[id] = node
++		}
++		return true
++	})
++	return byID
++}
++
++// zzSpreadAloneUnwritable reports whether every block of doc that reads back otherwise in back
++// differs in spread alone, on a list or item zzEmptySublistGap names.
++func zzSpreadAloneUnwritable(doc, back *Node) bool {
++	if back == nil {
++		return false
++	}
++	found := misreads(asWritten(doc), back, skip{})
++	if len(found) == 0 {
++		return false
++	}
++	byID := zzByID(doc)
++	for _, f := range found {
++		if !f.spreadAlone || f.id == "" || !zzEmptySublistGap(byID[f.id]) {
++			return false
++		}
++	}
++	return true
++}
++
+ // refusedMisread keeps the writer's full refusal separate from its safe log class.
+ func refusedMisread(refused error) misread {
+ 	return misread{kind: RefusalClass(refused), reason: refused.Error()}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback_stored.go b/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
+index c378fa4ad..97d23be40 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
+@@ -78,7 +78,17 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
+ 		return StoredVerdict{}, err
+ 	}
+ 	var verdict StoredVerdict
++	var byID map[string]*Node
+ 	for _, found := range reading.found {
++		if zzAcceptMode != "" && found.spreadAlone && found.id != "" {
++			if byID == nil {
++				byID = zzByID(after)
++			}
++			if zzEmptySublistGap(byID[found.id]) {
++				verdict.Excused = append(verdict.Excused, StoredMisread{Block: found.id, Kind: "zz " + found.kind})
++				continue
++			}
++		}
+ 		if found.id != "" && (known.same[sameMisread{found.id, found.differs}] || known.keptSpread(found, before, after)) {
+ 			verdict.Excused = append(verdict.Excused, StoredMisread{Block: found.id, Kind: found.kind})
+ 			continue
