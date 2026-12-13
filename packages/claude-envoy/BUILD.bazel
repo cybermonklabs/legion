@@ -214,9 +214,8 @@ bun_script_test(
 # tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
 # host go builds the stack, reading the leg's Go caches and fetching what they lack (--config=ci
 # passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox; in the test-arm64 leg it
-# starts the natsd and listener that the leg's prepare step (.github/scripts/ci-leg.sh prepare)
-# builds once before any test runs, from the directory LEGION_ENVOY_STACK_BIN names, which that leg
-# exports and the target inherits, and builds neither.
+# uses the natsd, fixturebuckets and listener that the prepare step builds once before any test,
+# from the directory LEGION_ENVOY_STACK_BIN names, which that leg exports and the target inherits.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],

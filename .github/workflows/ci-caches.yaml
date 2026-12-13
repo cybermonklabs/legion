@@ -115,7 +115,7 @@ jobs:
           KEY: ${{ steps.go-daemon.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy: the listener and natsd on both legs.
+  # go-envoy: the listener, natsd and fixturebuckets on both legs.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
     if: (inputs.only || 'all') == 'all'
@@ -157,9 +157,9 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The two binaries envoy-e2e-local and envoy-session-stall build.
-      - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+      # The three binaries envoy-e2e-local and envoy-session-stall build.
+      - name: Build the listener, natsd and fixturebuckets of the envoy module
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # x64 only: the darwin vet's tagged-test module sources; this step's GOCACHE is saved nowhere.
@@ -237,8 +237,8 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
       # The envoy job's build of the same name, so this entry holds those objects too.
-      - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+      - name: Build the listener, natsd and fixturebuckets of the envoy module
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # Build and start envoy's test binaries, running no test and needing no Postgres or image.

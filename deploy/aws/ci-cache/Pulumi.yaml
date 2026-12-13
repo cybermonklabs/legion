@@ -272,8 +272,7 @@ resources:
   # .github/actions/setup-bazel starts sends the bucket what each job's Bazel builds. The trust also
   # admits docs-site.yaml, dispatch-browser.yaml and worker-image.yaml, whose jobs carry the called
   # file's job_workflow_ref; none of their jobs passes setup-bazel the cache inputs. A fork's run
-  # gets no secret and no OIDC token. cache-upload.yaml at main keeps its place until that uploader
-  # is removed.
+  # gets no secret and no OIDC token. The retired cache-upload.yaml at main remains in the trust.
   writer:
     type: aws:iam:Role
     properties:
@@ -476,8 +475,8 @@ resources:
     options:
       provider: ${aws}
 
-  # The Actions secrets that ci.yaml's jobs and cache-upload.yaml read, all but
-  # LEGION_CACHE_READER_ROLE (the reader role above). They are secrets, not variables:
+  # The Actions secrets that ci.yaml's jobs read, all but LEGION_CACHE_READER_ROLE
+  # (the reader role above). They are secrets, not variables:
   # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
   # plain text, and these values name the account, the bucket and the roles.
   secret-bucket:

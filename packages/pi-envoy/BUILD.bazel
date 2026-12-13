@@ -80,12 +80,12 @@ bun_script_test(
 )
 
 # The session-stall suites of this package: each starts the Envoy stack of
-# packages/envoy-client/test/envoy-stack.ts, whose natsd and listener the host go builds in
-# packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
+# packages/envoy-client/test/envoy-stack.ts, whose natsd, fixturebuckets and listener the host go
+# builds in packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
 # //:go_work and runs outside the sandbox, reading the leg's Go caches and fetching what they lack
 # (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). Where LEGION_ENVOY_STACK_BIN names prebuilt
-# natsd and listener binaries, which each target inherits from the run, they and the role takeover
-# smoke below start those and build neither.
+# natsd, fixturebuckets and listener binaries, which each target inherits from the run, they and
+# the role takeover smoke below use those and build none of them.
 
 # Job test-arm64: the stall test of pi-envoy, the test script on extensions/envoy.test.ts (one test,
 # by name). The `--timeout` after the script's own is the suite's guard: bun takes the last
@@ -140,8 +140,8 @@ bun_test(
 )
 
 # Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`
-# from the root). It builds natsd and the listener with the host go as test/envoy-stack.ts does, and
-# drives each row with real clients: Oh My Pi Envoy extension instances
+# from the root). It builds natsd, fixturebuckets and the listener with the host go as
+# test/envoy-stack.ts does, and drives each row with real clients: Oh My Pi Envoy extension instances
 # (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
 # channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on PATH
 # and the install's nats package. It runs outside the sandbox for its Go build, as the suites above
