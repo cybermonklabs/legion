@@ -318,21 +318,23 @@ class Shape(unittest.TestCase):
         document = load(CI_TEXT)
         staging = next(case for case in CASES if case.name == "staging push")
         tree = next(case for case in CASES if case.name == "merge-bot tree check")
+        for case in (staging, tree):
+            context = case.context(document)
+            names = []
+            for job_id, job in document["jobs"].items():
+                caller_names = list(job_names(job_id, job, context))
+                called = str(job.get("uses", ""))
+                if called.startswith("./.github/workflows/"):
+                    body = load((REPO / called[2:]).read_text())
+                    for caller_name in caller_names:
+                        for inner_id, inner_job in body["jobs"].items():
+                            names.extend(f"{caller_name} / {name}" for name in job_names(inner_id, inner_job, context))
+                else:
+                    names.extend(caller_names)
+            self.assertTrue(names, case.name)
+            for name in names:
+                self.assertNotIn(name, REQUIRED_CHECKS, f"{case.name} job posts required name {name}")
         context = staging.context(document)
-        names = []
-        for job_id, job in document["jobs"].items():
-            caller_names = list(job_names(job_id, job, context))
-            called = str(job.get("uses", ""))
-            if called.startswith("./.github/workflows/"):
-                body = load((REPO / called[2:]).read_text())
-                for caller_name in caller_names:
-                    for inner_id, inner_job in body["jobs"].items():
-                        names.extend(f"{caller_name} / {name}" for name in job_names(inner_id, inner_job, context))
-            else:
-                names.extend(caller_names)
-        self.assertTrue(names)
-        for name in names:
-            self.assertNotIn(name, REQUIRED_CHECKS, f"staging job posts required name {name}")
         self.assertEqual(list(job_names("ci-ok", document["jobs"]["ci-ok"], context)), ["ci-ok (staging)"])
         self.assertEqual(list(job_names("pr-title", document["jobs"]["pr-title"], context)), ["pr-title (staging)"])
         self.assertEqual(list(job_names("ci-ok", document["jobs"]["ci-ok"], tree.context(document))),
