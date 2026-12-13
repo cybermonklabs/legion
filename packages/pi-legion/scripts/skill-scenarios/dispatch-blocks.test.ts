@@ -52,7 +52,9 @@ import {
   roleNameGlue,
   SCHEMA_GLUE,
   schemaGlue,
+  UPLOAD_HANDLER_GLUE,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
+  uploadHandlerGlue,
   uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
@@ -1912,6 +1914,78 @@ test("the document-text glue selects buildable forms, detects handler refusal co
   const missing = runProbe(probedModule(documentTextModule(), [], "api"));
   expect(missing.exitCode).not.toBe(0);
   expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
+});
+
+/** A declaration of uploadArtifactFor with the recovery handle a keyed upload commits through,
+ *  one without it, and one with another signature that no upload-handler glue form supports. Each
+ *  writes its name, the request's query and what it was given. */
+const UPLOAD_HANDLER_DECLARATIONS = {
+  withRecovery:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) { fmt.Fprintf(w, "uploadArtifactFor %s %t", r.URL.RawQuery, recovery.server == nil) }',
+  withoutRecovery:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) { fmt.Fprintf(w, "uploadArtifactFor %s", r.URL.RawQuery) }',
+  other:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "uploadArtifactFor %s", r.URL.RawQuery) }',
+} as const;
+
+/** A planted module whose api package declares `declaration` beside the types it names, and a
+ *  probe of what the upload-handler glue's call answers a request with the query "probe". */
+function uploadHandlerModule(declaration: keyof typeof UPLOAD_HANDLER_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/api/artifacts.go": [
+      "package api",
+      "",
+      'import (\n\t"fmt"\n\t"net/http"\n)',
+      "",
+      "type server struct{}",
+      "type artifactTarget struct{}",
+      "type uploadRecovery struct{}",
+      "type recoveryHandle[T any] struct{ server *server }",
+      "",
+      UPLOAD_HANDLER_DECLARATIONS[declaration],
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      'import (\n\t"net/http"\n\t"net/http/httptest"\n)',
+      "",
+      "func Probe() string {",
+      "\tanswer := httptest.NewRecorder()",
+      '\tskillScenariosUploadRefusal(answer, httptest.NewRequest(http.MethodPost, "/api/v1?probe", nil))',
+      "\treturn answer.Body.String()",
+      "}",
+    ],
+  });
+}
+
+// Each signature of uploadArtifactFor chooses the form that calls it as declared, and that form
+// builds and reaches the handler, passing the zero recovery handle where it takes one; another
+// signature is refused, and the other form does not build against a handler it does not fit.
+test("the upload-handler glue selects the form each uploadArtifactFor signature takes and refuses another", () => {
+  const commit = "6".repeat(40);
+  const { withRecovery, withoutRecovery } = UPLOAD_HANDLER_GLUE.forms;
+  expect(uploadHandlerGlue(ENVOY_MODULE, commit)).toBe(withRecovery.source);
+  const recovering = uploadHandlerModule("withRecovery");
+  const plain = uploadHandlerModule("withoutRecovery");
+  expect([recovering, plain].map((module) => uploadHandlerGlue(module, commit))).toEqual([
+    withRecovery.source,
+    withoutRecovery.source,
+  ]);
+  const other = uploadHandlerModule("other");
+  expect(() => uploadHandlerGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-handler glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of server.uploadArtifactFor: ${UPLOAD_HANDLER_DECLARATIONS.other}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[UPLOAD_HANDLER_GLUE.placed, source]], "api"));
+  const recovered = probe(recovering, uploadHandlerGlue(recovering, commit));
+  expect(recovered.exitCode, recovered.stderr).toBe(0);
+  expect(JSON.parse(recovered.stdout)).toBe("uploadArtifactFor probe true");
+  const called = probe(plain, uploadHandlerGlue(plain, commit));
+  expect(called.exitCode, called.stderr).toBe(0);
+  expect(JSON.parse(called.stdout)).toBe("uploadArtifactFor probe");
+  const mismatched = probe(uploadHandlerModule("withoutRecovery"), withRecovery.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("too many arguments in call to (&server{}).uploadArtifactFor");
 });
 
 /** The pmdoc package's declarations the block-id glue reads, as a commit declares each, beside

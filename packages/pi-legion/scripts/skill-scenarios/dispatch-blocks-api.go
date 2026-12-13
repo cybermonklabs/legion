@@ -233,7 +233,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 		input, read = (&server{}).multipartArtifactUpload(answer, request)
 	default:
 		// The route's own refusal of such an input type, which it makes before it reads the body.
-		(&server{}).uploadArtifactFor(answer, request, artifactTarget{})
+		skillScenariosUploadRefusal(answer, request)
 	}
 	if !read {
 		return nil, multipart, answer.Code, answer.Body.Bytes()
@@ -260,7 +260,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 				retry.Header.Set("Content-Type", contentType)
 				retry = retry.WithContext(context.WithValue(retry.Context(), resolvedCallerKey{}, resolvedCaller{human: true}))
 				answer := httptest.NewRecorder()
-				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
+				skillScenariosUploadRefusal(answer, retry)
 				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}
 			}
 		} else if refusal := unstorableText("file Content-Type", input.contentType); refusal != nil {

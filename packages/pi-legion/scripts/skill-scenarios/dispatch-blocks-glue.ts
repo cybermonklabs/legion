@@ -639,6 +639,35 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
+/** The upload-handler glue, the program's call of the upload route's own handler for a refusal it
+ *  makes before it stores (skillScenariosUploadRefusal, which dispatch-blocks-api.go's
+ *  SkillScenariosReadUpload calls), as a commit's api package declares uploadArtifactFor:
+ *  dispatch-blocks-api-with-upload-recovery.go passes the zero recovery handle, which the handler
+ *  reads only once it stores, to a handler that takes one;
+ *  dispatch-blocks-api-without-upload-recovery.go calls a handler that takes none. */
+export const UPLOAD_HANDLER_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_upload_handler.go",
+  declarations: { "server.uploadArtifactFor": declaredFunction("server.uploadArtifactFor") },
+  forms: {
+    withRecovery: {
+      source: "dispatch-blocks-api-with-upload-recovery.go",
+      declares: {
+        "server.uploadArtifactFor":
+          /^func \(\w+ \*server\) uploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ artifactTarget, \w+ recoveryHandle\[uploadRecovery\]\)/,
+      },
+    },
+    withoutRecovery: {
+      source: "dispatch-blocks-api-without-upload-recovery.go",
+      declares: {
+        "server.uploadArtifactFor":
+          /^func \(\w+ \*server\) uploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ artifactTarget\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("upload-handler glue"),
+} as const satisfies Glue;
+
 /** The block-id glue, the program's read and write of a node's block id
  *  (pmdoc.SkillScenariosBlockID and SkillScenariosSetBlockID, which dispatch-blocks.go and
  *  dispatch-blocks-docs.go call), by how a commit's pmdoc package declares Attrs:
@@ -723,6 +752,7 @@ type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
+type UploadHandlerGlue = SourceOf<typeof UPLOAD_HANDLER_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
 
@@ -806,6 +836,16 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
+/** The form of the upload-handler glue (UPLOAD_HANDLER_GLUE) `module` at `commit` takes, whose api
+ *  package's code is `api`. */
+export function uploadHandlerGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): UploadHandlerGlue {
+  return formSource(UPLOAD_HANDLER_GLUE, module, commit, api);
+}
+
 /** The form of the block-id glue (BLOCK_ID_GLUE) `module` at `commit` takes, whose pmdoc
  *  package's code is `pmdoc`. */
 export function blockIdGlue(
@@ -840,6 +880,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
   DOCUMENT_TEXT_GLUE,
+  UPLOAD_HANDLER_GLUE,
   BLOCK_ID_GLUE,
   COVERAGE_GLUE,
 ];
@@ -862,6 +903,7 @@ export type ParserBuildForms = {
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
   documentTextGlue: DocumentTextGlue;
+  uploadHandlerGlue: UploadHandlerGlue;
   blockIdGlue: BlockIdGlue;
   coverageGlue: CoverageGlue;
 };
@@ -907,6 +949,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
+      uploadHandlerGlue: uploadHandlerGlue(module, commit, code.api),
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
     },
@@ -938,6 +981,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
+    placed(UPLOAD_HANDLER_GLUE.placed, forms.uploadHandlerGlue),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
   ]);
