@@ -115,6 +115,7 @@ interface ParseRemarkOptions {
   readonly rawHtml: RawHtmlPolicy;
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
+  readonly displayHTML?: boolean;
   /** The document service's own checks of a strict read (./server-checks.ts): the blocks it
    *  refuses that the editor reads are refused, and a typed block whose content breaks its rule is
    *  kept as written for the service's content check rather than drawn as its lines. */
@@ -305,7 +306,7 @@ const STEPS: readonly RemarkStep[] = [
       blockSchema: typedBlocks.mode === "none" ? undefined : typedBlocks.blockSchema,
     }),
   },
-  { plugin: remarkHtmlBlockParagraphs },
+  { plugin: remarkHtmlBlockParagraphs, fromPolicy: ({ displayHTML }) => ({ displayHTML }) },
   { plugin: remarkInlineLinks },
   { plugin: remarkHoistNestedLinks },
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },

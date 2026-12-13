@@ -254,6 +254,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           doc: engine.parseMarkdown(markdown, policy.softBreaks, policy.rawHtml, true, {
             inline: policy.inline,
             stored: policy.stored,
+            displayHTML: policy.displayHTML,
           }),
         };
       } catch (error) {
