@@ -1422,3 +1422,98 @@ test("a U+0020 at a mark's edge stays inside the mark in getMarkdown and in the 
     { blockSchema: serverBlockSchema }
   );
 });
+
+/** Each text and HTML node of `doc` in document order: the types of the blocks holding it, a task
+ *  item marked by its checkbox, its text or HTML value, and the names of its marks. */
+function heldNodesOf(doc: ProseMirrorNode): string[] {
+  const held: string[] = [];
+  const visit = (node: ProseMirrorNode, holders: readonly string[]) => {
+    if (node.isText || node.type.name === "html") {
+      const marks = node.marks.map((mark) => mark.type.name).sort();
+      const value = node.isText ? (node.text ?? "") : String(node.attrs.value);
+      held.push(`${holders.join("/")} ${JSON.stringify(value)} [${marks.join(",")}]`);
+      return;
+    }
+    const checked = node.type.name === "list_item" && node.attrs.checked !== null;
+    const name = checked ? `task_item(${String(node.attrs.checked)})` : node.type.name;
+    node.forEach((child) => {
+      visit(child, node.type.name === "doc" ? holders : [...holders, name]);
+    });
+  };
+  visit(doc, []);
+  return held;
+}
+
+test("a U+0020 at a mark's edge stays inside the mark as the first text of a list item", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  await withMarksEditor(
+    SENTINEL_INITIAL_TEXT,
+    ({ handle, view }) => {
+      const { schema } = view.state;
+      const mark = (name: string) =>
+        name === "link"
+          ? schema.marks.link.create({ href: "https://example.com" })
+          : schema.marks[name].create();
+      const pre = () =>
+        schema.nodes.paragraph.create(
+          null,
+          schema.nodes.html.create({ value: "<pre>\ncode\n</pre>" })
+        );
+      // Where a raw space after the marker, or before a task item's checkbox, reads as part of the
+      // marker, and where a block of HTML after the item must stay in it.
+      const items: readonly [string, (first: ProseMirrorNode) => ProseMirrorNode][] = [
+        [
+          "a bullet item",
+          (first) =>
+            schema.nodes.bullet_list.create(null, schema.nodes.list_item.create(null, first)),
+        ],
+        [
+          "an ordered item",
+          (first) =>
+            schema.nodes.ordered_list.create(
+              null,
+              schema.nodes.list_item.create({ listType: "ordered", label: "1." }, first)
+            ),
+        ],
+        [
+          "a task item",
+          (first) =>
+            schema.nodes.bullet_list.create(
+              null,
+              schema.nodes.list_item.create({ checked: false }, first)
+            ),
+        ],
+        [
+          "a bullet item followed by a <pre> block of HTML over three lines",
+          (first) =>
+            schema.nodes.bullet_list.create(
+              null,
+              schema.nodes.list_item.create(null, [first, pre()])
+            ),
+        ],
+      ];
+      for (const name of ["strong", "emphasis", "link"]) {
+        for (const [where, item] of items) {
+          const first = schema.nodes.paragraph.create(null, [
+            schema.text(" Zed", [mark(name)]),
+            schema.text(" after"),
+          ]);
+          view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, item(first)));
+          const held = heldNodesOf(view.state.doc);
+          const live = handle.getMarkdown();
+          const headless = engine.serializeMarkdown(
+            documentFromJSON(engine.schema, view.state.doc.toJSON() as DocumentJSON)
+          );
+          expect(headless, `the two writers write ${name} over " Zed" in ${where} alike`).toBe(
+            live
+          );
+          expect(
+            heldNodesOf(engine.parseMarkdown(live)),
+            `${JSON.stringify(live)} reads back with every text, mark range and holder of ${name} in ${where}`
+          ).toEqual(held);
+        }
+      }
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});

@@ -17,9 +17,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedCompatBaseline is historical C, a main commit from before the one-engine switch. Each
@@ -163,7 +167,10 @@ func compatInventory(t *testing.T) []compatInventoryMember {
 				case "blockquote":
 					block = map[string]any{"type": "blockquote", "content": []any{block}}
 				case "list_item":
-					block = map[string]any{"type": "bullet_list", "content": []any{map[string]any{"type": "list_item", "content": []any{block}}}}
+					// One item holding one paragraph has no loose Markdown form, so every reader reads
+					// it tight; the editor's default for an item is loose.
+					item := map[string]any{"type": "list_item", "attrs": map[string]any{"spread": false}, "content": []any{block}}
+					block = map[string]any{"type": "bullet_list", "content": []any{item}}
 				}
 				tree := map[string]any{"type": "doc", "content": []any{block}}
 				// A runs fixture holds no Markdown of its own. The engine writes the whole tree in one
@@ -237,21 +244,468 @@ func compatInventory(t *testing.T) []compatInventoryMember {
 	return parts
 }
 
-func compatInventoryChunks(parts []compatInventoryMember) []string {
-	var chunks []string
-	var chunk strings.Builder
-	for _, part := range parts {
-		if chunk.Len()+len(part.markdown) > 12_000 {
-			chunks = append(chunks, chunk.String())
-			chunk.Reset()
+// compatSeeded is one inventory member as B's own round trip keeps it: B's room took the member's
+// authored tree as a browser edit reaches it, B's own Go writer stored it, and B read its own
+// bytes back. kept is B's reading of the member's blocks, and whole says it equals the authored
+// tree, editor defaults filled on both sides.
+type compatSeeded struct {
+	member compatInventoryMember
+	kept   []json.RawMessage
+	whole  bool
+}
+
+// compatSeparator is the paragraph that stands before the index-th member of a seeded document,
+// by which B's reading is cut back into members.
+func compatSeparator(index int) string { return fmt.Sprintf("Zz member %d.", index) }
+
+// compatParagraph is a paragraph holding text, as JSON.
+func compatParagraph(text string) map[string]any {
+	return map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": text}}}
+}
+
+// compatSeedOnB writes members into a new document on B through B's room, as a browser tab of B's
+// page writes a tree: the tree holds a heading, then each member's authored blocks after a
+// separator paragraph (compatSeparator), then the edit target. B's own Go writer settles it into
+// B's stored Markdown, and B's reading of those bytes, cut at the separators, is each member's
+// baseline. A member whose separators B's reading does not hold in order has no baseline, and
+// the row fails.
+func compatSeedOnB(t *testing.T, builds *twoBuilds, previous *dispatchProcess, page pageParameters, defaults map[string]map[string]map[string]any, title string, members []compatInventoryMember) (string, string, []compatSeeded) {
+	t.Helper()
+	const placeholder = "Zz seed.\n"
+	issue, id := createDocument(t, previous, "SC", title, placeholder)
+	waitForSettled(t, builds, id)
+	blocks := []any{map[string]any{"type": "heading", "attrs": map[string]any{"level": 1}, "content": []any{map[string]any{"type": "text", "text": "Stored compatibility"}}}}
+	for index, member := range members {
+		raw, err := member.tree.JSON()
+		if err != nil {
+			t.Fatalf("encode inventory tree %q: %v", member.id, err)
 		}
-		chunk.WriteString(part.markdown)
-		chunk.WriteString("\n\n---\n\n")
+		var doc struct {
+			Content []any `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		blocks = append(blocks, compatParagraph(compatSeparator(index)))
+		blocks = append(blocks, doc.Content...)
 	}
-	if chunk.Len() > 0 {
-		chunks = append(chunks, chunk.String())
+	blocks = append(blocks, compatParagraph("Compatibility edit target."))
+	tree, err := pmdoc.FromJSON([]byte(jsonBody(t, map[string]any{"type": "doc", "content": blocks})))
+	if err != nil {
+		t.Fatalf("build the seed tree of %s: %v", title, err)
 	}
-	return chunks
+	editor := openPageEditor(t, previous, id, page, placeholder)
+	fragment := editor.Doc.GetXmlFragment("prosemirror")
+	var changeErr error
+	if _, err := editor.Send(func(txn *crdt.Transaction) { changeErr = pmdoc.Update(txn, fragment, tree) }); err != nil || changeErr != nil {
+		t.Fatalf("seed %s through B's room: %v %v", title, err, changeErr)
+	}
+	testwait.Eventually(t, "B to store the tree its room took for "+title, func() bool {
+		return strings.Contains(previous.documentText(t, id), "Compatibility edit target.")
+	})
+	waitForSettled(t, builds, id)
+	var read struct {
+		Content []json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(compatRead(t, previous, id).Tree, &read); err != nil {
+		t.Fatal(err)
+	}
+	at := make([]int, len(members)+1)
+	next := 0
+	for index, block := range read.Content {
+		if next < len(members) && compatParagraphText(t, block) == compatSeparator(next) {
+			at[next] = index
+			next++
+		}
+	}
+	if next != len(members) {
+		t.Fatalf("B's reading of %s holds %d of its %d member separators in order: %s", title, next, len(members), compatRead(t, previous, id).Markdown)
+	}
+	at[len(members)] = len(read.Content) - 1
+	seeded := make([]compatSeeded, len(members))
+	for index, member := range members {
+		kept := read.Content[at[index]+1 : at[index+1]]
+		want, err := member.tree.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole := compatBlocksEqual(t, defaults, kept, want)
+		seeded[index] = compatSeeded{member: member, kept: kept, whole: whole}
+		t.Logf("BASELINE member=%q writer=room whole=%t kept=%s", member.id, whole, jsonBody(t, kept))
+	}
+	return issue, id, seeded
+}
+
+// compatParagraphText is the text of block where it is a paragraph holding one text node, else "".
+func compatParagraphText(t *testing.T, block json.RawMessage) string {
+	t.Helper()
+	var paragraph struct {
+		Type    string `json:"type"`
+		Content []struct {
+			Type  string `json:"type"`
+			Text  string `json:"text"`
+			Marks []any  `json:"marks"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(block, &paragraph) != nil || paragraph.Type != "paragraph" || len(paragraph.Content) != 1 || paragraph.Content[0].Type != "text" || len(paragraph.Content[0].Marks) != 0 {
+		return ""
+	}
+	return paragraph.Content[0].Text
+}
+
+// compatBlocksEqual reports whether blocks, a run of a reading's top-level blocks, is the
+// document want holds, editor defaults filled on both sides.
+func compatBlocksEqual(t *testing.T, defaults map[string]map[string]map[string]any, blocks []json.RawMessage, want json.RawMessage) bool {
+	t.Helper()
+	got, err := pmdoc.FromJSON(compatWithDefaults(t, defaults, []byte(jsonBody(t, map[string]any{"type": "doc", "content": blocks}))))
+	if err != nil {
+		return false
+	}
+	wanted, err := pmdoc.FromJSON(compatWithDefaults(t, defaults, want))
+	return err == nil && wanted.Equal(got)
+}
+
+// compatCharacter is one character of a reading: the types of the blocks holding it, the
+// character, and the marks over it, each with its marker.
+type compatCharacter struct {
+	holders, character string
+	marks              map[string]bool
+}
+
+// compatCharacters is every character of doc's blocks in document order, an atom as its type,
+// with editor defaults filled.
+func compatCharacters(t *testing.T, defaults map[string]map[string]map[string]any, doc json.RawMessage) []compatCharacter {
+	t.Helper()
+	var out []compatCharacter
+	var visit func(node map[string]any, holders string)
+	visit = func(node map[string]any, holders string) {
+		kind, _ := node["type"].(string)
+		marks := map[string]bool{}
+		rawMarks, _ := node["marks"].([]any)
+		for _, raw := range rawMarks {
+			mark, _ := raw.(map[string]any)
+			name, _ := mark["type"].(string)
+			attrs, _ := mark["attrs"].(map[string]any)
+			marker, _ := attrs["marker"].(string)
+			marks[name+":"+marker] = true
+		}
+		if text, ok := node["text"].(string); ok {
+			for _, character := range text {
+				out = append(out, compatCharacter{holders, string(character), marks})
+			}
+			return
+		}
+		children, _ := node["content"].([]any)
+		if len(children) == 0 {
+			out = append(out, compatCharacter{holders, "<" + kind + ">", marks})
+			return
+		}
+		for _, raw := range children {
+			child, _ := raw.(map[string]any)
+			visit(child, holders+"/"+kind)
+		}
+	}
+	for _, block := range compatBlocksOf(t, compatWithDefaults(t, defaults, doc)) {
+		var node map[string]any
+		if err := json.Unmarshal(block, &node); err != nil {
+			t.Fatal(err)
+		}
+		visit(node, "")
+	}
+	return out
+}
+
+// compatKeeps reports whether got holds what kept holds: the same characters in the same blocks,
+// each still under every mark kept had over it, with its marker. It names the first loss.
+func compatKeeps(t *testing.T, defaults map[string]map[string]map[string]any, kept, got []json.RawMessage) (bool, string) {
+	t.Helper()
+	before, after := compatCharacters(t, defaults, compatDoc(t, kept)), compatCharacters(t, defaults, compatDoc(t, got))
+	if len(before) != len(after) {
+		return false, fmt.Sprintf("%d characters kept, %d read", len(before), len(after))
+	}
+	for index, character := range before {
+		read := after[index]
+		if read.character != character.character || read.holders != character.holders {
+			return false, fmt.Sprintf("character %d: kept %q in %s, read %q in %s", index, character.character, character.holders, read.character, read.holders)
+		}
+		for mark := range character.marks {
+			if !read.marks[mark] {
+				return false, fmt.Sprintf("character %d %q lost %s", index, character.character, mark)
+			}
+		}
+	}
+	return true, ""
+}
+
+// compatDoc is a document holding blocks, as JSON.
+func compatDoc(t *testing.T, blocks []json.RawMessage) json.RawMessage {
+	t.Helper()
+	return []byte(jsonBody(t, map[string]any{"type": "doc", "content": blocks}))
+}
+
+// compatWithoutMarkers is tree with the marker of each strong and emphasis mark removed, so the
+// schema's default fills it on both sides of a comparison.
+func compatWithoutMarkers(t *testing.T, tree json.RawMessage) json.RawMessage {
+	t.Helper()
+	var root map[string]any
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(map[string]any)
+	walk = func(node map[string]any) {
+		marks, _ := node["marks"].([]any)
+		for _, raw := range marks {
+			mark, _ := raw.(map[string]any)
+			if name, _ := mark["type"].(string); name == "strong" || name == "emphasis" {
+				delete(mark, "attrs")
+			}
+		}
+		children, _ := node["content"].([]any)
+		for _, raw := range children {
+			if child, ok := raw.(map[string]any); ok {
+				walk(child)
+			}
+		}
+	}
+	walk(root)
+	return []byte(jsonBody(t, root))
+}
+
+// compatSyntaxRanges is, for each strong and emphasis node of a syntax tree, the characters of
+// the reading it covers, counted as compatCharacters counts them: each character of a text or
+// inline code once, and each break, HTML node and picture as one. total is the count over the tree.
+func compatSyntaxRanges(root *pmdoc.SyntaxNode) (nodes []*pmdoc.SyntaxNode, ranges [][2]int, total int) {
+	var visit func(node *pmdoc.SyntaxNode)
+	visit = func(node *pmdoc.SyntaxNode) {
+		start := total
+		switch node.Type {
+		case "text", "inlineCode":
+			if node.Value != nil {
+				total += utf8.RuneCountInString(*node.Value)
+			}
+			return
+		case "break", "html", "image":
+			total++
+			return
+		}
+		for index := range node.Children {
+			visit(&node.Children[index])
+		}
+		if node.Type == "strong" || node.Type == "emphasis" {
+			nodes = append(nodes, node)
+			ranges = append(ranges, [2]int{start, total})
+		}
+	}
+	visit(root)
+	return nodes, ranges, total
+}
+
+// compatMarkerChange reports whether got, H's reading of its stored Markdown stored, differs from
+// the authored tree want only by R2's one allowed change: a strong or emphasis mark held `_` that
+// the writer wrote with `*`, at a place where `_` cannot open or close. Every text, mark type and
+// range and every other attribute must be equal. For each such mark, stored with that mark's two
+// delimiter runs spelled `_` must not read back as a reading with the same text and the same marks
+// over the same characters, whatever marker the reader reports: a mark that forms with `_` is one
+// the writer could have kept. It names why it refuses.
+func compatMarkerChange(t *testing.T, defaults map[string]map[string]map[string]any, want, got json.RawMessage, stored string) (bool, string) {
+	t.Helper()
+	wantTree, err := pmdoc.FromJSON(compatWithDefaults(t, defaults, compatWithoutMarkers(t, want)))
+	if err != nil {
+		return false, err.Error()
+	}
+	gotTree, err := pmdoc.FromJSON(compatWithDefaults(t, defaults, compatWithoutMarkers(t, got)))
+	if err != nil {
+		return false, err.Error()
+	}
+	if !wantTree.Equal(gotTree) {
+		return false, "the trees differ beyond strong and emphasis markers"
+	}
+	wanted, read := compatCharacters(t, defaults, want), compatCharacters(t, defaults, got)
+	changed := map[string][]int{}
+	for index, character := range wanted {
+		for mark := range character.marks {
+			if read[index].marks[mark] {
+				continue
+			}
+			kind, marker, _ := strings.Cut(mark, ":")
+			if marker != "_" || !read[index].marks[kind+":*"] {
+				return false, fmt.Sprintf("character %d %q: authored %s, read %v", index, character.character, mark, read[index].marks)
+			}
+			changed[kind] = append(changed[kind], index)
+		}
+	}
+	if len(changed) == 0 {
+		return false, "no marker changed"
+	}
+	syntax, err := pmdoc.ReadSyntax(stored)
+	if err != nil {
+		return false, err.Error()
+	}
+	nodes, ranges, total := compatSyntaxRanges(syntax)
+	if total != len(read) {
+		return false, fmt.Sprintf("the syntax tree covers %d characters, the reading %d", total, len(read))
+	}
+	plain := compatCharacters(t, defaults, compatWithoutMarkers(t, got))
+	for kind, indices := range changed {
+		for from := 0; from < len(indices); {
+			to := from + 1
+			for to < len(indices) && indices[to] == indices[to-1]+1 {
+				to++
+			}
+			span := [2]int{indices[from], indices[to-1] + 1}
+			from = to
+			var node *pmdoc.SyntaxNode
+			for index, candidate := range nodes {
+				if candidate.Type == kind && ranges[index] == span {
+					node = candidate
+				}
+			}
+			if node == nil {
+				return false, fmt.Sprintf("no %s node covers characters %d to %d", kind, span[0], span[1])
+			}
+			size := 1
+			if kind == "strong" {
+				size = 2
+			}
+			run := strings.Repeat("*", size)
+			if node.To-node.From < 2*size || stored[node.From:node.From+size] != run || stored[node.To-size:node.To] != run {
+				return false, fmt.Sprintf("the %s at %d to %d is not written with %s", kind, node.From, node.To, run)
+			}
+			underscores := strings.Repeat("_", size)
+			variant := stored[:node.From] + underscores + stored[node.From+size:node.To-size] + underscores + stored[node.To:]
+			reading, err := pmdoc.Parse(variant)
+			if err != nil {
+				t.Logf("R2-MARKER-EVIDENCE kind=%s span=%v variant=%q refused=%v", kind, span, variant, err)
+				continue
+			}
+			raw, err := reading.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if compatSameCharacters(compatCharacters(t, defaults, compatWithoutMarkers(t, raw)), plain) {
+				return false, fmt.Sprintf("the %s over characters %d to %d forms with `_`: %q", kind, span[0], span[1], variant)
+			}
+			t.Logf("R2-MARKER-EVIDENCE kind=%s span=%v variant=%q reads=%s", kind, span, variant, raw)
+		}
+	}
+	return true, ""
+}
+
+// compatSameCharacters reports whether a and b hold the same characters in the same blocks under
+// the same marks.
+func compatSameCharacters(a, b []compatCharacter) bool {
+	return slices.EqualFunc(a, b, func(x, y compatCharacter) bool {
+		return x.character == y.character && x.holders == y.holders && maps.Equal(x.marks, y.marks)
+	})
+}
+
+// compatBlocksOf is the top-level blocks of a document's JSON.
+func compatBlocksOf(t *testing.T, doc json.RawMessage) []json.RawMessage {
+	t.Helper()
+	var root struct {
+		Content []json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(doc, &root); err != nil {
+		t.Fatal(err)
+	}
+	return root.Content
+}
+
+// compatRawControlOutcome reports whether H stored a member whose mark holds U+000B as R2 has it:
+// the writer writes U+000B itself, so the character and every other character are kept exactly
+// and only the mark that cannot be delimited beside it is lost. The Markdown is the text alone,
+// with no delimiter added.
+func compatRawControlOutcome(t *testing.T, defaults map[string]map[string]map[string]any, want, got json.RawMessage, stored string) bool {
+	t.Helper()
+	wanted, read := compatCharacters(t, defaults, want), compatCharacters(t, defaults, got)
+	if len(read) != len(wanted) {
+		return false
+	}
+	var text strings.Builder
+	control := false
+	for index, character := range wanted {
+		if read[index].character != character.character || read[index].holders != character.holders || len(read[index].marks) != 0 {
+			return false
+		}
+		control = control || character.character == "\v" && len(character.marks) > 0
+		text.WriteString(character.character)
+	}
+	return control && stored == text.String()+"\n"
+}
+
+// compatMarkerControls checks compatMarkerChange on two trees before the row relies on it: it
+// must refuse an emphasis held `_` written with `*` where `_` forms, and accept one where `_`
+// cannot close before a letter.
+func compatMarkerControls(t *testing.T, defaults map[string]map[string]map[string]any) {
+	t.Helper()
+	authored := func(before, between, after string) json.RawMessage {
+		return []byte(jsonBody(t, map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{
+			map[string]any{"type": "text", "text": before},
+			map[string]any{"type": "text", "text": "Zed", "marks": []any{map[string]any{"type": "strong", "attrs": map[string]any{"marker": "*"}}}},
+			map[string]any{"type": "text", "text": between},
+			map[string]any{"type": "text", "text": "Mid", "marks": []any{map[string]any{"type": "emphasis", "attrs": map[string]any{"marker": "_"}}}},
+			map[string]any{"type": "text", "text": after},
+		}}}}))
+	}
+	for _, control := range []struct {
+		stored, before, between, after string
+		accepted                       bool
+	}{
+		{"a **Zed** *Mid* b\n", "a ", " ", " b", false},
+		{"x**Zed***Mid*y\n", "x", "", "y", true},
+	} {
+		reading, err := pmdoc.Parse(control.stored)
+		if err != nil {
+			t.Fatalf("read the marker control %q: %v", control.stored, err)
+		}
+		got, err := reading.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if accepted, why := compatMarkerChange(t, defaults, authored(control.before, control.between, control.after), got, control.stored); accepted != control.accepted {
+			t.Fatalf("the marker check answers %t (%s) for %q, want %t", accepted, why, control.stored, control.accepted)
+		}
+	}
+}
+
+// compatKeepsMembers fails t for each member whose blocks in a reader's reading of the document
+// lose a text or mark of the member's baseline (compatKeeps): step (4) requires that saves through
+// either build keep at least what B's own round trip kept. The member's blocks are those between
+// its separator and the next one, or the edit target after the last.
+func compatKeepsMembers(t *testing.T, builds *twoBuilds, defaults map[string]map[string]map[string]any, id string, members []compatSeeded, readers ...*dispatchProcess) {
+	t.Helper()
+	for _, reader := range readers {
+		var read struct {
+			Content []json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal(compatRead(t, reader, id).Tree, &read); err != nil {
+			t.Fatal(err)
+		}
+		at := 0
+		for index, member := range members {
+			for at < len(read.Content) && compatParagraphText(t, read.Content[at]) != compatSeparator(index) {
+				at++
+			}
+			if at == len(read.Content) {
+				t.Errorf("step (4): %s's reading lost the separator before member %q", builds.buildName(reader), member.member.id)
+				break
+			}
+			start := at + 1
+			for at = start; at < len(read.Content); at++ {
+				if text := compatParagraphText(t, read.Content[at]); text == compatSeparator(index+1) || text == "Compatibility edit target." {
+					break
+				}
+			}
+			if ok, loss := compatKeeps(t, defaults, member.kept, read.Content[start:at]); !ok {
+				t.Errorf("step (4), member %q: %s's reading loses what B's own round trip kept: %s", member.member.id, builds.buildName(reader), loss)
+			}
+		}
+	}
+}
+
+// compatMemberChunks splits the inventory into the members of one seeded document each.
+func compatMemberChunks(members []compatInventoryMember) [][]compatInventoryMember {
+	return slices.Collect(slices.Chunk(members, 120))
 }
 
 // compatEditorDefaults is each node and mark attribute the editor's schema declares a default
@@ -358,36 +812,32 @@ func storedCompatVersionsApprovalsAndRestore(t *testing.T, open func(*testing.T)
 	bodyManifest := manifest
 	bodyManifest.Types = slices.DeleteFunc(slices.Clone(manifest.Types), func(typed manifestType) bool { return typed.Name == "ask" })
 	bodyTyped := typedBlocksMarkdown(t, bodyManifest, currentManifest)
-	var accepted, refused []compatInventoryMember
-	for _, member := range inventory {
-		answer := previous.send(t, http.MethodPost, "/api/v1/markdown/round-trip", jsonBody(t, map[string]any{"markdown": member.markdown, "new_document": true}), asUser(dispatchTestLogin))
-		if answer.status == http.StatusOK {
-			accepted = append(accepted, member)
-			continue
-		}
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		if json.Unmarshal(answer.body, &refusal) != nil || refusal.Code != "INVALID_MARKDOWN" {
-			t.Fatalf("classifying baseline member %q: %s", member.id, answer)
-		}
-		refused = append(refused, member)
-		t.Errorf("BASELINE-SEED-UNMET member=%q code=%s input=%q answer=%s", member.id, refusal.Code, member.markdown, answer.body)
-	}
-	t.Logf("BASELINE-SEED-COUNTS accepted=%d refused=%d total=%d", len(accepted), len(refused), len(accepted)+len(refused))
+	previousPage := manifest.page(pageSendsCreatable(t, builds.build.path("web")))
+	defaults := compatEditorDefaults(t)
 	type seeded struct {
 		issue, id, pending, request, first, body string
 		count                                    int
 		bodies                                   map[string]string
 		refusedBodies                            map[string]string
+		members                                  []compatSeeded
 	}
 	var documents []seeded
-	for i, inventory := range compatInventoryChunks(accepted) {
-		body := "# Stored compatibility\n\n" + inventory + "\n" + typed + "\nCompatibility edit target.\n"
-		itemBody := "# Stored compatibility\n\n" + inventory + "\n" + bodyTyped + "\nCompatibility edit target.\n"
-		issue, id := createDocument(t, previous, "SC", fmt.Sprintf("Inventory %d", i), body)
-		waitForSettled(t, builds, id)
-		first := previous.documentText(t, id)
+	var partial []compatInventoryMember
+	whole := 0
+	for i, members := range compatMemberChunks(inventory) {
+		issue, id, kept := compatSeedOnB(t, builds, previous, previousPage, defaults, fmt.Sprintf("Inventory %d", i), members)
+		for _, member := range kept {
+			if member.whole {
+				whole++
+			} else {
+				partial = append(partial, member.member)
+			}
+		}
+		seededText := previous.documentText(t, id)
+		editExcerptDoc(t, previous, id, []map[string]any{{"op": "insert", "after": "end", "markdown": typed}}, "Typed blocks")
+		body := previous.documentText(t, id)
+		itemBody := seededText + "\n" + bodyTyped
+		first := body
 		editExcerptDoc(t, previous, id, []map[string]any{{"op": "insert", "after": "end", "markdown": "Named version tail.\n"}}, "Named before switch")
 		previous.call(t, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 		pending := uploadExcerptDoc(t, previous, issue, "pending.md", body)
@@ -433,19 +883,20 @@ func storedCompatVersionsApprovalsAndRestore(t *testing.T, open func(*testing.T)
 		waitForSettled(t, builds, id)
 		waitForSettled(t, builds, pending.ID)
 		compatRecord(t, builds, "0-before-switch", id, previous)
-		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, body: body, count: compatVersionCount(t, builds, id), bodies: bodies, refusedBodies: refusedBodies})
+		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, body: body, count: compatVersionCount(t, builds, id), bodies: bodies, refusedBodies: refusedBodies, members: kept})
 	}
+	t.Logf("BASELINE-KEPT-COUNTS whole=%d partial=%d total=%d", whole, len(partial), whole+len(partial))
 	current := builds.startCurrent(t, referenceEnv())
-	defaults := compatEditorDefaults(t)
-	storedRefused := 0
-	for _, member := range refused {
-		answer := current.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{"project": "SC", "title": "Previously refused inventory member", "spec": member.markdown, "force": true}), asUser(dispatchTestLogin))
+	compatMarkerControls(t, defaults)
+	storedPartial := 0
+	for _, member := range partial {
+		answer := current.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{"project": "SC", "title": "Inventory member B keeps in part", "spec": member.markdown, "force": true}), asUser(dispatchTestLogin))
 		var issue struct {
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		t.Logf("H-REFUSED-MEMBER member=%q input=%q response=%s", member.id, member.markdown, answer)
+		t.Logf("H-PARTIAL-MEMBER member=%q input=%q response=%s", member.id, member.markdown, answer)
 		if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &issue) != nil || issue.PrimaryArtifactID == "" {
-			t.Errorf("H did not store baseline-refused member %q: %s", member.id, answer)
+			t.Errorf("H did not store member %q, which B keeps in part: %s", member.id, answer)
 			continue
 		}
 		read := compatRead(t, current, issue.PrimaryArtifactID)
@@ -455,13 +906,23 @@ func storedCompatVersionsApprovalsAndRestore(t *testing.T, open func(*testing.T)
 		}
 		wantTree, wantErr := pmdoc.FromJSON(compatWithDefaults(t, defaults, want))
 		tree, err := pmdoc.FromJSON(compatWithDefaults(t, defaults, read.Tree))
-		if err != nil || wantErr != nil || !wantTree.Equal(tree) {
-			t.Errorf("H changed baseline-refused member %q: input=%q stored=%q want=%s got=%s decode=%v,%v", member.id, member.markdown, read.Markdown, want, read.Tree, err, wantErr)
+		if err == nil && wantErr == nil && wantTree.Equal(tree) {
+			storedPartial++
 			continue
 		}
-		storedRefused++
+		accepted, why := compatMarkerChange(t, defaults, want, read.Tree, read.Markdown)
+		switch {
+		case accepted:
+			t.Logf("R2-MARKER member=%q stored=%q", member.id, read.Markdown)
+			storedPartial++
+		case compatRawControlOutcome(t, defaults, want, read.Tree, read.Markdown):
+			t.Logf("R2-RAW-CONTROL member=%q stored=%q", member.id, read.Markdown)
+			storedPartial++
+		default:
+			t.Errorf("H changed member %q, which B keeps in part: input=%q stored=%q want=%s got=%s decode=%v,%v marker-check=%s", member.id, member.markdown, read.Markdown, want, read.Tree, err, wantErr, why)
+		}
 	}
-	t.Logf("H-REFUSED-MEMBER-COUNTS stored-exactly=%d required=%d", storedRefused, len(refused))
+	t.Logf("H-PARTIAL-MEMBER-COUNTS stored-exactly=%d required=%d", storedPartial, len(partial))
 	page := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json")).page(true)
 	for _, doc := range documents {
 		t.Run(doc.issue, func(t *testing.T) {
@@ -540,6 +1001,7 @@ func storedCompatVersionsApprovalsAndRestore(t *testing.T, open func(*testing.T)
 					}
 				}
 			}
+			compatKeepsMembers(t, builds, defaults, doc.id, doc.members, previous, current)
 			compatRecord(t, builds, "5-edits-kept", doc.id, previous, current)
 		})
 	}
@@ -559,6 +1021,7 @@ func storedCompatVersionsApprovalsAndRestore(t *testing.T, open func(*testing.T)
 			if got := compatVersionCount(t, builds, doc.id); got != before {
 				t.Errorf("step (1), H alone: versions before=%d after=%d", before, got)
 			}
+			compatKeepsMembers(t, builds, defaults, doc.id, doc.members, current)
 			compatRecord(t, builds, "H-alone", doc.id, current)
 		})
 	}
