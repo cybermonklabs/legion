@@ -101,13 +101,11 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	})
 }
 
-// consumerInfoWithin retries unanswered and no-leader INFO sends without moving ctx's give-up.
-// The 5 s guard ends only one send; an answer arriving with cancellation is not an answer.
+// consumerInfoWithin retries unanswered and no-leader INFO sends (testnats.ReadAgain) without
+// moving ctx's give-up; an answer arriving with cancellation is not an answer.
 func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, name string) (*natsgo.ConsumerInfo, error) {
 	info, err := testnats.ReadAgain(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
-		return infoSend(send, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
-			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
-		})
+		return js.ConsumerInfo(Stream, name, natsgo.Context(send))
 	})
 	if ended := ctx.Err(); ended != nil {
 		err = ended

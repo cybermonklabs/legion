@@ -337,7 +337,8 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	}
 	// Explicit INFO gives requests the shared parent and preserves this plain-pull bind's
 	// active validation and subscription state. Tolerated lookup errors retry until the parent
-	// ends instead of allowing the SDK's unvalidated fallback.
+	// ends instead of allowing the SDK's unvalidated fallback. Each send is cut at nats.go's
+	// default JetStream request wait (defaultRequestWait, 5 s) and sent again.
 	bindControl := func() (*natsgo.Subscription, error) {
 		var info *natsgo.ConsumerInfo
 		lookupErr := testwait.Until(t, "the same-name control's INFO for "+name, func() (error, bool) {
@@ -462,9 +463,7 @@ func drained(ctx context.Context, js natsgo.JetStreamContext, name string, last 
 		return false
 	}
 	info, err := testnats.ReadWithin(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
-		return infoSend(send, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
-			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
-		})
+		return js.ConsumerInfo(Stream, name, natsgo.Context(send))
 	})
 	if ctx.Err() != nil || err != nil || clustered && (info.Cluster == nil || info.Cluster.Leader == "") {
 		return false

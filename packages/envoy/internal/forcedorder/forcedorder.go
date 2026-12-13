@@ -174,20 +174,14 @@ func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string
 
 // hostsOf is one read of Hosts: the members consumer's cluster information names, or why it names
 // no leader, an unknown member, or a different number of members than the topology stores.
-// Each send is bounded by reads' adaptive wait, clipped at 30 s and ctx's unchanged give-up.
+// Each send is bounded by reads' adaptive wait (testnats.ReadAgain) under ctx's unchanged give-up.
 // An answer arriving with cancellation is not a formed replica group.
 func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, stream, consumer string) ([]*testnats.Server, string) {
 	if err := ctx.Err(); err != nil {
 		return nil, err.Error()
 	}
 	info, err := testnats.ReadAgain(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
-		attempt, cancelAttempt := context.WithTimeout(send, 30*time.Second)
-		defer cancelAttempt()
-		info, err := js.ConsumerInfo(stream, consumer, natsgo.Context(attempt))
-		if ended := attempt.Err(); ended != nil {
-			err = ended
-		}
-		return info, err
+		return js.ConsumerInfo(stream, consumer, natsgo.Context(send))
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err.Error()
