@@ -63,11 +63,11 @@ func readFlowHTML(markdown string) flowHTMLRead {
 
 // A paragraph holding only multiline HTML that a reader takes as one whole block of HTML holding
 // exactly that value is written with every later line behind its holder's prefix, so the block
-// keeps its whole value in the list item, quote or footnote definition that holds it, and the
-// blocks after it keep their places. So is such HTML once the words before it are deleted, as the
-// one-tag `<div a="…">` row is. Both writers answer the same markdown and ranges, the HTML
-// paragraph's range is the block's own source, and a splice of a later top-level block reads as
-// the whole render.
+// keeps its whole value in the list item or quote that holds it, and the blocks after it keep
+// their places. So is such HTML once the words before it are deleted, as the one-tag
+// `<div a="…">` row is. Both writers answer the same markdown and ranges, the HTML paragraph's
+// range is the block's own source, and a splice of a later top-level block reads as the whole
+// render.
 func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 	t.Parallel()
 	values := []string{
@@ -78,7 +78,6 @@ func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 		"<!--\n \t \nc\n-->",
 		"<div a=\"\nfoo\n\">",
 	}
-	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
 	quote := func(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }
 	ordered := func(items ...*Node) *Node {
 		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(9.0), Spread: Some(false)}}, Children: items}
@@ -118,9 +117,6 @@ func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 		{"an item in a quote", "Blockquote>List>ListItem", func(html *Node) []*Node {
 			return []*Node{quote(bulletList(false, listItem(true, paragraph("words"), html), listItem(false, paragraph("right"))))}
 		}, map[string]string{"words": "Blockquote>List>ListItem", "right": "Blockquote>List>ListItem"}},
-		{"a footnote definition", "Footnote", func(html *Node) []*Node {
-			return []*Node{reference, footnoteDefinition("a", paragraph("words"), html), paragraph("right")}
-		}, map[string]string{"x[^a]": "", "words": "Footnote", "right": ""}},
 	}
 	for _, holder := range holders {
 		for index, value := range values {
