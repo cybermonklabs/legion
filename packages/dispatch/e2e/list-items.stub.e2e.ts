@@ -80,30 +80,43 @@ test("listItems reads a document's items and no list of a block's slots, editabl
     ["First option", null],
     ["Second option", null],
   ];
+  const whole: Item[] = [
+    ["Ordered first", null, 4],
+    ["Ordered second", null, 5],
+    ["Child", "Ordered second"],
+    ["Grandchild", "Child", 1],
+    ["", "Child", 2],
+    ["Ordered third", null, 6],
+    ["Before empty", null],
+    ["", null],
+    ["After empty", null],
+    ...inCallout,
+    ["Editable view item", null],
+    ...options,
+  ];
   for (const root of [page.getByTestId("editable"), page.getByTestId("read-only")]) {
     // What the page draws, asserted so the reading below has these to leave out and keep: nine
     // list items in the blocks' slots, and the decisions' own options out of sight.
     const slots =
       "[data-proof-block-summary], [data-dispatch-ask-header], [data-dispatch-ask-footer]";
     await expect(root.locator(slots).locator("li")).toHaveCount(9);
-    await expect(root.locator("[data-proof-block-content] > ul[style] > li")).toHaveCount(4);
-    await expect(root.locator("[data-proof-block-content] > ul[style] > li").first()).toBeHidden();
-    expect(await listItems(root)).toEqual([
-      ["Ordered first", null, 4],
-      ["Ordered second", null, 5],
-      ["Child", "Ordered second"],
-      ["Grandchild", "Child", 1],
-      ["", "Child", 2],
-      ["Ordered third", null, 6],
-      ["Before empty", null],
-      ["", null],
-      ["After empty", null],
-      ...inCallout,
-      ["Editable view item", null],
-      ...options,
-    ]);
+    const hiddenOptions = root.locator("[data-proof-block-content] > ul[style] > li");
+    await expect(hiddenOptions).toHaveCount(4);
+    await expect(hiddenOptions.first()).toBeHidden();
+    expect(await listItems(root)).toEqual(whole);
     const outer = root.locator('[data-proof-block-type="ask"]', { hasText: "Outer question?" });
     expect(await listItems(root.locator('[data-proof-block-type="callout"]'))).toEqual(inCallout);
     expect(await listItems(outer)).toEqual(options);
   }
+  // A scope that matches nothing reads at once. One that matches both roots, or a block and a
+  // block inside it, reads each item once, in document order.
+  expect(await listItems(page.locator('[data-proof-block-type="table"]'))).toEqual([]);
+  expect(await listItems(page.getByRole("textbox", { name: "Document editor" }))).toEqual([
+    ...whole,
+    ...whole,
+  ]);
+  expect(await listItems(page.getByTestId("editable").locator("[data-proof-block-type]"))).toEqual([
+    ...inCallout,
+    ...options,
+  ]);
 });

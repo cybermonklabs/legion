@@ -11,7 +11,7 @@ import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 
 const keys = ["Tab", "Shift+Tab"] as const;
 const bullets = "- First item\n- **Second item**\n- Third item\n- Fourth item\n";
@@ -565,49 +565,81 @@ test("Tab indents an eligible item in a text selection across lists", async ({ p
 /** The issue's asks read, which gives each decision block the ask it hosts as its card. */
 const ASKS_READ = /\/api\/v1\/issues\/[^/]+\/asks(\?|$)/;
 
-/** A response to the issue's asks read as the page received it, or the read's failure. Times are
+/** How long a reading waits for any one of its reads. Each read is of an instant, so one still
+ *  running after this has stalled, and the reading records that and goes on. */
+const READ_MS = 2000;
+
+/** `read`'s own outcome, or a rejection once `READ_MS` has passed. */
+function within<T>(read: Promise<T>): Promise<T> {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => late.reject(new Error(`still running after ${READ_MS} ms`)),
+    READ_MS
+  );
+  return Promise.race([read, late.promise]).finally(() => clearTimeout(timer));
+}
+
+/** One asks read as the page sent it and received its answer, or the read's failure. Times are
  *  milliseconds from the row's start; Playwright gives -1 for a time it did not measure. */
 interface AsksRead {
   url: string;
+  sentAt: number;
   /** When the page reported the response or the failure. */
-  seenAt: number;
+  seenAt?: number;
   status?: number;
   bytes?: number;
   requestStartedAt?: number;
   responseEndedAt?: number;
   failure?: string;
+  /** What the read still waited for when the row's observations were written. */
+  pending?: "response" | "body";
 }
 
-/** Records every asks read `page` makes from now on: started before the page opens, it sees each
- *  read the row causes. The answer settles once each body it saw has been read. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Fills `read` in as `request` gets its response and body, or fails; a failure is recorded once,
+ *  whether it comes before the response or during the body. */
+async function followAsksRead(request: Request, read: AsksRead, since: number) {
+  try {
+    // `response()` answers null for a request that failed before any response came.
+    const response = await request.response();
+    read.seenAt = Date.now() - since;
+    if (response === null) {
+      read.failure = request.failure()?.errorText ?? "no response";
+      return;
+    }
+    read.status = response.status();
+    read.pending = "body";
+    read.bytes = (await response.body()).length;
+    // A request's `responseEnd` is measured only once its body has arrived.
+    const { responseEnd, startTime } = request.timing();
+    read.requestStartedAt = startTime < 0 ? -1 : startTime - since;
+    read.responseEndedAt = startTime < 0 || responseEnd < 0 ? -1 : startTime + responseEnd - since;
+  } catch (error) {
+    read.failure = errorText(error);
+  } finally {
+    read.pending = undefined;
+  }
+}
+
+/** Records every asks read `page` sends from now on: started before the page opens, it sees each
+ *  read the row causes. The answer is each read as it stands once all have finished or `READ_MS`
+ *  has passed, so a body that never ends cannot hold the row's last writes. */
 function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
-  const reads: Promise<AsksRead>[] = [];
-  page.on("response", (response) => {
-    if (!ASKS_READ.test(response.url())) return;
-    const seen = { seenAt: Date.now() - since, status: response.status(), url: response.url() };
-    reads.push(
-      response.body().then(
-        (body) => {
-          // A request's `responseEnd` is measured only once its body has arrived.
-          const { responseEnd, startTime } = response.request().timing();
-          return {
-            ...seen,
-            bytes: body.length,
-            requestStartedAt: startTime < 0 ? -1 : startTime - since,
-            responseEndedAt:
-              startTime < 0 || responseEnd < 0 ? -1 : startTime + responseEnd - since,
-          };
-        },
-        (error: Error) => ({ ...seen, failure: error.message })
-      )
-    );
+  const reads: AsksRead[] = [];
+  const followed: Promise<void>[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" || !ASKS_READ.test(request.url())) return;
+    const read: AsksRead = { pending: "response", sentAt: Date.now() - since, url: request.url() };
+    reads.push(read);
+    followed.push(followAsksRead(request, read, since));
   });
-  page.on("requestfailed", (request) => {
-    if (!ASKS_READ.test(request.url())) return;
-    const failure = request.failure()?.errorText ?? "";
-    reads.push(Promise.resolve({ failure, seenAt: Date.now() - since, url: request.url() }));
-  });
-  return () => Promise.all(reads);
+  return async () => {
+    await within(Promise.all(followed)).catch(() => undefined);
+    return reads.map((read) => ({ ...read }));
+  };
 }
 
 /**
@@ -615,26 +647,37 @@ function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
  * how many decisions they hold, whether each decision hosts its ask card or draws its own record
  * of its options, their content slots' and footers' DOM, the browser selection and the focused
  * element. The card is optional and the row presses its key whatever this finds, so each read is
- * of the instant and none waits for an element. A page already closed is recorded as such, and a
- * read that fails is recorded as `unavailable` in place of the instant, so an observation never
- * fails the row or hides why it failed.
+ * of the instant and none waits for an element. A page already closed is recorded as such. Each
+ * read settles on its own: one that fails or passes `READ_MS` is named under `unavailable` with
+ * its error, and the others keep their values, so an observation never fails the row or hides
+ * why it failed.
  */
 async function decisionInstant(page: Page, since: number) {
   const at = Date.now() - since;
   if (page.isClosed()) return { at, pageClosed: true };
   const editors = documentEditor(page);
   const decision = editors.locator('[data-proof-block-type="ask"]');
-  try {
-    const [editorCount, hostedCards, askRecords, frames, focus] = await Promise.all([
-      editors.count(),
-      hostedCard(decision).count(),
-      decision.locator("[data-dispatch-ask-record]").count(),
+  const unavailable: Record<string, string> = {};
+  const settle = <T>(name: string, read: Promise<T>) =>
+    within(read).catch((error: unknown) => {
+      unavailable[name] = errorText(error);
+      return null;
+    });
+  const [editorCount, hostedCards, askRecords, frames, focus] = await Promise.all([
+    settle("editors", editors.count()),
+    settle("hostedCards", hostedCard(decision).count()),
+    settle("askRecords", decision.locator("[data-dispatch-ask-record]").count()),
+    settle(
+      "frames",
       decision.evaluateAll((elements) =>
         elements.map((frame) => ({
           content: frame.querySelector(":scope > [data-proof-block-content]")?.outerHTML ?? null,
           footer: frame.querySelector(":scope > [data-dispatch-ask-footer]")?.outerHTML ?? null,
         }))
-      ),
+      )
+    ),
+    settle(
+      "focus",
       page.evaluate(() => {
         const selection = window.getSelection();
         const active = document.activeElement;
@@ -658,21 +701,63 @@ async function decisionInstant(page: Page, since: number) {
             text: selection.toString(),
           },
         };
-      }),
-    ]);
-    return {
-      askRecords,
-      at,
-      decisions: frames.length,
-      editors: editorCount,
-      frames,
-      hostedCards,
-      ...focus,
-    };
-  } catch (error) {
-    return { at, unavailable: error instanceof Error ? error.message : String(error) };
-  }
+      })
+    ),
+  ]);
+  return {
+    askRecords,
+    at,
+    decisions: frames?.length ?? null,
+    editors: editorCount,
+    frames,
+    hostedCards,
+    focused: focus?.focused ?? null,
+    selection: focus?.selection ?? null,
+    ...(Object.keys(unavailable).length > 0 && { unavailable }),
+  };
 }
+
+/** What a decision-option row has observed so far, for the hook below that writes it. */
+interface DecisionRow {
+  page: Page;
+  since: number;
+  asksReads: () => Promise<AsksRead[]>;
+  /** `null` is a point the row did not reach, or, for `onFailure`, a row that did not fail. */
+  instants: Record<
+    "beforeKey" | "afterKey" | "onFailure",
+    Awaited<ReturnType<typeof decisionInstant>> | null
+  >;
+}
+
+/** The decision-option rows still running, by their test's id. */
+const decisionRows = new Map<string, DecisionRow>();
+
+// Writes a decision-option row's observations however it ended. When a row times out, Playwright
+// runs this hook, with a timeout of its own, while the page is still open and the row may still
+// wait on an action, so the row's own `finally` comes late or not at all; a reading taken here
+// sees the open page. The record is gone once this has written, so a late `finally` writes nothing.
+// biome-ignore lint/correctness/noEmptyPattern: the hook needs `testInfo` and no fixture.
+test.afterEach(async ({}, testInfo) => {
+  const row = decisionRows.get(testInfo.testId);
+  if (row === undefined) return;
+  try {
+    if (testInfo.status !== testInfo.expectedStatus && row.instants.onFailure === null) {
+      row.instants.onFailure = await decisionInstant(row.page, row.since);
+    }
+    const reads = await row.asksReads();
+    const observations = {
+      ...row.instants,
+      asksReads: reads,
+      noAsksResponse: reads.every((read) => read.status === undefined),
+    };
+    // Written to the row's output and attached by path, so a passing run keeps them too.
+    const path = testInfo.outputPath("decision-observations.json");
+    await writeFile(path, `${JSON.stringify(observations, null, 2)}\n`);
+    await testInfo.attach("decision-observations", { contentType: "application/json", path });
+  } finally {
+    decisionRows.delete(testInfo.testId);
+  }
+});
 
 for (const [key, option] of [
   ["Tab", "Second option"],
@@ -682,13 +767,13 @@ for (const [key, option] of [
   // connect, before it presses the key.
   test(`decision options stay options: ${key}`, async ({ page }, testInfo) => {
     const since = Date.now();
-    const asksReads = watchAsksReads(page, since);
-    // `null` is a point the row did not reach, or, for `onFailure`, a row that did not fail.
-    const instants: Record<"beforeKey" | "afterKey" | "onFailure", unknown> = {
-      afterKey: null,
-      beforeKey: null,
-      onFailure: null,
-    };
+    const instants: DecisionRow["instants"] = { afterKey: null, beforeKey: null, onFailure: null };
+    decisionRows.set(testInfo.testId, {
+      asksReads: watchAsksReads(page, since),
+      instants,
+      page,
+      since,
+    });
     let finished = false;
     try {
       const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
@@ -710,16 +795,6 @@ for (const [key, option] of [
       if (!finished || testInfo.errors.length > 0) {
         instants.onFailure = await decisionInstant(page, since);
       }
-      const reads = await asksReads();
-      const observations = {
-        ...instants,
-        asksReads: reads,
-        noAsksResponse: reads.every((read) => read.status === undefined),
-      };
-      // Written to the row's output and attached by path, so a passing run keeps them too.
-      const path = testInfo.outputPath("decision-observations.json");
-      await writeFile(path, `${JSON.stringify(observations, null, 2)}\n`);
-      await testInfo.attach("decision-observations", { contentType: "application/json", path });
     }
   });
 }
