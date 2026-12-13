@@ -47,7 +47,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
+        "@com_github_sjawhar_envoy//testparallel",
     ],
 )
