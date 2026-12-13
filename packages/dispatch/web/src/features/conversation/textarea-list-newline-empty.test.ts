@@ -516,20 +516,483 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
-// Under a line of markers alone that the box reads as an empty item under an item's words
-// (difference (2) of R7), Dispatch's readers read that line as words, so they hold an item split
-// under it in another item; the box's own reading of the chain decides, and the key splits there
-// as anywhere else.
-for (const [before, at, after, caret] of [
-  ["- Alpha\n  - \n    - Bravo", 19, "- Alpha\n  - \n    - \n    - Bravo", 26],
-  ["- Alpha\n  - \n    - Bravo", 24, "- Alpha\n  - \n    - Bravo\n    - ", 31],
-  ["- a\n  1.\t\n     - kid", 10, "- a\n  1.\t\n     - \n     - kid", 25],
-  ["- a\n  1.\t\n     - kid", 16, "- a\n  1.\t\n     - \n     - kid", 25],
-  ["- a\n  1.\t\n     - kid", 17, "- a\n  1.\t\n     - \n     - kid", 25],
+// Under a line of a lone `-` that the box reads as an empty item under an item's words
+// (difference (2) of R7), Dispatch's readers read that line as the underline of a heading and hold
+// the item split under it in the heading's item. They read the new empty item in that item in the
+// text as the key writes it, so the key splits there as anywhere else.
+for (const [before, at, after, caret, items] of [
+  [
+    "- Alpha\n  - \n    - Bravo",
+    19,
+    "- Alpha\n  - \n    - \n    - Bravo",
+    26,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - \n    - Bravo",
+    24,
+    "- Alpha\n  - \n    - Bravo\n    - ",
+    31,
+    [
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+      ["", "", 2, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key splits an item under a chain of empty items: ${JSON.stringify(before)} at ${at}`, () => {
-    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    const edited = pressedNewline(before, at);
+    expect(edited).toEqual({ caret, text: after });
+    expect(gfmItems(edited.text)).toEqual(items);
   });
+}
+
+// Where the box holds the item the newline key splits in an empty item of a chain under an item's
+// words (difference (2) of R7), as `kid` under `a` and a tab-padded `1.`, or `C` right under `A`'s
+// line of a lone `1.`, `*` or `+`, and Dispatch's readers read that chain's line as more of those
+// words, the key at the start of the split item's words empties its line and gives the words a
+// new item. As written, those readers would read the emptied line as more words or as a heading's
+// underline, and a blank line right before it would end the chain's empty item and move both items
+// out of it. So the blank line goes before the chain's line, where the box reads one and the
+// editor writes one: Dispatch's readers (`items`) and the box then read the chain item with the
+// emptied item and the new one in it, and the box keeps each item it read before the key (`kept`)
+// at its depth. The caret stands before the words, where words typed join them.
+for (const [id, before, at, after, caret, kept, items] of [
+  [
+    "N-chain-num-10",
+    "- a\n  1.\t\n     - kid",
+    10,
+    "- a\n\n  1.\t\n     - \n     - kid",
+    26,
+    [
+      ["a", null, 1],
+      ["", "a", 2],
+      ["kid", "", 3],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", "a", 2, null],
+      ["", "", 3, null],
+      ["kid", "", 3, null],
+    ],
+  ],
+  [
+    "N-chain-num-16",
+    "- a\n  1.\t\n     - kid",
+    16,
+    "- a\n\n  1.\t\n     - \n     - kid",
+    26,
+    [
+      ["a", null, 1],
+      ["", "a", 2],
+      ["kid", "", 3],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", "a", 2, null],
+      ["", "", 3, null],
+      ["kid", "", 3, null],
+    ],
+  ],
+  [
+    "N-chain-num-17",
+    "- a\n  1.\t\n     - kid",
+    17,
+    "- a\n\n  1.\t\n     - \n     - kid",
+    26,
+    [
+      ["a", null, 1],
+      ["", "a", 2],
+      ["kid", "", 3],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", "a", 2, null],
+      ["", "", 3, null],
+      ["kid", "", 3, null],
+    ],
+  ],
+  [
+    "N2-num-start",
+    "1. A\n   1. \n      1. C",
+    21,
+    "1. A\n\n   1. \n      1. \n      2. C",
+    32,
+    [
+      ["A", null, 1],
+      ["", "A", 2],
+      ["C", "", 3],
+    ],
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["C", "", 3, null],
+    ],
+  ],
+  [
+    "N2-star-start",
+    "* A\n  * \n    * C",
+    15,
+    "* A\n\n  * \n    * \n    * C",
+    23,
+    [
+      ["A", null, 1],
+      ["", "A", 2],
+      ["C", "", 3],
+    ],
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["C", "", 3, null],
+    ],
+  ],
+  [
+    "N2-plus-start",
+    "+ A\n  + \n    + C",
+    15,
+    "+ A\n\n  + \n    + \n    + C",
+    23,
+    [
+      ["A", null, 1],
+      ["", "A", 2],
+      ["C", "", 3],
+    ],
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["C", "", 3, null],
+    ],
+  ],
+  [
+    "N2-star-chain-dash",
+    "- A\n  *\n    - C",
+    14,
+    "- A\n\n  *\n    - \n    - C",
+    22,
+    [
+      ["A", null, 1],
+      ["", "A", 2],
+      ["C", "", 3],
+    ],
+    [
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["C", "", 3, null],
+    ],
+  ],
+] as const) {
+  test(`${id}: the newline key before words an empty chain item holds puts the blank line before the chain's line`, () => {
+    expect(boxItems(before)).toEqual(kept);
+    const edited = pressedNewline(before, at);
+    expect(edited).toEqual({ caret, text: after });
+    expect(gfmItems(edited.text)).toEqual(items);
+    const read = gfmItems(edited.text).map(
+      ([words, parent, depth]) => [words, parent, depth] as const
+    );
+    expect(boxItems(edited.text)).toEqual(read);
+  });
+}
+
+/** The list items GFM reads in `markdown` (`gfmItems`), each as its own words and how many items
+ *  hold it with itself counted. */
+function itemDepths(markdown: string): readonly (readonly [string, number])[] {
+  return gfmItems(markdown).map(([words, , depth]): readonly [string, number] => [words, depth]);
+}
+
+// Where Dispatch's readers read no item at the marker of the item the newline key splits, as in a
+// line of markers alone that the box reads as an empty item under an item's words (difference (2)
+// of R7) and in the words that go on under it, or read that item in another item than the box
+// does, the key's new item must still read as an item for them: in the item they read it in, or
+// else in a list right in the item that holds the marker for them, whose words stay as they were.
+// Where the text as the key writes it would read the new marker as more of those words, a blank
+// line inside the quotes goes before the marker's line. At the end of the words, `Zed` typed at the
+// caret is that new item's words, under the words kept (`typed`, each item's words and depth).
+for (const [id, before, at, after, caret, typed] of [
+  [
+    "N1-num-end",
+    "1. A\n   1. \n   2. C",
+    19,
+    "1. A\n   1. \n   2. C\n\n   3. ",
+    27,
+    [
+      ["A\n1.\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "N1-bul-num-end",
+    "- A\n  1. \n  2. C",
+    16,
+    "- A\n  1. \n  2. C\n\n  3. ",
+    23,
+    [
+      ["A\n1.\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "N1-star-num-end",
+    "- A\n  *\n  2. C",
+    14,
+    "- A\n  *\n  2. C\n\n  3. ",
+    21,
+    [
+      ["A\n*\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "N1-chain-para-end",
+    "- A\n  - \n    C",
+    14,
+    "- A\n  - \n    C\n\n  - ",
+    20,
+    [
+      ["", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "N1-chain-para-star",
+    "- A\n  *\n    C",
+    13,
+    "- A\n  *\n    C\n\n  * ",
+    19,
+    [
+      ["A\n*\nC", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "N1-num-end-quote",
+    "> 1. A\n>    1. \n>    2. C",
+    25,
+    "> 1. A\n>    1. \n>    2. C\n>\n>    3. ",
+    36,
+    [
+      ["A\n1.\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "N1-dash-chain-end",
+    "- A\n  - -\n    2. C",
+    18,
+    "- A\n  - -\n    2. C\n\n    3. ",
+    27,
+    [
+      ["A", 1],
+      ["-\n2. C", 2],
+      ["Zed", 3],
+    ],
+  ],
+] as const) {
+  test(`${id}: the newline key at the end of words its readers hold in another item writes an item they read`, () => {
+    const edited = pressedNewline(before, at);
+    expect(edited).toEqual({ caret, text: after });
+    expect(itemDepths(typeZed(edited.text, edited.caret))).toEqual(typed);
+  });
+}
+
+// At the start of such an item's words, the line the key leaves keeps its marker alone and the new
+// item takes the words. As written, Dispatch's readers would read that marker as more of the words
+// above it or as a heading's underline, so a blank line goes before its line: they then read the
+// emptied item and the new one as two items of one list in the item that holds them
+// (`items`), whose own words and blocks before them stay as they were (`blocks`, those of the item
+// whose words are `holder`), with no heading made of words that were a paragraph.
+for (const [id, before, at, after, caret, items, holder, blocks] of [
+  [
+    "N1-bul-num-start",
+    "- A\n  1. \n  2. C",
+    15,
+    "- A\n  1. \n\n  2. \n  3. C",
+    22,
+    [
+      ["A\n1.", null, 1, null],
+      ["", "A\n1.", 2, null],
+      ["C", "A\n1.", 2, null],
+    ],
+    "A\n1.",
+    ["A\n1.", "list"],
+  ],
+  [
+    "N1-dash-chain-start",
+    "- A\n  - -\n    2. C",
+    17,
+    "- A\n  - -\n\n    2. \n    3. C",
+    26,
+    [
+      ["A", null, 1, null],
+      ["-", "A", 2, null],
+      ["", "-", 3, null],
+      ["C", "-", 3, null],
+    ],
+    "-",
+    ["-", "list"],
+  ],
+  [
+    "N2-para-sublist",
+    "- A\n  - \n    B\n    - D",
+    21,
+    "- A\n  - \n    B\n\n    - \n    - D",
+    29,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["D", "", 2, null],
+    ],
+    "",
+    ["heading", "B", "list"],
+  ],
+] as const) {
+  test(`${id}: the newline key at the start of words its readers hold in another item leaves two items they read`, () => {
+    const edited = pressedNewline(before, at);
+    expect(edited).toEqual({ caret, text: after });
+    expect(gfmItems(edited.text)).toEqual(items);
+    const kept = firstItem(gfmTree(edited.text), (item) => itemWords(item) === holder);
+    expect(blockWords(kept)).toEqual([...blocks]);
+  });
+}
+
+/** `marked`, a text with a `|` in it, with each line in a quote: after `> `, or `>` alone where
+ *  the line is blank. */
+function quotedLines(marked: string): string {
+  return marked
+    .split("\n")
+    .map((line) => (line === "" ? ">" : `> ${line}`))
+    .join("\n");
+}
+
+// The same where the box alone reads the item the key splits, under `A` and a line of `-`, `*`,
+// `+` or `1.` alone: at the start or the end of the words of a numbered item under that line, and
+// at the end of the words that open under it, plain and in a quote, each also with CR LF line
+// endings. The written text with the caret's place, `|`, is read with LF line endings, so the
+// test holds what the key writes and not which line ending each written line takes. `Zed` typed at
+// the caret is the new item's words (`typed`, each item's words and depth).
+for (const [before, after, typed] of [
+  [
+    "- A\n  -\n    C|",
+    "- A\n  -\n    C\n\n  - |",
+    [
+      ["", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "- A\n  - \n    C|",
+    "- A\n  - \n    C\n\n  - |",
+    [
+      ["", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "- A\n  *\n  2. |C",
+    "- A\n  *\n\n  2. \n  3. |C",
+    [
+      ["A\n*", 1],
+      ["", 2],
+      ["ZedC", 2],
+    ],
+  ],
+  [
+    "- A\n  *\n  2. C|",
+    "- A\n  *\n  2. C\n\n  3. |",
+    [
+      ["A\n*\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "- A\n  *\n    C|",
+    "- A\n  *\n    C\n\n  * |",
+    [
+      ["A\n*\nC", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "- A\n  1.\n    2. |C",
+    "- A\n  1.\n\n    2. \n    3. |C",
+    [
+      ["A\n1.", 1],
+      ["", 2],
+      ["ZedC", 2],
+    ],
+  ],
+  [
+    "- A\n  1.\n    2. C|",
+    "- A\n  1.\n    2. C\n\n    3. |",
+    [
+      ["A\n1.\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "- A\n  1.\n  2. |C",
+    "- A\n  1.\n\n  2. \n  3. |C",
+    [
+      ["A\n1.", 1],
+      ["", 2],
+      ["ZedC", 2],
+    ],
+  ],
+  [
+    "- A\n  1.\n  2. C|",
+    "- A\n  1.\n  2. C\n\n  3. |",
+    [
+      ["A\n1.\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "+ A\n  +\n  2. |C",
+    "+ A\n  +\n\n  2. \n  3. |C",
+    [
+      ["A\n+", 1],
+      ["", 2],
+      ["ZedC", 2],
+    ],
+  ],
+  [
+    "+ A\n  +\n  2. C|",
+    "+ A\n  +\n  2. C\n\n  3. |",
+    [
+      ["A\n+\n2. C", 1],
+      ["Zed", 2],
+    ],
+  ],
+  [
+    "+ A\n  +\n    C|",
+    "+ A\n  +\n    C\n\n  + |",
+    [
+      ["A\n+\nC", 1],
+      ["Zed", 2],
+    ],
+  ],
+] as const) {
+  for (const quoted of [false, true]) {
+    for (const crlf of [false, true]) {
+      const form = `${quoted ? "in a quote" : "plain"}${crlf ? " with CR LF" : ""}`;
+      test(`the newline key writes an item its readers read where only the box reads the split item: ${JSON.stringify(before)} ${form}`, () => {
+        const lines = quoted ? quotedLines(before) : before;
+        const marked = crlf ? lines.replaceAll("\n", "\r\n") : lines;
+        const edited = pressedNewline(marked.replace("|", ""), marked.indexOf("|"));
+        const written = `${edited.text.slice(0, edited.caret)}|${edited.text.slice(edited.caret)}`;
+        const read = written.replaceAll("\r\n", "\n");
+        expect(read).toBe(quoted ? quotedLines(after) : after);
+        expect(itemDepths(typeZed(read.replace("|", ""), read.indexOf("|")))).toEqual(typed);
+      });
+    }
+  }
 }
 
 // Where the parent of an empty last item of a sublist holds blocks after that sublist, such as a

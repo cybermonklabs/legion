@@ -187,6 +187,8 @@ body: |-
   with repeated empty sub-items are read in batches rather than reparsed once for each sub-item.
   The newline key lifts the last empty sub-item with its descendant lists, keeping their interior
   blank lines and the destination of words typed there.
+  A newline at either end of list words still creates an item when Markdown reads the old marker as
+  paragraph text. Blank-line repairs keep nested items under their existing empty parent.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

@@ -502,7 +502,12 @@ function sourceReading(text: string): Reading {
   if (kept !== undefined) return kept;
   const tree = fromMarkdown(text, BOX_READING).children;
   let lines = readLines(text);
-  const chainLines: { readonly at: number; readonly number: number; readonly probe: Probe }[] = [];
+  const chainLines: {
+    readonly at: number;
+    readonly number: number;
+    readonly probe: Probe;
+    readonly quoteMarks: number;
+  }[] = [];
   let number = 0;
   for (const line of lines.values()) {
     number++;
@@ -512,32 +517,38 @@ function sourceReading(text: string): Reading {
     while (quote >= 0 && (line.pieces[quote].kind !== "quote" || line.pieces[quote].end > at))
       quote--;
     const quotes = text.slice(line.start, line.pieces[quote]?.end ?? line.start);
-    chainLines.push({ at, number, probe: { at: line.start, text: `${quotes}\n` } });
+    const prefix = line.pieces.slice(0, quote + 1);
+    const quoteMarks = prefix.filter(({ kind }) => kind === "quote").length;
+    chainLines.push({ at, number, probe: { at: line.start, text: `${quotes}\n` }, quoteMarks });
   }
-  // Independent chains share a whole-text read; another read is needed only where a line's
-  // judgement changes. A line's judgement depends
-  // only on the chains above it, so each read settles the first line it changes, after every line
-  // above it, and the reads end. A chain's own blank line ends the words it stood under, so a line
-  // that holds a chain is judged by what that blank line leaves (`afterItemWords`).
-  const held = chainLines.map((chain) => underItemWords(tree, chain.number));
+  // One whole-text read judges every line. A line's judgement depends only on the chains above
+  // it, so a read settles each line above the first whose judgement it changes, and only the
+  // lines from there need another read. Every line starts held, as a chain that Tab writes stands
+  // under an item's words: where a chain line stands under words only once the chain line above it
+  // is a chain, a start from the raw reading would take one read per line. A held line is judged
+  // by what its own blank line leaves (`afterItemWords`), since that blank line ends the words it
+  // stood under. A line that changes to unheld is settled too. One that changes to held, because a
+  // read finds it under words without its blank line, is judged again with it: a line that its
+  // own blank line takes out of the item is no chain, and must hide no chain below it. A line that
+  // holds fewer quotes than stand around that item is such a line, as a lazy line is, so it is
+  // judged no chain at once (`leavesItem`), without a read of its own.
+  const held = chainLines.map(() => true);
   let read: readonly Block[] = tree;
   for (let settled = 0; ; ) {
     const probes = chainLines.filter((_, index) => held[index]).map(({ probe }) => probe);
-    if (probes.length === 0) {
-      read = tree;
-      break;
-    }
-    read = probedBlocks(text, probes);
+    read = probes.length === 0 ? tree : probedBlocks(text, probes);
     let changed = -1;
     for (let index = settled; index < chainLines.length; index++) {
       const line = chainLines[index].number;
-      const now = held[index] ? afterItemWords(read, line) : underItemWords(read, line);
+      const now = held[index]
+        ? afterItemWords(read, line)
+        : underItemWords(read, line) && !leavesItem(read, line, chainLines[index].quoteMarks);
       if (now === held[index]) continue;
       held[index] = now;
       if (changed === -1) changed = index;
     }
     if (changed === -1) break;
-    settled = changed + 1;
+    settled = held[changed] ? changed : changed + 1;
   }
   const candidates = chainLines.filter((_, index) => held[index]);
   let blocks: readonly Block[] = tree;
@@ -1179,6 +1190,31 @@ function afterItemWords(tree: readonly Block[], line: number): boolean {
       return blocks[next].type === "list" || blocks[next].type === "code";
     }
     return afterItemWords(blocks, line);
+  }
+  return false;
+}
+
+/** Whether the line `line` of `nodes`, which `quotes` quotes stand around, goes on with the words
+ *  of a list item (`continuedItem`) that more quotes stand around than the `quoteMarks` its own
+ *  markers hold. The blank line of a chain there holds only the line's own quotes, so it would
+ *  end that item, and the line would leave it, as a lazy line does: `afterItemWords` would find
+ *  it under no item's words. */
+function leavesItem(
+  nodes: readonly Block[],
+  line: number,
+  quoteMarks: number,
+  quotes = 0
+): boolean {
+  for (const node of nodes) {
+    const span = node.position;
+    // Blocks side by side share no line: only the one that spans `line` can hold it.
+    if (span === undefined || span.start.line > line || span.end.line < line) continue;
+    if (node.type === "blockquote") return leavesItem(node.children, line, quoteMarks, quotes + 1);
+    if (node.type === "list") return leavesItem(node.children, line, quoteMarks, quotes);
+    if (node.type !== "listItem") return false;
+    return continuedItem([node], line, false)?.item === node
+      ? quotes > quoteMarks
+      : leavesItem(node.children, line, quoteMarks, quotes);
   }
   return false;
 }

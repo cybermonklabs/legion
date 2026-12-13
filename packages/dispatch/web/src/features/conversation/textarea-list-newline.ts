@@ -14,6 +14,8 @@ import {
 } from "./textarea-list-move";
 import {
   intendedItem,
+  intendedPlace,
+  keepsChainItems,
   keepsLaterBlocks,
   keepsOtherBlocks,
   keepsTypedBlocks,
@@ -295,6 +297,18 @@ function chainHolds(written: string, line: number, read: Located | undefined): b
     (isEmptyItemChain(written, line) ||
       (holder !== undefined && isEmptyItemChain(written, lineStart(written, holder))))
   );
+}
+
+/** Where the marker starts of the item that holds `found` in the box's reading, where that item is
+ *  an empty item of a chain under an item's words (`isEmptyItemChain`) that opens with the list
+ *  `found` stands in, and Dispatch's readers read its line as words of the item above, so they read
+ *  none of the chain's items there; undefined anywhere else. */
+function chainHolder(text: string, found: Located): number | undefined {
+  const at = found.parent?.position?.start.offset;
+  if (at === undefined || found.parent?.children[0] !== found.list) return undefined;
+  const line = lineStart(text, at);
+  if (!isEmptyItemChain(text, line)) return undefined;
+  return caretLineItem(text, line, at + 1, readerBlocks(text))?.head.at === at ? undefined : at;
 }
 
 /** Where only the box reads a marker-only ancestor before a lift, no raw original can be the
@@ -758,9 +772,10 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
 
 /** An empty marker that the newline key leaves on the line it splits, or writes on the new item's
  *  line (`emptyMarkerEdit`): where it starts in the text the key writes (`at`) and its length
- *  (`token`); the split item as the key reads it (`found`), whose holder the marker's item must
- *  stand in, and where that item's marker stood before the key (`split`); and the quotes the
- *  marker's line goes on with from earlier lines (`lineQuotes`). */
+ *  (`token`); the split item as the box reads it (`found`), whose holder the box's reading of a
+ *  chain of empty items must put the marker's item in, and where that item's marker stood before
+ *  the key (`split`); and the quotes the marker's line goes on with from earlier lines
+ *  (`lineQuotes`). */
 interface EmptyMarker {
   readonly at: number;
   readonly token: number;
@@ -790,16 +805,25 @@ function putAt(edits: readonly SourceEdit[], at: number, put: string): SourceEdi
 }
 
 /** The newline key's `edit`, made of `edits` in order of `start` and apart, where it leaves or
- *  writes the empty marker `marker`, with the caret at `caret` before the key. Where
- *  Dispatch's readers read that marker as the item the key means, at its place and in that item's
- *  holder, in the whole text the key writes (`readerBlocks`), the key writes `edit`. Where they do
- *  not, as where they read it as words after a paragraph or a definition, which they hold open
- *  across the containers its line opens, a blank line inside the quotes the
- *  line goes on with goes before the marker's line, where they then read the marker so and every
- *  block outside the split item reads as before the key (`keepsOtherBlocks`). Else, where the
- *  box's own reading of a chain of empty items under an item's words (`isEmptyItemChain`) holds
- *  the marker, on its own line or in the item it stands in, that reading decides (`boxBlocks`), as
- *  difference (2) of R7 lets it. Indented code that remains open cannot become an empty item. */
+ *  writes the empty marker `marker`, with the caret at `caret` before the key. Dispatch's readers
+ *  decide first, in the whole text the key writes (`readerBlocks`): they must read that marker as
+ *  an item at its place, as deep, in as many quotes and in the same item as they read the split
+ *  item before the key, or, where they read no item at its marker, in a list right in the item or
+ *  quote that holds that marker for them (`intendedPlace`). Where they read it so, the key writes
+ *  `edit`. Where they do not, as where they read it as words after a paragraph or a definition,
+ *  which they hold open across the containers its line opens, or as a heading's underline, a
+ *  blank line inside the quotes the line goes on with goes before the marker's line, where they
+ *  then read the marker so and every block outside the split item reads as before the key
+ *  (`keepsOtherBlocks`). Where the box holds the marker in an empty item of a chain under an
+ *  item's words that they read as words (`chainHolder`), that blank line goes before the chain
+ *  item's line instead, where the box reads one and the editor writes one before such an empty
+ *  item: one before the marker's own line would end that empty item and move the marker and the
+ *  items after it out of it. There they must read the chain item and each item in it as the box
+ *  does, and the box must keep every item at its depth and read exactly one more
+ *  (`keepsChainItems`). Only where neither form reads so, and the box's own reading of a chain of
+ *  empty items under an item's words (`isEmptyItemChain`) holds the marker, on its own line or in
+ *  the item it stands in, does that reading decide (`boxBlocks`), as difference (2) of R7 lets it.
+ *  Indented code that remains open cannot become an empty item. */
 function emptyMarkerEdit(
   text: string,
   edits: readonly SourceEdit[],
@@ -808,36 +832,28 @@ function emptyMarkerEdit(
   marker: EmptyMarker
 ): NewlineEdit {
   const { at, found, token } = marker;
-  const parent = found.parent?.position?.start.offset;
   const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;
-  // Raw and box readings may differ in ancestor depth, but must name the same source holder.
-  const raw = caretLineItem(
-    text,
-    lineStart(text, marker.split),
-    marker.split + 1,
-    readerBlocks(text)
-  );
-  const original =
-    raw?.head.at === marker.split && raw.found.parent?.position?.start.offset === parent
-      ? raw.found
-      : undefined;
-  const originalParent = original?.parent?.position?.start.offset;
-  if (
-    original !== undefined &&
-    intendedItem(written, readerBlocks(written), at, token, original, originalParent)
-  ) {
+  const original = intendedPlace(text, readerBlocks(text), marker.split);
+  if (intendedItem(written, readerBlocks(written), at, token, original, original.parent)) {
     return edit;
   }
+  const held = chainHolder(text, found);
   const line = lineStart(written, at);
-  const view = lineView(sourceLine(written, line), marker.lineQuotes);
-  const blank = quotedBlankLine(written, line, view);
-  const after = (offset: number) => (offset < line ? offset : offset + blank.length);
-  const spaced = putAt(edits, line, blank);
-  if (original !== undefined && keepsOtherBlocks(text, spaced, marker.split)) {
+  const blankAt = held === undefined ? line : lineStart(written, held);
+  const quotes = held === undefined ? marker.lineQuotes : found.quotes;
+  const view = lineView(sourceLine(written, blankAt), quotes);
+  const blank = quotedBlankLine(written, blankAt, view);
+  const after = (offset: number) => (offset < blankAt ? offset : offset + blank.length);
+  const spaced = putAt(edits, blankAt, blank);
+  if (keepsOtherBlocks(text, spaced, marker.split)) {
     const joined = joinEdits(text, spaced[0].start, spaced[spaced.length - 1].end, spaced);
     const blanked = `${text.slice(0, joined.start)}${joined.replacement}${text.slice(joined.end)}`;
-    const moved = originalParent === undefined ? undefined : after(originalParent);
-    if (intendedItem(blanked, readerBlocks(blanked), after(at), token, original, moved)) {
+    const moved = original.parent === undefined ? undefined : after(original.parent);
+    const reads =
+      held === undefined
+        ? intendedItem(blanked, readerBlocks(blanked), after(at), token, original, moved)
+        : intendedItem(blanked, boxBlocks(blanked), after(at), token, found, after(held));
+    if (reads !== undefined && (held === undefined || keepsChainItems(text, spaced, held))) {
       return {
         caret: after(edit.caret),
         end: joined.end,
@@ -846,6 +862,7 @@ function emptyMarkerEdit(
       };
     }
   }
+  const parent = found.parent?.position?.start.offset;
   const chained = intendedItem(written, boxBlocks(written), at, token, found, parent);
   if (chainHolds(written, line, chained)) return edit;
   return { caret, end: caret, start: caret, text: "" };
@@ -902,12 +919,14 @@ function emptyMarkerEdit(
  *  line that item leaves holds nothing after its marker, as where markers share the line, and
  *  Dispatch's readers would read that empty marker as words, as right after a paragraph or a
  *  definition, which an item with nothing after its marker cannot interrupt, a blank line goes
- *  before it (`emptyMarkerEdit`); where it ends with three or more markers of one
+ *  before it, or before the line of the empty chain item that holds it (`emptyMarkerEdit`); where
+ *  it ends with three or more markers of one
  *  bullet, which CommonMark reads as a thematic break, the list takes the other bullet on that
  *  line, on the new marker and on each later item (`otherBullet`), so GFM reads the editor's
  *  items. The caret ends at the start of the words the new item takes, past their marks' opening
  *  delimiters. At the end of the words the new item's marker line holds none, Dispatch's readers
- *  read its marker in the split item's holder (`emptyMarkerEdit`), and the caret ends
+ *  read its marker as an item where they read the split item, or in the item or quote that holds
+ *  its marker where they read none there (`emptyMarkerEdit`), and the caret ends
  *  at its end; a backslash hard break that ends the line goes, with the whitespace before it, as
  *  the editor's new item starts with the break, which GFM reads as no words, and what the line
  *  then keeps stays words (`leftLineEscape`). A mark that goes on past the line closes at the end
