@@ -63,6 +63,7 @@ type recoverableSubscription struct {
 	// what it sent. nats.go keeps a refused subscription valid, so without it a lane the server will
 	// not deliver to would read as subscribed. Only the core registration is ever marked.
 	refused bool
+	tail    bool
 	// sentOn and sentReconnects name the connection session the subscription was last sent on: the
 	// connection and its reconnect count (nats.Conn.Stats) at that send. Each bind records them, and
 	// so does each reconnect in place (countConnectionEvent), where nats.go sends every subscription
@@ -255,6 +256,8 @@ type Client struct {
 	subscriptionsMu sync.Mutex
 	subscriptions   [subscriptionCount]recoverableSubscription
 	stopMode        clientStopMode
+	// A canceled tail can clear its registration before its UNSUB has been written.
+	tailReleases sync.WaitGroup
 
 	reconnectHooksMu sync.Mutex
 	reconnectHooks   []func(context.Context, *nats.Conn) error

@@ -2,6 +2,8 @@ package bus_test
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -60,4 +62,77 @@ func TestEndingATailReleasesItsSubjectAcrossConnectionRecovery(t *testing.T) {
 		err := client.TailEnvelopes(third, "notifications.role.tail-third", func(string, map[string][]string, []byte) {})
 		return err, err == nil
 	})
+}
+
+func TestClosingATailUnsubscribesBeforeItsConnectionEnds(t *testing.T) {
+	t.Parallel()
+	for _, cancelFirst := range []bool{false, true} {
+		name := "while tailing"
+		if cancelFirst {
+			name = "immediately after cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, uri := startNATS(t)
+			var mu sync.Mutex
+			var operations []testnats.ProxyOperation
+			proxy := testnats.StartProxy(t, uri, testnats.WithOperationRecorder(func(operation testnats.ProxyOperation) {
+				if operation.Direction == testnats.FromClient {
+					mu.Lock()
+					operations = append(operations, operation)
+					mu.Unlock()
+				}
+			}))
+			client, err := bus.Connect([]string{proxy.URL()}, bus.Answered(t)...)
+			if err != nil {
+				t.Fatalf("connect tail: %v", err)
+			}
+			defer client.Close()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			const subject = "notifications.role.tail-close"
+			if err := client.TailEnvelopes(ctx, subject, func(string, map[string][]string, []byte) {}); err != nil {
+				t.Fatalf("start tail: %v", err)
+			}
+			mu.Lock()
+			index := slices.IndexFunc(operations, func(operation testnats.ProxyOperation) bool {
+				return operation.Verb == "SUB" && operation.Subject == subject
+			})
+			if index < 0 {
+				mu.Unlock()
+				t.Fatal("the recorder saw no tail subscription")
+			}
+			subscription := operations[index]
+			mu.Unlock()
+			if cancelFirst {
+				cancel()
+			}
+			client.Close()
+			testwait.Until(t, "the proxy to finish relaying the tail's closed connection", func() (int, bool) {
+				connections := server.Connections(t)
+				open := 0
+				for _, connection := range connections {
+					if connection.Stop == nil {
+						open++
+					}
+				}
+				return open, len(connections) > 0 && open == 0
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			unsubscribes := 0
+			for _, operation := range operations {
+				if operation.Connection == subscription.Connection && operation.Verb == "UNSUB" && operation.SID == subscription.SID {
+					if operation.Max != "" {
+						t.Errorf("the tail's UNSUB carries a maximum %q, want an immediate unsubscribe", operation.Max)
+					}
+					unsubscribes++
+				}
+			}
+			if unsubscribes != 1 {
+				t.Fatalf("the closed connection %d sent %d UNSUBs for tail SID %s, want exactly one before it ended; operations: %+v",
+					subscription.Connection, unsubscribes, subscription.SID, operations)
+			}
+		})
+	}
 }

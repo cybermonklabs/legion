@@ -47,13 +47,18 @@ func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues .
 }
 
 // TailEnvelopes hands each core message on subject to each, with its subject, header and data,
-// from the moment it returns until ctx ends: it subscribes as SubscribeCore does, waits for the
-// server to confirm the subscription (Flush), and once ctx is done gives the registration up
-// (releaseCore), so no recovery binds it again and the client's core subscription is free for its
-// next caller. each runs on the subscription's delivery goroutine, one message at a time.
+// from the moment it returns until ctx ends or the client closes: it subscribes as SubscribeCore
+// does, waits for the server to confirm the subscription (Flush), and gives the registration up
+// when it ends, so no recovery binds it again. each runs on the subscription's delivery goroutine,
+// one message at a time.
 func (c *Client) TailEnvelopes(ctx context.Context, subject string, each func(subject string, header map[string][]string, data []byte)) error {
-	subscription, err := c.SubscribeCore(subject, func(message *nats.Msg) {
-		each(message.Subject, message.Header, message.Data)
+	subscription, err := c.subscribeCore(recoverableSubscription{
+		transport: coreSubscription,
+		subject:   subject,
+		tail:      true,
+		handler: func(message *nats.Msg) {
+			each(message.Subject, message.Header, message.Data)
+		},
 	})
 	if err != nil {
 		return err
@@ -75,6 +80,10 @@ func (c *Client) releaseCore(sub *nats.Subscription) {
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[coreSubscription]
 	c.awaitBindLocked(subscription)
+	if c.stopMode == clientRunning {
+		c.tailReleases.Add(1)
+		defer c.tailReleases.Done()
+	}
 	if subscription.subscribed != sub {
 		c.subscriptionsMu.Unlock()
 		_ = sub.Unsubscribe()

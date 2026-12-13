@@ -8,8 +8,9 @@ body: |-
   `client_state.go`, `subscribe.go`, `lifecycle.go`, `publish_path.go`, `publish_refusals.go` and
   `publish.go`, and `go run ./scripts/bus-split replay --base <B> --head <H> --onto <U>` carries
   that split onto an open branch with no hand edit (`scripts/README.md`, "bus-split"). `natstail`
-  tails through `(*bus.Client).TailEnvelopes` and imports no nats.go package. The listener counts
-  each message its role lane hands it before any decode (`envoy_role_lane_arrivals`), each bus
+  tails through `(*bus.Client).TailEnvelopes` and imports no nats.go package. Closing the client
+  releases its tail before disconnecting. The listener counts each message its role lane hands
+  it before any decode (`envoy_role_lane_arrivals`), each bus
   publish attempt on the role and takeover lanes (`envoy_role_publish_attempts`) and on the role
   exception lane (`envoy_role_exception_publish_attempts`), refused ones included, and each
   stored takeover or handover record its reads reach (`envoy_role_takeover_reads`), every series
