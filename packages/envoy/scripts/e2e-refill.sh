@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2317 # cleanup is trap-invoked
+# shellcheck disable=SC2317,SC2329,SC2119 # cleanup is trap-invoked; start_listener takes extra environment only when given one
 # e2e-refill.sh — Proves on the real listener and a real NATS server that the listener keeps its
 # copy of a bucket while it reads the bucket again, and refuses its two list routes, with no
 # active-sessions sample, while it cannot stand behind that copy (INFRA-261).
@@ -141,6 +141,8 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 # reports, and every later start must come back on it (start_nats).
 # shellcheck source-path=SCRIPTDIR source=lib/nats-host.sh
 . "${script_dir}/lib/nats-host.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/listener-rig.sh
+. "${script_dir}/lib/listener-rig.sh"
 nats_url=""
 
 # Record counts. A re-read has to last long enough for polls to land inside it, and an interrupted
@@ -196,22 +198,10 @@ phase_result=""
 
 say() { printf 'e2e-refill: %s\n' "$*" >&2; }
 
-# cleanup stops what this run started and exits with rc, the status the trap that ran it passes (see
-# e2e-local.sh): a stopped NATS is continued first, since it takes no TERM while stopped.
+# cleanup stops what this run started and exits with rc, the status the trap that ran it passes
+# (cleanup_rig, lib/listener-rig.sh).
 cleanup() {
-  local rc=$1
-  trap - EXIT INT TERM
-  set +e
-  for pid in "${pollers[@]}" "$awaiter" "$listener_pid" "$nats_pid"; do
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -CONT "$pid" 2>/dev/null
-      kill "$pid" 2>/dev/null
-      wait "$pid" 2>/dev/null
-    fi
-  done
-  rm -rf "$nats_store_dir"
-  release_nats_host
-  exit "$rc"
+  cleanup_rig "$1" "${pollers[@]}" "$awaiter" "$listener_pid" "$nats_pid"
 }
 
 for command in curl flock go jq setsid; do
@@ -254,76 +244,6 @@ readonly listener_binary natsd_binary
 say "listener: ${listener_binary}"
 say "natsd: ${natsd_binary}"
 
-# start_nats starts NATS on the rig's address, port and store, each start with a log of its own,
-# and returns once this server, not another one holding the port, answers at the address it reports
-# (e2e-local.sh's wait_for_nats). It refuses a logged host outside the claim before probing it.
-# The first start sets nats_url to that address; a later one that reports any other fails, since
-# every client of the run was told the first. NATS runs in a session
-# of its own (setsid): a stopped process in this script's own process group can have the whole
-# group hung up (an orphaned group with a stopped member gets SIGHUP), which would end this script
-# the moment the interrupt scenario stops NATS.
-start_nats() {
-  nats_starts=$((nats_starts + 1))
-  local nats_log="${run_dir}/nats-${nats_starts}.log"
-  : >"$nats_log"
-  setsid "$natsd_binary" -a "$nats_host" -p "$nats_port" -store_dir "$nats_store_dir" >"$nats_log" 2>&1 &
-  nats_pid=$!
-  local deadline=$((SECONDS + 60)) banner address
-  while ((SECONDS < deadline)); do
-    if ! kill -0 "$nats_pid" 2>/dev/null; then
-      say "ERR: the NATS server this script started ended before it was ready"
-      cat "$nats_log" >&2
-      return 1
-    fi
-    if grep -q 'Server is ready' "$nats_log"; then
-      address="$(sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$nats_log" | head -n1)"
-      if [[ "${address%:*}" != "$nats_host" ]]; then
-        say "ERR: NATS reported host ${address%:*}, not ${nats_host} claimed for this run"
-        return 1
-      fi
-      banner="$(curl -s --max-time 1 "telnet://${address}" </dev/null 2>/dev/null || true)"
-      if [[ "$banner" == 'INFO '* ]]; then
-        if [[ -z "$nats_url" ]]; then
-          nats_url="nats://${address}"
-        elif [[ "nats://${address}" != "$nats_url" ]]; then
-          say "ERR: NATS came back on ${address}, not ${nats_url#nats://} its clients were told"
-          return 1
-        fi
-        return 0
-      fi
-    fi
-    sleep 0.25
-  done
-  say "ERR: NATS did not accept connections on ${nats_host}:${nats_port} within 60 seconds"
-  return 1
-}
-
-# stop_nats ends NATS with SIGTERM, which closes its clients' connections, continuing it first if
-# it was stopped.
-stop_nats() {
-  if [[ -n "$nats_pid" ]] && kill -0 "$nats_pid" 2>/dev/null; then
-    kill -CONT "$nats_pid" 2>/dev/null || true
-    kill "$nats_pid" 2>/dev/null || true
-    wait "$nats_pid" 2>/dev/null || true
-  fi
-  nats_pid=""
-}
-
-# start_listener starts the listener on the rig's NATS. Every start of a scenario appends to the
-# scenario's one listener.log, so it records where its own lines begin (listener_start_offset). It
-# runs in a session of its own, as NATS does (start_nats), since the reread and interrupt scenarios
-# stop it.
-start_listener() {
-  listener_log="${run_dir}/listener.log"
-  touch "$listener_log"
-  listener_start_offset="$(stat -c %s "$listener_log")"
-  PORT="$listener_port" \
-    ENVOY_MACHINE_ID=e2e-refill \
-    NATS_URLS="$nats_url" \
-    setsid "$listener_binary" >>"$listener_log" 2>&1 &
-  listener_pid=$!
-}
-
 # await_line waits for the listener log line the arguments name (refillrig await) and prints its
 # time, the time of the signal it sent (0 for none), and the offset past it.
 await_line() {
@@ -355,23 +275,6 @@ wait_ready() {
   local line
   line="$(await_line -offset "$listener_start_offset" -match 'envoy-listener ready' -timeout 180s)"
   ready_ns="${line%% *}"
-}
-
-# stop_listener ends the listener with SIGTERM, and with SIGKILL when its ordered shutdown has not
-# ended it within 40 seconds (its own budget is 23), continuing it first if it was stopped.
-stop_listener() {
-  if [[ -n "$listener_pid" ]] && kill -0 "$listener_pid" 2>/dev/null; then
-    kill -CONT "$listener_pid" 2>/dev/null || true
-    kill "$listener_pid" 2>/dev/null || true
-    local waited=0
-    while kill -0 "$listener_pid" 2>/dev/null && ((waited < 160)); do
-      sleep 0.25
-      waited=$((waited + 1))
-    done
-    kill -KILL "$listener_pid" 2>/dev/null || true
-    wait "$listener_pid" 2>/dev/null || true
-  fi
-  listener_pid=""
 }
 
 # fresh stops whatever runs, empties the store, and starts NATS for the scenario directory name.

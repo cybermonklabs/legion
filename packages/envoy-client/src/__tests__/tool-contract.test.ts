@@ -162,7 +162,7 @@ describe("envoyToolSpecs", () => {
   });
 
   // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
-  // Dispatch's and GitHub's lanes, the Legion wake subject and the listener's own lanes
+  // Dispatch's and GitHub's lanes, every Legion wake subject and the listener's own lanes
   // (`publishHandler`). So the publish tool names each of them, and does not list every kind the
   // stream stores as stored by a publish, as the subscribe tool does.
   test("tells an agent each topic the listener refuses a publish to, and that every other topic the stream captures is stored", () => {
@@ -171,6 +171,7 @@ describe("envoyToolSpecs", () => {
       "notifications.dispatch.",
       "notifications.github.",
       "notifications.legion.wake",
+      "notifications.legion.<project>.wake",
       "notifications.envoy.kept.",
       "notifications.envoy.resume.",
       "notifications.envoy.takeover.",
@@ -597,7 +598,9 @@ describe("message metadata", () => {
     ).toEqual({ topic: "t", message: "m", urgency: "high" });
   });
 
-  test("takes a Slack reply's channel, thread and text, the text at most the listener's cap", () => {
+  test("takes a Slack post's channel, optional thread and text within the listener's cap", () => {
+    const message = { channel: "C00000000", text: "Filed as ACME-12." };
+    expect(parseEnvoyToolArguments("slackPost", message)).toEqual(message);
     const reply = {
       channel: "C00000000",
       thread_ts: "1700000000.000100",
@@ -617,10 +620,9 @@ describe("message metadata", () => {
     })();
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(failure.problems).toEqual([
-      "thread_ts is required (string)",
       `text is 1 characters over the ${SLACK_POST_TEXT_MAX}-character limit (${SLACK_POST_TEXT_MAX + 1}/${SLACK_POST_TEXT_MAX})`,
     ]);
-    expect(failure.message).toContain("slack_post was not called: 2 problems");
+    expect(failure.message).toContain("slack_post was not called: 1 problem");
   });
 });
 
