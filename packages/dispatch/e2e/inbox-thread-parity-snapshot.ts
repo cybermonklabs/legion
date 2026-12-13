@@ -1,13 +1,22 @@
 import { writeFile } from "node:fs/promises";
-import type { Locator, Page, TestInfo } from "@playwright/test";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
+import type { BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
 import type {
+  ConversationStage,
+  ConversationTurn,
   Json,
   ParityRecord,
   ParitySnapshot,
+  ReversePinStage,
   Surface,
+} from "./acceptance/inbox-thread-parity-compare";
+import {
+  conversationStageDifferences,
+  reversePinDifferences,
 } from "./acceptance/inbox-thread-parity-compare";
 import { inboxPane, selectRow } from "./inbox-pane";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
+import { THREAD_SESSION } from "./inbox-threads";
 import { settledState, settledValue } from "./settled";
 import { expect } from "./test";
 
@@ -183,6 +192,19 @@ export async function expandThread(page: Page): Promise<void> {
   if (state === "folded") await fold.click();
 }
 
+/** Opens the selected conversation's fold, and answers for a pane that draws no conversation. */
+async function expandConversation(page: Page): Promise<void> {
+  const pane = inboxPane(page);
+  const fold = pane.getByRole("button", { name: /^Show \d+ earlier repl/ });
+  const state = await settledState("the selected conversation's fold", [
+    ["folded", fold],
+    ["expanded", pane.getByRole("button", { name: "Show fewer replies", exact: true })],
+    ["no-fold", pane.locator("[data-inbox-thread]:not(:has(button[aria-controls]))").first()],
+    ["absent", page.locator("main:not(:has([data-inbox-thread]))")],
+  ]);
+  if (state === "folded") await fold.click();
+}
+
 export async function writeParity(
   info: TestInfo,
   records: ParityRecord[],
@@ -313,4 +335,223 @@ export async function updateDelay(page: Page, answeredAt: number): Promise<numbe
   );
   if (drawnAt === null || drawnAt === undefined) throw new Error("the live change never appeared");
   return Math.max(0, drawnAt - answeredAt);
+}
+
+interface ReadMessage {
+  id: string;
+  tree: unknown;
+  deletedAt: string | null;
+  editedAt: string | null;
+  deliveries: unknown[];
+}
+
+function field(value: unknown, name: string): unknown {
+  return value !== null && typeof value === "object" && name in value
+    ? Object.getOwnPropertyDescriptor(value, name)?.value
+    : undefined;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function readMessage(value: unknown): ReadMessage {
+  const id = text(field(value, "id"));
+  if (id === null) throw new Error("the conversation read answered a message without an id");
+  const deliveries = field(value, "deliveries");
+  return {
+    id,
+    tree: field(value, "body_tree"),
+    deletedAt: text(field(value, "deleted_at")),
+    editedAt: text(field(value, "edited_at")),
+    deliveries: Array.isArray(deliveries) ? deliveries : [],
+  };
+}
+
+/** The words a display tree renders, in order: the server's own reading of the stored text. */
+function renderedWords(node: unknown): string {
+  if (field(node, "type") === "text") return text(field(node, "text")) ?? "";
+  const content = field(node, "content");
+  return Array.isArray(content) ? content.map(renderedWords).join(" ") : "";
+}
+
+/** `withdrawnFromSession`'s rule over the server's attempts: the latest one to the session. */
+function withdrawnFor(deliveries: unknown[], session: string): boolean {
+  const latest = deliveries.filter((attempt) => field(attempt, "session_id") === session).at(-1);
+  return text(field(latest, "withdrawn_at")) !== null;
+}
+
+/**
+ * What the reader signed into `context` is owed for the conversation now: whether their own Inbox
+ * lists its row, and the conversation read Dispatch answers them, each message with its unread
+ * mark from that row.
+ */
+export async function readAuthoritativeConversation(
+  context: BrowserContext,
+  reader: string,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): Promise<ConversationStage["authoritative"]> {
+  const alias = (id: string) => aliases[id] ?? id;
+  const listed = await context.request.get("/api/v1/me/replies?kind=agent&state=inbox");
+  expect(listed.status()).toBe(200);
+  const rows = field(await listed.json(), "rows");
+  const row = (Array.isArray(rows) ? rows : []).find(
+    (candidate) => field(candidate, "thread_id") === thread.id
+  );
+  const unreadIds = field(row, "unread_reply_ids");
+  const unread = new Set(
+    Array.isArray(unreadIds) ? unreadIds.filter((id) => text(id) !== null) : []
+  );
+  const response = await context.request.get(`/api/v1/messages/${thread.id}`, {
+    headers: { "Dispatch-Trees": "1" },
+  });
+  const answer: unknown = await response.json();
+  const replies = field(answer, "replies");
+  const messages =
+    response.status() === 200
+      ? [field(answer, "message"), ...(Array.isArray(replies) ? replies : [])].map(readMessage)
+      : [];
+  return {
+    reader,
+    root: alias(thread.id),
+    admitted: row !== undefined,
+    status: response.status(),
+    code: response.status() === 200 ? null : text(field(answer, "code")),
+    turns: messages.map(
+      (message): ConversationTurn => ({
+        id: alias(message.id),
+        body:
+          message.deletedAt === null ? renderedWords(message.tree).replace(/\s+/g, " ").trim() : "",
+        deleted: message.deletedAt !== null,
+        edited: message.editedAt !== null && message.deletedAt === null,
+        withdrawn: withdrawnFor(message.deliveries, THREAD_SESSION.session_id),
+        unread: unread.has(message.id),
+      })
+    ),
+  };
+}
+
+/** What the Inbox pane draws for the conversation row `thread.row`, as the page's own reader. */
+export async function readDrawnConversation(
+  page: Page,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): Promise<ConversationStage["drawn"]> {
+  return page.evaluate(
+    async ({ row, aliases }) => {
+      const whoami: unknown = await (await fetch("/auth/whoami")).json();
+      const login =
+        typeof whoami === "object" && whoami !== null && "login" in whoami ? whoami.login : null;
+      const alias = (id: string) => aliases[id] ?? id;
+      const words = (node: Element) => (node.textContent ?? "").replace(/\s+/g, " ").trim();
+      const pane = document.querySelector('[data-testid="inbox-pane"]');
+      const body = pane?.querySelector("[data-inbox-thread]") ?? null;
+      const fold = [...(pane?.querySelectorAll("button") ?? [])].find((button) =>
+        /^Show (\d+ earlier replies|fewer replies)$/.test(words(button))
+      );
+      const turns = [...(body?.querySelectorAll("[data-inbox-thread-turn]") ?? [])].map((node) => {
+        const copy = node.cloneNode(true) as Element;
+        const byline = copy.firstElementChild;
+        const deleted = copy.querySelector("[data-post-deleted]") !== null;
+        const withdrawn = copy.querySelector('[data-testid="agent-reply-withdrawn"]') !== null;
+        const edited = byline !== null && /(^|\W)edited(\W|$)/.test(words(byline));
+        byline?.remove();
+        for (const note of copy.querySelectorAll(
+          '[data-testid="agent-reply-withdrawn"], [data-testid="agent-reply-accepted"]'
+        ))
+          note.closest("p")?.remove();
+        return {
+          id: alias(node.getAttribute("data-inbox-thread-turn") ?? ""),
+          body: deleted ? "" : words(copy),
+          deleted,
+          edited,
+          withdrawn,
+          unread: node.hasAttribute("data-inbox-thread-unread"),
+        };
+      });
+      const pending = pane?.querySelector('[aria-busy="true"], [data-markdown-pending]') != null;
+      const selected =
+        document.querySelector(`[data-inbox-row="${row}"][data-inbox-selected="true"]`) !== null;
+      return {
+        reader: typeof login === "string" ? login : "",
+        root: body === null ? null : alias(body.getAttribute("data-inbox-thread") ?? ""),
+        selected,
+        unavailable: selected && !pending && turns.length === 0,
+        pending,
+        expanded: fold === undefined || fold.getAttribute("aria-expanded") === "true",
+        turns,
+      };
+    },
+    { row: thread.row, aliases }
+  );
+}
+
+/**
+ * One stage of the named correction: the reader's authoritative read and the pane, read together
+ * until they agree or the bound passes. The last pair is returned either way, with whether it
+ * agreed, so the row writes the evidence of a stage that never agreed before it fails.
+ */
+export async function recordConversationStage(
+  key: string,
+  page: Page,
+  context: BrowserContext,
+  reader: string,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): Promise<{ stage: ConversationStage; agreed: boolean }> {
+  let stage: ConversationStage | undefined;
+  const read = async () => {
+    await expandConversation(page);
+    const authoritative = await readAuthoritativeConversation(context, reader, thread, aliases);
+    stage = { key, authoritative, drawn: await readDrawnConversation(page, thread, aliases) };
+    return conversationStageDifferences(stage, "alice", aliases[thread.id] ?? thread.id);
+  };
+  const agreed = await expect
+    .poll(read, { timeout: 15_000 })
+    .toEqual([])
+    .then(
+      () => true,
+      () => false
+    );
+  if (stage === undefined) throw new Error(`the ${key} stage was never read`);
+  return { stage, agreed };
+}
+
+/**
+ * One check of the candidate's page against the build its API is pinned to: that build's
+ * authoritative read, the pane, and whether the pane says a release is in progress, read together
+ * until they meet `reversePinDifferences` or the bound passes. The last reading is returned with
+ * whether it agreed, so the row writes the evidence before it fails.
+ */
+export async function recordReversePinStage(
+  key: string,
+  page: Page,
+  context: BrowserContext,
+  thread: ParityThread,
+  aliases: Record<string, string>,
+  upstream: ReversePinStage["upstream"],
+  answer: ReversePinStage["answer"]
+): Promise<{ entry: ReversePinStage; agreed: boolean }> {
+  let entry: ReversePinStage | undefined;
+  const read = async () => {
+    await expandConversation(page);
+    const authoritative = await readAuthoritativeConversation(context, "alice", thread, aliases);
+    const drawn = await readDrawnConversation(page, thread, aliases);
+    const release = await inboxPane(page)
+      .getByRole("status")
+      .filter({ hasText: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
+      .isVisible();
+    entry = { key, upstream, answer, release, stage: { key, authoritative, drawn } };
+    return reversePinDifferences(entry, aliases[thread.id] ?? thread.id);
+  };
+  const agreed = await expect
+    .poll(read, { timeout: 15_000 })
+    .toEqual([])
+    .then(
+      () => true,
+      () => false
+    );
+  if (entry === undefined) throw new Error(`the ${key} check was never read`);
+  return { entry, agreed };
 }
