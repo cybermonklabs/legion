@@ -34,7 +34,7 @@ func TestReadyAsksNoPrivateNamesOfAStackedLayer(t *testing.T) {
 func TestReadyKeepsTheRepositoryChecksUnderTheCutoverRuleset(t *testing.T) {
 	pull := readyPull(1, 1)
 	pull.SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names"}
-	pull.PassedChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+	pull.PassedChecks = []string{"ci-ok", "pr-title", "private-names", "legion-verdict"}
 	in := botInput([]mergewindow.PullRequest{pull}, 4)
 	in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", "merge-bot"}
 	got := mergebot.Build(in)

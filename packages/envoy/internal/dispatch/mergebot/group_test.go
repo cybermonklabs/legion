@@ -38,7 +38,7 @@ func readyPull(number, priority int) mergewindow.PullRequest {
 		Number: number, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
 		ChecksHead:       head,
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour), Proof: mergewindow.Readiness{Ready: true}}},
-		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
+		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("INFRA-%d", number),

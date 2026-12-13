@@ -50,3 +50,9 @@ func (m Modes) Of(repo string) string {
 	}
 	return ModeOff
 }
+
+// HeadChecksEnabled applies the shared window policy only while staging or landing.
+func (m Modes) HeadChecksEnabled(repo string) bool {
+	mode := m.Of(repo)
+	return mode == ModeStage || mode == ModeLand
+}

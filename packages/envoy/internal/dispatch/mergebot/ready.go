@@ -14,10 +14,6 @@ const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
 
-// RepositoryRequiredChecks matches BOT_READINESS_CHECKS in .github/scripts/workflow_paths.py;
-// TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks checks the two lists.
-var RepositoryRequiredChecks = []string{CIOKCheck, "pr-title", PrivateNamesCheck}
-
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
 // Read means the reads succeeded, including a Git-history proof where needed. AcceptanceRequired
@@ -87,19 +83,12 @@ type Readiness struct {
 //     contain only clean base merges (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
 //     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
-func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
+func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
-	if pr.BaseRef != defaultBranch && slices.Contains(required, PrivateNamesCheck) {
-		filtered := make([]string, 0, len(required)-1)
-		for _, name := range required {
-			if name != PrivateNamesCheck {
-				filtered = append(filtered, name)
-			}
-		}
-		required = filtered
-	}
+	rules := required
+	required = mergewindow.RequiredHeadChecks(repo, defaultBranch, pr.BaseRef, rules)
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -120,7 +109,7 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.ApprovalReadiness(pr, required, approval); !r.Ready {
+	if r := mergewindow.ApprovalReadinessWithChecks(pr, rules, required, approval); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)
@@ -137,19 +126,9 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	case pr.ChecksHead != pr.Head:
 		return notRead(LeftOutFactChecks)
 	}
-	if !slices.Contains(pr.SuccessfulChecks, CIOKCheck) {
-		return notPassed(CIOKCheck)
-	}
-	for group, names := range [][]string{RepositoryRequiredChecks, required} {
-		for i, name := range names {
-			if slices.Contains(names[:i], name) || (group == 1 && slices.Contains(RepositoryRequiredChecks, name)) ||
-				name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck ||
-				(name == PrivateNamesCheck && pr.BaseRef != defaultBranch) {
-				continue
-			}
-			if !slices.Contains(pr.SuccessfulChecks, name) {
-				return notPassed(name)
-			}
+	for _, name := range required {
+		if !slices.Contains(pr.SuccessfulChecks, name) {
+			return notPassed(name)
 		}
 	}
 	if !results.Read {
