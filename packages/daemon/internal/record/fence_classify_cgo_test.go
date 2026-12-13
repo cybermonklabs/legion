@@ -75,7 +75,8 @@ func statementKeysOf(node any) statementKeys {
 // WITH query its statement holds, by name: every key of an AND's arguments, of a comparison's own
 // key and of any other node's parts; only the keys every branch of an OR, and every part of a set
 // operation (UNION, INTERSECT, EXCEPT), holds; none under a NOT; and a WITH query's own keys where
-// a part reads it.
+// the body reads it (its RangeVar), never from the WITH clause itself, so a keyed WITH query the
+// body never reads, or reads only under a NOT, binds nothing.
 func statementKeysWithin(node any, ctes map[string]statementKeys) statementKeys {
 	var keys statementKeys
 	switch typed := node.(type) {
@@ -84,12 +85,13 @@ func statementKeysWithin(node any, ctes map[string]statementKeys) statementKeys 
 			keys = keys.and(statementKeysWithin(item, ctes))
 		}
 	case map[string]any:
-		if op, _ := typed["op"].(string); strings.HasPrefix(op, "SETOP_") && op != "SETOP_NONE" {
-			parts := withQueryKeys(typed["withClause"], ctes)
-			return statementKeysWithin(typed["larg"], parts).or(statementKeysWithin(typed["rarg"], parts))
+		if clause, ok := typed["withClause"]; ok && clause != nil {
+			body := maps.Clone(typed)
+			delete(body, "withClause")
+			return statementKeysWithin(body, withQueryKeys(clause, ctes))
 		}
-		if typed["withClause"] != nil {
-			ctes = withQueryKeys(typed["withClause"], ctes)
+		if op, _ := typed["op"].(string); strings.HasPrefix(op, "SETOP_") && op != "SETOP_NONE" {
+			return statementKeysWithin(typed["larg"], ctes).or(statementKeysWithin(typed["rarg"], ctes))
 		}
 		if relation, ok := typed["RangeVar"].(map[string]any); ok {
 			if name, _ := relation["relname"].(string); relation["schemaname"] == nil {
@@ -269,6 +271,10 @@ func TestAKeyBindsAReadOnlyOutsideAnOrOrANot(t *testing.T) {
 		{`with marked as (update claims set state = $2 where token = $1 returning state)
 			select state from marked union all select state from claims where token = $1 and not exists (select 1 from marked)`, false},
 		{`with c as (select key from issues where key = $1) select key from c union all select key from issues where project = $2`, true},
+		{`with mine as (select key from issues where key = $1) select key from issues where project = $2`, true},
+		{`with mine as (select key from issues where key = $1) select key from issues i where i.key = $2
+			and not exists (select 1 from mine where mine.key = i.key)`, false},
+		{`with mine as (select key from issues where key = $1) select key from mine`, false},
 	} {
 		got, err := isProjectRead(row.text)
 		if err != nil {
