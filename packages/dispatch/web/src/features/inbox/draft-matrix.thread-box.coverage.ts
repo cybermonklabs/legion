@@ -98,7 +98,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[8],
   }),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isPending || (evicted && !answered && !refused && read === undefined)) return …",
+    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) return …",
     cells(
       `${HOST} · an Agent row's conversation leaves the session's list, then is read by its root`
     ),
