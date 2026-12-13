@@ -162,9 +162,10 @@ jobs:
           flags=(--config=ci --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD
             --repo_env=LEGION_ID_DOCKER_SERVER --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT)
           bazel build "${flags[@]}" //packages/envoy:smoke-image.oci.tar //tools/oci/cmd/load-oci-archive
+          execroot=$(bazel info "${flags[@]}" execution_root)
           archive=$(bazel cquery "${flags[@]}" --output=files //packages/envoy:smoke-image.oci.tar)
           loader=$(bazel cquery "${flags[@]}" --output=files //tools/oci/cmd/load-oci-archive)
-          notices_image=$("$loader" "$archive" legion-envoy-smoke:notices)
+          notices_image=$("$execroot/$loader" "$execroot/$archive" legion-envoy-smoke:notices)
           docker run --rm --entrypoint ls "$notices_image" -l \
             /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
           docker run --rm --entrypoint grep "$notices_image" -F -A 4 'ce-noslop' \
