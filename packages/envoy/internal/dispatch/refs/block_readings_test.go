@@ -477,3 +477,24 @@ func TestARowWithoutItsParentCannotTakeATopLevelBlocksReading(t *testing.T) {
 		t.Errorf("version 2 %q counts the readings %+v, want the unparented list Unknown and Ambiguous", markdown, counts)
 	}
 }
+
+// A write's own read of its rendering stands for the version only where it read exactly the
+// version's bytes: a read of other text, or of the same text with other line endings, is not
+// shared, and the plan reads the version itself.
+func TestASuppliedReadIsSharedOnlyForItsOwnBytes(t *testing.T) {
+	t.Parallel()
+	const markdown = "After.\n"
+	for _, supplied := range []string{markdown, "Before.\n", "After.\r\n"} {
+		read, err := pmdoc.ReadVersion(supplied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := newIndexedSource(2, markdown, read)
+		if shared := source.read == read; shared != (supplied == markdown) {
+			t.Errorf("a read of %q is shared for %q: %t", supplied, markdown, shared)
+		}
+		if whole := source.whole(); whole == nil || whole.Markdown != markdown {
+			t.Errorf("the version %q is read as %+v", markdown, whole)
+		}
+	}
+}

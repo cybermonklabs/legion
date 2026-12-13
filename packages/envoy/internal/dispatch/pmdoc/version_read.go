@@ -42,30 +42,36 @@ type ReadBlock struct {
 // range is mapped back to the bytes markdown holds (storedOffsets). Markdown the parser refuses is
 // that refusal.
 func ReadVersion(markdown string) (*VersionRead, error) {
-	normalized := LineFeeds(markdown)
+	_, read, err := readVersion(markdown, LineFeeds(markdown))
+	return read, err
+}
+
+// A write's read-back shares its positioned read with the block plan. parsed has that reader's
+// line-ending policy already applied, so sharing does not change how it reads the rendering.
+func readVersion(markdown, parsed string) (*Node, *VersionRead, error) {
 	read := &VersionRead{Markdown: markdown}
-	_, err := parseMarkdown(blockReader, normalized, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-		placer := blockPlacer{source: source, read: read, stored: storedOffsets(markdown, normalized, rest, offsets)}
+	doc, err := parseMarkdown(blockReader, parsed, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+		placer := blockPlacer{source: source, read: read, stored: storedOffsets(markdown, parsed, rest, offsets)}
 		front := 0
 		if rest > 0 {
-			unmarked, _ := text.WithoutLeadingMark(normalized)
+			unmarked, _ := text.WithoutLeadingMark(parsed)
 			matter := nulAsReplacement(unmarked)[:rest]
 			front = len(strings.TrimRight(matter, "\n")) - rest
 		}
 		placer.document(doc, root, rest, front)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return read, nil
+	return doc, read, nil
 }
 
 // SameReading reports whether r's block i and other's block j read as one subtree, wherever each
-// stands: the same node types, the same text, the same written attributes (tokenAttrs, which
-// leave out a block's id and the server's own attributes) and the same written marks on the same
-// text (sameWrittenMarks, which leaves out the delimiter a strong or emphasis mark was spelled
-// with), and the same children. A typed block's id is read from its opening line, so it counts;
-// no other block's id is written, and none counts.
+// stands: the same node types, the same text, the same attributes the markdown writes (a typed
+// block's server-owned ones included, such as an ask's state, which its opening line spells), and
+// the same written marks on the same text (sameWrittenMarks, which leaves out the delimiter a
+// strong or emphasis mark was spelled with), and the same children. A typed block's id is read from
+// its opening line, so it counts; no other block's id is written, and none counts.
 func (r *VersionRead) SameReading(i int, other *VersionRead, j int) bool {
 	return sameBlockReading(r.nodes[i], other.nodes[j])
 }
@@ -104,10 +110,24 @@ func sameBlockReading(a, b *Node) bool {
 	if IsTypedBlock(a.Type) && a.ID() != b.ID() {
 		return false
 	}
-	if !sameRawAttrMap(tokenAttrs(a.Type, a.Attrs), tokenAttrs(b.Type, b.Attrs)) || !sameWrittenMarks(sortedMarks(a.Marks), sortedMarks(b.Marks)) {
+	if !sameRawAttrMap(readingAttrs(a.Type, a.Attrs), readingAttrs(b.Type, b.Attrs)) || !sameWrittenMarks(sortedMarks(a.Marks), sortedMarks(b.Marks)) {
 		return false
 	}
 	return slices.EqualFunc(a.Children, b.Children, sameBlockReading)
+}
+
+// readingAttrs is every attribute a read holds of a node but its block id, which SameReading
+// compares apart. tokenAttrs leaves out the attributes the server owns, but the markdown spells
+// them, and a change of them is a change of what the version says.
+func readingAttrs(nodeType string, attrs Attrs) map[string]any {
+	out := make(map[string]any)
+	attrs.BlockID = Attr[string]{}
+	for _, attr := range attrs.appendEntries(nil, nodeType, false) {
+		if attr.value != nil && attr.name != BlockIDAttr {
+			out[attr.name] = canonicalTokenValue(attr.value)
+		}
+	}
+	return out
 }
 
 // blockPlacer lists a parse's blocks into read, each placed by the goldmark block it was
@@ -124,7 +144,8 @@ type blockPlacer struct {
 
 // document places doc's blocks. Its first child is the front matter where the parse read rest
 // bytes of one, which no goldmark block holds and which ends at front, an offset into source
-// counted back from its start; a document of no block holds one empty paragraph, at its start.
+// counted back from its start. A document of no block holds one empty paragraph, which the writer
+// lists where front matter stands before it, at its start, and lists nowhere in an empty document.
 func (p *blockPlacer) document(doc *Node, root ast.Node, rest, front int) {
 	children := doc.Children
 	if rest > 0 && len(children) > 0 {
@@ -133,8 +154,10 @@ func (p *blockPlacer) document(doc *Node, root ast.Node, rest, front int) {
 		children = children[1:]
 	}
 	if root.FirstChild() == nil {
-		for _, child := range children {
-			p.place(p.add(child, -1), 0, 0)
+		if rest > 0 {
+			for _, child := range children {
+				p.place(p.add(child, -1), 0, 0)
+			}
 		}
 		return
 	}
@@ -213,7 +236,7 @@ func (p *blockPlacer) block(parent, node *Node, position int, g ast.Node, above,
 	case *ast.Blockquote:
 		item := p.item
 		p.item = nil
-		from = g.Pos()
+		from = p.quoteStart(g.Pos())
 		to = p.quoteMarkerLines(from, max(p.children(node, node.Children, g, holder, enclosing), p.lineContentEnd(from)))
 		p.item = item
 	case *extensionast.Footnote:
@@ -379,21 +402,54 @@ func (p *blockPlacer) table(node *Node, g *extensionast.Table) int {
 	return to
 }
 
-// emptyAt is where the writer writes the empty paragraph a container's content opens with: on
-// the line after a typed block's opening line, and at the end of any other container's first
-// line, past the spaces after its marker. A container placed nowhere answers -1.
+// emptyAt is where the writer writes the empty paragraph a container's content opens with: at the
+// end of a typed block's next line where that line holds only its containers' prefix (else at
+// that line's start), and at the end of any other container's first line, past the spaces after
+// its marker. A container placed nowhere answers -1.
 func (p *blockPlacer) emptyAt(container ast.Node) int {
 	if directive, typed := container.(*typedDirective); typed {
-		return p.nextLine(directive.opener)
+		next := p.nextLine(directive.opener)
+		if end := p.lineEnd(next); len(bytes.Trim(p.source[next:end], " \t>")) == 0 {
+			return end
+		}
+		return next
 	}
-	at := container.Pos()
-	if at < 0 {
+	if container.Pos() < 0 {
 		return -1
 	}
-	for at < len(p.source) && p.source[at] != '\n' {
-		at++
+	return p.lineEnd(container.Pos())
+}
+
+// quoteStart is where the writer starts the quote whose marker stands at from: at its marker on
+// the first of its lines holding more than the marker. A quote's marker-only lines ahead of its
+// content are written before the writer records its start.
+func (p *blockPlacer) quoteStart(from int) int {
+	column := from - p.lineStart(from)
+	for from+1 < len(p.source) && len(bytes.TrimRight(p.source[from+1:p.lineEnd(from)], " \t")) == 0 {
+		next := p.nextLine(from)
+		if next <= from || next+column >= len(p.source) || p.source[next+column] != '>' ||
+			len(bytes.Trim(p.source[next:next+column], " \t>")) > 0 {
+			break
+		}
+		from = next + column
 	}
-	return at
+	return from
+}
+
+// lineStart is where the line offset stands on starts.
+func (p *blockPlacer) lineStart(offset int) int {
+	for offset > 0 && p.source[offset-1] != '\n' {
+		offset--
+	}
+	return offset
+}
+
+// lineEnd is where the line offset stands on ends: its line feed, or the source's end.
+func (p *blockPlacer) lineEnd(offset int) int {
+	for offset < len(p.source) && p.source[offset] != '\n' {
+		offset++
+	}
+	return offset
 }
 
 // quoteMarkerLines is to, the end of the quote starting at from, moved past the lines right after

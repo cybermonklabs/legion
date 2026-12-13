@@ -122,16 +122,30 @@ func engineSpelledVersions(t *testing.T) []struct {
 	return fixture.Versions
 }
 
+// engineVersionsThisParserRefuses are the engine's renderings this build's parser refuses
+// (ErrSchema), each a reading difference between the two parsers: the block index reads no block
+// of such a version, and answers each block it moved Unknown (refs.PlanBlocks).
+var engineVersionsThisParserRefuses = map[string]bool{
+	// The engine writes an empty list item on the line after a table, which this parser reads as
+	// a row of the table and refuses.
+	"corpus tables-then-empty-items.md": true,
+}
+
 // A version another build wrote in its own spelling is read with this build's parser, and every
 // block is placed where that build's writer placed it, so an index row that build wrote names the
-// slice this build cuts (refs.PlanBlocks).
+// slice this build cuts (refs.PlanBlocks). The renderings this parser refuses are exactly the
+// known ones.
 func TestAVersionReadPlacesEveryBlockWhereTheEngineWriterDoes(t *testing.T) {
 	t.Parallel()
 	read, placed := 0, 0
 	for _, version := range engineSpelledVersions(t) {
 		got, err := ReadVersion(version.Markdown)
-		if err != nil || got == nil {
-			t.Errorf("%s: the engine's rendering %q does not read: %v", version.Name, version.Markdown, err)
+		refused := err != nil || got == nil
+		if refused != engineVersionsThisParserRefuses[version.Name] {
+			t.Errorf("%s: the engine's rendering %q is refused %t (%v), the known refusals say %t",
+				version.Name, version.Markdown, refused, err, engineVersionsThisParserRefuses[version.Name])
+		}
+		if refused {
 			continue
 		}
 		read++
@@ -187,6 +201,7 @@ func engineSpellingInputs(t *testing.T) map[string]string {
 		{"> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n"},
 		{"* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
 		{"see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n"},
+		{"Intro *Sami&#32;****X****&#32;bold* end.\n", "Intro *Sami&#32;****X****&#32;bold* end.\n"},
 	}
 	const mixed = "See [**RFC** [7231]](https://x.test) for details.\n\n| header |\n| --- |\n| cell |\n\n- a\n- b\n\nfirst\n\n---\n\n" +
 		"> - quoted\n> - list\n\n- outer\n  - inner one\n  - inner two\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- in\n- callout\n:::\n\nClosing paragraph.\n"
@@ -293,7 +308,8 @@ func readApart(a, b string) (bool, string) {
 
 // A change of the tree reads as a change of each block holding it, and of no block the change is
 // outside: a word, a mark's range, a link's address, a heading's level, a code block's language, a
-// list's start, a typed block's id, an item's nesting and a table column's alignment.
+// list's start, a typed block's id, an item's nesting, a table column's alignment and an ask's
+// written state, an attribute the server owns.
 func TestAChangeOfTheTreeReadsAsAChangeOfTheBlocksHoldingIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -331,6 +347,18 @@ func TestAChangeOfTheTreeReadsAsAChangeOfTheBlocksHoldingIt(t *testing.T) {
 	}
 	if nested.SameReading(0, flat, 0) {
 		t.Errorf("a list nesting b under a reads as the list holding both side by side")
+	}
+	const ask = ":::ask{#d urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
+	open, err := ReadVersion(ask)
+	if err != nil || open == nil {
+		t.Fatal(err)
+	}
+	answered, err := ReadVersion(strings.Replace(ask, `state="open"`, `state="answered"`, 1))
+	if err != nil || answered == nil {
+		t.Fatal(err)
+	}
+	if open.SameReading(0, answered, 0) {
+		t.Errorf("an ask whose opening line says it is answered reads as the open ask")
 	}
 }
 
@@ -372,5 +400,27 @@ func TestAListingIsPlacedInAnotherSpellingOfItsTree(t *testing.T) {
 	shifted[1].From++
 	if placed, ok := PlacedIn(respelled, rendering, shifted); ok {
 		t.Errorf("a listing that is not the rendering's is placed: %+v", placed)
+	}
+}
+
+// A whole-document write's read-back carries the positioned read of the exact bytes it stores, the
+// read the block plan shares (refs.VersionBlocks.Read) rather than parsing them again.
+func TestAWrittenReadBackKeepsItsPositionedRead(t *testing.T) {
+	t.Parallel()
+	_, back, err := ParseWritten("- a\n- b\n\nA **marked** paragraph.\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := ReadVersion(back.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Read == nil || back.Read.Markdown != back.Markdown || len(back.Read.Blocks) != len(want.Blocks) {
+		t.Fatalf("the write's read-back of %q has no matching positioned read: %+v", back.Markdown, back.Read)
+	}
+	for index, block := range want.Blocks {
+		if back.Read.Blocks[index] != block || !back.Read.SameReading(index, want, index) {
+			t.Errorf("the write's read-back gives block %d as %+v, want %+v with the same reading", index, back.Read.Blocks[index], block)
+		}
 	}
 }

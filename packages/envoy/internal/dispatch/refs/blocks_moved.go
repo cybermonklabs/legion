@@ -39,9 +39,14 @@ type indexedSource struct {
 	children map[int][]int
 }
 
-// newIndexedSource is the source an indexing of version number, markdown, reads.
-func newIndexedSource(number int, markdown string) *indexedSource {
-	return &indexedSource{version: number, markdown: markdown}
+// The write's read-back belongs to its exact rendering, so a read of other bytes is not shared,
+// even where those bytes read the same.
+func newIndexedSource(number int, markdown string, supplied *pmdoc.VersionRead) *indexedSource {
+	source := &indexedSource{version: number, markdown: markdown}
+	if supplied != nil && supplied.Markdown == markdown {
+		source.read = supplied
+	}
+	return source
 }
 
 // whole is source's whole read, made on the first call, nil where the parser refuses the

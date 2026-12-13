@@ -307,6 +307,8 @@ type VersionBlocks struct {
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64
+	// A write already read its rendering back; only these exact bytes share that read.
+	Read *pmdoc.VersionRead
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -530,7 +532,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
-	texts, err := indexing.planBlockTexts(ctx, q, index, version.Markdown, version.Origins, nodes, fits, now)
+	texts, err := indexing.planBlockTexts(ctx, q, index, version.Markdown, version.Read, version.Origins, nodes, fits, now)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -592,7 +594,7 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // reading in place (movedReadings): one that reads the same keeps its changed version and takes
 // the new text's sum and excerpt, with no text recorded; one that reads otherwise takes this
 // version; one whose reading cannot be had keeps the byte rule.
-func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) (blockTexts, error) {
+func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, supplied *pmdoc.VersionRead, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) (blockTexts, error) {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = len(stored) == 0
 	// The blocks whose text this version changed (new, changed or restored), and those it
@@ -634,7 +636,7 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 			moved = append(moved, at)
 		}
 	}
-	source := newIndexedSource(b.version, markdown)
+	source := newIndexedSource(b.version, markdown, supplied)
 	var readings []blockReading
 	if len(moved) > 0 {
 		answers, err := b.movedReadings(ctx, q, index, source, nodes, moved)
