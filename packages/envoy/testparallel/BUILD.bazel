@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testparallel",
+    srcs = ["testparallel.go"],
+    importpath = "github.com/sjawhar/envoy/testparallel",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "testparallel_test",
+    srcs = ["testparallel_test.go"],
+    embed = [":testparallel"],
+)

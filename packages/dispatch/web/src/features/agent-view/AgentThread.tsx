@@ -1,6 +1,7 @@
 import {
   ComposerPrimitive,
   MessagePrimitive,
+  type MessageState,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
   ThreadPrimitive,
@@ -15,9 +16,11 @@ import {
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
+  type ComponentPropsWithoutRef,
   createContext,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -30,6 +33,7 @@ import {
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
+import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import { rumTracking } from "../../lib/rum";
@@ -85,6 +89,7 @@ import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
+import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /**
@@ -95,6 +100,13 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
 
 const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+
+/** What a tool call's two boxes of text are called while each runs past its 16 rem and scrolls:
+ *  the arguments the session called the tool with, and what the tool answered. */
+export const TOOL_TEXT_NAMES = {
+  arguments: "Tool call arguments",
+  result: "Tool call result",
+} as const;
 
 /** A tool call and, once it lands, its result. Folded by default: tool traffic is the bulk of a
  *  session's output and a viewer is usually reading the prose around it. */
@@ -146,11 +158,17 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
       </button>
       {expanded ? (
         <div className="pb-2">
-          <pre className={preClasses}>{argsText === "" ? "(no arguments)" : argsText}</pre>
+          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
+            {argsText === "" ? "(no arguments)" : argsText}
+          </ScrollingText>
           {output === "" ? null : (
-            <pre className={preClasses} data-testid="agent-tool-result">
+            <ScrollingText
+              className={preClasses}
+              name={TOOL_TEXT_NAMES.result}
+              testId="agent-tool-result"
+            >
               {output}
-            </pre>
+            </ScrollingText>
           )}
         </div>
       ) : null}
@@ -179,6 +197,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
       preservePaintedNodes
       softBreaks="line"
       surface="agent-turn-text"
+      wholeText
     />
   );
 };
@@ -193,6 +212,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
         preservePaintedNodes
         softBreaks="line"
         surface="agent-turn-reasoning"
+        wholeText
       />
     </div>
   );
@@ -676,6 +696,88 @@ function SlashCommands({
   );
 }
 
+function HistoryPageButton({
+  disabled,
+  label,
+  load,
+}: {
+  disabled: boolean;
+  label: string;
+  load?: (() => Promise<void>) | undefined;
+}): ReactNode {
+  return (
+    <button
+      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+      disabled={disabled}
+      onClick={load === undefined ? undefined : () => void load()}
+      type="button"
+    >
+      {label}
+    </button>
+  );
+}
+
+function EarlierTurnsControl({
+  control,
+  keepPlace,
+}: {
+  control: Extract<EarlierTurns, { kind: "page" | "waiting" }>;
+  keepPlace: () => void;
+}): ReactNode {
+  return (
+    <div className="pb-2">
+      <p className={`text-sm ${textMutedOnCanvas}`}>
+        {control.kind === "waiting"
+          ? "Waiting to check for earlier turns."
+          : "Earlier turns are available."}
+      </p>
+      <HistoryPageButton
+        disabled={control.disabled}
+        label="Load earlier turns"
+        load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
+      />
+      {control.kind === "page" && control.error ? (
+        <p className={`mt-1 text-sm ${dangerText}`} role="status">
+          Could not load earlier turns. Try again.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
+  const error = control.kind === "gap" && control.error;
+  return (
+    <div className="pb-2" data-testid="agent-history-gap">
+      <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
+        <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
+        {control.kind === "unavailable" ? <p>This session cannot send earlier turns.</p> : null}
+      </div>
+      {control.kind !== "unavailable" ? (
+        <HistoryPageButton
+          disabled={control.kind !== "gap" || control.disabled}
+          label={error ? "Retry missing turns" : "Load missing turns"}
+          load={control.kind === "gap" ? control.load : undefined}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** What the rows of the history above and among the turns show, as far as it sets their
+ *  height: the top row's kind and error line, and each missing-turns line's. The follow hook
+ *  holds the reader's turn in place when it changes (`useLiveFollow`'s `historyRows`). */
+function historyRowsKey(
+  top: EarlierTurns | undefined,
+  gaps: ReadonlyMap<string, GapControl> | undefined
+): string {
+  const rows = [top === undefined ? "" : `${top.kind} ${top.kind === "page" && top.error}`];
+  for (const [id, gap] of gaps ?? []) {
+    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && gap.error}`);
+  }
+  return rows.join("\n");
+}
+
 export interface StopPresentation {
   readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
   /** A previous press's outcome can still be visible when the next turn offers Stop. */
@@ -683,8 +785,37 @@ export interface StopPresentation {
   readonly unavailable: string | undefined;
 }
 
+// `ComponentPropsWithoutRef` keeps the input's `submitMode` / `submitOnEnter` union; an `Omit`
+// over it would merge the two arms into one the input refuses.
+type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+};
+
+/** The composer's message box. Its autosize measures the draft's height when the box renders, its
+ *  text changes or the window resizes, but not when a DOM write alone changes its width. The
+ *  keyboard-up layout widens it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in
+ *  the narrower box would keep the taller height and take the thread's room. A width change
+ *  renders this box again, and only it, which measures it. */
+function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
+  const [, setWidth] = useState(0);
+  useEffect(() => {
+    const node = inputRef.current;
+    if (node === null) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry !== undefined) setWidth(Math.round(entry.contentRect.width));
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inputRef]);
+  return <ComposerPrimitive.Input {...props} ref={inputRef} />;
+}
+
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
+ *
+ * The composer's groups are the message field, then Attach, the phone keyboard control, Send
+ * and optional Stop, in that order. With the keyboard up the field owns a full-width row and
+ * the actions wrap below it, so their changing labels never take space from the mode prefix.
  *
  * The boundary is around the transcript alone, and deliberately not around the composer. A frame
  * this build renders wrongly throws inside assistant-ui's own conversion, and a boundary that
@@ -695,10 +826,14 @@ export interface StopPresentation {
 export function AgentThread({
   commands,
   contentIds,
+  earlierIds,
+  earlierTurns,
   empty,
   firstScreenReady,
   front,
+  gapControls,
   held,
+  historyPages,
   initialPlace,
   modes,
   notice,
@@ -721,6 +856,8 @@ export function AgentThread({
   /** Every turn of the transcript, in the order it is rendered, by the key each one carries in
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
+  earlierIds?: ReadonlySet<string> | undefined;
+  earlierTurns?: EarlierTurns | undefined;
   empty: string;
   /** The empty transcript is real content only after the relay answers. */
   firstScreenReady?: boolean;
@@ -728,9 +865,11 @@ export function AgentThread({
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
    *  shell's doing and never the reader moving (`useLiveFollow`). */
   front: boolean;
+  gapControls?: ReadonlyMap<string, GapControl> | undefined;
   /** Whether a model or thinking switch is pending on this session: Send is held (`busy` in
    *  `RefusableButton`), still reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
+  historyPages?: number | undefined;
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
   initialPlace: LivePlace | null;
@@ -768,7 +907,10 @@ export function AgentThread({
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const follow = useLiveFollow({
     contentIds,
+    earlierIds,
     front,
+    historyPages,
+    historyRows: historyRowsKey(earlierTurns, gapControls),
     initialPlace,
     onPlace,
     ownSendCount,
@@ -776,6 +918,20 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  const renderMessage = useCallback(
+    ({ message }: { message: MessageState }) => {
+      if (message.role !== "user" && message.role !== "assistant") return null;
+      const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
+      const Turn = message.role === "user" ? UserMessage : AssistantMessage;
+      return (
+        <>
+          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
+          <Turn />
+        </>
+      );
+    },
+    [gapControls]
+  );
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
   // turn on the same commit.
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
@@ -784,6 +940,7 @@ export function AgentThread({
   // Send and names why instead. A turn still streaming does not refuse: the session
   // decides what a message does mid-turn by its delivery mode, as at its terminal.
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
+  const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const refusal = boxEmpty && !held ? "Type a message first." : null;
   // The line under the box reads nothing until a person presses Send and the press is refused
   // (INFRA-812, R6): an empty box is where this view rests, and a reason printed there before
@@ -882,8 +1039,14 @@ export function AgentThread({
               rebuild a frame after the hook already had, hiding that compensation and arriving
               as a scroll event nothing can tell from the reader's own. While following, the
               invisible `::after` keeps a minimum scroll range until the hook reconciles the
-              real end, without becoming part of the transcript layout or taking any input. */}
+              real end, without becoming part of the transcript layout or taking any input.
+
+              A region named for what it holds, since a box that scrolls is a Tab stop of its own -
+              Firefox's for any such box, and every engine's where the turns hold no control - and
+              that stop is how a keyboard reader scrolls turns of prose with no control among
+              them. */}
           <ThreadPrimitive.Viewport
+            aria-label="Transcript"
             autoScroll={false}
             className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
             // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
@@ -893,6 +1056,7 @@ export function AgentThread({
             // the keyboard up until the tap blurs it.
             onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
             ref={setViewport}
+            role="region"
             scrollToBottomOnInitialize={false}
             scrollToBottomOnRunStart={false}
             scrollToBottomOnThreadSwitch={false}
@@ -904,6 +1068,16 @@ export function AgentThread({
                 scrollbar to the viewport. Do not apply a scale transform to the viewport
                 or its ancestors. */}
             <div className="flow-root">
+              {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
+                <EarlierTurnsControl
+                  control={earlierTurns}
+                  keepPlace={follow.keepPlaceForPrepend}
+                />
+              ) : earlierTurns?.kind === "unavailable" ? (
+                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                  This session cannot send earlier turns.
+                </p>
+              ) : null}
               <ThreadPrimitive.Empty>
                 {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
@@ -923,7 +1097,7 @@ export function AgentThread({
                 <SendAgainContext.Provider
                   value={sendAgain === undefined ? null : { ...sendAgain, held }}
                 >
-                  <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+                  <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
                 </SendAgainContext.Provider>
               </SendControls.Provider>
             </div>
@@ -984,35 +1158,50 @@ export function AgentThread({
             ref={fileInputRef}
             type="file"
           />
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
             {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a
                 phone's width, then a desktop's, left it 636px tall), and the composer then lay
                 over the row under it, so a press at Send reached that row. With a phone's
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
-            <ComposerPrimitive.Input
-              className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
-              // The one handle a browser row reaches this box by, since its accessible name is
-              // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
-              data-agent-message=""
-              onBlur={() => setTyping(false)}
-              onFocus={() => setTyping(true)}
-              onKeyDownCapture={(event) => {
-                referenceKeys.current?.(event);
-                if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
-                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
-                  textareaListKey(event, event.currentTarget);
-                }
-              }}
-              placeholder={placeholder}
-              ref={inputRef}
-              rows={1}
-              // Enter stays the send's key during an upload. The form refuses the send rather
-              // than leaving a stray line break in the draft.
-              submitMode="enter"
-            />
+            <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
+              <ComposerBox
+                aria-label={placeholder}
+                className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                // The stable browser-row handle stays independent of the session's current hint.
+                data-agent-message=""
+                // Native textarea placeholders do not reliably draw an ellipsis, so the native
+                // placeholder is empty. The visible hint below truncates as ordinary text, and the
+                // complete hint names this input. Neither can resize an empty box as the pane widens.
+                maxRows={boxTextEmpty ? 1 : undefined}
+                onBlur={() => setTyping(false)}
+                onFocus={() => setTyping(true)}
+                onKeyDownCapture={(event) => {
+                  referenceKeys.current?.(event);
+                  if (event.key !== "Tab" && !armsListTabExit(event)) return;
+                  // assistant-ui takes Tab in an open reference or command list on its bubble handler.
+                  if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                    textareaListKey(event, event.currentTarget);
+                  }
+                }}
+                placeholder=""
+                inputRef={inputRef}
+                rows={1}
+                // Enter stays the send's key during an upload. The form refuses the send rather
+                // than leaving a stray line break in the draft.
+                submitMode="enter"
+                title={boxTextEmpty ? placeholder : undefined}
+              />
+              {boxTextEmpty ? (
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
+                >
+                  {placeholder}
+                </span>
+              ) : null}
+            </div>
             <button
               aria-label="Attach file"
               className={composerIconButton}

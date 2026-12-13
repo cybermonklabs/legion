@@ -187,12 +187,12 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	if projected != newest {
 		t.Errorf("graph_nodes.attributes holds %q for %s, want the newest value %q", projected, attribute, newest)
 	}
-	node, found, err := ReadNode(ctx, pool, nodeKind, nodeID)
+	node, found, err := ReadNode[testBlockAttributes](ctx, pool, nodeKind, nodeID)
 	if err != nil || !found {
 		t.Fatalf("read the node: found %v, %v", found, err)
 	}
-	if node.Attributes[attribute] != newest {
-		t.Errorf("the node reads back with %s %v, want %q", attribute, node.Attributes[attribute], newest)
+	if got := node.Attributes.(testBlockAttributes).Text; got != newest {
+		t.Errorf("the node reads back with %s %q, want %q", attribute, got, newest)
 	}
 
 	// A value is no node, so it is the far end of no edge: a literal a block holds is never an
@@ -227,6 +227,12 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	}
 }
 
+type testBlockAttributes struct {
+	Text string `json:"text"`
+}
+
+func (testBlockAttributes) HasSupertag(name string) bool { return name == "block" }
+
 // writeStep states one step's two facts in one transaction, and writes the node row the two
 // project to. projectedIn, where it is not empty, is the document whose document_blocks row
 // naming the node the same transaction writes after the node, as the block index writes one; the
@@ -236,7 +242,7 @@ func writeStep(t *testing.T, ctx context.Context, pool *store.Pool, nodeKind, no
 	node := Node{
 		Kind: nodeKind, ID: nodeID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{attribute: written.value},
+		Attributes: testBlockAttributes{Text: written.value},
 		MadeAt:     written.at, MadeBy: written.who, SourceEvent: written.event,
 	}
 	tuples := []Tuple{

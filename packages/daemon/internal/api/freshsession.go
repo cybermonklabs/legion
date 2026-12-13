@@ -133,7 +133,7 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, notRestarted, effect, ok := s.freshSession(w, r, target.machine, target.token, target.by)
+	_, notRestarted, effect, ok := s.freshSession(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return
 	}
@@ -325,7 +325,8 @@ func outcomeOf(started bool) freshOutcome {
 // The project's controller is refused whatever state it is in: its keeper starts it, as that
 // keeper alone is told when it must (supervise's askedRetry refuses the controller's retry
 // for the same reason), and the controller's own door cannot name it at all, since that door
-// takes only the six workflow roles (claimFreshSession).
+// names a claim by an issue and a role of it, or by the token of an agent of that issue, and the
+// controller's claim belongs to no issue (agentDoor, claimFreshSession).
 //
 // A claim stored working is in a turn, under a launch the wake pacing parks, being compacted,
 // or over no process at all, and one order tells them apart at both doors

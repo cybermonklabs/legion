@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -81,8 +82,10 @@ const (
 // consumerConfig is the policy a take-over creates the durable with: one push consumer over every
 // state lane, acknowledged by hand, delivering new messages at its first creation, since a whole
 // read of each configured project is the starting point and a message older than the durable says
-// nothing that read does not. A take-over of a durable that exists creates it again at its ack
-// floor (delivery's takeOverStart), so a stopped process's messages are replayed.
+// nothing that read does not. A take-over of a durable that exists delivers again what a stopped
+// process left unacknowledged (delivery's takeOverStart): it creates the durable again at its ack
+// floor, or keeps it, updated to delivery's keptConfig on a fresh deliver subject with its
+// acknowledgement state as it was.
 //
 // Three settings hold the rule of an owed read (cursor.readFor), by which the message that holds
 // the read goes back to the stream unacknowledged (delivery.HeldMessage.HandBackAfter) until the
@@ -98,9 +101,11 @@ const (
 //     each project that owes a read holds one message of the window, and every other project's
 //     messages go on being delivered.
 //
-// While the message waits, the durable's ack floor stays below it, so a take-over, which creates
-// the durable again at that floor, delivers the message again and replays every message of every
-// project after it, for as long as stateMaxHolds bounds the hold.
+// While the message waits, the durable's ack floor stays below it. A take-over that keeps the
+// durable (delivery's takeOverStart and keptConfig) delivers again only the messages still
+// unacknowledged, the held one among them. A take-over that creates the durable again at that floor
+// delivers the message again and replays every message of every project after it, for as long as
+// stateMaxHolds bounds the hold.
 func consumerConfig() natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchLegionStateDurable,
@@ -186,9 +191,14 @@ const (
 )
 
 // A database step that fails is tried again in place, after applyFirstRetry and twice as long
-// after each failure after it, up to applyLastRetry, for as long as the handling lasts, unless the
-// database refused it for good (refusedForGood). NewIntake gives each intake these two as its
-// firstRetry and lastRetry, which a test shrinks on its own intake.
+// after each failure after it, up to applyLastRetry (Intake.applyBackoff), for as long as the
+// handling lasts, unless the database refused it for good (refusedForGood). NewIntake gives each
+// intake these two as its firstRetry and lastRetry, which a test shrinks on its own intake.
+// applyFirstRetry, the base, is how soon a step whose failure was brief is tried again, so such a
+// failure holds its project's runner about a second. applyLastRetry, the cap, bounds what a
+// database that keeps refusing costs, one try and one InProgress every 30 s for each project held,
+// and keeps the InProgress that each wait sends well inside stateAckWait, so NATS does not
+// redeliver a message still in hand.
 const (
 	applyFirstRetry = time.Second
 	applyLastRetry  = 30 * time.Second
@@ -644,11 +654,13 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 
 // untilDone runs step until it answers with no error, at once again for outcomeAgain, and after a
 // wait for an error: a database step that fails is retried in place, so a runner never moves past
-// a message it could not apply. While it waits it tells NATS the message is still in hand
+// a message it could not apply. Its waits run on the real clock, doubling from in.firstRetry up to
+// in.lastRetry (applyBackoff). While it waits it tells NATS the message is still in hand
 // (InProgress), so the ack wait does not redeliver it. It reports false when ctx, the handling,
 // ended first.
 func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
-	wait := in.firstRetry
+	backoff := in.applyBackoff()
+	wait := backoff.Next(0)
 	for ctx.Err() == nil {
 		result, err := step(ctx)
 		if err == nil {
@@ -662,15 +674,18 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 		}
 		in.logger().Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)
 		in.inProgress(msg)
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
+		if clock.Real().Sleep(ctx, wait) != nil {
+			break
 		}
-		wait = min(2*wait, in.lastRetry)
+		wait = backoff.Next(wait)
 	}
 	return outcomeDone, false
+}
+
+// applyBackoff is untilDone's schedule of waits between the tries of a database step that failed,
+// read by the wait it last used (Next): in.firstRetry doubling up to in.lastRetry.
+func (in *Intake) applyBackoff() retry.Backoff {
+	return retry.Backoff{Base: in.firstRetry, Cap: in.lastRetry}
 }
 
 // inProgress tells NATS a message is still in hand, which restarts its ack wait. nil is work that

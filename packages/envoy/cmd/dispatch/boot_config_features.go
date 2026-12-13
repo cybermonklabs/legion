@@ -39,6 +39,21 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
+		return bootConfig{}, err
+	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
 			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
@@ -62,12 +77,8 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, err
 		}
 	}
-	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
-	case "", "off":
-	case "on":
-		boot.ParentStatusRule = true
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule)
+	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
+		return bootConfig{}, err
 	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	if err := checkSignInSettings(boot, identityMode); err != nil {
@@ -150,13 +161,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		}
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse these writes taking them.
-	switch value := env.get("DISPATCH_LEGION_STATUS_SCOPE"); value {
-	case "", "off":
-	case "on":
-		boot.LegionStatusScope = true
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value)
+	// leave a deployment that meant to refuse issue creation taking it.
+	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
+		return bootConfig{}, err
 	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	if err != nil {
@@ -164,6 +171,10 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	}
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
 	if boot.ServedOrigins, boot.FormerOrigins, err = parseAddressLists(env); err != nil {
+		return bootConfig{}, err
+	}
+	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
+	if boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting)); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
@@ -174,6 +185,10 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled, boot.Answerer)
 	if err != nil {
 		return bootConfig{}, err
 	}
@@ -194,6 +209,17 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 	return boot, nil
+}
+
+func strictOnOffSetting(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+	}
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
@@ -320,6 +346,9 @@ func devSignInFence(boot bootConfig, env settingValues) error {
 //   - a key from the environment may sign calls only to a loopback host. That checks the host, not
 //     what listens there: every App call hands a signed App JWT to whatever owns the port, so the
 //     key must be a throwaway, as the one packages/dispatch/e2e/run-server.sh generates.
+//
+// The merge-group cancel App's key (boot.CancelApp) acts too, and comes from the environment
+// alone (DISPATCH_CANCEL_APP_PEM_B64), so it is held to the second rule.
 func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig, source appCredentialSource) error {
 	if !boot.DevSignIn {
 		return nil
@@ -327,14 +356,17 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	if _, err := routes.DevSignInOrigin(serverURL); err != nil {
 		return err
 	}
-	if app == nil || app.PEM == "" {
-		return nil
+	loopback := routes.LoopbackURL(boot.GitHubAPIBase)
+	if app != nil && app.PEM != "" {
+		if source.Path != "" {
+			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 refuses the App private key in %s, whatever DISPATCH_GITHUB_API_BASE names: that file is where the real App's key is kept, and with the flag any loopback client can have the App sign calls. Pass a throwaway App in the environment instead (DISPATCH_APP_CLIENT_ID and a generated DISPATCH_APP_PEM_B64, which take precedence over app.json), with DISPATCH_GITHUB_API_BASE naming a GitHub fake on a loopback host, as packages/dispatch/e2e/run-server.sh does", source.Path)
+		}
+		if !loopback {
+			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the App private key (DISPATCH_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
+		}
 	}
-	if source.Path != "" {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 refuses the App private key in %s, whatever DISPATCH_GITHUB_API_BASE names: that file is where the real App's key is kept, and with the flag any loopback client can have the App sign calls. Pass a throwaway App in the environment instead (DISPATCH_APP_CLIENT_ID and a generated DISPATCH_APP_PEM_B64, which take precedence over app.json), with DISPATCH_GITHUB_API_BASE naming a GitHub fake on a loopback host, as packages/dispatch/e2e/run-server.sh does", source.Path)
-	}
-	if !routes.LoopbackURL(boot.GitHubAPIBase) {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the App private key (DISPATCH_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
+	if boot.CancelApp != nil && !loopback {
+		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
 	}
 	return nil
 }

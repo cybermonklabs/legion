@@ -76,10 +76,15 @@ const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
 /** `?assignee=`, repeated, and every occurrence of a filter field as the address holds it. */
 const REPEATED = repeatedParam();
 
+/** The types `type=reply` reads as: `reply` is no type the Filter offers, but a saved address can
+ *  carry it for the comment threads and the issue message threads. */
+const REPLY_TYPES = ["comment", "message"] as const;
+
 /**
  * One filter field's chosen values. Each `?<field>=` is a comma list, and a field the address
  * names more than once is read as all of its lists. A value is trimmed, and a repeat is dropped,
- * as is a word outside the field's vocabulary (`INBOX_FILTER_VOCABULARY`).
+ * as is a word outside the field's vocabulary (`INBOX_FILTER_VOCABULARY`), but `type=reply`,
+ * which reads as Comment and Message (`REPLY_TYPES`).
  *
  * `commaListParam` would read only the first of those lists. So the occurrences are read with
  * `repeatedParam`, and the joined list is written with `textParam` and split back here on every
@@ -91,10 +96,12 @@ function chosenValues(params: URLSearchParams, field: InboxFilterField): string[
   const chosen: string[] = [];
   for (const list of REPEATED.read(params, field)) {
     for (const part of list.split(",")) {
-      const value = part.trim();
-      if (value === "" || chosen.includes(value)) continue;
-      if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
-      chosen.push(value);
+      const word = part.trim();
+      for (const value of field === "type" && word === "reply" ? REPLY_TYPES : [word]) {
+        if (value === "" || chosen.includes(value)) continue;
+        if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
+        chosen.push(value);
+      }
     }
   }
   return chosen;

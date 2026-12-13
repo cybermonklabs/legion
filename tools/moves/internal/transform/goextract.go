@@ -133,52 +133,52 @@ var findingKinds = []string{
 }
 
 // next is the author's next step for a kind of finding.
-func (x *declMap) next(kind string) string {
+func (x *declMap) next(ctx context.Context, kind string) string {
 	switch kind {
 	case "unparsable":
-		return "fix the Go syntax of each file above in your branch, commit, and run legion-carry again"
+		return "fix the Go syntax of each file above in your branch, commit, and " + refuse.Retry(ctx)
 	case "declaration-kind":
 		return fmt.Sprintf("declare each name above as the kind map %s moves it as, or rename it, in your branch; or merge the target by hand (`git merge`) and move it yourself", x.ID)
 	case "grouped-declaration":
 		return "merge the target by hand (`git merge`) and move the listed declarations without changing the declarations that stay"
 	case "build-constrained":
-		return fmt.Sprintf("move each declaration above into a file with no build constraint in your branch, then commit and run legion-carry again: map %s moves it into %s, which has none", x.ID, x.destFile)
+		return fmt.Sprintf("move each declaration above into a file with no build constraint in your branch, then commit and %s: map %s moves it into %s, which has none", refuse.Retry(ctx), x.ID, x.destFile)
 	case "cgo":
-		return fmt.Sprintf("move each declaration above out of its cgo file in your branch, then commit and run legion-carry again: %s does not import \"C\"", x.destFile)
+		return fmt.Sprintf("move each declaration above out of its cgo file in your branch, then commit and %s: %s does not import \"C\"", refuse.Retry(ctx), x.destFile)
 	case "dot-import":
-		return "give each import above a name in your branch instead of `.`, then commit and run legion-carry again"
+		return "give each import above a name in your branch instead of `.`, then commit and " + refuse.Retry(ctx)
 	case "occupied-destination":
-		return fmt.Sprintf("move or rename what your branch holds at each place above, then commit and run legion-carry again: map %s puts the moved declarations in %s", x.ID, x.destFile)
+		return fmt.Sprintf("move or rename what your branch holds at each place above, then commit and %s: map %s puts the moved declarations in %s", refuse.Retry(ctx), x.ID, x.destFile)
 	case "import-cycle":
-		return fmt.Sprintf("remove or redirect each dependency above that reaches %s after the move, then commit and run legion-carry again", x.DestPackage)
+		return fmt.Sprintf("remove or redirect each dependency above that reaches %s after the move, then commit and %s", x.DestPackage, refuse.Retry(ctx))
 	case "unmoved-dependency":
 		return fmt.Sprintf("drop each use above from your branch, or merge the target by hand (`git merge`) and declare what it uses in %s beside the declaration that uses it: map %s moves only the declarations it names, and %s cannot import %s",
 			x.DestPackage, x.ID, x.DestPackage, x.SourcePackage)
 	case "destination-import":
-		return fmt.Sprintf("drop each use above of %s from the declarations map %s moves into it, in your branch, then commit and run legion-carry again", x.DestPackage, x.ID)
+		return fmt.Sprintf("drop each use above of %s from the declarations map %s moves into it, in your branch, then commit and %s", x.DestPackage, x.ID, refuse.Retry(ctx))
 	case "unknown-import":
-		return "give each import above an explicit name in your branch (`<name> \"<path>\"`), then commit and run legion-carry again: legion-carry reads no package outside the repository to learn its name"
+		return "give each import above an explicit name in your branch (`<name> \"<path>\"`), then commit and " + refuse.Retry(ctx) + ": legion-carry reads no package outside the repository to learn its name"
 	case "import-conflict":
 		return fmt.Sprintf("use one name for each import path, and one path for each name, across the files the moved declarations come from, in your branch: %s imports them together", x.destFile)
 	case "private-method":
-		return fmt.Sprintf("export each method, field or declaration above in your branch, or drop its use from %s, then commit and run legion-carry again: after the move it is unexported in %s, out of %s's reach",
-			x.SourcePackage, x.DestPackage, x.SourcePackage)
+		return fmt.Sprintf("export each method, field or declaration above in your branch, or drop its use from %s, then commit and %s: after the move it is unexported in %s, out of %s's reach",
+			x.SourcePackage, refuse.Retry(ctx), x.DestPackage, x.SourcePackage)
 	case "unresolved-member":
-		return "give each receiver above an explicit Go type, then commit and run legion-carry again, or merge the target by hand (`git merge`)"
+		return "give each receiver above an explicit Go type, then commit and " + refuse.Retry(ctx) + ", or merge the target by hand (`git merge`)"
 	case "unkeyed-literal":
-		return "name each field in the struct literals above, then commit and run legion-carry again"
+		return "name each field in the struct literals above, then commit and " + refuse.Retry(ctx)
 	case "moved-test-dependency":
 		return fmt.Sprintf("remove each dependency above from the tests that stay in %s, or merge the target by hand (`git merge`)", x.srcDir)
 	case "test-method":
-		return fmt.Sprintf("convert each method above to a helper function (`func <Method>(a <Type>)`) in your branch, then commit and run legion-carry again: after the move the type is an alias of %s's, and Go defines no method on it in %s",
-			x.DestPackage, x.SourcePackage)
+		return fmt.Sprintf("convert each method above to a helper function (`func <Method>(a <Type>)`) in your branch, then commit and %s: after the move the type is an alias of %s's, and Go defines no method on it in %s",
+			refuse.Retry(ctx), x.DestPackage, x.SourcePackage)
 	}
 	return "merge the target by hand (`git merge`)"
 }
 
 // refuse is the one refusal of findings: named by the first kind of findingKinds among them, its
 // subject the first finding's place, every finding listed on a line of its own.
-func (x *declMap) refuse(findings []finding) error {
+func (x *declMap) refuse(ctx context.Context, findings []finding) error {
 	rank := func(kind string) int { return slices.Index(findingKinds, kind) }
 	slices.SortStableFunc(findings, func(a, b finding) int {
 		return cmp.Or(cmp.Compare(rank(a.kind), rank(b.kind)), cmp.Compare(a.path, b.path), cmp.Compare(a.offset, b.offset))
@@ -201,7 +201,7 @@ func (x *declMap) refuse(findings []finding) error {
 	}
 	nexts := make([]string, len(kinds))
 	for i, k := range kinds {
-		nexts[i] = x.next(k)
+		nexts[i] = x.next(ctx, k)
 	}
 	return &refuse.Refusal{Kind: first.kind, Subject: first.where, Reason: reason.String(), Next: strings.Join(nexts, "; and ")}
 }
@@ -412,7 +412,7 @@ func (e *extraction) load(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if len(e.findings) > 0 {
-		return false, e.x.refuse(e.findings)
+		return false, e.x.refuse(ctx, e.findings)
 	}
 
 	count := map[string]int{}
@@ -455,7 +455,7 @@ func (e *extraction) load(ctx context.Context) (bool, error) {
 
 	e.findMoving()
 	if len(e.findings) > 0 {
-		return false, e.x.refuse(e.findings)
+		return false, e.x.refuse(ctx, e.findings)
 	}
 	return len(e.moving) > 0 || len(e.tests) > 0, nil
 }

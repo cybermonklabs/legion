@@ -21,6 +21,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts";
 import { z } from "zod";
+import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -298,9 +299,29 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.nameArtifactVersion("doc-1", { summary: "Named", actor }),
   },
   {
+    method: "renameArtifact",
+    route: "PATCH /api/v1/artifacts/{id}",
+    call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+  },
+  {
     method: "resolveComment",
     route: "POST /api/v1/comments/{id}/resolve",
     call: (client) => client.resolveComment("comment-1", actor),
+  },
+  {
+    method: "reopenComment",
+    route: "POST /api/v1/comments/{id}/reopen",
+    call: (client) => client.reopenComment("comment-1", actor),
+  },
+  {
+    method: "acceptSuggestion",
+    route: "POST /api/v1/comments/{id}/accept",
+    call: (client) => client.acceptSuggestion("comment-1", actor),
+  },
+  {
+    method: "rejectSuggestion",
+    route: "POST /api/v1/comments/{id}/reject",
+    call: (client) => client.rejectSuggestion("comment-1", actor),
   },
   {
     method: "editComment",
@@ -337,6 +358,11 @@ const CASES: readonly WriteRowCase[] = [
     method: "artifact",
     route: "POST /api/v1/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
+  },
+  {
+    method: "restoreArtifact",
+    route: "POST /api/v1/artifacts/{id}/restores",
+    call: (client) => client.restoreArtifact("doc-1", actor),
   },
   {
     method: "invokeLens",
@@ -662,6 +688,42 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     });
   });
 
+  // The review, plan-review and approval-request writes read Dispatch's answer through loose rows
+  // (`reviewArtifact`, `planApprove`, `requestApproval`), so a member a later Dispatch adds to a
+  // review, or to the approval a request's answer carries, reaches the caller, and every member a
+  // row names is still required. Each answer is one Dispatch's own route gave
+  // (`packages/contracts/fixtures/approval-readers/write-answers.json`): a person's review of the
+  // version they read, a plan review's approval, an approval request that opened, and one on a
+  // document whose approval stands, which carries that approval and its reviewer.
+  test("review and approval answers retain unknown additive members", async () => {
+    const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
+    for (const { method, answer, status } of [
+      { method: "reviewArtifact", answer: "v1_version_reviews", status: 201 },
+      { method: "planApprove", answer: "v1_plan_reviews", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_open", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_standing", status: 200 },
+    ] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const body = answers[answer];
+      if (row === undefined || body === undefined) {
+        throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
+      }
+      const approval = body.approval as Record<string, unknown> | undefined;
+      const withAdded = {
+        ...body,
+        ...ADDED,
+        ...(approval === undefined ? {} : { approval: { ...approval, ...ADDED } }),
+      };
+      for (const answered of [body, withAdded]) {
+        const text = JSON.stringify(answered);
+        const read = await outcome(row, status, "application/json", text, "this");
+        const expected =
+          method === "requestApproval" ? { ...answered, recorded: status === 201 } : answered;
+        expect(read.answered, `${method} ${answer}`).toEqual(expected);
+      }
+    }
+  });
+
   // `issueCommand` reads the create's `due_date` to say a day was not saved, and
   // `issueUpdateCommand` reads the PATCH's to say what it set. A Dispatch older than due dates
   // answers none, and that answer is still the call's: the command says itself what it means. A
@@ -751,7 +813,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
     const least = instance(first.schema, "least");
-    // Dispatch's keyed layer names the key back on every answer of every POST and PATCH route
+    // Dispatch's keyed layer names the key back on every answer it gives a keyed write
     // (`TestEveryKeyedAnswerNamesItsKey`, packages/envoy/internal/dispatch/api/
     // request_keys_test.go), so its own least answer naming no key back came from something in its
     // place: it is no answer of the call's, whatever it holds, and the client compares none of it

@@ -9,7 +9,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The kinds of the objects Dispatch holds that a project or a conversation owns, as the graph
@@ -129,14 +132,14 @@ func ArtifactRefKey(issueKey, projectKey, session, slug string) string {
 // address id. It is the database's clock as the call runs (clock_timestamp(), never the
 // transaction's start), and one microsecond past the newest statement the store holds about the
 // node where the clock reads no later. A writer reads it once, after it holds the lock that orders
-// every writer of the address - the document's owner lock (docs' QueueNewArtifact and api's
-// removeArtifact) - so two writers of one address read it one after the other, the second once the
+// every writer of the address - the document's owner lock (docs' QueueNewArtifact and
+// graphcensus's StateOrphanedGone) - so two writers of one address read it one after the other, the second once the
 // first has committed, and the second's time is strictly later than every statement the first made,
 // by the clock and, should the clock step back, by the greatest(). So every statement about an address is
 // dated in the order the store appends it, and a read of a node as of a time reads what the store
 // held then. Which row a statement names is not read from its time but from its cause, the row's
 // own create event (graphcensus's ownLiveStatement).
-func StatementTime(ctx context.Context, q Queryer, kind, id string) (time.Time, error) {
+func StatementTime(ctx context.Context, q store.Queryer, kind, id string) (time.Time, error) {
 	var at time.Time
 	if err := q.QueryRow(ctx, `
 		select greatest(clock_timestamp(), (
@@ -196,9 +199,24 @@ func scopeColumns(project *string, parties []string) (*string, *string, error) {
 // document's project, else, for a file an agent's conversation owns, that conversation's session
 // (ArtifactNode). It reads one row of issues or artifacts in the caller's transaction. Neither
 // named, or neither found, answers nothing, which a writer then states nothing of.
-func ScopeOf(ctx context.Context, q Queryer, issueKey, artifactID *string) (project string, parties []string, err error) {
+func ScopeOf(ctx context.Context, q store.Queryer, issueKey, artifactID *string) (project string, parties []string, err error) {
+	return scanScope(q.QueryRow(ctx, `select `+scopeRead, issueKey, artifactID))
+}
+
+// QueueScopeOf queues ScopeOf's read in b, for a caller that sends it with other reads in one
+// round trip. Once the caller has sent b, project and parties hold what ScopeOf answers.
+func QueueScopeOf(b *pgx.Batch, issueKey, artifactID *string, project *string, parties *[]string) {
+	b.Queue(`select `+scopeRead, issueKey, artifactID).QueryRow(func(row pgx.Row) error {
+		var err error
+		*project, *parties, err = scanScope(row)
+		return err
+	})
+}
+
+// scanScope is the scope ScopeOf answers for the row its read returns.
+func scanScope(row pgx.Row) (project string, parties []string, err error) {
 	var projectKey, session *string
-	if err := q.QueryRow(ctx, `select `+scopeRead, issueKey, artifactID).Scan(&projectKey, &session); err != nil {
+	if err := row.Scan(&projectKey, &session); err != nil {
 		return "", nil, fmt.Errorf("read the project of what an item belongs to: %w", err)
 	}
 	project, parties = rowScope(projectKey, session)
@@ -210,7 +228,7 @@ func ScopeOf(ctx context.Context, q Queryer, issueKey, artifactID *string) (proj
 // of the store, or one a process of the release before wrote and the backfill has not stated yet,
 // names none. It is the one read of an edit of a comment's words and of a comment's delete, each
 // made for a run (api's planCommentChangedForRun, for editComment and deleteComment).
-func CommentScopeOf(ctx context.Context, q Queryer, commentID string, issueKey, artifactID *string) (stored bool, project string, parties []string, err error) {
+func CommentScopeOf(ctx context.Context, q store.Queryer, commentID string, issueKey, artifactID *string) (stored bool, project string, parties []string, err error) {
 	var projectKey, session *string
 	if err := q.QueryRow(ctx, `select (select node_kind is not null from comments where id = $3), `+scopeRead,
 		issueKey, artifactID, commentID).Scan(&stored, &projectKey, &session); err != nil {

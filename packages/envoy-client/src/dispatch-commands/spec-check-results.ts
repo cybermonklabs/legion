@@ -3,21 +3,24 @@
 // The project form of `dispatch result` and `dispatch results` (`--project`): a CI job's record of
 // its result of a check of the project's spec files (`specCheckResultCommand`), and the read of
 // the results CI jobs and Dispatch's own reads of CI-results runs stored for those checks
-// (`specCheckResultsCommand`). issues.ts runs both (`resultCommand`, `resultsCommand`), and
-// job-result.ts runs a job's record.
+// (`specCheckResultsCommand`). result-commands.ts runs both (`resultCommand`,
+// `resultsCommand`), and job-result.ts runs a job's record.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
+import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
 import { observedAsKept } from "./observed-text";
+import { withWriteRecipients } from "./results";
 
 /**
  * `dispatch result --project`: a CI job's record of its result of one check of the spec files,
  * printed back as the stored result whole, as JSON: the in-toto statement of the run, which a
- * reader keeps, whose recorder is the run and no person. It sends what a result keeps of observed
- * (`observedAsKept`). The job runs it with its own identity and no session (`runDispatchCli`), and
- * a session's call reaches it through `resultCommand`.
+ * reader keeps, whose recorder is the run and no person. It cuts observed text to the result's
+ * bounds (`observedAsKept`); Dispatch then writes its line endings as line feeds. The job runs it
+ * with its own identity and no session (`runDispatchCli`), and a session's call reaches it through
+ * `resultCommand`.
  */
 export async function specCheckResultCommand(
   client: DispatchClient,
@@ -32,16 +35,20 @@ export async function specCheckResultCommand(
     ...(observed === undefined ? {} : { observed: observedAsKept(observed) }),
   });
   const { predicate } = stored.attestation;
-  return {
-    text: JSON.stringify(stored, null, 2),
-    details: {
-      project,
-      result: stored.id,
-      seq: stored.seq,
-      check: predicate.check,
-      verdict: predicate.verdict,
+  return withWriteRecipients(
+    {
+      text: JSON.stringify(stored, null, 2),
+      details: {
+        project,
+        result: stored.id,
+        seq: stored.seq,
+        check: predicate.check,
+        verdict: predicate.verdict,
+      },
     },
-  };
+    stored,
+    { json: true }
+  );
 }
 
 /** One stored result of a check of the spec files, as `dispatch results --project` lists it:
@@ -116,7 +123,7 @@ export async function specCheckResultsCommand(
   const project = stringArg(args, "project");
   const commit = stringArg(args, "commit");
   const check = optionalString(args, "check");
-  const json = optionalBoolean(args, "json") === true;
+  const json = printsJson(args);
   const answer = await client.specCheckResults(project, commit, check);
   if (optionalBoolean(args, "reads") === true) {
     const reads: SpecCheckRunRead[] | undefined = answer.run_reads;

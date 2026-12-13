@@ -8,9 +8,9 @@
 # both succeeded, the cases cover a leg's blob or count absent, every leg's blob absent, a count
 # that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
 # or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
-# case holds the script to its caller's jobs. Other callers can share the run, such as the
-# reference preview beside the pull-request lane. The fixture uses full and pull-request
-# caller names to prove the read does not confuse them or match just a caller's prefix.
+# case holds the script to its caller's jobs. The run holds jobs that are not this caller's
+# (ci.yaml's own, an outer workflow's), so the fixture uses full and pull-request caller names to
+# prove the read does not confuse them or match just a caller's prefix.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
 # cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
@@ -51,13 +51,23 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-step_run=$(grep -m 1 -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
-  sed -E 's/^ +run: //') || true
-if [ -z "$step_run" ]; then
-  echo "dispatch-browser-reading-rows.test.sh: $workflow holds no one-line" \
-    "'run: .github/scripts/dispatch-browser-reading-rows.sh …' step to drive" >&2
+# Every `run:` line of the workflow that calls the script (merge and merge-references): both must
+# match, so neither job's call can drift from what the cases below drive.
+mapfile -t step_runs < <(
+  grep -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
+    sed -E 's/^ +run: //'
+)
+if [ "${#step_runs[@]}" -ne 2 ]; then
+  echo "dispatch-browser-reading-rows.test.sh: expected 2 'run: .github/scripts/dispatch-browser-reading-rows.sh …' steps in $workflow, found ${#step_runs[@]}" >&2
   exit 1
 fi
+step_run=${step_runs[0]}
+for other in "${step_runs[@]:1}"; do
+  if [ "$other" != "$step_run" ]; then
+    echo "dispatch-browser-reading-rows.test.sh: $workflow calls dispatch-browser-reading-rows.sh two ways: '$step_run' vs '$other'" >&2
+    exit 1
+  fi
+done
 
 # The id of the job that calls dispatch-browser.yaml, which the merge job's call passes as
 # `${{ inputs.job }}`: ci.yaml's full lane, dispatch-browser, unless a case says otherwise.

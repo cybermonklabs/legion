@@ -55,7 +55,7 @@ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]Desi
 }
 
 // ToldAgent is the agent whose holder record an entry writes (Store.BaselineAgentTold): its name in
-// the issue's generation (RunningStep.Agent), the session of its claim the entry runs it in
+// the issue's generation (RunningStep.RunsAsAgent), the session of its claim the entry runs it in
 // (Session, "" where no session is known yet), and BeforeOf, which reads the agent of the step of
 // its task that ran last before it ("" where the task ran none), only when the agent is fresh, so a
 // returning agent skips reading the task's step records. A nil BeforeOf names none.

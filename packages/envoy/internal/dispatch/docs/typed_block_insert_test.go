@@ -230,7 +230,7 @@ func readingOutline(blocks []*pmdoc.Node) string {
 			}
 			parts[index] = strings.Join(items, " ")
 		default:
-			parts[index] = blockID(block) + "[" + readingOutline(block.Children) + "]"
+			parts[index] = block.ID() + "[" + readingOutline(block.Children) + "]"
 		}
 	}
 	return strings.Join(parts, " | ")
@@ -676,7 +676,7 @@ func listIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	var id string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if (node.Type == "bullet_list" || node.Type == "ordered_list") && strings.Contains(pmdoc.TextContent(node), text) {
-			id = blockID(node)
+			id = node.ID()
 		}
 		return true
 	})
@@ -1011,8 +1011,8 @@ func parentIDOfBlock(t *testing.T, tree *pmdoc.Node, childID string) string {
 	var id string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		for _, child := range node.Children {
-			if child.Attrs[pmdoc.BlockIDAttr] == childID {
-				id, _ = node.Attrs[pmdoc.BlockIDAttr].(string)
+			if child.ID() == childID {
+				id = node.ID()
 			}
 		}
 		return id == ""

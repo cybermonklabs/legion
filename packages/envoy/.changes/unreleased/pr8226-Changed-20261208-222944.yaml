@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `internal/dispatch/api/as_of_answer.go` no longer imports `testing` or calls `testing.Testing()`
+  in production code. Server binaries fail closed without panicking on a misnamed absent-fields
+  member, while Go test binaries that link `internal/dispatch/api` opt into panic-on-misnamed-absent
+  explicitly through `api.PanicOnMisnamedAbsentForTest()`, called from `TestMain`, or from an
+  external test package's `init` where `TestMain` cannot import `api`.
+time: 2026-12-08T22:29:44Z
+custom:
+    Issue: pr8226

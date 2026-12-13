@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "gitx",
+    srcs = ["gitx.go"],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/gitx",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = ["//tools/quality/internal/process"],
+)
+
+go_test(
+    name = "gitx_test",
+    srcs = [
+        "gitx_linux_test.go",
+        "gitx_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":gitx"],
+    deps = [
+        "//tools/quality/internal/testgit",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//tools/quality/internal/process",
+            "//tools/quality/internal/processtest",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//tools/quality/internal/process",
+            "//tools/quality/internal/processtest",
+        ],
+        "//conditions:default": [],
+    }),
+)

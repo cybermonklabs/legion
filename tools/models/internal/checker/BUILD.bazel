@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "checker",
+    srcs = [
+        "capture.go",
+        "server.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/checker",
+    visibility = ["//tools/models:__subpackages__"],
+)
+
+go_test(
+    name = "checker_test",
+    srcs = [
+        "capture_test.go",
+        "server_test.go",
+    ],
+    embed = [":checker"],
+)

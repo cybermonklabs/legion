@@ -120,7 +120,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 		t.Errorf("the stored claim holds the planted token: %s", row)
 	}
 
-	claims, err := st.Claims(ctx)
+	claims, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

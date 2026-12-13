@@ -18,8 +18,8 @@ body: |-
   `20261204085751_cap_prompt` inserts the kind into `outbox_kinds`. An earlier release runs no
   `cap_prompt` row: none of its lanes lists the kind (`record.LaneKinds`), and its sweep starts no
   lane for it (`UnfinishedLanes`), so a later roll forward would send those prompts late. A rollback
-  therefore runs its way back first, which deletes the queued rows of the kind
-  (`docs/rollbacks/20261204085751_cap_prompt.md`).
+  therefore runs its way back, the last paragraph of the migration's header, which deletes the
+  queued rows of the kind.
 time: 2026-12-04T06:19:16Z
 custom:
     Issue: round-cap-prompt

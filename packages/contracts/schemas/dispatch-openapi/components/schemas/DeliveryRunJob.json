@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "completed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "completed_at"
+  ],
+  "type": "object"
+}

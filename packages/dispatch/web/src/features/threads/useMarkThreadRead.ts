@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 
 import { threadReadRequest } from "../../api/client";
 import { myRepliesKey, myRepliesOwnerQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { type EventFreshness, useIsHuman } from "../../hooks/useIsHuman";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { unreadWrites } from "./thread-layout";
@@ -80,12 +81,17 @@ export function useMarkThreadRead({
   writes,
 }: MarkThreadReadOptions): ThreadRead {
   const queryClient = useQueryClient();
+  // A thread far off the screen in a long list (`ReferenceReadsHeld`) reads the sign-in check and
+  // the owner's unread set the cache holds as it renders, without following them: every thread of
+  // the largest issue's Conversation would observe both, and each answer of the set would draw
+  // them all again. Its newest reply is off the screen, so it marks nothing meanwhile.
+  const subscribed = !useContext(ReferenceReadsHeld);
   // The routes need the `person` scope, which a signed-in browser holds; any other principal
   // never asks, so never cycles on a 403.
-  const human = useIsHuman(freshness);
+  const human = useIsHuman({ freshness, subscribed });
   const watching = enabled && human && owner !== undefined && newestShownAt !== undefined;
   const unreadSetQuery = { ...myRepliesOwnerQuery(owner ?? NO_OWNER), ...freshness };
-  const unreadSet = useQuery({ ...unreadSetQuery, enabled: watching });
+  const unreadSet = useQuery({ ...unreadSetQuery, enabled: watching, subscribed });
   const rows = unreadSet.data;
   // This thread's own row of that set, which says both that it is unread and what in it is.
   const row = watching

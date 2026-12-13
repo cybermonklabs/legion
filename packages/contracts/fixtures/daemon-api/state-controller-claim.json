@@ -145,7 +145,8 @@
           "argsBytes": 96,
           "argsHash": "5a1c7e03b94d26f8",
           "startedAt": "2126-10-06T18:03:01Z"
-        }
+        },
+        "launchProfile": "rebuilt"
       },
       "priority": null,
       "workers": {},
@@ -528,6 +529,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,

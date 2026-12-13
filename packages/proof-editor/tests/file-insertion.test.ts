@@ -8,7 +8,7 @@ import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { pressKey } from "./marks-editor";
-import { pasteHtml, placeCaret, withDomGlobals } from "./paste";
+import { DOM_GLOBALS, drag, pasteHtml, placeCaret, withDomGlobals } from "./paste";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
@@ -31,28 +31,10 @@ function paste(view: EditorView, files: readonly File[], html = "", text = ""): 
   return event;
 }
 
-function drag(
-  view: EditorView,
-  type: "dragstart" | "drop",
-  dataTransfer: DataTransfer,
-  clientY = 0
-): DragEvent {
-  const event = new window.DragEvent(type, { cancelable: true });
-  // happy-dom's DragEvent does not supply the browser's drag payload and coordinates.
-  Object.defineProperties(event, {
-    dataTransfer: { value: dataTransfer },
-    clientX: { value: 0 },
-    clientY: { value: clientY },
-  });
-  view.dispatchEvent(event);
-  return event;
-}
-
 function dropFiles(view: EditorView, at: number, files: readonly File[]): DragEvent {
-  view.posAtCoords = () => ({ pos: at, inside: -1 });
   const data = new window.DataTransfer();
   for (const file of files) data.items.add(file);
-  return drag(view, "drop", data);
+  return drag(view, "drop", data, { inside: -1, pos: at });
 }
 
 function openChoice(view: EditorView): HTMLInputElement {
@@ -676,9 +658,8 @@ test("P30: dragging the document's own image moves it once without calling the h
       );
       const image = images(alice.state.doc)[0];
       alice.dispatch(alice.state.tr.setSelection(NodeSelection.create(alice.state.doc, image.pos)));
-      alice.posAtCoords = () => ({ pos: image.pos, inside: image.pos });
       const dataTransfer = new window.DataTransfer();
-      drag(alice, "dragstart", dataTransfer);
+      drag(alice, "dragstart", dataTransfer, { inside: image.pos, pos: image.pos });
       expect(alice.dragging).not.toBeNull();
       dataTransfer.items.add(png());
       // The editor's drop indicator uses block edges from DOM geometry, not posAtCoords.
@@ -687,8 +668,8 @@ test("P30: dragging the document's own image moves it once without calling the h
       first.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
       other.getBoundingClientRect = () => new window.DOMRect(0, 30, 100, 20);
       const at = endOfParagraph(alice.state.doc, 1);
-      alice.posAtCoords = () => ({ pos: at, inside: -1 });
-      expect(drag(alice, "drop", dataTransfer, 50).defaultPrevented).toBe(true);
+      const drop = drag(alice, "drop", dataTransfer, { inside: -1, pos: at }, 50);
+      expect(drop.defaultPrevented).toBe(true);
       sync();
       for (const view of [alice, bob]) {
         expect(images(view.state.doc)).toHaveLength(1);
@@ -733,7 +714,7 @@ test("office paste: a PNG beside an HTML table pastes the cells without uploadin
       alice.dispatch(
         alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at, at + "Blank".length))
       );
-      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+      withDomGlobals(DOM_GLOBALS, () =>
         paste(
           alice,
           [png()],
@@ -761,7 +742,7 @@ test("office paste: a PNG beside Office body text pastes the text without upload
     ({ alice, aliceHandle, bob, sync }) => {
       const calls = host(aliceHandle);
       placeCaret(alice, GAP);
-      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+      withDomGlobals(DOM_GLOBALS, () =>
         paste(
           alice,
           [png()],

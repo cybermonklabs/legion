@@ -2,8 +2,6 @@
 
 package host_test
 
-//ci:builds packages/envoy/infra ./cmd/pulumi-resource-envoy-infra its pulumitest.Plugin call builds the provider with go build (`packages/envoy/infra/internal/pulumitest/pulumitest.go#buildPlugin`)
-
 import (
 	"crypto/rand"
 	"encoding/hex"
@@ -22,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -130,6 +129,7 @@ func listener(properties map[string]any) map[string]any {
 func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
 
@@ -177,6 +177,7 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
@@ -205,6 +206,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 					fmt.Sprintf("PORT=%d", port),
 					"ENVOY_MACHINE_ID=live-test",
 					"NATS_URLS=" + natsURL,
+					"ENVOY_LISTENER_ROLE=host",
 				},
 				"healthcheck": map[string]any{
 					"tests":       []string{"CMD", "curl", "-f", healthURL},
@@ -221,7 +223,9 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	}})
 	s.Up()
 
-	// Program B: the same provider and values, as a listener that adopts both resources.
+	// Program B: the same provider and values, as a listener that adopts both resources. Program
+	// A's container renders the host role, so B is a host user's listener (hostUser), and the
+	// input reaches the container's environment through the plugin's schema.
 	s.SetProgram(map[string]any{"resources": map[string]any{
 		"docker": dockerProvider,
 		"live": listener(map[string]any{
@@ -230,6 +234,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 			"image":         image,
 			"port":          port,
 			"containerName": name,
+			"hostUser":      true,
 			"adopt":         map[string]any{"container": "listener-live", "image": "envoy-image-live"},
 		}),
 	}})
@@ -266,6 +271,10 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
+	// No listener creates a bucket it copies, so the server holds them before the seeded listener
+	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's
+	// user, so the provisioning connection presents the seed too.
+	bustest.ProvisionURL(t, natsURL, 1, testnats.SeedOption(t, seed))
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}
 	seeded, unseeded := containerName(t), containerName(t)
 
@@ -321,10 +330,10 @@ func goOutput(t *testing.T, dir string, args ...string) string {
 // writeConsumerModule writes the SDK consumer's go.mod and go.sum in dir from this module's own,
 // and returns the version of pulumiSDK that this module's go.mod requires. The go.mod takes the go
 // line of ../go.mod and every module it requires, at its version, but each module it replaces,
-// since the consumer copies none of its replace directives. The go.sum is the union of ../go.sum,
-// ../../go.sum and ../go.work.sum, each line once and in sorted order, as a go.sum is. This module
-// is tested in the workspace of ../go.work, which uses .. too, so the workspace keeps the sums of
-// this module's graph in those three files.
+// since the consumer copies none of its replace directives. The go.sum is the union of the sums
+// the workspace this module is tested in keeps, each line once and in sorted order, as a go.sum
+// is: that workspace is the repository's go.work (four directories up), and it keeps the sums of
+// its modules' graphs in the go.sum of each module it uses and in its go.work.sum.
 func writeConsumerModule(t *testing.T, dir string) string {
 	t.Helper()
 	var mod struct {
@@ -352,10 +361,16 @@ func writeConsumerModule(t *testing.T, dir string) string {
 	}
 	goMod.WriteString(")\n")
 	require.NotEmpty(t, pinned, "../go.mod requires no %s", pulumiSDK)
+	root := filepath.Join("..", "..", "..", "..")
+	work := goOutput(t, ".", "work", "edit", "-json", filepath.Join(root, "go.work"))
+	var workspace struct{ Use []struct{ DiskPath string } }
+	require.NoError(t, json.Unmarshal([]byte(work), &workspace), "go work edit -json %s:\n%s", filepath.Join(root, "go.work"), work)
+	sumFiles := []string{filepath.Join(root, "go.work.sum")}
+	for _, use := range workspace.Use {
+		sumFiles = append(sumFiles, filepath.Join(root, use.DiskPath, "go.sum"))
+	}
 	var sums []string
-	for _, file := range []string{
-		filepath.Join("..", "go.sum"), filepath.Join("..", "..", "go.sum"), filepath.Join("..", "go.work.sum"),
-	} {
+	for _, file := range sumFiles {
 		b, err := os.ReadFile(file)
 		require.NoError(t, err)
 		for line := range strings.Lines(string(b)) {
@@ -407,8 +422,9 @@ func main() {
 	// package add writes the SDK under sdks/, points go.mod at it and resolves the program's
 	// imports with go mod tidy. The program is a module of its own, outside this workspace. It
 	// starts from this module's requirements and from every sum the workspace keeps for this
-	// module's graph, in ../go.sum, ../../go.sum and ../go.work.sum, so tidy resolves this module's
-	// pinned graph and needs no read of the checksum database.
+	// module's graph, in the go.sum of each module of the repository's go.work and its
+	// go.work.sum, so tidy resolves this module's pinned graph and needs no read of the checksum
+	// database.
 	t.Setenv("GOWORK", "off")
 	pulumitest.NewCLI(t, dir).Run("package", "add", plugin)
 	// A consumer that loses the pin builds against a Pulumi SDK this module never built with.

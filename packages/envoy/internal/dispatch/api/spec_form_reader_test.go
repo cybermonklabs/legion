@@ -278,7 +278,7 @@ func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 func pageText(markdown, id string) string {
 	var lines []string
 	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
-		if block, _ := node.Attrs[pmdoc.BlockIDAttr].(string); !pmdoc.IsTypedBlock(node.Type) || block != id {
+		if !pmdoc.IsTypedBlock(node.Type) || node.ID() != id {
 			return true
 		}
 		for _, paragraph := range node.Children {

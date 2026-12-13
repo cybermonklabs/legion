@@ -5,6 +5,7 @@ package gcp_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -393,9 +394,8 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		server, uri := testnats.StartConfig(t, conf, []string{"-js"}, true)
 		return server, uri, startAdmittingAuthService(t, uri, serviceSeed, issuer, curve, token, machineID)
 	}
-	// start runs the listener in the rendered environment, on a port reserved for it, against the
-	// server at natsURL, presenting the token presented holds from a file of the test's, or no NATS
-	// credential at all when presented is "".
+	// A bind failure opens no NATS connection and sends the stub no request.
+	// The listener binds before connecting (cmd/listener/main.go).
 	start := func(t *testing.T, name, natsURL, presented string) *cmdtest.Process {
 		t.Helper()
 		file := ""
@@ -403,26 +403,37 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 			file = filepath.Join(t.TempDir(), "nats-token")
 			require.NoError(t, os.WriteFile(file, []byte(presented), 0o600))
 		}
-		var env []string
-		for variable, value := range rendered {
-			text, ok := value.(string)
-			require.True(t, ok, "%s is rendered from a Secret, which this machine cannot read", variable)
-			switch variable {
-			case "PORT":
-				text = strconv.Itoa(reservePorts(t, 1)[0])
-			case "NATS_URLS":
-				text = natsURL
-			case bus.ServiceTokenFileEnvVar:
-				if file == "" {
-					continue
+		var listener *cmdtest.Process
+		startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+			var env []string
+			for variable, value := range rendered {
+				text, ok := value.(string)
+				require.True(t, ok, "%s is rendered from a Secret, which this machine cannot read", variable)
+				switch variable {
+				case "PORT":
+					text = strconv.Itoa(reservePorts(t, 1)[0])
+				case "NATS_URLS":
+					text = natsURL
+				case bus.ServiceTokenFileEnvVar:
+					if file == "" {
+						continue
+					}
+					text = file
 				}
-				text = file
+				env = append(env, variable+"="+text)
 			}
-			env = append(env, variable+"="+text)
-		}
-		cmd := exec.Command(binary)
-		cmd.Env = env
-		return startLogged(t, name, cmd)
+			cmd := exec.Command(binary)
+			cmd.Env = env
+			var err error
+			listener, err = startReady(t, name, cmd, func(p *cmdtest.Process) error {
+				if !strings.Contains(p.Output.String(), "envoy-listener listening") {
+					return errors.New("not listening yet")
+				}
+				return nil
+			})
+			return []*cmdtest.Process{listener}, err
+		})
+		return listener
 	}
 
 	t.Run("the listener presenting its token is admitted as listener/envoy-hub", func(t *testing.T) {

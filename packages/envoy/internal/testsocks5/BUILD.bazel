@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testsocks5",
+    srcs = ["testsocks5.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testsocks5",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/testport"],
+)

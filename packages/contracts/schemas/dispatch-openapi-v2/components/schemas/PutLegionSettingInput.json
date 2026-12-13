@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state_url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "state_url"
+  ],
+  "type": "object"
+}

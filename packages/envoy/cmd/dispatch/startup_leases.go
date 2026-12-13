@@ -41,13 +41,13 @@ func (startup *startupState) openLeasePool() {
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
-	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
-	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
-	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
-	//     rows another writer held) and the search items fill (api.RunSearchItemsFill), which runs
-	//     once overall under the lease search-items-fill, with no period, and which a process that
-	//     finds the lease held tries for again every five minutes until the fill's record reads
-	//     done.
+	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
+	//     on a process with an embedder once it has registered, and part of which it then repeats
+	//     on a timer of its own (runCoverage), the task progress reconciliation (retrying,
+	//     briefly, rows another writer held) and the search items fill (api.RunSearchItemsFill),
+	//     which runs once overall under the lease search-items-fill, with no period, and which a
+	//     process that finds the lease held tries for again every five minutes until the fill's
+	//     record reads done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -123,10 +123,9 @@ func (startup *startupState) openLeasePool() {
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories before this stage, repairIssueAsks after the parent status fix in
-	//     buildAppContext, and the embedding coverage pass (two processes' passes at once leave
-	//     what one leaves).
+	//     log's lock and move each row once), retirePlainRefreshTokens and restoreDecidedWordings
+	//     before this stage, repairIssueAsks after the parent status fix in buildAppContext, and
+	//     the embedding coverage pass (two processes' passes at once leave what one leaves).
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
@@ -135,19 +134,19 @@ func (startup *startupState) openLeasePool() {
 	startup.leaseCallers = leaseCallers
 }
 
+// reserveLeases reserves a lease-pool connection for every caller by name at boot, before any
+// loop starts, whether or not this configuration runs its loop. The inventory is in the
+// store.LeasePoolSize comment (internal/dispatch/store/pool.go). The reserve helper ends the
+// process if a name has reserved one already, and store.LeaseCallers.Complete refuses to serve
+// unless the reservations are exactly the pool's size.
+//
+// The check sees only callers that reserve. For hands every name the same pool, so a
+// goroutine added inside a caller that has reserved already, or one reservation variable
+// passed to a second consumer, takes a connection nothing counted, and the count still
+// matches. Each caller that can hold a connection while another does needs a reserve of its
+// own here.
 func (startup *startupState) reserveLeases() {
 	leaseCallers := startup.leaseCallers
-	// reserve takes the lease pool's connection for one caller, by a name that says which caller
-	// it is, and ends the process if that name has reserved one already. Every caller reserves
-	// just below, before any loop starts and whether or not this configuration runs its loop, so
-	// every configuration reserves the same callers; leaseCallers.Complete then checks them
-	// against the pool's size while nothing of this process is yet at work.
-	//
-	// The check sees only callers that reserve. For hands every name the same pool, so a
-	// goroutine added inside a caller that has reserved already, or one reservation variable
-	// passed to a second consumer, takes a connection nothing counted, and the count still
-	// matches. Each caller that can hold a connection while another does needs a reserve of its
-	// own here.
 	reserve := func(name string) duty.Leases {
 		leases, err := leaseCallers.For(name)
 		if err != nil {
