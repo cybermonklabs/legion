@@ -40,6 +40,18 @@ interface OpenTable {
   readonly header: boolean;
   rows: number;
   rowLine: boolean;
+  bodyRows: number;
+  written: number;
+}
+
+/** The padding refusal of a read: how many tables it has read up to the last one past the
+ *  write's padding, the cells all of them would add, and that last table's written and padded
+ *  cells, which pmdoc's `WriteBudget.add` names. */
+export interface PaddingRefusal {
+  readonly tables: number;
+  readonly cells: number;
+  readonly written: number;
+  readonly implied: number;
 }
 
 type CountBlock = (kind: string, at: number, units: number, parser?: ParseContext) => void;
@@ -55,6 +67,7 @@ interface WeighedRead {
   readonly inline: CountInline | undefined;
   readonly matched: ((units: number, context: GuardContext) => void) | undefined;
   refusal: Error | undefined;
+  readonly padding: () => PaddingRefusal | undefined;
 }
 
 let weighed: WeighedRead | undefined;
@@ -76,9 +89,12 @@ export function weighing<T>(
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
   let table: OpenTable | undefined;
-  // Goldmark's guard held every node a write's parses made against twice its limit, so a read
-  // late in a write starts from the nodes the write's earlier reads made, not from what its
-  // weight has left.
+  let tables = 0;
+  let padding = 0;
+  let refused: PaddingRefusal | undefined;
+  // The guard bounds the parse work of the whole write: the nodes all its parses make stay within
+  // twice its limit, so a read late in a write starts from the nodes its earlier reads made, not
+  // from what its weight has left.
   const guard = 2 * budget.limit - budget.nodes;
   const stop = (
     at: number,
@@ -107,12 +123,22 @@ export function weighing<T>(
     else inlines += units;
     if (blocks + inlines > guard) stop(at, phase, 0, reReadWhole);
   };
-  // Goldmark's table transformer charges every row, the head's included, at the delimiter row's
-  // width when the table's paragraph closes, after each of its lines was charged.
+  // A table counts every row, the head's included, at the delimiter row's width once it ends,
+  // after each of its lines was charged, since the service pads each short row to that width. A
+  // table whose padding takes the write past the cells its tables may add counts no more, nor
+  // does any table after it: the read refuses that padding once the tree is weighed, before one
+  // of those cells is made, unless the guard stops the parse first.
   const closeTable = (): void => {
     if (table === undefined) return;
-    const { at, width, header, rows } = table;
+    const { at, width, header, rows, bodyRows, written } = table;
     table = undefined;
+    tables++;
+    const implied = (bodyRows + 1) * width;
+    padding += implied - written;
+    if (padding > budget.padding) {
+      refused = { tables, cells: padding, written, implied };
+      return;
+    }
     const charged = rows + (header ? 1 : 0);
     const passing = Math.floor((guard - blocks - inlines) / width);
     if (passing < charged) {
@@ -144,11 +170,21 @@ export function weighing<T>(
         charge("block", at, 1);
         break;
       case "tableHead":
-        table = { at, width: units, header: at >= from, rows: 0, rowLine: true };
+        table = {
+          at,
+          width: units,
+          header: at >= from,
+          rows: 0,
+          rowLine: true,
+          bodyRows: 0,
+          written: units,
+        };
         break;
       case "tableRow":
         if (table === undefined) break;
         if (at >= from) table.rows++;
+        table.bodyRows++;
+        table.written += Math.min(units, table.width);
         table.rowLine = true;
         break;
       case "flowEnd":
@@ -293,6 +329,7 @@ export function weighing<T>(
     inline: early ? inline : undefined,
     matched: early ? matched : undefined,
     refusal: undefined,
+    padding: () => refused,
   };
   try {
     return { result: read(), nodes: blocks + inlines };
@@ -338,6 +375,10 @@ export function afterElementWeight(check: () => void): void {
     }
     read.refusal = error;
   }
+}
+
+export function refusedPadding(): PaddingRefusal | undefined {
+  return weighed?.padding();
 }
 
 export function waitingRefusal(): Error | undefined {

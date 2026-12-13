@@ -461,6 +461,46 @@ func TestParseRejectsTablePaddingBudgetAcrossTables(t *testing.T) {
 	}
 }
 
+// A table's padding is refused with the cells the write's budget adds for it, before the guard
+// counts them. Once the write is past its budget every later table is too, and the refusal names
+// the last of them.
+func TestParseRefusesTablePaddingAsTheWriteBudgetAddsIt(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{500, 1000, 1500} {
+		want := NewWriteBudget().add(tablePadding{written: 2 * width, implied: width * (width + 1)})
+		for _, parser := range []struct {
+			name string
+			read func(string) (*Node, error)
+		}{
+			{name: "Parse", read: Parse},
+			{name: "ParseForWrite", read: func(markdown string) (*Node, error) {
+				return ParseForWrite(markdown, nil)
+			}},
+		} {
+			if _, err := parser.read(tablePaddingBomb(width)); err == nil || err.Error() != want.Error() {
+				t.Errorf("%s(n=%d) error = %v, want %v", parser.name, width, err, want)
+			}
+		}
+	}
+	budget := NewWriteBudget()
+	padding := tablePadding{written: 1_000, implied: 250_500}
+	_ = budget.add(padding)
+	want := budget.add(padding)
+	if _, err := Parse(tablePaddingBomb(500) + "\n" + tablePaddingBomb(500)); err == nil || err.Error() != want.Error() {
+		t.Errorf("Parse(two tables) error = %v, want %v", err, want)
+	}
+}
+
+// The guard counts the parse's nodes before any table's padding is weighed, so markdown past it
+// ahead of a table refused for its padding is refused for its elements.
+func TestParseGuardStopsAheadOfATablesPadding(t *testing.T) {
+	t.Parallel()
+	_, err := Parse(strings.Repeat("- x\n", 70_000) + "\n" + tablePaddingBomb(500))
+	if !errors.Is(err, ErrTooManyElements) || errors.Is(err, ErrTablePadding) {
+		t.Fatalf("Parse() error = %v, want ErrTooManyElements and not ErrTablePadding", err)
+	}
+}
+
 // A paragraph's text is its lines and the soft breaks between them, and each run under one set of
 // marks is joined once: a 40,000-byte paragraph of 20,000 lines reads as one text node of its
 // lines joined by spaces, at about a kibibyte a line, where joining each line to the text before
