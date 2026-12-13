@@ -564,6 +564,10 @@ readonly path_messages="${lead}${sep}v1${sep}agents${sep}${session_segment}${sep
 readonly names_a_send='\bPOST\b|["'"'"']post["'"'"']|\.post\(|createAgentMessage|\bsend[A-Z][A-Za-z0-9_]*\(|\bsend\(|[a-z]Posts\b|\bposted\(|\bdelivery"?:|\b(const|let) sent\b|\bawait sent\b'
 readonly names_a_read='\bGET\b|["'"'"']get["'"'"']|\.get\(|\.read\(|#json\("GET"'
 readonly a_comment='^[[:space:]]*(//|\*|/\*|#)'
+# The sentence inventory is quoted declaration text, not a caller. Only its three-field records
+# are data: a request outside that format must still be found in the same file.
+readonly declaration_inventory='packages/dispatch/e2e/acceptance/writer-refusals-text.tsv'
+readonly declaration_record=$'^(help|claim|api-v[12]|openapi-v[12]|dispatch-readme|infra-readme|broker-concepts)\t(packages|docs)/[^:\t]+:[1-9][0-9]*\t[^\t]+$'
 
 # spared_span ROOT PATH NAME: prints `FIRST LAST`, the lines of PATH under ROOT from the first
 # declaration of the function NAME - a `function` of that name, or a method of a class, at any
@@ -620,6 +624,9 @@ callers_in() {
     text="${line#*:}"
     line="${line%%:*}"
     [[ ! "$text" =~ $a_comment ]] || continue
+    if [[ "$file" == "$declaration_inventory" && "$text" =~ $declaration_record ]]; then
+      continue
+    fi
     within=0
     for span in "${spans[@]}"; do
       read -r path opens closes <<<"$span"
@@ -760,6 +767,37 @@ TS
   [[ "$(grep -c . <<<"$found")" == "${#wants[@]}" ]] ||
     fail "$section" "the search finds the ${#wants[@]} planted reads in the scratch tree, and nothing else" "it found: $found"
   pass "$section" "the search finds the ${#wants[@]} planted reads in a scratch tree of the five trees - plain, in a template, in a segment list, regex-escaped, joined by +, as a glob, as a route pattern and in a function of a file beside a spared one - and not the two planted sends, the reads inside the three spared functions or anything else"
+
+  mkdir -p "$plant/$(dirname "$declaration_inventory")"
+  printf '%s\t%s\t%s\n' \
+    openapi-v1 packages/envoy/internal/dispatch/api/route_api_v1_inbox+get.go:15 'GET /api/v1/inbox answers the declared read.' \
+    openapi-v1 packages/envoy/internal/dispatch/api/route_api_v1_me_replies+get.go:15 'GET /api/v1/me/replies answers the declared read.' \
+    openapi-v1 packages/envoy/internal/dispatch/api/route_api_v1_agents_known+get.go:15 'It admits exactly the callers GET /api/v1/agents/{session_id}/messages admits.' \
+    >"$plant/$declaration_inventory"
+  local declarations
+  declarations="$(callers_in "$plant")" || fail "$section" "search the declaration inventory control" "git grep failed"
+  [[ "$declarations" == "$found" ]] ||
+    fail "$section" "the generated inventory's three-field declaration records call nothing" "it found: $declarations"
+  printf '%s\n' \
+    'await fetch("/api/v1/inbox");' \
+    'await fetch("/api/v1/me/replies");' \
+    'await fetch("/api/v1/agents/session/messages");' >>"$plant/$declaration_inventory"
+  printf '%s\t%s\t%s\t%s\n' openapi-v1 packages/envoy/internal/dispatch/api/route_api_v1_inbox+get.go:15 \
+    'GET /api/v1/inbox' 'await fetch("/api/v1/inbox");' >>"$plant/$declaration_inventory"
+  declarations="$(callers_in "$plant")" || fail "$section" "search the calls beside declaration records" "git grep failed"
+  local -a inventory_reads=(
+    "$declaration_inventory:4: GET /api/v1/inbox"
+    "$declaration_inventory:5: GET /api/v1/me/replies"
+    "$declaration_inventory:6: GET /api/v1/agents/{session_id}/messages"
+    "$declaration_inventory:7: GET /api/v1/inbox"
+  )
+  for want in "${inventory_reads[@]}"; do
+    [[ "$declarations" == *"$want:"* ]] ||
+      fail "$section" "the search finds a call outside the inventory's three-field format ($want)" "it found: $declarations"
+  done
+  [[ "$(grep -c . <<<"$declarations")" == "$((${#wants[@]} + ${#inventory_reads[@]}))" ]] ||
+    fail "$section" "the declaration inventory spares only its three records and preserves every planted read" "it found: $declarations"
+  pass "$section" "the generated inventory spares three declaration records, finds all four calls outside their format and preserves the ${#wants[@]} planted reads"
 
   found="$(callers_in "$repo")" || fail "$section" "search the five trees" "git grep failed"
   [[ -z "$found" ]] || fail "$section" "no read of the three paths in ${caller_trees[*]}" "$found"
