@@ -375,7 +375,8 @@ func TestIdenticalCreatesCallNoPolicyForEachRow(t *testing.T) {
 				}
 				var shape []byte
 				if mode == "force_generic_plan" {
-					if err := tx.QueryRow(ctx, "explain (generic_plan,format json,verbose,costs off) "+stand.SQL).Scan(&shape); err != nil {
+					// GENERIC_PLAN needs unbound parameters, not the extended protocol's bind values.
+					if err := tx.QueryRow(ctx, "explain (generic_plan,format json,verbose,costs off) "+stand.SQL, pgx.QueryExecModeSimpleProtocol).Scan(&shape); err != nil {
 						t.Fatal(err)
 					}
 				} else {
