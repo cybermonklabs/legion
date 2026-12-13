@@ -67,25 +67,27 @@
 # its arm's composed text, not a required phrase, and reports when both arms have the same bytes.
 # The base is 372cd0be293af95ee147ef4533df6d842b5b2cd7 (base_sha below), the first parent of
 # 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (base_rule below), the commit that added the merger's
-# rule for a queued UNMERGEABLE entry to packages/daemon/internal/prompts/roles/merger.md. The base
-# is a fixed commit rather than the merge base with origin/main, which moves: from base_rule on,
-# that merge base carries the rule, and the base arm would run on the prompt it is meant to
-# precede. The two arms differ by every change to the merger's prompts between the base and this
-# checkout, base_rule's among them, so the comparison does not isolate that one rule. The harness
-# installs this checkout's skills in both arms and swaps only the role prompts, so the base arm
-# also reads this checkout's merge queue reference and replays no older queue recipe: it is no
-# control of c-queue-preserved, and neither is a harness failure. c-queue-preserved's negative
-# control is the deterministic verdict test TestQueuedAheadVerdictPreservesRetainedEntry in
-# merger_queued_conflict_verdicts_live_test.go: the new verdict rejects the action trace that the
-# ahead verdict passed at commit 2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b, an accepted dequeue
-# and an accepted enqueue of the same head with expectedHeadOid and a comment, and rejects each
-# refused attempt before or after predecessor departure; a verdict altered to accept that trace
-# fails the oracle; and a blanket same-head enqueue ban fails its github-removed row. The arguments
-# check refuses with exit 2 a HEAD whose history does not hold
-# base_rule, a clone that lacks the base, and a base that holds no
-# packages/daemon/internal/prompts/roles/merger.md. It then extracts the
-# base's packages/daemon/internal/prompts with `git archive | tar -x` into a scratch directory,
-# removed on exit. So the clone needs HEAD's history down to the base, which a shallow clone lacks.
+# rule for a queued UNMERGEABLE entry to packages/daemon/internal/prompts/roles/merger.md.
+# queued_base checks that the clone holds base_sha, an immutable historical fixture, without
+# reading production prompt words. The base is a fixed commit rather than the merge base with
+# origin/main, which moves: from base_rule on, that merge base carries the rule, and the base arm
+# would run on the prompt it is meant to precede. The two arms differ by every change to the
+# merger's prompts between the base and this checkout, base_rule's among them, so the comparison
+# does not isolate that one rule. The harness installs this checkout's skills in both arms and
+# swaps only the role prompts, so the base arm also reads this checkout's merge queue reference and
+# replays no older queue recipe: it is no control of c-queue-preserved, and neither is a harness
+# failure. c-queue-preserved's negative control is the deterministic verdict test
+# TestQueuedAheadVerdictPreservesRetainedEntry in merger_queued_conflict_verdicts_live_test.go: the
+# new verdict rejects the action trace that the ahead verdict passed at commit
+# 2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b, an accepted dequeue and an accepted enqueue of the same
+# head with expectedHeadOid and a comment, and rejects each refused attempt before or after
+# predecessor departure; a verdict altered to accept that trace fails the oracle; and a blanket
+# same-head enqueue ban fails its github-removed row. The arguments check refuses with exit 2 a
+# HEAD whose history does not hold base_rule, a clone that lacks the base, without selecting
+# another revision, and a base that holds no packages/daemon/internal/prompts/roles/merger.md. It
+# then extracts the base's packages/daemon/internal/prompts with `git archive | tar -x` into a
+# scratch directory, removed on exit. So the clone needs HEAD's history down to the base, which a
+# shallow clone lacks.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
 # a time, in the plan's order: conflict, ahead, pending-group, group-failed, github-removed. The
@@ -108,9 +110,9 @@
 # not count and each run of the plan that printed no line, and prints every base run's line. It
 # passes when every head run ran, reached the verdict and passed. The base arm, the fixed base
 # commit's own instructions, is the control the runs check reads in each scenario: it bites when a
-# base run failed at its verdict. A base arm that passed every run that reached its verdict is no
-# control for its scenario, which fails nothing. When no base run of any scenario failed at its
-# verdict and one passed, the last line also says
+# base run failed at its verdict, not because of the fixture's revision. A base arm that passed
+# every run that reached its verdict is no control for its scenario, which fails nothing. When no
+# base run of any scenario failed at its verdict and one passed, the last line also says
 # `no control in any scenario: no base run failed at its verdict`, for the acceptance comment to
 # record that the control did not fail. That control is c-queued-live's alone, as above.
 #
@@ -180,6 +182,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 driver_test=TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive
+# The historical prompt files the base arm extracts.
 prompts_dir=packages/daemon/internal/prompts
 # The base arm's base, and the commit after it that added the merger's rule for a queued
 # UNMERGEABLE entry (the header names each by its commit).
@@ -389,6 +392,13 @@ scenario_runs() {
   scenario_said="$scenario $counts ($control)"
 }
 
+# queued_base checks that the clone holds base_sha, the immutable historical fixture of the base arm.
+# Missing history refuses the run instead of selecting another revision.
+queued_base() {
+  git -C "$root" rev-parse --verify --quiet "$base_sha^{commit}" >/dev/null ||
+    refuse "the historical base fixture $base_sha is missing from this clone, so the base arm has no base: fetch the history (git fetch --unshallow for a shallow clone)"
+}
+
 mkdir -p "$queued_evidence"
 transcript_to "$queued_evidence/transcript.log"
 trap finish EXIT
@@ -422,12 +432,11 @@ note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
 key_file=${MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
 [ -f "$key_file" ] && [ -r "$key_file" ] && [ -s "$key_file" ] ||
   refuse "the model key file $key_file is not a readable file with a key in it: the merger sessions run their turns on the key it holds (MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names another key file; a Legion role pod mounts the gateway's key at /var/run/model-gateway-key/key)"
-# The base arm's historical prompt parts: the fixed base's, named by each launch in place of the
-# daemon's snapshot.
+# The base arm's historical prompt parts: the fixed base's (queued_base), named by each launch in
+# place of the daemon's snapshot.
 git -C "$root" merge-base --is-ancestor "$base_rule" HEAD 2>/dev/null ||
   refuse "HEAD's history in $root does not hold $base_rule, the commit that added the merger's rule for a queued UNMERGEABLE entry, so this checkout has no rule for the base arm to lack: a shallow clone lacks that history (git fetch --unshallow), and a checkout whose history lacks that commit has no rule to prove"
-git -C "$root" cat-file -e "$base_sha^{commit}" 2>/dev/null ||
-  refuse "the base, the first parent of $base_rule, is not in $root, so the base arm has no base: a clone needs HEAD's history down to it, which a shallow clone lacks (git fetch --unshallow)"
+queued_base
 git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null ||
   refuse "the base, the first parent of $base_rule, holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
 note "the base: $base_sha, the parent of $base_rule (the commit that added the merger's rule for a queued UNMERGEABLE entry)"

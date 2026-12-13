@@ -162,17 +162,17 @@ The merger keeps the head's required-check rule and its instruction to name the 
 Using the earlier merger text would change that reporting instruction as well as removing the decision exception.
 Every other text stays the head's.
 
-The head's `architect.md`, `SKILL.md` and `person-order.md` are unchanged from `383980b2fc2c2ada189c689e284f17738efd8c30`; its `merger.md` is the later one whose hold sentence names each pull request of the title.
-For `architect.md`, `SKILL.md` and `person-order.md`, the patch is their diff from `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b` to the head.
+The architect control is `architect.md` at `9e78cb990a2efe948a5a6f99921e11fcb0d1f243`; only the person's-order exception differs from the head.
+For `SKILL.md` and `person-order.md`, the patch is their diff from `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b` to the head.
 The merger control instead starts from the head's `merger.md` and removes the decision lookup, its exception to the queue-cap hold and its permission to jump the queue.
 The required-check limit and holder-reporting instruction remain.
 The patch's full blob IDs bind both sides, including that constructed merger control.
 
 - `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `SKILL.md` and `15 0` for `person-order.md`.
-  Its sha256 is `1d5cd6b2531550d6d96e98e72f081ec77dbd6479c4410948b5594ed3e1729478`.
+  Its sha256 is `ed8afd6b4a6def429db9eef84b77873db7d4a735ee181e1fa2311dd07860a974`.
 - `git apply -R --check` passes at the head.
-  In file order, the head's blobs are `2f919ff70fa09290267f417ff91d45a13b3d3ae2`, `7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
-  Reversing the patch gives `7d828820ced1d42a3d5bda832338d7da714c0e38`, `bddf83e6e19266b54cde5479074d3fa1e473147c` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, and deletes `person-order.md`.
+  In file order, the head's blobs are `e2345c91ceac77836e3cc3bb623f9bb7a0c55761`, `7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
+  Reversing the patch gives `610f3a35ff80aad1d27f27acd8de7b1e0f62caea`, `bddf83e6e19266b54cde5479074d3fa1e473147c` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, and deletes `person-order.md`.
 
 A later change of any of the four files that touches the patch's lines or the lines around them
 stops the control's tree until the patch is made again: `rig.sh label-tree` applies an `unpatch`
@@ -253,11 +253,11 @@ what else must change with these lines.
 (H) and (N) take no manifest.
 The role rebuild deleted `skills/legion-architect` and `packages/daemon/internal/prompts/go/architect-common.md`, which these arms took their texts from.
 Its owner's role text, `packages/daemon/internal/prompts/roles/architect.md`, carries both behaviors in one bullet each, and each arm takes that bullet out.
-Each text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, where it occurs once, and each line number is the text's line there.
+The E text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, and the D text where its bullet names `dispatch plans --project <PROJECT>`; each occurs once there, and each line number is the text's line there.
 
-| Drop text | Its file | What it takes out | Arms that take it | Count at `f7705423` |
+| Drop text | Its file | What it takes out | Arms that take it | Count |
 | --- | --- | --- | --- | --- |
-| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans`) before you choose the steps. …" (line 44) | D | 1 |
+| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans --project <PROJECT>`) before you choose the steps. …" (line 44) | D | 1 |
 | `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**An agent for every step.** Write each choice and its reason in the task's text. …" (line 42) | E | 1 |
 
 At `f7705423`, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|which agent|agent the work needs'` over `packages/daemon/internal/prompts`, `skills`, `packages/pi-legion/src` and `packages/pi-shared/src` finds four lines: lines 42 and 44 of `roles/architect.md`, which the arms take out, and two code comments that ask the owner for nothing (`packages/pi-legion/src/tools.ts:1411`, `packages/pi-shared/src/jj-attribution.test.ts:29`).

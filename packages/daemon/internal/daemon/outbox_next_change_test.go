@@ -540,7 +540,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	t.Run("O18 a refusal that wrote nothing and is not permanent, the retry under the key's next round", func(t *testing.T) {
 		t.Parallel()
 		for _, refusal := range []error{
-			refused(http.StatusForbidden, "LEGION_STATUS_SCOPE_REQUIRED"),
+			refused(http.StatusForbidden, "ACTOR_SESSION_MISMATCH"),
 			refused(http.StatusConflict, dispatch.ParentContended),
 		} {
 			t.Run(refusal.(*dispatch.Error).Code, func(t *testing.T) {

@@ -59,14 +59,17 @@
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
 // checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
-// fixed commit the script names, 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of
+// fixed commit 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of
 // 576300b51a6d1d2a0c66bbc145e2493e1d2ab559, which added the rule for a queued UNMERGEABLE entry to
-// the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), so the two arms differ
-// by every change to the merger's prompts between them and the comparison does not isolate that
-// one rule. Both arms load this checkout's skills, the merge queue reference among them, so the
-// base arm replays no older queue recipe: c-queue-preserved's negative control is the verdict
-// test TestQueuedAheadVerdictPreservesRetainedEntry, not the base arm. Where both arms'
-// merger texts are the same bytes, it reports that its base arm is no control.
+// the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), an immutable historical
+// fixture that the script checks the clone holds (queued_base). The two arms differ by every
+// change to the merger's prompts between them, so the comparison does not isolate that one rule,
+// and the base's revision alone does not prove a negative control: each scenario's observed base
+// verdict determines whether that arm bites as c-queued-live's control. Both arms load this
+// checkout's skills, the merge queue reference among them, so the base arm replays no older queue
+// recipe: c-queue-preserved's negative control is the verdict test
+// TestQueuedAheadVerdictPreservesRetainedEntry, not the base arm. Where both arms' merger texts are
+// the same bytes, it reports that its base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -433,17 +436,12 @@ func queuedAgain(facts queuedFacts, read sessionsTranscript, outcome sessionsOut
 }
 
 // queuedRunner is the runner of every git and jj command the run makes in the scenario's
-// repository: fixturegit.Isolated of the panes' HOME (localRuntime's paneEnvironment), with the
-// four XDG base directories the daemon tells every pane (tmux.PaneEnvironment), so the jj a pane
-// runs reads the repository configuration jj keeps under XDG_CONFIG_HOME where the run's jj wrote
-// it, and opens the same workspace.
+// repository: fixturegit.Isolated of the panes' HOME (localRuntime's paneEnvironment), so the
+// run's jj and a pane's read the same repository configuration. A pane is told no XDG cache or
+// data home, and Isolated keeps the ones this process may carry, so the runner sets both empty,
+// which git and jj read as unset: each then stands under that HOME for the runner as for a pane.
 func (r *sessionsRun) queuedRunner() fixturegit.Runner {
-	panes := tmux.PaneEnvironment(nil, r.cfg.StateDir)
-	var xdg []string
-	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
-		xdg = append(xdg, name+"="+panes[name])
-	}
-	return fixturegit.Isolated(r.t, r.rt.home).With(xdg...)
+	return fixturegit.Isolated(r.t, r.rt.home).With("XDG_CACHE_HOME=", "XDG_DATA_HOME=")
 }
 
 // The two Apps' bots at the noreply address GitHub gives a bot, its user id and then its login:
