@@ -5,17 +5,17 @@
 -- any open or merged stored pull request's head this commit of this repository
 -- (delivery.HeadStoredAt)?
 --
--- A `before_merge` result whose commit heads no row attributed to the check's own issue is read
--- through GitHub once every delivery.CommitPullReadStaleAfter, which is how a result recorded
--- before its pull request opened stops reading `older` (INFRA-1240). That read can repair nothing
--- for a commit Dispatch already holds an open or merged pull request for, whatever issue that row
--- is attributed to: the reconcile re-reads an open row every five minutes and offers a merged one
--- once per attribution rule (ListStalePullRequestHeads), so asking GitHub again from a read
--- teaches nothing. So the read asks this first, and a child's result on its parent's tab — whose
--- commit heads the child's own pull request, attributed to the child — costs no GitHub call at all
--- (api/results_comparison.go, comparisonReader.readThroughHead). A closed-unmerged row is counted for
--- nothing: the reconcile keeps none, and a pull request closed at a commit does not stop another
--- being opened from the same head.
+-- A `before_merge` result recorded before its pull request opened can learn its head through
+-- GitHub (`api/results_comparison.go`, `comparisonReader.readThroughHead`). The process-local
+-- `delivery.CommitPullReads` cache bounds when a writer may apply an answer; it uses
+-- `delivery.CommitPullReadStaleAfter` for claim deadlines. Speculative fetches can precede the
+-- claim (`comparisonReader.prefetchCommitPulls`), so this does not bound all GitHub requests.
+-- The stored-head lookup suppresses read-through for an open or merged row, whatever its issue.
+-- Pull request events update that row; `delivery.ListStalePullRequestHeads` defines the
+-- reconcile's rereads and their limits, with no elapsed-time rereads. A child's result on its
+-- parent's tab therefore needs no read-through for the child's already-stored head.
+-- A closed-unmerged row does not suppress read-through: the reconcile skips it, and another
+-- pull request can open at the same head.
 --
 -- The key is (lower(repo), head_sha), because that read compares the repository without case: a
 -- row written from a `pull_request` envelope carries GitHub's own spelling (`Acme/Widgets`) while
@@ -38,6 +38,7 @@
 -- millions.
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:fd7b07c096b9a3963dee80b7d1125d42193de5733d2b87778509588db38cd483
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:a9769bcc29852cad4e52ee5c2dee29ff8ae5c384b81013138a8a6e14989a670e
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:c959b4d016b19179a2f86c8e92959555db15114405c4d484b549434cd654bbb8
 --
 -- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
 -- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at

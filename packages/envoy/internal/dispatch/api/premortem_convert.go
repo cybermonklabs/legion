@@ -456,7 +456,7 @@ type premortemSource struct {
 }
 
 // readPremortemSource reads the newest version of the document slug of the issue key. A document
-// its delete marked is refused as every route keyed by the document refuses it
+// its delete marked is refused
 // (artifactDeletedError), wrapped in a PremortemDocumentError, before its text is read for
 // anything: the conversion holds the issue's owner lock, which the delete and the restore of the
 // document take too, so the mark is the one that stands as the conversion runs.
