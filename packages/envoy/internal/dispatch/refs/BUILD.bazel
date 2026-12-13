@@ -11,6 +11,7 @@ go_library(
         "block_stand.go",
         "block_texts.go",
         "blocks.go",
+        "blocks_carried.go",
         "blocks_moved.go",
         "blocks_respelled.go",
         "catalogue_nodes.go",

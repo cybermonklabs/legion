@@ -13,9 +13,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Unknown and Ambiguous are disjoint: neither supplies a reading comparison.
-type readingCounts struct {
+// ReadingCounts is how an indexing answered the blocks it compared in place (movedReadings): the
+// same reading, a different one, Unknown (no placement or no reading) and Ambiguous (a same-sum
+// group whose count or readings disagree). Unknown and Ambiguous are disjoint, and neither is
+// equality.
+type ReadingCounts struct {
 	Same, Different, Unknown, Ambiguous int
+}
+
+// Add is the sum of c and other.
+func (c ReadingCounts) Add(other ReadingCounts) ReadingCounts {
+	return ReadingCounts{Same: c.Same + other.Same, Different: c.Different + other.Different,
+		Unknown: c.Unknown + other.Unknown, Ambiguous: c.Ambiguous + other.Ambiguous}
+}
+
+// Readings is how the indexing answered the blocks it compared in place.
+func (b BlockIndexing) Readings() ReadingCounts {
+	return b.readings
+}
+
+// IndexedThrough reports whether the index already holds version-1 or a later version, or holds
+// none: a version indexed now then compares with the version before it. An index that stands at
+// an older version would skip the versions between, which the block-index reconciliation indexes
+// in order instead.
+func (i BlockIndex) IndexedThrough(version int) bool {
+	return i.stand.latestIndexed == nil || *i.stand.latestIndexed >= version-1
+}
+
+// IndexedThrough is BlockIndex.IndexedThrough over the versions document_indexed_versions holds
+// for artifactID, read in q.
+func IndexedThrough(ctx context.Context, q store.Queryer, artifactID string, version int) (bool, error) {
+	var latest *int
+	if err := q.QueryRow(ctx, `select max(version) from document_indexed_versions where artifact_id = $1`, artifactID).Scan(&latest); err != nil {
+		return false, fmt.Errorf("read the latest indexed version of %s: %w", artifactID, err)
+	}
+	return latest == nil || *latest >= version-1, nil
 }
 
 // StoredVersionBlocks keeps an owed version's index in the bytes that were stored when they
@@ -121,14 +153,20 @@ type plannedReadings struct {
 }
 
 func (b *BlockIndexing) planReadings(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, supplied *pmdoc.VersionRead,
-	nodes []model.ArtifactBlock, fits []bool) (plannedReadings, error) {
+	carried *CarriedRows, nodes []model.ArtifactBlock, fits []bool) (plannedReadings, error) {
 	plan := plannedReadings{
 		readings: make([]blockReading, len(nodes)), sums: make([]blockSumHex, len(nodes)),
 		containers: make([]string, len(nodes)), source: newIndexedSource(b.version, markdown, supplied),
 	}
+	// Over a version the index does not hold, the rows stand where the reconciliation carried
+	// them (CarryRows). A row it could not carry is no evidence of an unchanged block, so it takes
+	// this version even where its bytes are the row's again: a change and its revert both inside
+	// the versions the index did not read are still a change.
+	carry, overCarried := carriedBefore(carried, index, b.version)
 	// A slice omits its first line's container prefix. Another renderer can change that
-	// indentation without changing the slice, so its multi-line blocks still need comparison.
-	otherBefore := index.stand.latestOther && index.stand.latestIndexed != nil && *index.stand.latestIndexed == b.version-1
+	// indentation without changing the slice, so its multi-line blocks still need comparison, and
+	// so do those of a version the index did not read, whose writer it does not know.
+	otherBefore := overCarried || index.stand.latestOther && index.stand.latestIndexed != nil && *index.stand.latestIndexed == b.version-1
 	parents := blockParents(nodes)
 	changedContexts := make([]bool, len(nodes))
 	var moved []int
@@ -144,12 +182,21 @@ func (b *BlockIndexing) planReadings(ctx context.Context, q store.Queryer, index
 			plan.containers[at] = nodes[above].ID
 		}
 		changedContexts[at] = changedContexts[at] || !kept || previous.parent != plan.containers[at]
+		if _, held := carry.held(block.ID); kept && overCarried && !held {
+			plan.readings[at] = readingDifferent
+			b.readings.Different++
+			continue
+		}
 		if kept && fits[at] && previous.node != "" &&
 			(previous.sum != string(plan.sums[at][:]) || (changedContexts[at] || otherBefore) && strings.Contains(body, "\n")) {
 			moved = append(moved, at)
 		}
 	}
-	if len(moved) > 0 {
+	switch {
+	case len(moved) == 0:
+	case overCarried:
+		b.carriedReadings(carry, plan.source, nodes, moved, plan.readings)
+	default:
 		if err := b.movedReadings(ctx, q, index, plan.source, nodes, moved, plan.readings); err != nil {
 			return plannedReadings{}, err
 		}

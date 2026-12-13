@@ -20,13 +20,13 @@ import (
 // indexVersion stores markdown as version number of document artifact, written by renderer
 // version stamp at at, indexes blocks for it, and answers how the plan answered the readings it
 // compared.
-func indexVersion(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at time.Time, markdown string, blocks []model.ArtifactBlock) readingCounts {
+func indexVersion(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at time.Time, markdown string, blocks []model.ArtifactBlock) ReadingCounts {
 	t.Helper()
 	counts, _ := indexVersionWithTargets(t, tx, artifact, number, stamp, at, markdown, blocks)
 	return counts
 }
 
-func indexVersionWithTargets(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at time.Time, markdown string, blocks []model.ArtifactBlock) (readingCounts, []Target) {
+func indexVersionWithTargets(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at time.Time, markdown string, blocks []model.ArtifactBlock) (ReadingCounts, []Target) {
 	t.Helper()
 	insertRenderedVersion(t, tx, artifact, number, markdown, stamp, at)
 	counts := planVersion(t, tx, artifact, number, at, markdown, blocks).readings
@@ -69,7 +69,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 		cuts   []cut
 		after  func(tree *pmdoc.Node)
 		skip   bool
-		want   readingCounts
+		want   ReadingCounts
 	}{
 		{
 			name:   "a respelled list reads the same",
@@ -78,7 +78,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			after: func(tree *pmdoc.Node) {
 				tree.Children[1].Children[0].Text = "Closing paragraph, reworded."
 			},
-			want: readingCounts{Same: 1, Different: 1},
+			want: ReadingCounts{Same: 1, Different: 1},
 		},
 		{
 			name:   "a block its parents leave on two blocks of its sum",
@@ -91,7 +91,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			after: func(tree *pmdoc.Node) {
 				tree.Children = []*pmdoc.Node{tree.Children[0].Children[0].Children[1]}
 			},
-			want: readingCounts{Ambiguous: 2},
+			want: ReadingCounts{Ambiguous: 2},
 		},
 		{
 			name:   "a pass over a version no pass indexed",
@@ -99,7 +99,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			cuts:   []cut{{"bullet_list", "* a\n* b"}, {"paragraph", "a"}, {"paragraph", "b"}},
 			after:  func(*pmdoc.Node) {},
 			skip:   true,
-			want:   readingCounts{Unknown: 1},
+			want:   ReadingCounts{Unknown: 1},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -365,7 +365,7 @@ func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 		t.Fatalf("%q is not placed as %q", restored, markdown)
 	}
 	at := versionOneAt.Add(2 * time.Hour)
-	if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion+1, at, restored, restoredBlocks); counts != (readingCounts{Unknown: 1}) {
+	if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion+1, at, restored, restoredBlocks); counts != (ReadingCounts{Unknown: 1}) {
 		t.Errorf("version 3 counts the readings %+v, want the list unknown", counts)
 	}
 	list := restoredBlocks[0]
@@ -469,7 +469,7 @@ func TestARowWithoutItsParentCannotTakeATopLevelBlocksReading(t *testing.T) {
 	}
 	at := versionOneAt.Add(time.Hour)
 	insertRenderedVersion(t, tx, artifact, 2, markdown, pmdoc.RendererVersion, at)
-	if counts := planVersion(t, tx, artifact, 2, at, markdown, later).readings; counts != (readingCounts{Ambiguous: 1}) {
+	if counts := planVersion(t, tx, artifact, 2, at, markdown, later).readings; counts != (ReadingCounts{Ambiguous: 1}) {
 		t.Errorf("version 2 %q counts the readings %+v, want the unparented list Ambiguous", markdown, counts)
 	}
 }

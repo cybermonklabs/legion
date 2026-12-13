@@ -2,6 +2,9 @@ package pmdoc
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"hash/fnv"
 	"slices"
 	"strings"
 
@@ -87,6 +90,54 @@ func (r *VersionRead) placing(parsed string) func(*Node, ast.Node, []byte, int, 
 // its opening line, so it counts; no other block's id is written, and none counts.
 func (r *VersionRead) SameReading(i int, other *VersionRead, j int) bool {
 	return sameBlockReading(r.nodes[i], other.nodes[j])
+}
+
+// ReadingDigests is a digest of each block's reading, by its index in Blocks. Two blocks that read
+// the same (SameReading) have one digest, so a caller can group blocks by digest before it
+// compares readings. Blocks of one digest can still read otherwise: the digest leaves out every
+// node attribute but a typed block's id, and the attributes of strong and emphasis marks, so only
+// SameReading decides.
+func (r *VersionRead) ReadingDigests() []uint64 {
+	memo := make(map[*Node]uint64, len(r.nodes))
+	digests := make([]uint64, len(r.nodes))
+	for index, node := range r.nodes {
+		digests[index] = readingDigest(node, memo)
+	}
+	return digests
+}
+
+// readingDigest digests what sameBlockReading compares of node, less node attributes and the
+// attributes of strong and emphasis marks, its children through their own digests, each node once
+// (memo), so the digests of every block of a read cost one pass over its tree.
+func readingDigest(node *Node, memo map[*Node]uint64) uint64 {
+	if digest, done := memo[node]; done {
+		return digest
+	}
+	hash := fnv.New64a()
+	field := func(value string) {
+		hash.Write([]byte(value))
+		hash.Write([]byte{0})
+	}
+	field(node.Type)
+	field(node.Text)
+	if IsTypedBlock(node.Type) {
+		field(node.ID())
+	}
+	for _, mark := range sortedMarks(node.Marks) {
+		field(mark.Type)
+		if mark.Type != "strong" && mark.Type != "emphasis" {
+			encoded, _ := json.Marshal(jsonSafeAttrs(mark.Attrs.asMap(mark.Type, false)))
+			field(string(encoded))
+		}
+	}
+	var child [8]byte
+	for _, each := range node.Children {
+		binary.LittleEndian.PutUint64(child[:], readingDigest(each, memo))
+		hash.Write(child[:])
+	}
+	digest := hash.Sum64()
+	memo[node] = digest
+	return digest
 }
 
 // PlacedIn is blocks, this writer's listing of rendering (RenderWithBlockOffsets), each placed in

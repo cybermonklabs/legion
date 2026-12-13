@@ -309,6 +309,10 @@ type VersionBlocks struct {
 	PublicationSeq *int64
 	// A write already read its rendering back; only these exact bytes share that read.
 	Read *pmdoc.VersionRead
+	// Carried is where the index's rows stand at version Number-1 where the index does not hold
+	// that version and the block-index reconciliation carried them through it (CarryRows): the
+	// version is compared with those places, and a row Carried does not name takes this version.
+	Carried *CarriedRows
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -343,7 +347,7 @@ type BlockIndexing struct {
 	texts                                        []*string
 	since, textVersions                          []int32
 	sinceAt                                      []time.Time
-	readings                                     readingCounts
+	readings                                     ReadingCounts
 	// candidates are the blocks among ids whose changed version another renderer version stored
 	// or none stamped and that aloneCandidates keeps, which KeepRespelled reads and decides;
 	// respelledIDs, respelledSums and respelledExcerpts are those it keeps the changed version of,
@@ -531,7 +535,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
-	readings, err := indexing.planReadings(ctx, q, index, version.Markdown, version.Read, nodes, fits)
+	readings, err := indexing.planReadings(ctx, q, index, version.Markdown, version.Read, version.Carried, nodes, fits)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
