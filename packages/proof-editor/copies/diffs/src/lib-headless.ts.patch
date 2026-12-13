@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,155 +13,412 @@
+@@ -13,155 +13,416 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -45,6 +45,7 @@
 +import { hardBreakHandlers } from "./hard-break-before-html.js";
 +import { attentionHandlers } from "./inline-attention.js";
 +import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
++import { remarkPlainAddresses } from "./plain-addresses.js";
 +import { proofMarkHandler } from "./proof-mark-writer.js";
 +import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 +import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -472,7 +473,10 @@
 +    .use(remarkWithoutEmptyTexts, readWriterSyntax)
 +    // A letter outside the Basic Multilingual Plane beside a run is one character reference
 +    // (./whole-character-references.ts).
-+    .use(remarkWholeCharacterReferences);
++    .use(remarkWholeCharacterReferences)
++    // Last, so each textblock it reads back is written as the whole writing writes it: plain text
++    // that a GFM literal autolink would read as a link stays plain (./plain-addresses.ts).
++    .use(remarkPlainAddresses, readWriterSyntax);
 +  let serializer: ((doc: ProseMirrorNode) => string) | undefined;
    const serializeMarkdown = (doc: ProseMirrorNode): string => {
      currentDoc = doc;
