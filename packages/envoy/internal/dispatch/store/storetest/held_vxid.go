@@ -839,13 +839,13 @@ func NamedHoldConnections(t testing.TB, database *store.Store, application strin
 
 // sampleNamedHeldWait is SampleHeldWait for every backend of database whose application_name is
 // application, read every 50 ms on a connection of its own: each one's transaction age, and the
-// statement each that waits on an advisory lock waited in (HeldWaitSamples.read). It follows a
-// call whose pool closes a connection and opens another between two tries, as one whose context
-// ends a try does.
-func sampleNamedHeldWait(t testing.TB, database *store.Store, application string) func() HeldWaitSamples {
+// statement each that waits on a lock waiting matches (a lockwaittest condition) waited in
+// (HeldWaitSamples.read). It follows a call whose pool closes a connection and opens another
+// between two tries, as one whose context ends a try does.
+func sampleNamedHeldWait(t testing.TB, database *store.Store, application, waiting string) func() HeldWaitSamples {
 	t.Helper()
 	return sampleHeldWaiters(t, heldWaitConnection(t, database), "the backends named "+application,
-		"application_name = $1", application, lockwaittest.WaitingOn("advisory"), false)
+		"application_name = $1", application, waiting, false)
 }
 
 // queuedNamed waits until a backend named application queues behind holder, whatever it runs, and
@@ -892,6 +892,19 @@ func queuedNamed[T any](t testing.TB, database *store.Store, holder pgx.Tx, appl
 // answers call's answer once the witness has sampled that backend's first write.
 func HoldPastTriesNamed[T any](t testing.TB, database *store.Store, application string, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
 	t.Helper()
+	return holdPastTriesNamed(t, database, application, lockwaittest.WaitingOn("advisory"), lock, call)
+}
+
+// HoldPastTriesNamedAnyWait is HoldPastTriesNamed counting a backend so named as waiting where it
+// waits for a lock of any kind (lockwaittest.Waiting): an owner's row beside an earlier build as
+// well as an advisory key, for a call that waits for either.
+func HoldPastTriesNamedAnyWait[T any](t testing.TB, database *store.Store, application string, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
+	t.Helper()
+	return holdPastTriesNamed(t, database, application, lockwaittest.Waiting, lock, call)
+}
+
+func holdPastTriesNamed[T any](t testing.TB, database *store.Store, application, waiting string, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
+	t.Helper()
 	ctx := context.Background()
 	conn := heldWaitConnection(t, database)
 	witness := startWriteWitness(t, database, conn.PgConn().PID())
@@ -903,7 +916,7 @@ func HoldPastTriesNamed[T any](t testing.TB, database *store.Store, application 
 	if err := lock.Take(ctx, holder); err != nil {
 		t.Fatalf("take the held-wait lock: %v", err)
 	}
-	stop := sampleNamedHeldWait(t, database, application)
+	stop := sampleNamedHeldWait(t, database, application, waiting)
 	answered := make(chan T, 1)
 	go func() { answered <- call() }()
 	pid := queuedNamed(t, database, holder, application, answered)
