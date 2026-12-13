@@ -235,7 +235,7 @@ func withoutCalls(code string, names ...string) string {
 // normalisedCall reports whether argument is wholly one call of search_text or
 // search_document_text: the call's own parenthesis closes it.
 func normalisedCall(argument string) bool {
-	opener := regexp.MustCompile(`(?i)^(search_text|search_document_text)\s*\(`).FindStringIndex(argument)
+	opener := regexp.MustCompile(`(?i)^(?:public\.)?(search_text|search_document_text)\s*\(`).FindStringIndex(argument)
 	return opener != nil && sqlCallEnd(argument, opener[1]-1) == len(argument)
 }
 
@@ -374,7 +374,7 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	}
 	body := strings.TrimSpace(source("search_document_text"))
 	if selected, ok := strings.CutPrefix(strings.ToLower(body), "select"); !ok || !normalisedCall(strings.TrimSpace(selected)) ||
-		!strings.HasPrefix(strings.TrimSpace(selected), "search_text") {
+		!strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(selected), "public."), "search_text") {
 		t.Errorf("search_document_text answers %q, which is not one search_text(…) call: a change made after search_text can join its runs again", body)
 	}
 	vectorFunctions := map[string]map[string]string{

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Issue-title edits, ask questions and answers, and issue-facts inserts made with an empty
+  `search_path`, as a data-only restore loads rows, no longer fail in the search, embedding,
+  reference, thread, question-revision and delivery triggers: their 32 functions now name each
+  table and function with its schema. Search vectors, embedding text and every other result stay
+  as they were.
+time: 2026-12-13T22:31:51Z
+custom:
+  Issue: LINUX-2465

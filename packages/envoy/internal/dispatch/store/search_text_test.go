@@ -148,3 +148,86 @@ func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 	same("empty", "")
 	same("snake runs", strings.Repeat("alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda_mu_nu_xi_omicron_pi_rho_sigma_tau ", 50))
 }
+
+func TestSearchFunctionsWriteWithAnEmptySearchPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	artifactID := seedSearchDocument(t, ctx, database)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 1, 'The astrolabe measures altitude.', '[]');
+	`, artifactID); err != nil {
+		t.Fatalf("seed the primary document: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into asks (issue_key, author, question)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which instrument?');
+	`); err != nil {
+		t.Fatalf("seed the ask: %v", err)
+	}
+	for _, row := range []struct {
+		name, write, read string
+	}{
+		{
+			"search_text",
+			`update public.asks set question = 'Replace the sextant diagram?' where issue_key = 'CORE-1'`,
+			`select search @@ pg_catalog.to_tsquery('pg_catalog.english', 'sextant') from public.asks where issue_key = 'CORE-1'`,
+		},
+		{
+			"issue_embedding_spec",
+			`update public.issues set title = 'Navigation instruments' where key = 'CORE-1'`,
+			`select search @@ pg_catalog.to_tsquery('pg_catalog.english', 'navigation & instruments & astrolabe') from public.issues where key = 'CORE-1'`,
+		},
+		{
+			"ask_search_suffix",
+			`update public.asks set options = '[{"label":"Brass","description":"the heavy one"},{"label":"Steel"}]',
+				state = 'answered', answer = '{"text":"Use the brass one.","selected":["Brass"],"user":"alice","at":"2026-12-13T00:00:00Z"}' where issue_key = 'CORE-1'`,
+			`select search @@ pg_catalog.to_tsquery('pg_catalog.english', 'brass & heavy & steel') from public.asks where issue_key = 'CORE-1'`,
+		},
+		{
+			"delivery_change_log_pending",
+			`insert into public.issue_facts (project_key, issue_key, opened_at) values ('CORE', 'CORE-1', pg_catalog.now())`,
+			`select exists (select from public.delivery_changes_pending where kind = 'issue_facts' and repo = 'CORE' and ref = 'CORE-1')`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('search_path', '', true)`); err != nil {
+				t.Fatalf("empty the transaction's search_path: %v", err)
+			}
+			if _, err := tx.Exec(ctx, row.write); err != nil {
+				t.Fatalf("write through %s under an empty search_path: %v", row.name, err)
+			}
+			var indexed bool
+			if err := tx.QueryRow(ctx, row.read).Scan(&indexed); err != nil {
+				t.Fatalf("read %s's result: %v", row.name, err)
+			}
+			if !indexed {
+				t.Fatalf("%s did not write its searchable text or pending change", row.name)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit %s under an empty search_path: %v", row.name, err)
+			}
+		})
+	}
+	t.Run("invalid_pending_kind", func(t *testing.T) {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `select pg_catalog.set_config('search_path', '', true)`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, `select public.delivery_change_log_pending('unknown', null, 'CORE', 'CORE-1', null, null)`)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Fatalf("an unknown pending kind returned %v; want SQLSTATE 23514", err)
+		}
+	})
+}
