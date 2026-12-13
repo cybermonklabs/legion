@@ -184,9 +184,9 @@ jobs:
         # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
         # being cut part way by the job: the index read's 5 x (95 + 5) + 150 = 650 s and the package
         # download's 5 x (125 + 5) + 150 = 800 s, 1450 s -> 25 min.
-        # Cut to fit on dispatch-broker: other work 600 s (run 46150209342) leaves 15 min (floor
-        # rule: .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 15
+        # Cut to fit on delivery-rank: other work 1132 s (run 48098968794, job 147599836693, less
+        # this step's 8 s) leaves 11 min (floor rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 11
         env:
           PACKAGES: ${{ matrix.apt }}
         run: |
@@ -224,9 +224,9 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (the Budgets note of .github/ci-budgets.md) -> 57 min.
       - if: matrix.bun
-        # Cut to fit on dispatch-broker: other work 610 s (run 46150209342) leaves 14 min (floor
-        # rule: .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 14
+        # Cut to fit on live-rig-smoke: other work 604 s (run 48098968794, job 147599836743, less
+        # this step's 2 s) leaves 9 min (floor rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         uses: ./.github/actions/setup-bun
       # The install retries, as every dependency install in this repository's CI does
       # (.github/scripts/ci-retry.sh): five bounded attempts, the last starting 150 s after the
@@ -235,9 +235,9 @@ jobs:
       - if: matrix.bun
         name: Install the workspace's dependencies
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Cut to fit on dispatch-broker: other work 605 s (run 46150209342) leaves 14 min (floor
-        # rule: .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 14
+        # Cut to fit on live-rig-smoke: other work 600 s (run 48098968794, job 147599836743, less
+        # this step's 6 s) leaves 10 min (floor rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 10
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
@@ -249,9 +249,9 @@ jobs:
         # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
         # of the jj release, 3416 + 475 = 3891 s (the Budgets note of
         # .github/ci-budgets.md) -> 65 min.
-        # Cut to fit on phase-entry-converge: other work 284 s (run 45639080822) leaves 15 min
-        # (floor rule: .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 15
+        # Cut to fit on live-rig-smoke: other work 603 s (run 48098968794, job 147599836743, less
+        # this step's 3 s) leaves 9 min (floor rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         uses: ./.github/actions/install-jj
 
       # A proof whose row sets `omp` runs real Oh My Pi panes, each answered by a model stand-in of
@@ -261,7 +261,8 @@ jobs:
       - if: matrix.omp
         # install-omp's own retry arithmetic: its fetch of the release archive,
         # 5 x (60 + 5) + 150 = 475 s -> 8 min.
-        # Fits on provider-error-retry: other work 568 s (run 46766626246) leaves 15 min.
+        # Fits on live-rig-smoke: other work 603 s (run 48098968794, job 147599836743, less this
+        # step's 3 s) leaves 9 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
 

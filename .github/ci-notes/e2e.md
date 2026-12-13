@@ -39,6 +39,12 @@ Install the workspace's dependencies, install-jj, install-omp, and Download the 
 job builds) carries its own `timeout-minutes` fitted to the tightest leg that runs it; each step's
 comment in .github/workflows/e2e.yaml states its arithmetic, the tightest leg, and the run that
 measured the job's other work.
+live-rig-smoke's 20-minute job sets the limits of setup-bun, the workspace install and
+install-jj to 9, 10 and 9 minutes; install-omp's own 8-minute arithmetic still fits.
+Run 48098968794's job 147599836743 took 606 s, including 2, 6, 3 and 3 s for those steps, so
+the other work leaves 9, 10, 9 and 9 whole minutes respectively.
+delivery-rank's 30-minute job sets the limit of Install this proof's packages to 11 minutes:
+run 48098968794's job 147599836693 took 1140 s, 8 s of it in that step.
 The Go module download runs only on rows that set `go_modules`: consumer-lag-judge-fixtures.sh,
 trees-in-flight-judge-fixtures.sh and tar-pin.sh make no go call and set it false.
 
