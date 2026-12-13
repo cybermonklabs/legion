@@ -60,9 +60,9 @@ const (
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
 //     rules, macros and module extensions, and the files the module extensions read).
-//     These match the globalFile rule in tools/bazelci/cmd/bazel-replay/graph.go.
-//   - global_dirs: directories each file under which reaches every target: the workflows, which
-//     set each job's flags, environment and services and are no input of any target.
+//     These match the GlobalFile rule in tools/bazelci/repositoryinputs/global.go.
+//   - global_dirs: optional directories whose files reach every target. The current producer
+//     writes an empty list and adds the files actually executed by CI to each target's inputs.
 //   - packages: every Bazel package of the job's checkout, as the directory, relative to the
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
@@ -75,8 +75,8 @@ const (
 //     `bazel query 'deps(<the leg's failed targets>)' --output=streamed_jsonproto` at the job's
 //     checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
-//     the file each ends at, and each file under a directory among them; and each leg runner file
-//     in the producer's --also-path list, since changes there change how the target runs.
+//     the file each ends at, and each file under a directory among them; and the files and tools
+//     executed by the staging CI, since changes there change how the target runs.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
@@ -195,8 +195,8 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, FailedTargetsVersion)
 			continue
 		}
-		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 || len(f.GlobalDirs) == 0 {
-			c.Unknown = fmt.Sprintf("failed-target file %d names no packages, global files or global directories, so a removed or global file could reach a target unseen", i+1)
+		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
+			c.Unknown = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1)
 			continue
 		}
 		if len(f.Targets) == 0 {
