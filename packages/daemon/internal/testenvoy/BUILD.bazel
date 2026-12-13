@@ -24,6 +24,7 @@ go_test(
     data = [
         "//packages/envoy:listener_go_srcs",  # keep
     ],
+    tags = ["x86_64"],
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",

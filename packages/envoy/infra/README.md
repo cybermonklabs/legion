@@ -878,6 +878,8 @@ With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 `mergeWindowRepos` names the repositories whose merge window Dispatch runs.
 It defaults to an empty list, which leaves the window off even if the worker runs.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
+`mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
+`mergeBotGroupSizes` gives each print-mode repository its fixed maximum group size N.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1256,6 +1258,18 @@ An empty map is the default: the component omits the variable and no repository 
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
+`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off` or `print`: in `print` Dispatch records, at each pass of the merge window that judges the repository, the group of ready pull requests the bot would build, and how each pull-request head that leaves the merge queue ended, and writes nothing to GitHub.
+The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
+An empty map is the default: the component omits the variable and every repository's bot is off.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a mode other than `off` or `print`, and the map with `clusterOnly`.
+Print mode is for cybermonklabs/legion alone: a deployment names that repository `print` and leaves every other repository off.
+
+`mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
+Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647; the component refuses any other entry and the map with `clusterOnly`.
+Every repository in print mode needs N: cybermonklabs/legion uses 4.
+With no repository in print mode, an empty map is allowed and renders no variable.
+GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
+
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
 instance's `deletionProtectionEnabled`, which refuses a delete from the API or the console too,
@@ -1599,8 +1613,6 @@ and without that flag Dispatch's migrations cannot create `pg_textsearch`
 ([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)).
 The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
 registers a resource.
-Search index builds also pin `transaction_timeout`, which PostgreSQL 17 added
-(pgmigrate's `indexBuildSettings`).
 A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
 or later, a major-version upgrade as above, before it moves the pin.
 
@@ -1894,32 +1906,21 @@ whose `envoy-dispatch` predates the setting ignores it, as it ignores every vari
 settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Setting or
 unsetting it replaces the app's pods as any change to its pod template does.
 
-`legionStatusScope`, `false` by default, turns on Dispatch's refusal of three writes of a Legion
-issue: `true` renders `DISPATCH_LEGION_STATUS_SCOPE=on` on the `envoy-dispatch` container alone,
-in every mode that runs Dispatch, right after `DISPATCH_PARENT_STATUS_RULE` (or where that
-variable would be). The three writes are a write of the issue's status, the removal of its
-`legion` label, and a move that leaves it under no labelled issue. With it Dispatch refuses
-them to a credential that holds neither the `person` scope nor `legion-status`, but for the
-status write of the architect of an issue above, of the issue's own project. A Legion issue
-carries the `legion` label, in any letter case, or is under an issue of its own project that
-carries it. The setting's row in
-`packages/envoy/cmd/dispatch/settings_legion.go`, which `envoy-dispatch settings` prints, is the one
-place of the procedure: which releases to deploy first, and the four conditions on each project's
-Legion daemon and controller under which an operator sets the input. The refusal needs no
-one-time step and no crossing: a pod with the setting off beside one with it on takes those writes
-until the roll ends. Unset, nothing is rendered, so a deployment that leaves it unset renders the
-pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, as it
-ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`)
-does not list. Setting or unsetting it replaces the app's pods as any change to its pod
-template does.
+Dispatch takes a Legion issue's status write, the removal of its `legion` label and its move out
+from under every labelled issue from every credential that may write the project, and the
+component renders no `DISPATCH_LEGION_STATUS_SCOPE`. An `envoy-dispatch` that no longer reads
+that variable refuses to start where it is set, either value included (`removedSettings` in
+`packages/envoy/cmd/dispatch/settings.go`), so a stack whose pod template still renders it moves
+the component and the `envoyImage` together: the component's update drops the variable, and
+replaces the app's pods as any change to its pod template does.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
-It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch, after `DISPATCH_LEGION_STATUS_SCOPE` when present.
+It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
 With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event.
 Holding neither answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
 Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
-Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_legion.go` hold.
+Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
@@ -3736,7 +3737,7 @@ are registered only when the input they stand in for is unset:
 | `<N>-execution-nats-nkey-seed-read` | `aws:iam/rolePolicy:RolePolicy` | The same on `seedSecretArn`, only when it is given. |
 | `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the one container below, created after every policy of its roles and after the token's version. |
 | `<N>-service` | `aws:ecs/service:Service` | One task in the subnets with the task's group and no public address, registered in Cloud Map, with ECS Exec controlled by `ecsExec`, created after `natsServiceArn`'s resource when it is given and, on a network the component made, after the NAT gateway and both route tables with their associations. With `targetGroupArn` its port 9020 is in that target group and ECS ignores load-balancer health for 120 s while a task starts; without it the service is in no load balancer. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, and create and update time out after 15 minutes. `platformVersion` is set only when given. |
-| `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Nine, on the log group; `envoy-infra render metric-filters` prints them. |
+| `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Eight, on the log group; `envoy-infra render metric-filters` prints them. |
 | `<N>-<alarm>` | `aws:cloudwatch/metricAlarm:MetricAlarm` | Six, below. |
 
 The log group, the Cloud Map service, the task definition, the service, the alarms and each piece
@@ -6063,10 +6064,16 @@ starts again at. Only a listener that holds the session consumers' calls writes 
 user that could would write a whole record, a floor and the stream's id, which
 `$JS.API.STREAM.INFO` reads. A session that comes back would then start past the messages stored
 while it was away. The listener sets and `HostPermissions` keep the lane. This set keeps the kept
-lane, `notifications.envoy.kept.>`, and the wake topic, `notifications.legion.wake`, since this
-user publishes both: the outbox keeps a role route's copy on the kept lane, and the listener beside
-`envoy-dispatch` keeps a role message with no holder there, moves the kept lane's drain cursors,
-and reports role and agent wakes and its `listener_ready` on the wake topic.
+lane, `notifications.envoy.kept.>`, and the wake subjects, `notifications.legion.wake` and each
+project's `notifications.legion.<project>.wake`, since this user publishes them.
+The outbox keeps a role route's copy on the kept lane.
+The listener beside `envoy-dispatch` keeps a role message with no holder there and moves the kept
+lane's drain cursors.
+It reports role, agent and followed-topic wakes on the shared wake subject and on the wake subject
+of each wake's known project.
+It uses the base entries' stored-message get to read a shared copy the stream already held before
+storing that envelope as the project's copy.
+It reports `listener_ready` on the shared wake subject alone.
 Whatever holds its seed, `envoy-dispatch` or the listener beside it, can still read every session's
 frames and send control to any session; its filtered create on `delivery-events` lets it create
 that durable on any filter, so it can read any retained notification; and, since NATS checks no
