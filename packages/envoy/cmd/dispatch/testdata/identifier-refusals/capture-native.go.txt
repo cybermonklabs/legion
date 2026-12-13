@@ -1,0 +1,2410 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+)
+
+const (
+	preferRecipients = `return=representation; include="dispatch-recipients"`
+	dispatchAudience = "envoy-listener-e2e"
+	dispatchSubject  = "system:serviceaccount:e2e:dispatch"
+	personLogin      = "alice@example.test"
+)
+
+type config struct {
+	mode         string
+	outDir       string
+	wCommit      string
+	bCommit      string
+	checkoutHead string
+	natsdBin     string
+	fixtureBin   string
+	issuerBin    string
+	wListenerBin string
+	wDispatchBin string
+	bListenerBin string
+	bDispatchBin string
+	buildTimings string
+	pgURL        string
+	rtStoreKey   string
+}
+
+type buildTiming struct {
+	Label    string `json:"label"`
+	Artifact string `json:"artifact"`
+	SHA256   string `json:"sha256"`
+	Reused   bool   `json:"reused"`
+	BuildMS  int64  `json:"build_ms"`
+}
+
+type binaryIdentity struct {
+	Role           string `json:"role"`
+	Program        string `json:"program"`
+	SourceCommit   string `json:"source_commit"`
+	BinaryPath     string `json:"binary_path"`
+	BinarySHA256   string `json:"binary_sha256"`
+	ProcExeSHA256  string `json:"proc_exe_sha256"`
+	ArtifactObject string `json:"artifact_object"`
+	HealthCommit   string `json:"health_commit,omitempty"`
+	HealthNote     string `json:"health_note,omitempty"`
+	StartupMS      int64  `json:"startup_ms"`
+}
+
+type fixtureRecord struct {
+	CaseID         string            `json:"case_id"`
+	BuildRole      string            `json:"build_role"`
+	SourceCommit   string            `json:"source_commit"`
+	BinarySHA256   string            `json:"binary_sha256"`
+	BinaryArtifact string            `json:"binary_artifact"`
+	Seeding        string            `json:"seeding"`
+	Command        string            `json:"command"`
+	Method         string            `json:"method"`
+	URLTemplate    string            `json:"url_template"`
+	Status         int               `json:"status"`
+	ContentType    string            `json:"content_type"`
+	HeaderNames    []string          `json:"header_names"`
+	SafeHeaders    map[string]string `json:"safe_headers,omitempty"`
+	HeaderDigests  map[string]string `json:"header_digests,omitempty"`
+	RecursiveShape any               `json:"recursive_shape"`
+	RawFile        string            `json:"raw_file"`
+	RawSHA256      string            `json:"raw_sha256"`
+	RawBytes       int               `json:"raw_bytes"`
+	DurationMS     int64             `json:"duration_ms"`
+	Outcome        string            `json:"outcome,omitempty"`
+	Notes          string            `json:"notes,omitempty"`
+}
+
+type manifest struct {
+	Mode              string           `json:"mode"`
+	GeneratedAt       string           `json:"generated_at"`
+	WCommit           string           `json:"w_commit"`
+	BCommit           string           `json:"b_commit"`
+	CheckoutHead      string           `json:"checkout_head"`
+	RTStoreKey        string           `json:"rt_store_key,omitempty"`
+	BuildTimings      []buildTiming    `json:"build_timings"`
+	Binaries          []binaryIdentity `json:"binaries"`
+	RegistrationStats map[string]int   `json:"registration_stats"`
+	Fixtures          []fixtureRecord  `json:"fixtures"`
+	Notes             []string         `json:"notes,omitempty"`
+}
+
+type recorder struct {
+	mu       sync.Mutex
+	outDir   string
+	manifest manifest
+	cleanup  []func()
+}
+
+func newRecorder(cfg config, timings []buildTiming) *recorder {
+	return &recorder{
+		outDir: cfg.outDir,
+		manifest: manifest{
+			Mode:              cfg.mode,
+			GeneratedAt:       time.Now().UTC().Format(time.RFC3339),
+			WCommit:           cfg.wCommit,
+			BCommit:           cfg.bCommit,
+			CheckoutHead:      cfg.checkoutHead,
+			RTStoreKey:        cfg.rtStoreKey,
+			BuildTimings:      timings,
+			RegistrationStats: map[string]int{},
+		},
+	}
+}
+
+func (r *recorder) deferCleanup(fn func()) {
+	r.mu.Lock()
+	r.cleanup = append(r.cleanup, fn)
+	r.mu.Unlock()
+}
+
+func (r *recorder) runCleanups() {
+	r.mu.Lock()
+	fns := slices.Clone(r.cleanup)
+	r.cleanup = nil
+	r.mu.Unlock()
+	for i := len(fns) - 1; i >= 0; i-- {
+		fns[i]()
+	}
+}
+
+func (r *recorder) addBinary(id binaryIdentity) {
+	r.mu.Lock()
+	r.manifest.Binaries = append(r.manifest.Binaries, id)
+	r.mu.Unlock()
+}
+
+func (r *recorder) addNote(note string) {
+	r.mu.Lock()
+	r.manifest.Notes = append(r.manifest.Notes, note)
+	r.mu.Unlock()
+}
+
+func (r *recorder) incStat(key string) {
+	r.mu.Lock()
+	r.manifest.RegistrationStats[key]++
+	r.mu.Unlock()
+}
+
+func (r *recorder) record(rec fixtureRecord, raw []byte) error {
+	rel := filepath.Join("raw", sanitizeFile(rec.CaseID)+".raw")
+	abs := filepath.Join(r.outDir, rel)
+	if err := os.WriteFile(abs, raw, 0o600); err != nil {
+		return fmt.Errorf("write raw %s: %w", rec.CaseID, err)
+	}
+	rec.RawFile = rel
+	rec.RawSHA256 = sha256Hex(raw)
+	rec.RawBytes = len(raw)
+	rec.RecursiveShape = shapeOfBytes(raw, rec.ContentType)
+
+	r.mu.Lock()
+	r.manifest.Fixtures = append(r.manifest.Fixtures, rec)
+	r.mu.Unlock()
+
+	fmt.Printf("fixture case=%s role=%s status=%d ct=%q bytes=%d sha256=%s dur_ms=%d outcome=%s\n",
+		rec.CaseID, rec.BuildRole, rec.Status, rec.ContentType, rec.RawBytes, rec.RawSHA256, rec.DurationMS, rec.Outcome)
+	return nil
+}
+
+func (r *recorder) writeManifest() error {
+	path := filepath.Join(r.outDir, "manifest-"+r.manifest.Mode+".json")
+	encoded, err := json.MarshalIndent(r.manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return os.WriteFile(path, encoded, 0o600)
+}
+
+func main() {
+	var cfg config
+	flag.StringVar(&cfg.mode, "mode", "small", "small or full")
+	flag.StringVar(&cfg.outDir, "out", "", "output directory")
+	flag.StringVar(&cfg.wCommit, "w-commit", "", "exact W commit")
+	flag.StringVar(&cfg.bCommit, "b-commit", "", "exact B commit")
+	flag.StringVar(&cfg.checkoutHead, "checkout-head", "", "capture checkout HEAD")
+	flag.StringVar(&cfg.natsdBin, "natsd", "", "natsd binary")
+	flag.StringVar(&cfg.fixtureBin, "fixturebuckets", "", "fixturebuckets binary")
+	flag.StringVar(&cfg.issuerBin, "issuer", "", "dev-oidc-issuer binary")
+	flag.StringVar(&cfg.wListenerBin, "w-listener", "", "W listener binary")
+	flag.StringVar(&cfg.wDispatchBin, "w-dispatch", "", "W dispatch binary")
+	flag.StringVar(&cfg.bListenerBin, "b-listener", "", "B listener binary")
+	flag.StringVar(&cfg.bDispatchBin, "b-dispatch", "", "B dispatch binary")
+	flag.StringVar(&cfg.buildTimings, "build-timings", "", "build timings jsonl")
+	flag.StringVar(&cfg.pgURL, "pg-url", "", "postgres server URL")
+	flag.StringVar(&cfg.rtStoreKey, "rt-store-key", "", "RT_STORE_KEY")
+	flag.Parse()
+
+	timings, err := readBuildTimings(cfg.buildTimings)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "capture-native: read build timings: %v\n", err)
+		os.Exit(1)
+	}
+	rec := newRecorder(cfg, timings)
+	defer rec.runCleanups()
+
+	if err := run(cfg, rec); err != nil {
+		_ = rec.writeManifest()
+		fmt.Fprintf(os.Stderr, "capture-native: %v\n", err)
+		os.Exit(1)
+	}
+	if err := rec.writeManifest(); err != nil {
+		fmt.Fprintf(os.Stderr, "capture-native: write manifest: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(cfg config, rec *recorder) error {
+	workDir, err := os.MkdirTemp("", "l3242-cap-run-*")
+	if err != nil {
+		return err
+	}
+	rec.deferCleanup(func() { _ = os.RemoveAll(workDir) })
+
+	if cfg.mode == "small" {
+		return runSmall(cfg, rec, workDir)
+	}
+	return runFull(cfg, rec, workDir)
+}
+
+func runSmall(cfg config, rec *recorder, workDir string) error {
+	natsURL, stopNATS, err := startNATS(cfg.natsdBin, cfg.fixtureBin, workDir, filepath.Join(cfg.outDir, "logs"), "small")
+	if err != nil {
+		return err
+	}
+	defer stopNATS()
+
+	issuerURL, tokenFile, stopIssuer, err := startIssuer(cfg.issuerBin, workDir, filepath.Join(cfg.outDir, "logs"), "small")
+	if err != nil {
+		return err
+	}
+	defer stopIssuer()
+
+	apiToken := randomHex(24)
+	wArtifact := "bins/w/envoy-listener-" + cfg.wCommit
+	lst, err := startListener(listenerStart{
+		role:      "W",
+		commit:    cfg.wCommit,
+		binary:    cfg.wListenerBin,
+		artifact:  wArtifact,
+		natsURL:   natsURL,
+		machineID: "cap-w-small",
+		apiToken:  apiToken,
+		issuerURL: issuerURL,
+		logPath:   filepath.Join(cfg.outDir, "logs", "w-listener-small.log"),
+		rec:       rec,
+	})
+	if err != nil {
+		return err
+	}
+	defer lst.stop()
+
+	dispatchBearer, err := readTokenFile(tokenFile)
+	if err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, "small/w/sessions-list-verified-dispatch", "real_api", "GET", "/v1/sessions?include=unresponsive", lst.url("/v1/sessions?include=unresponsive"), bearerHeaders(dispatchBearer), nil, "verifies ENVOY_DISPATCH_PRINCIPAL OIDC token acceptance"); err != nil {
+		return err
+	}
+
+	if err := captureListenerCall(rec, lst.id, "small/w/listener-healthz", "real_api", "GET", "/healthz", lst.url("/healthz"), nil, nil, "listener healthz has no commit field; bound via /proc/<pid>/exe sha256"); err != nil {
+		return err
+	}
+
+	subBody := map[string]any{
+		"session_id":   "cap-small-ordinary",
+		"dir":          "/work/ordinary",
+		"title":        "ordinary session",
+		"host":         "cap-host-ordinary",
+		"topics":       []string{"notifications.team.capture"},
+		"capabilities": []string{"aside", "btw", "steer"},
+		"tmux_place": map[string]any{
+			"socket":       "/tmp/tmux-cap/default",
+			"server_pid":   "4200",
+			"session_name": "cap-tmux",
+			"window_id":    "@1",
+			"window_index": 1,
+			"window_name":  "ordinary-window",
+			"pane_id":      "%1",
+			"pane_index":   0,
+			"layout":       "bb62,80x24,0,0,1",
+			"zoomed":       false,
+		},
+		"delivery": map[string]any{
+			"consumer": true,
+			"epoch":    "ep-small-1",
+		},
+	}
+	if err := captureListenerCall(rec, lst.id, "small/w/register-ordinary", "real_api", "POST", "/v1/interests/subscribe", lst.url("/v1/interests/subscribe"), bearerHeaders(apiToken), subBody, "ordinary synthetic registration"); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, "small/w/sessions-list", "real_api", "GET", "/v1/sessions?include=unresponsive", lst.url("/v1/sessions?include=unresponsive"), bearerHeaders(apiToken), nil, ""); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, "small/w/registry-get", "real_api", "GET", "/v1/registry/{session_id}", lst.url("/v1/registry/cap-small-ordinary"), bearerHeaders(apiToken), nil, ""); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, "small/w/interests-list", "real_api", "GET", "/v1/interests/", lst.url("/v1/interests/"), bearerHeaders(apiToken), nil, ""); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, "small/w/interest-get", "real_api", "GET", "/v1/interests/{session_id}", lst.url("/v1/interests/cap-small-ordinary"), bearerHeaders(apiToken), nil, ""); err != nil {
+		return err
+	}
+	return nil
+}
+
+func runFull(cfg config, rec *recorder, workDir string) error {
+	if cfg.pgURL == "" {
+		return fmt.Errorf("full mode requires -pg-url (DISPATCH_TEST_DATABASE_URL)")
+	}
+	logsDir := filepath.Join(cfg.outDir, "logs")
+
+	wDB, dropWDB, err := createIsolatedDB(cfg.pgURL, "l3242_cap_w")
+	if err != nil {
+		return fmt.Errorf("create W database: %w", err)
+	}
+	rec.deferCleanup(dropWDB)
+
+	wNATS, stopWNATS, err := startNATS(cfg.natsdBin, cfg.fixtureBin, workDir, logsDir, "w")
+	if err != nil {
+		return err
+	}
+	defer stopWNATS()
+
+	wIssuerURL, wTokenFile, stopWIssuer, err := startIssuer(cfg.issuerBin, workDir, logsDir, "w")
+	if err != nil {
+		return err
+	}
+	defer stopWIssuer()
+
+	wAPIToken := randomHex(24)
+	wLst, err := startListener(listenerStart{
+		role:      "W",
+		commit:    cfg.wCommit,
+		binary:    cfg.wListenerBin,
+		artifact:  "bins/w/envoy-listener-" + cfg.wCommit,
+		natsURL:   wNATS,
+		machineID: "cap-w-full",
+		apiToken:  wAPIToken,
+		issuerURL: wIssuerURL,
+		logPath:   filepath.Join(logsDir, "w-listener-full.log"),
+		rec:       rec,
+	})
+	if err != nil {
+		return err
+	}
+
+	wGate := newClaimGateProxy(wLst.baseURL)
+	defer wGate.close()
+
+	wSigningKey := randomHex(32)
+	wAgentToken := randomHex(20)
+	wDisp, err := startDispatch(dispatchStart{
+		role:        "W",
+		commit:      cfg.wCommit,
+		binary:      cfg.wDispatchBin,
+		artifact:    "bins/w/envoy-dispatch-" + cfg.wCommit,
+		databaseURL: wDB,
+		natsURL:     wNATS,
+		envoyURL:    wGate.url(),
+		envoyToken:  wAPIToken,
+		accountFile: wTokenFile,
+		signingKey:  wSigningKey,
+		agentToken:  wAgentToken,
+		workDir:     workDir,
+		logPath:     filepath.Join(logsDir, "w-dispatch-full.log"),
+		rec:         rec,
+	})
+	if err != nil {
+		wLst.stop()
+		return err
+	}
+
+	wState, err := captureBuildSuite("W", cfg.wCommit, wLst, wDisp, wGate, wNATS, wDB, wAPIToken, wTokenFile, rec)
+	if err != nil {
+		wDisp.stop()
+		wLst.stop()
+		return fmt.Errorf("W suite: %w", err)
+	}
+
+	wDisp.stop()
+	wDispNoEnvoy, err := startDispatch(dispatchStart{
+		role:        "W",
+		commit:      cfg.wCommit,
+		binary:      cfg.wDispatchBin,
+		artifact:    "bins/w/envoy-dispatch-" + cfg.wCommit,
+		databaseURL: wDB,
+		natsURL:     wNATS,
+		envoyURL:    "",
+		signingKey:  wSigningKey,
+		agentToken:  wAgentToken,
+		workDir:     workDir,
+		logPath:     filepath.Join(logsDir, "w-dispatch-no-envoy.log"),
+		rec:         rec,
+	})
+	if err != nil {
+		wLst.stop()
+		return err
+	}
+	if err := captureUnconfiguredClaim503("W", wDispNoEnvoy, wState.contendedIssueKey, rec); err != nil {
+		wDispNoEnvoy.stop()
+		wLst.stop()
+		return err
+	}
+	wDispNoEnvoy.stop()
+
+	if err := captureRawRetryAfterBound("W", cfg.wCommit, cfg.wDispatchBin, "bins/w/envoy-dispatch-"+cfg.wCommit, cfg.pgURL, workDir, logsDir, rec); err != nil {
+		wLst.stop()
+		return err
+	}
+
+	// W must stop completely before B migrates wDB past W's schema versions.
+	wLst.stop()
+
+	bDB, dropBDB, err := createIsolatedDB(cfg.pgURL, "l3242_cap_b")
+	if err != nil {
+		return fmt.Errorf("create B database: %w", err)
+	}
+	rec.deferCleanup(dropBDB)
+
+	bNATS, stopBNATS, err := startNATS(cfg.natsdBin, cfg.fixtureBin, workDir, logsDir, "b")
+	if err != nil {
+		return err
+	}
+	defer stopBNATS()
+
+	bIssuerURL, bTokenFile, stopBIssuer, err := startIssuer(cfg.issuerBin, workDir, logsDir, "b")
+	if err != nil {
+		return err
+	}
+	defer stopBIssuer()
+
+	bAPIToken := randomHex(24)
+	bLst, err := startListener(listenerStart{
+		role:      "B",
+		commit:    cfg.bCommit,
+		binary:    cfg.bListenerBin,
+		artifact:  "bins/b/envoy-listener-" + cfg.bCommit,
+		natsURL:   bNATS,
+		machineID: "cap-b-full",
+		apiToken:  bAPIToken,
+		issuerURL: bIssuerURL,
+		logPath:   filepath.Join(logsDir, "b-listener-full.log"),
+		rec:       rec,
+	})
+	if err != nil {
+		return err
+	}
+	defer bLst.stop()
+
+	bGate := newClaimGateProxy(bLst.baseURL)
+	defer bGate.close()
+
+	bSigningKey := randomHex(32)
+	bAgentToken := randomHex(20)
+	bDisp, err := startDispatch(dispatchStart{
+		role:        "B",
+		commit:      cfg.bCommit,
+		binary:      cfg.bDispatchBin,
+		artifact:    "bins/b/envoy-dispatch-" + cfg.bCommit,
+		databaseURL: bDB,
+		natsURL:     bNATS,
+		envoyURL:    bGate.url(),
+		envoyToken:  bAPIToken,
+		accountFile: bTokenFile,
+		signingKey:  bSigningKey,
+		agentToken:  bAgentToken,
+		workDir:     workDir,
+		logPath:     filepath.Join(logsDir, "b-dispatch-full.log"),
+		rec:         rec,
+	})
+	if err != nil {
+		return err
+	}
+
+	bState, err := captureBuildSuite("B", cfg.bCommit, bLst, bDisp, bGate, bNATS, bDB, bAPIToken, bTokenFile, rec)
+	if err != nil {
+		bDisp.stop()
+		return fmt.Errorf("B suite: %w", err)
+	}
+	bDisp.stop()
+
+	bOnWNoEnvoy, err := startDispatch(dispatchStart{
+		role:        "B",
+		commit:      cfg.bCommit,
+		binary:      cfg.bDispatchBin,
+		artifact:    "bins/b/envoy-dispatch-" + cfg.bCommit,
+		databaseURL: wDB,
+		natsURL:     bNATS,
+		envoyURL:    "",
+		signingKey:  wSigningKey,
+		agentToken:  wAgentToken,
+		workDir:     workDir,
+		logPath:     filepath.Join(logsDir, "b-dispatch-on-wdb-no-envoy.log"),
+		rec:         rec,
+	})
+	if err != nil {
+		return fmt.Errorf("start B on migrated W database: %w", err)
+	}
+	if err := captureUnconfiguredClaim503("B-migrated-WDB", bOnWNoEnvoy, wState.contendedIssueKey, rec); err != nil {
+		bOnWNoEnvoy.stop()
+		return err
+	}
+	if err := captureWKeyReplaysOnB(bOnWNoEnvoy, wState, rec); err != nil {
+		bOnWNoEnvoy.stop()
+		return err
+	}
+	bOnWNoEnvoy.stop()
+
+	bNoEnvoy, err := startDispatch(dispatchStart{
+		role:        "B",
+		commit:      cfg.bCommit,
+		binary:      cfg.bDispatchBin,
+		artifact:    "bins/b/envoy-dispatch-" + cfg.bCommit,
+		databaseURL: bDB,
+		natsURL:     bNATS,
+		envoyURL:    "",
+		signingKey:  bSigningKey,
+		agentToken:  bAgentToken,
+		workDir:     workDir,
+		logPath:     filepath.Join(logsDir, "b-dispatch-no-envoy.log"),
+		rec:         rec,
+	})
+	if err != nil {
+		return err
+	}
+	if err := captureUnconfiguredClaim503("B", bNoEnvoy, bState.contendedIssueKey, rec); err != nil {
+		bNoEnvoy.stop()
+		return err
+	}
+	bNoEnvoy.stop()
+
+	if err := captureRawRetryAfterBound("B", cfg.bCommit, cfg.bDispatchBin, "bins/b/envoy-dispatch-"+cfg.bCommit, cfg.pgURL, workDir, logsDir, rec); err != nil {
+		return err
+	}
+	return nil
+}
+
+type suiteState struct {
+	projectKey             string
+	issueKey               string
+	docID                  string
+	contendedIssueKey      string
+	contendedKeyNoPrefer   string
+	contendedKeyPrefer     string
+	contendedBody          map[string]any
+	notRemV2IssueKeyNoPref string
+	notRemV2IssueKeyPref   string
+	notRemV2DocKeyNoPref   string
+	notRemV2DocKeyPref     string
+	notRemLegacySession    string
+}
+
+func captureBuildSuite(
+	role, commit string,
+	lst *runningListener,
+	disp *runningDispatch,
+	gate *claimGateProxy,
+	natsURL, dbURL, apiToken, tokenFile string,
+	rec *recorder,
+) (suiteState, error) {
+	prefix := strings.ToLower(role)
+	var st suiteState
+
+	if err := captureListenerCall(rec, lst.id, prefix+"/healthz-listener", "real_api", "GET", "/healthz", lst.url("/healthz"), nil, nil, "listener healthz has no commit field; bound via /proc/<pid>/exe"); err != nil {
+		return st, err
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/healthz-dispatch", "real_api", "GET", "/healthz", disp.url("/healthz"), nil, nil, ""); err != nil {
+		return st, err
+	}
+
+	// Project creation requires default_assignee to exist in people.
+	if _, _, _, err := doJSON("GET", disp.url("/api/v1/whoami"), personHeaders(), nil); err != nil {
+		return st, fmt.Errorf("whoami person: %w", err)
+	}
+	projKey := "CAP" + role
+	if status, body, _, err := doJSON("POST", disp.url("/api/v1/projects"), personHeaders(), map[string]any{
+		"key":              projKey,
+		"name":             "Capture " + role,
+		"default_assignee": personLogin,
+	}); err != nil || status != http.StatusCreated {
+		return st, fmt.Errorf("create project %s: status=%d err=%v body=%dB", projKey, status, err, len(body))
+	}
+	st.projectKey = projKey
+
+	issueKey, err := createIssue(disp, projKey, "Capture base issue "+role)
+	if err != nil {
+		return st, err
+	}
+	st.issueKey = issueKey
+
+	docID, err := createProjectDoc(disp, projKey, "capture-doc.md", "# Capture Doc\n\nBody text.\n")
+	if err != nil {
+		return st, err
+	}
+	st.docID = docID
+
+	if err := captureRegistrations(role, lst, disp, dbURL, apiToken, rec); err != nil {
+		return st, err
+	}
+
+	if err := captureNativeRefusalBoundaries(role, lst, disp, natsURL, apiToken, tokenFile, issueKey, rec); err != nil {
+		return st, err
+	}
+
+	contendedIssueKey, err := createIssue(disp, projKey, "Capture contended claim "+role)
+	if err != nil {
+		return st, err
+	}
+	st.contendedIssueKey = contendedIssueKey
+	if err := captureClaimSuite(role, lst, disp, gate, dbURL, apiToken, &st, rec); err != nil {
+		return st, err
+	}
+
+	if err := captureNotRemovableSuite(role, lst, disp, natsURL, dbURL, apiToken, &st, rec); err != nil {
+		return st, err
+	}
+
+	return st, nil
+}
+
+func captureRegistrations(role string, lst *runningListener, disp *runningDispatch, dbURL, apiToken string, rec *recorder) error {
+	prefix := strings.ToLower(role)
+	type regCase struct {
+		name      string
+		sessionID string
+		body      map[string]any
+		notes     string
+	}
+	baseTmux := func(overrides map[string]any) map[string]any {
+		m := map[string]any{
+			"socket":       "/tmp/tmux-cap/default",
+			"server_pid":   "4200",
+			"session_name": "cap-tmux",
+			"window_id":    "@1",
+			"window_index": 1,
+			"window_name":  "clean-window",
+			"pane_id":      "%1",
+			"pane_index":   0,
+			"layout":       "bb62,80x24,0,0,1",
+			"zoomed":       false,
+		}
+		for k, v := range overrides {
+			m[k] = v
+		}
+		return m
+	}
+	makeSub := func(sid string, overrides map[string]any) map[string]any {
+		m := map[string]any{
+			"session_id":   sid,
+			"dir":          "/work/clean",
+			"title":        "clean title",
+			"host":         "cap-host-clean",
+			"topics":       []string{"notifications.team.capture"},
+			"capabilities": []string{"aside", "btw"},
+			"tmux_place":   baseTmux(nil),
+			"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + sid},
+		}
+		for k, v := range overrides {
+			m[k] = v
+		}
+		return m
+	}
+
+	cases := []regCase{
+		{"ordinary", "cap-reg-ord", makeSub("cap-reg-ord", nil), "ordinary baseline"},
+		{"title-cr", "cap-reg-title-cr", makeSub("cap-reg-title-cr", map[string]any{"title": "TITLEAA\rTITLEBB"}), "prepared member title with lone CR"},
+		{"title-lf", "cap-reg-title-lf", makeSub("cap-reg-title-lf", map[string]any{"title": "TITLELFAA\nTITLELFBB"}), "LF control"},
+		{"title-crlf", "cap-reg-title-crlf", makeSub("cap-reg-title-crlf", map[string]any{"title": "TITLECLAA\r\nTITLECLBB"}), "CRLF control"},
+		{"title-mixed", "cap-reg-title-mix", makeSub("cap-reg-title-mix", map[string]any{"title": "TITLEMXAA\rTITLEMXMID\r\nTITLEMXBB"}), "mixed lone-CR + CRLF control"},
+		{"title-literal", "cap-reg-title-lit", makeSub("cap-reg-title-lit", map[string]any{"title": `TITLEBSAA\rTITLEBSBB`}), "literal backslash-r control"},
+		{"dir-cr", "cap-reg-dir-cr", makeSub("cap-reg-dir-cr", map[string]any{"dir": "/work/DIRAA\rDIRBB"}), "prepared member dir with lone CR"},
+		{"window-name-cr", "cap-reg-win-cr", makeSub("cap-reg-win-cr", map[string]any{"tmux_place": baseTmux(map[string]any{"window_name": "WINAA\rWINBB"})}), "prepared member tmux_place.window_name with lone CR"},
+		{"layout-cr", "cap-reg-lay-cr", makeSub("cap-reg-lay-cr", map[string]any{"tmux_place": baseTmux(map[string]any{"layout": "bb62,80x24,0,0{LAYAA\rLAYBB}"})}), "prepared member tmux_place.layout with lone CR"},
+		{"host-cr", "cap-reg-host-cr", makeSub("cap-reg-host-cr", map[string]any{"host": "HOSTAA\rHOSTBB"}), "exact member host with lone CR"},
+		{"tmux-session-cr", "cap-reg-tses-cr", makeSub("cap-reg-tses-cr", map[string]any{"tmux_place": baseTmux(map[string]any{"session_name": "TSESAA\rTSESBB"})}), "exact member tmux_place.session_name with lone CR"},
+		{"tmux-socket-cr", "cap-reg-sock-cr", makeSub("cap-reg-sock-cr", map[string]any{"tmux_place": baseTmux(map[string]any{"socket": "/tmp/SOCKAA\rSOCKBB"})}), "exact member tmux_place.socket with lone CR"},
+		{"tmux-pid-cr", "cap-reg-pid-cr", makeSub("cap-reg-pid-cr", map[string]any{"tmux_place": baseTmux(map[string]any{"server_pid": "PIDAA\rPIDBB"})}), "exact member tmux_place.server_pid with lone CR"},
+		{"tmux-window-id-cr", "cap-reg-wid-cr", makeSub("cap-reg-wid-cr", map[string]any{"tmux_place": baseTmux(map[string]any{"window_id": "@WIDAA\rWIDBB"})}), "exact member tmux_place.window_id with lone CR"},
+		{"tmux-pane-id-cr", "cap-reg-pid2-cr", makeSub("cap-reg-pid2-cr", map[string]any{"tmux_place": baseTmux(map[string]any{"pane_id": "%PNEAA\rPNEBB"})}), "exact member tmux_place.pane_id with lone CR"},
+		{"capabilities-cr", "cap-reg-cap-cr", makeSub("cap-reg-cap-cr", map[string]any{"capabilities": []string{"aside", "CAPAA\rCAPBB"}}), "exact member capabilities with lone CR"},
+		{"session-id-cr", "SESIDAA\rSESIDBB", makeSub("SESIDAA\rSESIDBB", nil), "exact session_id with lone CR"},
+		{"topic-leading-gt-cr", "cap-reg-top-gt", makeSub("cap-reg-top-gt", map[string]any{"topics": []string{">.LEADAA\rLEADBB"}}), "leading > topic with lone CR"},
+		{"topic-dispatch-gt-cr", "cap-reg-top-dgt", makeSub("cap-reg-top-dgt", map[string]any{"topics": []string{"notifications.dispatch.>.TOPAA\rTOPBB"}}), "census 2.3 topic notifications.dispatch.>.<CR>"},
+	}
+
+	for _, tc := range cases {
+		caseID := fmt.Sprintf("%s/reg/%s", prefix, tc.name)
+		t0 := time.Now()
+		status, body, hdr, err := doJSON("POST", lst.url("/v1/interests/subscribe"), bearerHeaders(apiToken), tc.body)
+		dur := time.Since(t0).Milliseconds()
+		if err != nil {
+			return fmt.Errorf("%s: %w", caseID, err)
+		}
+		outcome := classifyRegistrationOutcome(status, body, tc.body)
+		rec.incStat(prefix + ":" + outcome)
+		if err := rec.record(buildFixture(caseID, lst.id, "real_api", "POST", "/v1/interests/subscribe", status, hdr, dur, outcome, tc.notes), body); err != nil {
+			return err
+		}
+	}
+
+	roleBody := map[string]any{
+		"session_id": "cap-reg-ord",
+		"role":       "ROLAA\rROLBB",
+	}
+	t0 := time.Now()
+	status, body, hdr, err := doJSON("POST", lst.url("/v1/roles/set"), bearerHeaders(apiToken), roleBody)
+	dur := time.Since(t0).Milliseconds()
+	if err != nil {
+		return err
+	}
+	roleOutcome := "refused"
+	if status >= 200 && status < 300 {
+		roleOutcome = "admitted"
+	}
+	rec.incStat(prefix + ":role-" + roleOutcome)
+	if err := rec.record(buildFixture(prefix+"/reg/role-cr", lst.id, "real_api", "POST", "/v1/roles/set", status, hdr, dur, roleOutcome, "exact role name with lone CR"), body); err != nil {
+		return err
+	}
+
+	if err := captureListenerCall(rec, lst.id, prefix+"/native/sessions-list-after-cr", "real_api", "GET", "/v1/sessions?include=unresponsive", lst.url("/v1/sessions?include=unresponsive"), bearerHeaders(apiToken), nil, ""); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, prefix+"/native/interests-list-after-cr", "real_api", "GET", "/v1/interests/", lst.url("/v1/interests/"), bearerHeaders(apiToken), nil, ""); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, prefix+"/native/interest-get-dgt", "real_api", "GET", "/v1/interests/{session_id}", lst.url("/v1/interests/cap-reg-top-dgt"), bearerHeaders(apiToken), nil, "verify stored topics for notifications.dispatch.>.<CR>"); err != nil {
+		return err
+	}
+
+	if err := captureDispatchCall(rec, disp.id, prefix+"/dispatch/agents-v1", "real_api", "GET", "/api/v1/agents", disp.url("/api/v1/agents"), personHeaders(), nil, ""); err != nil {
+		return err
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/dispatch/agents-v2", "real_api", "GET", "/api/v2/agents", disp.url("/api/v2/agents"), personHeaders(), nil, ""); err != nil {
+		return err
+	}
+	return captureRouteRosterRow(rec, disp.id, dbURL, prefix+"/db/route-roster-after-cr", "real_api", "stored route_roster after CR registrations")
+}
+
+func captureNativeRefusalBoundaries(
+	role string,
+	lst *runningListener,
+	disp *runningDispatch,
+	natsURL, apiToken, tokenFile, issueKey string,
+	rec *recorder,
+) error {
+	prefix := strings.ToLower(role)
+	nc, err := nats.Connect(natsURL)
+	if err != nil {
+		return fmt.Errorf("connect NATS for KV seeding: %w", err)
+	}
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		return err
+	}
+	interestsKV, err := js.KeyValue("envoy_interests")
+	if err != nil {
+		return fmt.Errorf("open envoy_interests: %w", err)
+	}
+	sessionsKV, err := js.KeyValue("envoy_sessions")
+	if err != nil {
+		return fmt.Errorf("open envoy_sessions: %w", err)
+	}
+	rolesKV, err := js.KeyValue("envoy_roles")
+	if err != nil {
+		return fmt.Errorf("open envoy_roles: %w", err)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	seedLiveSession := func(sid string) error {
+		raw, err := json.Marshal(map[string]any{
+			"session_id":   sid,
+			"port":         0,
+			"machine_id":   "cap-seed-machine",
+			"dir":          "/work/seeded",
+			"title":        "clean seeded session",
+			"capabilities": []string{"aside"},
+			"updated_at":   nowMs,
+			"projects":     []string{},
+		})
+		if err != nil {
+			return err
+		}
+		_, err = sessionsKV.Put(sid, raw)
+		return err
+	}
+
+	const sidBoundSession = "cap-p02-bound-sid"
+	if err := seedLiveSession(sidBoundSession); err != nil {
+		return err
+	}
+	boundSidRaw, _ := json.Marshal(map[string]any{
+		"session_id": "DECSIDAA\rDECSIDBB",
+		"machine_id": "cap-seed-machine",
+		"dir":        "/work",
+		"topics":     []string{"notifications.agent." + sidBoundSession},
+		"updated_at": nowMs,
+	})
+	if _, err := interestsKV.Put(sidBoundSession, boundSidRaw); err != nil {
+		return err
+	}
+
+	const sidBoundMachine = "cap-p02-bound-mid"
+	if err := seedLiveSession(sidBoundMachine); err != nil {
+		return err
+	}
+	boundMidRaw, _ := json.Marshal(map[string]any{
+		"session_id": sidBoundMachine,
+		"machine_id": "DECMIDAA\rDECMIDBB",
+		"dir":        "/work",
+		"topics":     []string{},
+		"updated_at": nowMs,
+		"stopped":    true,
+	})
+	if _, err := interestsKV.Put(sidBoundMachine, boundMidRaw); err != nil {
+		return err
+	}
+
+	const sidLayoutGen = "cap-p02-layout-gen"
+	if err := seedLiveSession(sidLayoutGen); err != nil {
+		return err
+	}
+	layoutGenRaw, _ := json.Marshal(map[string]any{
+		"chunked": map[string]any{
+			"generation": "GENAA\rGENBB",
+			"chunks":     1,
+			"bytes":      10,
+			"sha256":     strings.Repeat("0", 64),
+		},
+	})
+	if _, err := interestsKV.Put(sidLayoutGen, layoutGenRaw); err != nil {
+		return err
+	}
+
+	const sidLayoutSHA = "cap-p02-layout-sha"
+	if err := seedLiveSession(sidLayoutSHA); err != nil {
+		return err
+	}
+	layoutSHARaw, _ := json.Marshal(map[string]any{
+		"chunked": map[string]any{
+			"generation": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+			"chunks":     1,
+			"bytes":      10,
+			"sha256":     "SHAAA\rSHABB",
+		},
+	})
+	if _, err := interestsKV.Put(sidLayoutSHA, layoutSHARaw); err != nil {
+		return err
+	}
+
+	const sidLayoutSHAMix = "cap-p02-layout-shamix"
+	if err := seedLiveSession(sidLayoutSHAMix); err != nil {
+		return err
+	}
+	layoutSHAMixRaw, _ := json.Marshal(map[string]any{
+		"chunked": map[string]any{
+			"generation": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+			"chunks":     1,
+			"bytes":      10,
+			"sha256":     "SHAMXAA\rSHAMXBB\r\nSHAMXCC",
+		},
+	})
+	if _, err := interestsKV.Put(sidLayoutSHAMix, layoutSHAMixRaw); err != nil {
+		return err
+	}
+
+	const slotDRole = "cap-slotd-role"
+	slotDRaw, _ := json.Marshal(map[string]any{
+		"holder_session_id":   "RHOLDAA\rRHOLDBB",
+		"claimed_at":          nowMs,
+		"previous_session_id": "",
+	})
+	if _, err := rolesKV.Put(slotDRole, slotDRaw); err != nil {
+		return err
+	}
+
+	for _, target := range []struct {
+		label string
+		sid   string
+	}{
+		{"bound-sid", sidBoundSession},
+		{"bound-mid", sidBoundMachine},
+		{"layout-gen", sidLayoutGen},
+		{"layout-sha", sidLayoutSHA},
+		{"layout-shamix", sidLayoutSHAMix},
+	} {
+		if err := captureListenerCall(rec, lst.id, prefix+"/p02/"+target.label+"/interests-get", "direct_kv_fixture", "GET", "/v1/interests/{session_id}", lst.url("/v1/interests/"+target.sid), bearerHeaders(apiToken), nil, "clean requested key encountering malformed stored record"); err != nil {
+			return err
+		}
+		if err := captureListenerCall(rec, lst.id, prefix+"/p02/"+target.label+"/registry-get", "direct_kv_fixture", "GET", "/v1/registry/{session_id}", lst.url("/v1/registry/"+target.sid), bearerHeaders(apiToken), nil, "clean requested key encountering malformed stored interest via registry read"); err != nil {
+			return err
+		}
+	}
+
+	if err := captureDispatchCall(rec, disp.id, prefix+"/p02/layout-sha/dispatch-unsubscribe", "direct_kv_fixture", "DELETE", "/api/v1/issues/{key}/subscribers/{session_id}", disp.url("/api/v1/issues/"+issueKey+"/subscribers/"+sidLayoutSHA), personHeaders(), nil, "real Dispatch client reading malformed Layout.SHA256 from native listener"); err != nil {
+		return err
+	}
+
+	const dmSession = "cap-p02-dmode"
+	if status, _, _, err := doJSON("POST", lst.url("/v1/interests/subscribe"), bearerHeaders(apiToken), map[string]any{
+		"session_id":   dmSession,
+		"dir":          "/work/dmode",
+		"title":        "DMTITAA\rDMTITBB",
+		"topics":       []string{"notifications.team.capture"},
+		"capabilities": []string{"aside"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-dm-1"},
+	}); err != nil || status != http.StatusOK {
+		return fmt.Errorf("register delivery-mode session: status=%d err=%v", status, err)
+	}
+
+	dispatchToken, err := readTokenFile(tokenFile)
+	if err != nil {
+		return err
+	}
+	unadvPayload := `{"delivery":{"mode":"steer"}}`
+	if err := captureListenerCall(rec, lst.id, prefix+"/p02/delivery-mode-unadvertised", "real_api", "POST", "/v1/messages/send", lst.url("/v1/messages/send"), bearerHeaders(dispatchToken), map[string]any{
+		"source":         "dispatch",
+		"target_session": dmSession,
+		"message":        "capture unadvertised delivery mode",
+		"payload":        unadvPayload,
+	}, "verified ENVOY_DISPATCH_PRINCIPAL send hitting deliveryModeVerdictFor unadvertised branch"); err != nil {
+		return err
+	}
+	unreadPayload := `{"delivery":{"mode":"bogus"}}`
+	if err := captureListenerCall(rec, lst.id, prefix+"/p02/delivery-mode-unreadable", "real_api", "POST", "/v1/messages/send", lst.url("/v1/messages/send"), bearerHeaders(dispatchToken), map[string]any{
+		"source":         "dispatch",
+		"target_session": dmSession,
+		"message":        "capture unreadable delivery mode",
+		"payload":        unreadPayload,
+	}, "verified ENVOY_DISPATCH_PRINCIPAL send hitting deliveryModeVerdictFor unreadable branch"); err != nil {
+		return err
+	}
+
+	if err := captureListenerCall(rec, lst.id, prefix+"/p03/slot-d/role-get", "direct_kv_fixture", "GET", "/v1/roles/{role}", lst.url("/v1/roles/"+slotDRole), bearerHeaders(apiToken), nil, "seeded lone-CR holder_session_id in envoy_roles"); err != nil {
+		return err
+	}
+	keepFalse := false
+	if err := captureListenerCall(rec, lst.id, prefix+"/p03/slot-d/role-publish", "direct_kv_fixture", "POST", "/v1/messages/publish", lst.url("/v1/messages/publish"), bearerHeaders(dispatchToken), map[string]any{
+		"source":  "dispatch",
+		"topic":   "notifications.role." + slotDRole,
+		"message": "capture slot D role publish",
+		"keep":    &keepFalse,
+	}, "verified ENVOY_DISPATCH_PRINCIPAL publish to role with seeded lone-CR holder"); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, prefix+"/p03/slot-d/role-send", "direct_kv_fixture", "POST", "/v1/messages/send", lst.url("/v1/messages/send"), bearerHeaders(dispatchToken), map[string]any{
+		"source":         "dispatch",
+		"target_session": "cap-slotd-gone-target",
+		"role":           slotDRole,
+		"message":        "capture slot D role-marked send",
+	}, "verified ENVOY_DISPATCH_PRINCIPAL role-marked send with seeded lone-CR holder"); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func captureClaimSuite(
+	role string,
+	lst *runningListener,
+	disp *runningDispatch,
+	gate *claimGateProxy,
+	dbURL, apiToken string,
+	st *suiteState,
+	rec *recorder,
+) error {
+	prefix := strings.ToLower(role)
+	for _, s := range []struct {
+		id, title string
+	}{
+		{"cap-clm-one", "worker one"},
+		{"cap-clm-two", "worker two"},
+		{"cap-clm-contender", "contender"},
+		{"cap-clm-livetit", "LIVETITAA\rLIVETITBB"},
+	} {
+		status, _, _, err := doJSON("POST", lst.url("/v1/interests/subscribe"), bearerHeaders(apiToken), map[string]any{
+			"session_id":   s.id,
+			"dir":          "/work/claim",
+			"title":        s.title,
+			"topics":       []string{"notifications.team.capture"},
+			"capabilities": []string{"aside"},
+			"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + s.id},
+		})
+		if err != nil || status != http.StatusOK {
+			return fmt.Errorf("register claim session %s: status=%d err=%v", s.id, status, err)
+		}
+	}
+
+	liveIssue, err := createIssue(disp, st.projectKey, "Capture live title claim "+role)
+	if err != nil {
+		return err
+	}
+	if status, _, _, err := doJSON("PUT", disp.url("/api/v2/issues/"+liveIssue+"/claim"), agentHeaders(disp.agentToken, "", ""), map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "cap-clm-livetit"},
+	}); err != nil || status != http.StatusOK {
+		return fmt.Errorf("seed live-title claim: status=%d err=%v", status, err)
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/claim/issue-claimed-live-title-cr", "real_api", "PUT", "/api/v2/issues/{key}/claim", disp.url("/api/v2/issues/"+liveIssue+"/claim"), agentHeaders(disp.agentToken, "cap-k-live-"+prefix, ""), map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "cap-clm-contender"},
+	}, "live listener title holding lone CR"); err != nil {
+		return err
+	}
+
+	key := st.contendedIssueKey
+	runContendedRace := func(caseName, idemKey, prefer string) error {
+		if status, _, _, err := doJSON("DELETE", disp.url("/api/v1/issues/"+key+"/claim"), personHeaders(), nil); err != nil || status != http.StatusOK {
+			return fmt.Errorf("reset release %s: status=%d err=%v", caseName, status, err)
+		}
+		if status, _, _, err := doJSON("POST", disp.url("/api/v1/issues/"+key+"/claim"), agentHeaders(disp.agentToken, "", ""), map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "cap-clm-one"},
+		}); err != nil || status != http.StatusOK {
+			return fmt.Errorf("seed holder one %s: status=%d err=%v", caseName, status, err)
+		}
+
+		g1, g2 := gate.armTwo()
+		defer gate.disarm()
+
+		reqBody := map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "cap-clm-contender"},
+		}
+		st.contendedBody = reqBody
+
+		type result struct {
+			status int
+			body   []byte
+			hdr    http.Header
+			dur    int64
+			err    error
+		}
+		done := make(chan result, 1)
+		go func() {
+			t0 := time.Now()
+			s, b, h, e := doJSON("PUT", disp.url("/api/v2/issues/"+key+"/claim"), agentHeaders(disp.agentToken, idemKey, prefer), reqBody)
+			done <- result{s, b, h, time.Since(t0).Milliseconds(), e}
+		}()
+
+		if err := g1.waitEntered(15 * time.Second); err != nil {
+			return fmt.Errorf("%s lookup #1: %w", caseName, err)
+		}
+		if status, _, _, err := doJSON("DELETE", disp.url("/api/v1/issues/"+key+"/claim"), personHeaders(), nil); err != nil || status != http.StatusOK {
+			g1.release()
+			g2.release()
+			return fmt.Errorf("%s release #1: status=%d err=%v", caseName, status, err)
+		}
+		if status, _, _, err := doJSON("POST", disp.url("/api/v1/issues/"+key+"/claim"), agentHeaders(disp.agentToken, "", ""), map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "cap-clm-two"},
+		}); err != nil || status != http.StatusOK {
+			g1.release()
+			g2.release()
+			return fmt.Errorf("%s move to two: status=%d err=%v", caseName, status, err)
+		}
+		g1.release()
+
+		if err := g2.waitEntered(15 * time.Second); err != nil {
+			return fmt.Errorf("%s lookup #2: %w", caseName, err)
+		}
+		if status, _, _, err := doJSON("DELETE", disp.url("/api/v1/issues/"+key+"/claim"), personHeaders(), nil); err != nil || status != http.StatusOK {
+			g2.release()
+			return fmt.Errorf("%s release #2: status=%d err=%v", caseName, status, err)
+		}
+		if status, _, _, err := doJSON("POST", disp.url("/api/v1/issues/"+key+"/claim"), agentHeaders(disp.agentToken, "", ""), map[string]any{
+			"actor": map[string]any{
+				"kind": "session",
+				"id":   "CLMHOLDAA\rCLMHOLDBB",
+				"origin": map[string]any{
+					"session_title": "CLMORIGAA\rCLMORIGBB",
+				},
+			},
+		}); err != nil || status != http.StatusOK {
+			g2.release()
+			return fmt.Errorf("%s move to lone-CR holder: status=%d err=%v", caseName, status, err)
+		}
+		g2.release()
+
+		res := <-done
+		if res.err != nil {
+			return fmt.Errorf("%s request: %w", caseName, res.err)
+		}
+		if err := rec.record(buildFixture(prefix+"/claim/"+caseName+"-fresh", disp.id, "real_api", "PUT", "/api/v2/issues/{key}/claim", res.status, res.hdr, res.dur, codeOf(res.body), "real contended claim race with lone-CR final holder"), res.body); err != nil {
+			return err
+		}
+
+		for _, rep := range []struct {
+			label  string
+			prefer string
+		}{
+			{"replay-no-prefer", ""},
+			{"replay-prefer", preferRecipients},
+		} {
+			if err := captureDispatchCall(rec, disp.id, prefix+"/claim/"+caseName+"-"+rep.label, "real_api", "PUT", "/api/v2/issues/{key}/claim", disp.url("/api/v2/issues/"+key+"/claim"), agentHeaders(disp.agentToken, idemKey, rep.prefer), reqBody, "replay of stored CLAIM_CONTENDED"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	st.contendedKeyNoPrefer = "cap-clm-contend-nopref-" + prefix
+	if err := runContendedRace("contended-stored-nopref", st.contendedKeyNoPrefer, ""); err != nil {
+		return err
+	}
+	st.contendedKeyPrefer = "cap-clm-contend-pref-" + prefix
+	if err := runContendedRace("contended-stored-pref", st.contendedKeyPrefer, preferRecipients); err != nil {
+		return err
+	}
+
+	return captureRequestKeyRow(rec, disp.id, dbURL, st.contendedKeyNoPrefer, prefix+"/db/request-key-claim-contended", "real_api")
+}
+
+func captureUnconfiguredClaim503(roleLabel string, disp *runningDispatch, issueKey string, rec *recorder) error {
+	prefix := strings.ToLower(roleLabel)
+	body := map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "cap-clm-contender"},
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/claim/unconfigured-503-v1-post", "real_api", "POST", "/api/v1/issues/{key}/claim", disp.url("/api/v1/issues/"+issueKey+"/claim"), agentHeaders(disp.agentToken, "", ""), body, "unconfigured ENVOY_URL with W-seeded lone-CR holder"); err != nil {
+		return err
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/claim/unconfigured-503-v2-put", "real_api", "PUT", "/api/v2/issues/{key}/claim", disp.url("/api/v2/issues/"+issueKey+"/claim"), agentHeaders(disp.agentToken, "cap-unconf-"+prefix, ""), body, "unconfigured ENVOY_URL v2 PUT"); err != nil {
+		return err
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/claim/unconfigured-503-v1-delete", "real_api", "DELETE", "/api/v1/issues/{key}/claim", disp.url("/api/v1/issues/"+issueKey+"/claim"), agentHeaders(disp.agentToken, "", ""), body, "unconfigured ENVOY_URL v1 DELETE"); err != nil {
+		return err
+	}
+	return captureDispatchCall(rec, disp.id, prefix+"/claim/unconfigured-503-v2-delete", "real_api", "DELETE", "/api/v2/issues/{key}/claim", disp.url("/api/v2/issues/"+issueKey+"/claim"), agentHeaders(disp.agentToken, "cap-unconf-del-"+prefix, ""), body, "unconfigured ENVOY_URL v2 DELETE")
+}
+
+func captureNotRemovableSuite(
+	role string,
+	lst *runningListener,
+	disp *runningDispatch,
+	natsURL, dbURL, apiToken string,
+	st *suiteState,
+	rec *recorder,
+) error {
+	prefix := strings.ToLower(role)
+
+	const regSession = "cap-notrem-reg"
+	const regTopic = "notifications.dispatch.>.NOTREMAA\rNOTREMBB"
+	t0 := time.Now()
+	status, subBody, hdr, err := doJSON("POST", lst.url("/v1/interests/subscribe"), bearerHeaders(apiToken), map[string]any{
+		"session_id":   regSession,
+		"dir":          "/work/notrem",
+		"title":        "notrem native attempt",
+		"topics":       []string{regTopic},
+		"capabilities": []string{"aside"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-notrem-1"},
+	})
+	dur := time.Since(t0).Milliseconds()
+	if err != nil {
+		return err
+	}
+	admitted := responseContainsTopic(subBody, regTopic)
+	outcome := "not_admitted"
+	if status == http.StatusOK && admitted {
+		outcome = "admitted_in_row"
+	}
+	if err := rec.record(buildFixture(prefix+"/not-removable/native-register-attempt", lst.id, "real_api", "POST", "/v1/interests/subscribe", status, hdr, dur, outcome, "empirical native admission test for notifications.dispatch.>.<CR>"), subBody); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, prefix+"/not-removable/native-interest-read", "real_api", "GET", "/v1/interests/{session_id}", lst.url("/v1/interests/"+regSession), bearerHeaders(apiToken), nil, "confirm actual stored topics after native registration"); err != nil {
+		return err
+	}
+
+	if admitted {
+		if err := captureFourRemovalRoutes(prefix+"/not-removable/registered", "real_api", disp, st.issueKey, st.docID, regSession, rec, nil); err != nil {
+			return err
+		}
+	} else {
+		rec.addNote(fmt.Sprintf("%s: native listener did not retain notifications.dispatch.>.<CR> in stored topics (status=%d); not fabricating admitted registration", role, status))
+	}
+
+	// Legacy row is written directly to KV without registration so listener admission cannot drop or rewrite it.
+	nc, err := nats.Connect(natsURL)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		return err
+	}
+	interestsKV, err := js.KeyValue("envoy_interests")
+	if err != nil {
+		return err
+	}
+
+	const legacySession = "cap-notrem-legacy"
+	st.notRemLegacySession = legacySession
+	legacyRaw, _ := json.Marshal(map[string]any{
+		"session_id": legacySession,
+		"machine_id": "cap-legacy-machine",
+		"dir":        "/work/legacy",
+		"topics":     []string{"notifications.dispatch.>.LEGTOPAA\rLEGTOPBB"},
+		"updated_at": time.Now().UnixMilli(),
+	})
+	if _, err := interestsKV.Put(legacySession, legacyRaw); err != nil {
+		return err
+	}
+	if err := captureListenerCall(rec, lst.id, prefix+"/not-removable/legacy-kv-interest-read", "direct_kv_legacy_no_reregister", "GET", "/v1/interests/{session_id}", lst.url("/v1/interests/"+legacySession), bearerHeaders(apiToken), nil, "direct-seeded legacy interest row read without re-registration"); err != nil {
+		return err
+	}
+
+	if err := captureFourRemovalRoutes(prefix+"/not-removable/legacy-kv", "direct_kv_legacy_no_reregister", disp, st.issueKey, st.docID, legacySession, rec, st); err != nil {
+		return err
+	}
+
+	const v1KeySession = "cap-notrem-v1key"
+	v1KeyRaw, _ := json.Marshal(map[string]any{
+		"session_id": v1KeySession,
+		"machine_id": "cap-legacy-machine",
+		"dir":        "/work/v1key",
+		"topics":     []string{"notifications.dispatch.issue.KEYAA\rKEYBB.*"},
+		"updated_at": time.Now().UnixMilli(),
+	})
+	if _, err := interestsKV.Put(v1KeySession, v1KeyRaw); err != nil {
+		return err
+	}
+	beforeKeys, err := countRequestKeys(dbURL)
+	if err != nil {
+		return err
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/not-removable/v1-encoded-cr-issue-key", "direct_kv_legacy_no_reregister", "DELETE", "/api/v1/issues/{key}/subscribers/{session_id}", disp.url("/api/v1/issues/KEYAA%0DKEYBB/subscribers/"+v1KeySession), personHeaders(), nil, "unkeyed v1 percent-encoded CR issue key; check Link header and zero request_keys row"); err != nil {
+		return err
+	}
+	afterKeys, err := countRequestKeys(dbURL)
+	if err != nil {
+		return err
+	}
+	rec.addNote(fmt.Sprintf("%s v1-encoded-cr-issue-key request_keys count before=%d after=%d", role, beforeKeys, afterKeys))
+
+	return captureRequestKeyRow(rec, disp.id, dbURL, st.notRemV2IssueKeyNoPref, prefix+"/db/request-key-not-removable-issue", "direct_kv_legacy_no_reregister")
+}
+
+func captureFourRemovalRoutes(
+	casePrefix, seeding string,
+	disp *runningDispatch,
+	issueKey, docID, sessionID string,
+	rec *recorder,
+	saveKeys *suiteState,
+) error {
+	if err := captureDispatchCall(rec, disp.id, casePrefix+"/v1-issue", seeding, "DELETE", "/api/v1/issues/{key}/subscribers/{session_id}", disp.url("/api/v1/issues/"+issueKey+"/subscribers/"+sessionID), personHeaders(), nil, ""); err != nil {
+		return err
+	}
+	if err := captureDispatchCall(rec, disp.id, casePrefix+"/v1-artifact", seeding, "DELETE", "/api/v1/artifacts/{id}/subscribers/{session_id}", disp.url("/api/v1/artifacts/"+docID+"/subscribers/"+sessionID), personHeaders(), nil, ""); err != nil {
+		return err
+	}
+
+	keyPrefix := sanitizeFile(casePrefix)
+	routes := []struct {
+		kind      string
+		urlTmpl   string
+		targetURL string
+		saveNo    *string
+		savePref  *string
+	}{
+		{"v2-issue", "/api/v2/issues/{key}/subscribers/{session_id}", disp.url("/api/v2/issues/" + issueKey + "/subscribers/" + sessionID), ptrIf(saveKeys, func(s *suiteState) *string { return &s.notRemV2IssueKeyNoPref }), ptrIf(saveKeys, func(s *suiteState) *string { return &s.notRemV2IssueKeyPref })},
+		{"v2-artifact", "/api/v2/artifacts/{id}/subscribers/{session_id}", disp.url("/api/v2/artifacts/" + docID + "/subscribers/" + sessionID), ptrIf(saveKeys, func(s *suiteState) *string { return &s.notRemV2DocKeyNoPref }), ptrIf(saveKeys, func(s *suiteState) *string { return &s.notRemV2DocKeyPref })},
+	}
+
+	for _, rt := range routes {
+		for _, mode := range []struct {
+			name   string
+			prefer string
+			save   *string
+		}{
+			{"nopref", "", rt.saveNo},
+			{"pref", preferRecipients, rt.savePref},
+		} {
+			idem := "cap-" + keyPrefix + "-" + rt.kind + "-" + mode.name
+			if mode.save != nil {
+				*mode.save = idem
+			}
+			if err := captureDispatchCall(rec, disp.id, casePrefix+"/"+rt.kind+"-"+mode.name+"-fresh", seeding, "DELETE", rt.urlTmpl, rt.targetURL, personKeyedHeaders(idem, mode.prefer), nil, "fresh keyed NOT_REMOVABLE"); err != nil {
+				return err
+			}
+			if err := captureDispatchCall(rec, disp.id, casePrefix+"/"+rt.kind+"-"+mode.name+"-replay-nopref", seeding, "DELETE", rt.urlTmpl, rt.targetURL, personKeyedHeaders(idem, ""), nil, "replay without Prefer"); err != nil {
+				return err
+			}
+			if err := captureDispatchCall(rec, disp.id, casePrefix+"/"+rt.kind+"-"+mode.name+"-replay-pref", seeding, "DELETE", rt.urlTmpl, rt.targetURL, personKeyedHeaders(idem, preferRecipients), nil, "replay with Prefer"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func captureWKeyReplaysOnB(bDisp *runningDispatch, wState suiteState, rec *recorder) error {
+	for _, item := range []struct {
+		label     string
+		method    string
+		urlTmpl   string
+		targetURL string
+		headers   func(idem, prefer string) http.Header
+		body      any
+		idem      string
+	}{
+		{"claim-contended-nopref", "PUT", "/api/v2/issues/{key}/claim", bDisp.url("/api/v2/issues/" + wState.contendedIssueKey + "/claim"), func(k, p string) http.Header { return agentHeaders(bDisp.agentToken, k, p) }, wState.contendedBody, wState.contendedKeyNoPrefer},
+		{"claim-contended-pref", "PUT", "/api/v2/issues/{key}/claim", bDisp.url("/api/v2/issues/" + wState.contendedIssueKey + "/claim"), func(k, p string) http.Header { return agentHeaders(bDisp.agentToken, k, p) }, wState.contendedBody, wState.contendedKeyPrefer},
+		{"not-removable-v2-issue-nopref", "DELETE", "/api/v2/issues/{key}/subscribers/{session_id}", bDisp.url("/api/v2/issues/" + wState.issueKey + "/subscribers/" + wState.notRemLegacySession), personKeyedHeaders, nil, wState.notRemV2IssueKeyNoPref},
+		{"not-removable-v2-issue-pref", "DELETE", "/api/v2/issues/{key}/subscribers/{session_id}", bDisp.url("/api/v2/issues/" + wState.issueKey + "/subscribers/" + wState.notRemLegacySession), personKeyedHeaders, nil, wState.notRemV2IssueKeyPref},
+		{"not-removable-v2-artifact-nopref", "DELETE", "/api/v2/artifacts/{id}/subscribers/{session_id}", bDisp.url("/api/v2/artifacts/" + wState.docID + "/subscribers/" + wState.notRemLegacySession), personKeyedHeaders, nil, wState.notRemV2DocKeyNoPref},
+		{"not-removable-v2-artifact-pref", "DELETE", "/api/v2/artifacts/{id}/subscribers/{session_id}", bDisp.url("/api/v2/artifacts/" + wState.docID + "/subscribers/" + wState.notRemLegacySession), personKeyedHeaders, nil, wState.notRemV2DocKeyPref},
+	} {
+		if item.idem == "" {
+			continue
+		}
+		if err := captureDispatchCall(rec, bDisp.id, "b-replay-w/"+item.label+"/no-prefer", "real_api", item.method, item.urlTmpl, item.targetURL, item.headers(item.idem, ""), item.body, "B replaying W-stored key without Prefer"); err != nil {
+			return err
+		}
+		if err := captureDispatchCall(rec, bDisp.id, "b-replay-w/"+item.label+"/prefer", "real_api", item.method, item.urlTmpl, item.targetURL, item.headers(item.idem, preferRecipients), item.body, "B replaying W-stored key with Prefer"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func captureRawRetryAfterBound(role, commit, dispatchBin, artifact, pgURL, workDir, logsDir string, rec *recorder) error {
+	prefix := strings.ToLower(role)
+	dbURL, dropDB, err := createIsolatedDB(pgURL, "l3242_cap_ra_"+prefix)
+	if err != nil {
+		return err
+	}
+	defer dropDB()
+
+	// Raw TCP writes a literal lone CR inside Retry-After because Go's net/http server rewrites or rejects CR in response headers.
+	body := `{"code":"refilling","error":"listener refilling"}` + "\n"
+	wireResp := fmt.Sprintf("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 5\rRAWAITAA\rRAWAITBB\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	var tcpHits atomic.Int64
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			tcpHits.Add(1)
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				br := bufio.NewReader(c)
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+				}
+				_, _ = c.Write([]byte(wireResp))
+			}(conn)
+		}
+	}()
+	defer ln.Close()
+
+	tcpURL := "http://" + ln.Addr().String()
+	if err := rec.record(fixtureRecord{
+		CaseID:         prefix + "/retry-after-bound/raw-tcp-wire",
+		BuildRole:      role,
+		SourceCommit:   commit,
+		BinarySHA256:   mustFileSHA256(dispatchBin),
+		BinaryArtifact: artifact,
+		Seeding:        "raw_tcp_fixture",
+		Command:        "raw TCP listener writing HTTP/1.1 503 with lone CR in Retry-After",
+		Method:         "GET",
+		URLTemplate:    "/v1/sessions?include=unresponsive",
+		Status:         503,
+		ContentType:    "message/http",
+		Outcome:        "raw_wire_sent",
+		Notes:          "proves raw wire CR reached Go net/http client without Go HTTP server header sanitization",
+	}, []byte(wireResp)); err != nil {
+		return err
+	}
+
+	disp, err := startDispatch(dispatchStart{
+		role:        role,
+		commit:      commit,
+		binary:      dispatchBin,
+		artifact:    artifact,
+		databaseURL: dbURL,
+		natsURL:     "",
+		envoyURL:    tcpURL,
+		envoyToken:  "cap-raw-tcp-token",
+		signingKey:  randomHex(32),
+		workDir:     workDir,
+		logPath:     filepath.Join(logsDir, prefix+"-dispatch-retry-after.log"),
+		rec:         rec,
+	})
+	if err != nil {
+		return err
+	}
+	defer disp.stop()
+
+	if err := captureDispatchCall(rec, disp.id, prefix+"/retry-after-bound/agents-v1", "raw_tcp_fixture", "GET", "/api/v1/agents", disp.url("/api/v1/agents"), personHeaders(), nil, fmt.Sprintf("tcp_hits=%d", tcpHits.Load())); err != nil {
+		return err
+	}
+	if err := captureDispatchCall(rec, disp.id, prefix+"/retry-after-bound/agents-v2", "raw_tcp_fixture", "GET", "/api/v2/agents", disp.url("/api/v2/agents"), personHeaders(), nil, fmt.Sprintf("tcp_hits=%d", tcpHits.Load())); err != nil {
+		return err
+	}
+	if tcpHits.Load() < 1 {
+		return fmt.Errorf("%s retry-after TCP fixture received 0 requests", role)
+	}
+	return captureRouteRosterRow(rec, disp.id, dbURL, prefix+"/retry-after-bound/route-roster-row", "raw_tcp_fixture", fmt.Sprintf("Bound proof: row stored with answered=false reason=unreachable retry_after='' tcp_hits=%d", tcpHits.Load()))
+}
+
+type listenerStart struct {
+	role      string
+	commit    string
+	binary    string
+	artifact  string
+	natsURL   string
+	machineID string
+	apiToken  string
+	issuerURL string
+	logPath   string
+	rec       *recorder
+}
+
+type runningListener struct {
+	cmd     *exec.Cmd
+	baseURL string
+	id      binaryIdentity
+	logFile *os.File
+}
+
+func (l *runningListener) url(path string) string { return l.baseURL + path }
+
+func (l *runningListener) stop() {
+	if l == nil || l.cmd == nil || l.cmd.Process == nil {
+		return
+	}
+	_ = l.cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		_ = l.cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = l.cmd.Process.Kill()
+		<-done
+	}
+	if l.logFile != nil {
+		_ = l.logFile.Close()
+	}
+}
+
+func startListener(opts listenerStart) (*runningListener, error) {
+	ln, fdFile, port, err := holdLoopbackPort()
+	if err != nil {
+		return nil, err
+	}
+	defer ln.Close()
+
+	logFile, err := os.Create(opts.logPath)
+	if err != nil {
+		_ = fdFile.Close()
+		return nil, err
+	}
+	cmd := exec.Command(opts.binary)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.ExtraFiles = []*os.File{fdFile}
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=/nonexistent",
+		"PORT=" + strconv.Itoa(port),
+		"ENVOY_LISTEN_FD=3",
+		"ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=" + opts.machineID,
+		"NATS_URLS=" + opts.natsURL,
+		"ENVOY_API_TOKEN=" + opts.apiToken,
+		"ENVOY_OIDC_ISSUER=" + opts.issuerURL,
+		"ENVOY_OIDC_AUDIENCE=" + dispatchAudience,
+		"ENVOY_DISPATCH_PRINCIPAL=" + dispatchSubject,
+	}
+
+	t0 := time.Now()
+	if err := cmd.Start(); err != nil {
+		_ = fdFile.Close()
+		_ = logFile.Close()
+		return nil, fmt.Errorf("start listener %s: %w", opts.role, err)
+	}
+	_ = fdFile.Close()
+
+	procExeSHA, err := sha256OfFile(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = logFile.Close()
+		return nil, fmt.Errorf("read /proc/%d/exe: %w", cmd.Process.Pid, err)
+	}
+	binSHA := mustFileSHA256(opts.binary)
+	if procExeSHA != binSHA {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = logFile.Close()
+		return nil, fmt.Errorf("listener %s /proc/exe sha=%s != binary sha=%s", opts.role, procExeSHA, binSHA)
+	}
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	rl := &runningListener{cmd: cmd, baseURL: baseURL, logFile: logFile}
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		status, _, _, err := doJSON("GET", baseURL+"/v1/sessions", bearerHeaders(opts.apiToken), nil)
+		if err == nil && status == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			rl.stop()
+			return nil, fmt.Errorf("listener %s did not become ready within 60s (last status=%d err=%v)", opts.role, status, err)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	startupMS := time.Since(t0).Milliseconds()
+	rl.id = binaryIdentity{
+		Role:           opts.role,
+		Program:        "envoy-listener",
+		SourceCommit:   opts.commit,
+		BinaryPath:     opts.binary,
+		BinarySHA256:   binSHA,
+		ProcExeSHA256:  procExeSHA,
+		ArtifactObject: opts.artifact,
+		HealthNote:     "listener /healthz has no commit field; process bound via /proc/<pid>/exe sha256",
+		StartupMS:      startupMS,
+	}
+	opts.rec.addBinary(rl.id)
+	fmt.Printf("started listener role=%s commit=%s sha256=%s startup_ms=%d\n", opts.role, opts.commit, binSHA, startupMS)
+	return rl, nil
+}
+
+type dispatchStart struct {
+	role        string
+	commit      string
+	binary      string
+	artifact    string
+	databaseURL string
+	natsURL     string
+	envoyURL    string
+	envoyToken  string
+	accountFile string
+	signingKey  string
+	agentToken  string
+	workDir     string
+	logPath     string
+	rec         *recorder
+}
+
+type runningDispatch struct {
+	cmd        *exec.Cmd
+	baseURL    string
+	agentToken string
+	id         binaryIdentity
+	logFile    *os.File
+}
+
+func (d *runningDispatch) url(path string) string { return d.baseURL + path }
+
+func (d *runningDispatch) stop() {
+	if d == nil || d.cmd == nil || d.cmd.Process == nil {
+		return
+	}
+	_ = d.cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		_ = d.cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		_ = d.cmd.Process.Kill()
+		<-done
+	}
+	if d.logFile != nil {
+		_ = d.logFile.Close()
+	}
+}
+
+func startDispatch(opts dispatchStart) (*runningDispatch, error) {
+	ln, fdFile, port, err := holdLoopbackPort()
+	if err != nil {
+		return nil, err
+	}
+	defer ln.Close()
+
+	homeDir, err := os.MkdirTemp(opts.workDir, "disp-home-*")
+	if err != nil {
+		_ = fdFile.Close()
+		return nil, err
+	}
+	logFile, err := os.Create(opts.logPath)
+	if err != nil {
+		_ = fdFile.Close()
+		return nil, err
+	}
+
+	agentToken := opts.agentToken
+	if agentToken == "" {
+		agentToken = randomHex(20)
+	}
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + homeDir,
+		"XDG_CONFIG_HOME=" + homeDir,
+		"XDG_DATA_HOME=" + homeDir,
+		"DATABASE_URL=" + opts.databaseURL,
+		"DISPATCH_LISTEN_HOST=127.0.0.1",
+		"DISPATCH_PORT=" + strconv.Itoa(port),
+		"DISPATCH_LISTEN_FD=3",
+		"DISPATCH_SERVER_URL=" + baseURL,
+		"DISPATCH_WEB_DIST=" + homeDir,
+		"DISPATCH_SIGNING_KEY=" + opts.signingKey,
+		"DISPATCH_IDENTITY=header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
+		"DISPATCH_AGENT_TOKEN=" + agentToken,
+	}
+	if opts.natsURL == "" {
+		env = append(env, "DISPATCH_NATS_DISABLED=1")
+	} else {
+		env = append(env, "NATS_URLS="+opts.natsURL)
+	}
+	if opts.envoyURL != "" {
+		env = append(env, "ENVOY_URL="+opts.envoyURL)
+		if opts.envoyToken != "" {
+			env = append(env, "ENVOY_TOKEN="+opts.envoyToken)
+		}
+		if opts.accountFile != "" {
+			env = append(env, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.accountFile)
+		}
+	}
+
+	cmd := exec.Command(opts.binary)
+	cmd.Dir = homeDir
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.ExtraFiles = []*os.File{fdFile}
+	cmd.Env = env
+
+	t0 := time.Now()
+	if err := cmd.Start(); err != nil {
+		_ = fdFile.Close()
+		_ = logFile.Close()
+		return nil, fmt.Errorf("start dispatch %s: %w", opts.role, err)
+	}
+	_ = fdFile.Close()
+
+	procExeSHA, err := sha256OfFile(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = logFile.Close()
+		return nil, err
+	}
+	binSHA := mustFileSHA256(opts.binary)
+	if procExeSHA != binSHA {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = logFile.Close()
+		return nil, fmt.Errorf("dispatch %s /proc/exe sha=%s != binary sha=%s", opts.role, procExeSHA, binSHA)
+	}
+
+	rd := &runningDispatch{cmd: cmd, baseURL: baseURL, agentToken: agentToken, logFile: logFile}
+	var healthCommit string
+	deadline := time.Now().Add(120 * time.Second)
+	for {
+		status, body, _, err := doJSON("GET", baseURL+"/healthz", nil, nil)
+		if err == nil && status == http.StatusOK {
+			var h struct {
+				OK     bool    `json:"ok"`
+				Commit *string `json:"commit"`
+			}
+			if json.Unmarshal(body, &h) == nil && h.OK {
+				if h.Commit != nil {
+					healthCommit = *h.Commit
+				}
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			rd.stop()
+			return nil, fmt.Errorf("dispatch %s did not become healthy within 120s (last status=%d err=%v)", opts.role, status, err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	startupMS := time.Since(t0).Milliseconds()
+	if healthCommit != opts.commit {
+		rd.stop()
+		return nil, fmt.Errorf("dispatch %s health commit=%q, want %q", opts.role, healthCommit, opts.commit)
+	}
+	rd.id = binaryIdentity{
+		Role:           opts.role,
+		Program:        "envoy-dispatch",
+		SourceCommit:   opts.commit,
+		BinaryPath:     opts.binary,
+		BinarySHA256:   binSHA,
+		ProcExeSHA256:  procExeSHA,
+		ArtifactObject: opts.artifact,
+		HealthCommit:   healthCommit,
+		StartupMS:      startupMS,
+	}
+	opts.rec.addBinary(rd.id)
+	fmt.Printf("started dispatch role=%s commit=%s health_commit=%s sha256=%s startup_ms=%d\n", opts.role, opts.commit, healthCommit, binSHA, startupMS)
+	return rd, nil
+}
+
+func startNATS(natsdBin, fixtureBin, workDir, logsDir, label string) (string, func(), error) {
+	storeDir := filepath.Join(workDir, "nats-store-"+label)
+	if err := os.MkdirAll(storeDir, 0o700); err != nil {
+		return "", nil, err
+	}
+	logPath := filepath.Join(logsDir, "nats-"+label+".log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		return "", nil, err
+	}
+	cmd := exec.Command(natsdBin, "-a", "127.0.0.1", "-p", "-1", "-store_dir", storeDir, "-envoy-stream")
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return "", nil, err
+	}
+	stop := func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = cmd.Wait()
+		_ = logFile.Close()
+	}
+
+	re := regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:[0-9]+)`)
+	var natsURL string
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		data, _ := os.ReadFile(logPath)
+		if bytes.Contains(data, []byte("natsd: provisioned ENVOY_NOTIFICATIONS")) {
+			if m := re.FindSubmatch(data); len(m) == 2 {
+				natsURL = "nats://" + string(m[1])
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			stop()
+			return "", nil, fmt.Errorf("natsd %s did not provision ENVOY_NOTIFICATIONS in 60s", label)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	fbLog, err := os.Create(filepath.Join(logsDir, "fixturebuckets-"+label+".log"))
+	if err != nil {
+		stop()
+		return "", nil, err
+	}
+	fbCmd := exec.Command(fixtureBin, "-url", natsURL, "-replicas", "1")
+	fbCmd.Stdout = fbLog
+	fbCmd.Stderr = fbLog
+	fbErr := fbCmd.Run()
+	_ = fbLog.Close()
+	if fbErr != nil {
+		stop()
+		return "", nil, fmt.Errorf("fixturebuckets %s: %w", label, fbErr)
+	}
+	return natsURL, stop, nil
+}
+
+func startIssuer(issuerBin, workDir, logsDir, label string) (string, string, func(), error) {
+	tokenFile := filepath.Join(workDir, "dispatch-oidc-token-"+label)
+	logPath := filepath.Join(logsDir, "issuer-"+label+".log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		return "", "", nil, err
+	}
+	cmd := exec.Command(issuerBin, "--token", fmt.Sprintf("%s=%s=%s", dispatchAudience, dispatchSubject, tokenFile))
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return "", "", nil, err
+	}
+	stop := func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = cmd.Wait()
+		_ = logFile.Close()
+	}
+
+	re := regexp.MustCompile(`issuer listening url=([^ \n]+)`)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		data, _ := os.ReadFile(logPath)
+		if m := re.FindSubmatch(data); len(m) == 2 {
+			if st, err := os.Stat(tokenFile); err == nil && st.Size() > 0 {
+				return string(m[1]), tokenFile, stop, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			stop()
+			return "", "", nil, fmt.Errorf("dev-oidc-issuer %s did not start in 30s", label)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+type lookupGate struct {
+	entered chan struct{}
+	letGo   chan struct{}
+	once    sync.Once
+}
+
+func newLookupGate() *lookupGate {
+	return &lookupGate{entered: make(chan struct{}), letGo: make(chan struct{})}
+}
+
+func (g *lookupGate) enter() {
+	select {
+	case <-g.entered:
+	default:
+		close(g.entered)
+	}
+	<-g.letGo
+}
+
+func (g *lookupGate) waitEntered(d time.Duration) error {
+	select {
+	case <-g.entered:
+		return nil
+	case <-time.After(d):
+		return fmt.Errorf("timed out waiting for gated registry lookup")
+	}
+}
+
+func (g *lookupGate) release() {
+	g.once.Do(func() { close(g.letGo) })
+}
+
+type claimGateProxy struct {
+	server *http.Server
+	ln     net.Listener
+	mu     sync.Mutex
+	gates  []*lookupGate
+	hits   int
+}
+
+func newClaimGateProxy(upstream string) *claimGateProxy {
+	target, _ := url.Parse(upstream)
+	rp := httputil.NewSingleHostReverseProxy(target)
+	p := &claimGateProxy{}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	p.ln = ln
+	p.server = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+				var g *lookupGate
+				p.mu.Lock()
+				if p.hits < len(p.gates) {
+					g = p.gates[p.hits]
+					p.hits++
+				}
+				p.mu.Unlock()
+				if g != nil {
+					g.enter()
+				}
+			}
+			rp.ServeHTTP(w, r)
+		}),
+	}
+	go func() { _ = p.server.Serve(ln) }()
+	return p
+}
+
+func (p *claimGateProxy) url() string { return "http://" + p.ln.Addr().String() }
+
+func (p *claimGateProxy) armTwo() (*lookupGate, *lookupGate) {
+	g1, g2 := newLookupGate(), newLookupGate()
+	p.mu.Lock()
+	p.gates = []*lookupGate{g1, g2}
+	p.hits = 0
+	p.mu.Unlock()
+	return g1, g2
+}
+
+func (p *claimGateProxy) disarm() {
+	p.mu.Lock()
+	gs := p.gates
+	p.gates = nil
+	p.hits = 0
+	p.mu.Unlock()
+	for _, g := range gs {
+		g.release()
+	}
+}
+
+func (p *claimGateProxy) close() {
+	p.disarm()
+	_ = p.server.Close()
+}
+
+func createIsolatedDB(adminURL, prefix string) (string, func(), error) {
+	parsed, err := url.Parse(adminURL)
+	if err != nil {
+		return "", nil, err
+	}
+	name := prefix + "_" + randomHex(6)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		return "", nil, err
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`create database %s template template1 strategy file_copy`, pgx.Identifier{name}.Sanitize())); err != nil {
+		return "", nil, err
+	}
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`alter database %s set jit = off`, pgx.Identifier{name}.Sanitize())); err != nil {
+		_, _ = conn.Exec(ctx, fmt.Sprintf(`drop database if exists %s with (force)`, pgx.Identifier{name}.Sanitize()))
+		return "", nil, err
+	}
+	parsed.Path = "/" + name
+	dbURL := parsed.String()
+	drop := func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer dcancel()
+		c, err := pgx.Connect(dctx, adminURL)
+		if err != nil {
+			return
+		}
+		defer c.Close(dctx)
+		_, _ = c.Exec(dctx, fmt.Sprintf(`drop database if exists %s with (force)`, pgx.Identifier{name}.Sanitize()))
+	}
+	return dbURL, drop, nil
+}
+
+func captureRouteRosterRow(rec *recorder, id binaryIdentity, dbURL, caseID, seeding, notes string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	var answered bool
+	var sessions []byte
+	var reason, retryAfter string
+	err = conn.QueryRow(ctx, `select answered, sessions, coalesce(reason, ''), coalesce(retry_after, '') from route_roster limit 1`).Scan(&answered, &sessions, &reason, &retryAfter)
+	if err != nil {
+		return fmt.Errorf("read route_roster (%s): %w", caseID, err)
+	}
+	snapshot, _ := json.Marshal(map[string]any{
+		"answered":    answered,
+		"reason":      reason,
+		"retry_after": retryAfter,
+		"sessions":    json.RawMessage(sessions),
+	})
+	return rec.record(fixtureRecord{
+		CaseID:         caseID,
+		BuildRole:      id.Role,
+		SourceCommit:   id.SourceCommit,
+		BinarySHA256:   id.BinarySHA256,
+		BinaryArtifact: id.ArtifactObject,
+		Seeding:        seeding,
+		Command:        "SQL select answered, sessions, reason, retry_after from route_roster",
+		Method:         "SQL",
+		URLTemplate:    "route_roster",
+		Status:         200,
+		ContentType:    "application/json",
+		Outcome:        fmt.Sprintf("answered=%t reason=%s retry_after_len=%d", answered, reason, len(retryAfter)),
+		Notes:          notes,
+	}, snapshot)
+}
+
+func captureRequestKeyRow(rec *recorder, id binaryIdentity, dbURL, idemKey, caseID, seeding string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	var status int
+	var method, path string
+	var headersJSON, response []byte
+	err = conn.QueryRow(ctx, `select coalesce(status, 0), method, path, coalesce(headers, '{}'::jsonb), coalesce(response, ''::bytea) from request_keys where idempotency_key = $1 limit 1`, idemKey).Scan(&status, &method, &path, &headersJSON, &response)
+	if err != nil {
+		return fmt.Errorf("read request_keys %s: %w", caseID, err)
+	}
+	snapshot, _ := json.Marshal(map[string]any{
+		"status":          status,
+		"method":          method,
+		"path_sha256":     sha256Hex([]byte(path)),
+		"headers":         json.RawMessage(headersJSON),
+		"response_bytes":  len(response),
+		"response_sha256": sha256Hex(response),
+		"response_raw":    string(response),
+	})
+	return rec.record(fixtureRecord{
+		CaseID:         caseID,
+		BuildRole:      id.Role,
+		SourceCommit:   id.SourceCommit,
+		BinarySHA256:   id.BinarySHA256,
+		BinaryArtifact: id.ArtifactObject,
+		Seeding:        seeding,
+		Command:        "SQL select status, method, path, headers, response from request_keys",
+		Method:         "SQL",
+		URLTemplate:    "request_keys",
+		Status:         status,
+		ContentType:    "application/json",
+		Outcome:        fmt.Sprintf("stored_status=%d", status),
+	}, snapshot)
+}
+
+func countRequestKeys(dbURL string) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close(ctx)
+	var n int
+	if err := conn.QueryRow(ctx, `select count(*) from request_keys`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func createIssue(disp *runningDispatch, project, title string) (string, error) {
+	status, body, _, err := doJSON("POST", disp.url("/api/v1/issues"), personHeaders(), map[string]any{
+		"project": project,
+		"title":   title,
+		"force":   true,
+	})
+	if err != nil || status != http.StatusCreated {
+		return "", fmt.Errorf("create issue in %s: status=%d err=%v", project, status, err)
+	}
+	var out struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.Key == "" {
+		return "", fmt.Errorf("decode created issue key: %w", err)
+	}
+	return out.Key, nil
+}
+
+func createProjectDoc(disp *runningDispatch, project, name, content string) (string, error) {
+	status, body, _, err := doJSON("POST", disp.url("/api/v1/projects/"+project+"/artifacts"), personHeaders(), map[string]any{
+		"name":    name,
+		"content": content,
+	})
+	if err != nil || status != http.StatusCreated {
+		return "", fmt.Errorf("create project doc %s: status=%d err=%v", name, status, err)
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.ID == "" {
+		return "", fmt.Errorf("decode created doc id: %w", err)
+	}
+	return out.ID, nil
+}
+
+func captureListenerCall(rec *recorder, id binaryIdentity, caseID, seeding, method, urlTmpl, fullURL string, hdr http.Header, body any, notes string) error {
+	t0 := time.Now()
+	status, respBody, respHdr, err := doJSON(method, fullURL, hdr, body)
+	dur := time.Since(t0).Milliseconds()
+	if err != nil {
+		return fmt.Errorf("%s: %w", caseID, err)
+	}
+	return rec.record(buildFixture(caseID, id, seeding, method, urlTmpl, status, respHdr, dur, codeOf(respBody), notes), respBody)
+}
+
+func captureDispatchCall(rec *recorder, id binaryIdentity, caseID, seeding, method, urlTmpl, fullURL string, hdr http.Header, body any, notes string) error {
+	return captureListenerCall(rec, id, caseID, seeding, method, urlTmpl, fullURL, hdr, body, notes)
+}
+
+func buildFixture(caseID string, id binaryIdentity, seeding, method, urlTmpl string, status int, hdr http.Header, durMS int64, outcome, notes string) fixtureRecord {
+	var names []string
+	safe := map[string]string{}
+	digests := map[string]string{}
+	for k, vals := range hdr {
+		names = append(names, k)
+		joined := strings.Join(vals, ", ")
+		// Hash Link and any CR-bearing header rather than echoing identifier values into manifests or logs.
+		if strings.EqualFold(k, "Link") || strings.ContainsRune(joined, '\r') || strings.Contains(strings.ToUpper(joined), "%0D") {
+			digests[k] = sha256Hex([]byte(joined))
+			if strings.EqualFold(k, "Link") {
+				safe["Link_has_percent0D"] = strconv.FormatBool(strings.Contains(strings.ToUpper(joined), "%0D"))
+				safe["Link_has_template_brace"] = strconv.FormatBool(strings.Contains(joined, "{key}"))
+			}
+		} else if slices.Contains([]string{"Content-Type", "Vary", "Preference-Applied", "Idempotency-Replayed", "Retry-After", "Deprecation", "Sunset"}, http.CanonicalHeaderKey(k)) {
+			safe[k] = joined
+		}
+	}
+	sort.Strings(names)
+	return fixtureRecord{
+		CaseID:         caseID,
+		BuildRole:      id.Role,
+		SourceCommit:   id.SourceCommit,
+		BinarySHA256:   id.BinarySHA256,
+		BinaryArtifact: id.ArtifactObject,
+		Seeding:        seeding,
+		Command:        fmt.Sprintf("%s %s (%s %s)", method, urlTmpl, id.Program, id.Role),
+		Method:         method,
+		URLTemplate:    urlTmpl,
+		Status:         status,
+		ContentType:    hdr.Get("Content-Type"),
+		HeaderNames:    names,
+		SafeHeaders:    safe,
+		HeaderDigests:  digests,
+		DurationMS:     durMS,
+		Outcome:        outcome,
+		Notes:          notes,
+	}
+}
+
+func doJSON(method, targetURL string, headers http.Header, body any) (int, []byte, http.Header, error) {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequest(method, targetURL, reader)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if body != nil && req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, resp.Header, err
+	}
+	return resp.StatusCode, raw, resp.Header, nil
+}
+
+func bearerHeaders(token string) http.Header {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+token)
+	return h
+}
+
+func personHeaders() http.Header {
+	h := http.Header{}
+	h.Set("X-Dispatch-User", personLogin)
+	return h
+}
+
+func personKeyedHeaders(idem, prefer string) http.Header {
+	h := personHeaders()
+	if idem != "" {
+		h.Set("Idempotency-Key", idem)
+	}
+	if prefer != "" {
+		h.Set("Prefer", prefer)
+	}
+	return h
+}
+
+func agentHeaders(token, idem, prefer string) http.Header {
+	h := bearerHeaders(token)
+	if idem != "" {
+		h.Set("Idempotency-Key", idem)
+	}
+	if prefer != "" {
+		h.Set("Prefer", prefer)
+	}
+	return h
+}
+
+func classifyRegistrationOutcome(status int, resp []byte, req map[string]any) string {
+	if status < 200 || status >= 300 {
+		return fmt.Sprintf("refused_%d", status)
+	}
+	var parsed struct {
+		Topics   []string `json:"topics"`
+		Warnings []string `json:"warnings"`
+	}
+	if json.Unmarshal(resp, &parsed) != nil {
+		return "admitted_nonjson"
+	}
+	reqTopics, _ := req["topics"].([]string)
+	dropped := false
+	for _, rt := range reqTopics {
+		if !slices.Contains(parsed.Topics, rt) {
+			dropped = true
+		}
+	}
+	switch {
+	case dropped && len(parsed.Warnings) > 0:
+		return fmt.Sprintf("dropped_with_warnings(%d)", len(parsed.Warnings))
+	case dropped:
+		return "dropped_silent"
+	case len(parsed.Warnings) > 0:
+		return fmt.Sprintf("admitted_with_warnings(%d)", len(parsed.Warnings))
+	default:
+		return "admitted"
+	}
+}
+
+func responseContainsTopic(resp []byte, topic string) bool {
+	var parsed struct {
+		Topics []string `json:"topics"`
+	}
+	if json.Unmarshal(resp, &parsed) != nil {
+		return false
+	}
+	return slices.Contains(parsed.Topics, topic)
+}
+
+func codeOf(raw []byte) string {
+	var m struct {
+		Code   string `json:"code"`
+		Reason string `json:"reason"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(raw, &m) == nil {
+		if m.Code != "" {
+			return m.Code
+		}
+		if m.Reason != "" {
+			return m.Reason
+		}
+		if m.Status != "" {
+			return m.Status
+		}
+	}
+	return ""
+}
+
+func shapeOfBytes(raw []byte, contentType string) any {
+	if len(raw) == 0 {
+		return "empty"
+	}
+	if strings.Contains(contentType, "json") || raw[0] == '{' || raw[0] == '[' {
+		var v any
+		if json.Unmarshal(raw, &v) == nil {
+			return shapeOfValue(v)
+		}
+	}
+	return fmt.Sprintf("bytes(%d)", len(raw))
+}
+
+func shapeOfValue(v any) any {
+	switch x := v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case float64:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		if len(x) == 0 {
+			return []any{}
+		}
+		return []any{shapeOfValue(x[0])}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = shapeOfValue(val)
+		}
+		return out
+	default:
+		return fmt.Sprintf("%T", v)
+	}
+}
+
+func holdLoopbackPort() (net.Listener, *os.File, int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	tcpLn := ln.(*net.TCPListener)
+	f, err := tcpLn.File()
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, 0, err
+	}
+	return ln, f, tcpLn.Addr().(*net.TCPAddr).Port, nil
+}
+
+func readTokenFile(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func readBuildTimings(path string) ([]buildTiming, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []buildTiming
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var bt buildTiming
+		if err := json.Unmarshal([]byte(line), &bt); err != nil {
+			return nil, err
+		}
+		out = append(out, bt)
+	}
+	return out, sc.Err()
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256OfFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func mustFileSHA256(path string) string {
+	s, err := sha256OfFile(path)
+	if err != nil {
+		return "unavailable"
+	}
+	return s
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func sanitizeFile(s string) string {
+	r := strings.NewReplacer("/", "__", " ", "_", ":", "_")
+	return r.Replace(s)
+}
+
+func ptrIf[T any](s *suiteState, fn func(*suiteState) *T) *T {
+	if s == nil {
+		return nil
+	}
+	return fn(s)
+}
