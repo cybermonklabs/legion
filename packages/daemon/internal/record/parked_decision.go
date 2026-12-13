@@ -63,11 +63,11 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 	if !QueuedRoot(root, lifecycle, gate) {
 		return false, nil
 	}
-	slots, err := store.Slots(ctx, tx)
+	holds, err := store.HoldsSlot(ctx, tx, root.Key)
 	if err != nil {
 		return false, err
 	}
-	return !slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key }), nil
+	return !holds, nil
 }
 
 // RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
