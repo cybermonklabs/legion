@@ -1,4 +1,4 @@
-packages/envoy/internal/cistore/cistore.go:70-266 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's State and every type it nests (Check, SettlementClaim, State, Status, Suite, checkRunID)
+packages/envoy/internal/cistore/cistore.go:72-295 at 49c6a355c8d3758573cd917e23fd7599fdb0198b, verbatim: main's State and every type it nests (Check, SettlementClaim, State, Status, Suite, checkRunID)
 // checkRunID is a GitHub check-run id. Records written before ids were
 // validated at ingress carry it as a decimal string; new records carry a
 // number. Id-less legacy checks omit the field when they are persisted again.
@@ -24,17 +24,23 @@ func (id *checkRunID) UnmarshalJSON(raw []byte) error {
 type Check struct {
 	Name       string     `json:"name,omitempty"`
 	CheckRunID checkRunID `json:"check_run_id,omitempty"`
-	// AppID keeps the posting App from the observation for a later listener to read.
-	// An earlier writer drops it, so restoring it alone must not invalidate a claim.
-	AppID string `json:"app_id,omitempty"`
-	// MergeWindow keeps a later listener's mark while the CheckRunID is unchanged.
-	// This build marks no run; keeping the field prevents its writes losing that fact.
-	MergeWindow bool   `json:"merge_window,omitempty"`
-	URL         string `json:"url"`
-	Status      string `json:"status"`     // queued|in_progress|completed
-	Conclusion  string `json:"conclusion"` // success|failure|... ("" until completed)
+	URL        string     `json:"url"`
+	Status     string     `json:"status"`     // queued|in_progress|completed
+	Conclusion string     `json:"conclusion"` // success|failure|... ("" until completed)
 	// ObservedAt orders observations of this run (completion, else start).
 	ObservedAt string `json:"observed_at"`
+	// AppID is the id of the GitHub App that posted the run, as the observation carries it
+	// (contracts.CIObservation.AppID), and empty where the observation named none. A listener or
+	// a Dispatch of an earlier release drops it at its next write of the record.
+	AppID string `json:"app_id,omitempty"`
+	// MergeWindow says the listener first wrote this run with the merge window's mark
+	// (mergeWindowRun, WithMergeWindowApp). The run is named contracts.MergeWindowCheck and its
+	// App matches that setting. The snapshot (Hash) leaves a marked run out.
+	// Every later write of the same CheckRunID keeps the stored mark, including an unmarked run.
+	// A Writer never first marks a run. A window run it discovers after a lost webhook is ordinary
+	// and can re-arm the head once. An earlier-release writer drops the mark, after which the same
+	// run remains ordinary even when a configured listener writes it again.
+	MergeWindow bool `json:"merge_window,omitempty"`
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -101,17 +107,30 @@ type Status struct {
 // SettlementClaim is the durable right to publish one settlement snapshot.
 // Claims prevent replicas from publishing the same episode concurrently.
 // Verify says the claim waits for a GitHub read before it publishes (verify.go),
-// which gives it a longer life before another replica may reclaim it
-// (claimWindow). A listener of an earlier release ignores the field and drops
-// it at its next write of the claim.
+// which gives it a longer life before another replica may reclaim it or take it
+// over (claimWindow). ID identifies that claim across refresh and takeover, even
+// if a deleted record is recreated with the same generation, snapshot and clock.
+// A verify request names that ID and generation; only their surviving claim may
+// adopt it. Claims with no request keep an empty ID. ClaimedAt is when the holder
+// last wrote the claim, at its claim, takeover (TakeOverClaim) or last refresh:
+// a takeover writes a later one to fence the earlier holder out.
+// An older writer drops fields it does not know. A missing ID proves no ownership.
+// ReclaimSettlement moves an unidentified claim's generation before a listener claims it again
+// with a fresh ID and request. With verify on, an older Dispatch that drops IDs settles no head.
 type SettlementClaim struct {
-	// ID keeps the holder identity a later listener gives a claim, so this build's
-	// writes do not lose it while the claim stands. This build mints no claim ID.
 	ID         string `json:"id,omitempty"`
 	Hash       string `json:"hash"`
 	Generation uint64 `json:"generation"`
 	ClaimedAt  int64  `json:"claimed_at"`
 	Verify     bool   `json:"verify,omitempty"`
+}
+
+// sameHolder reports whether c is the claim of claimID and generation as its holder last wrote
+// it at claimedAt. The ID names the claim's incarnation and ClaimedAt its holder within that ID,
+// which a refresh or a takeover rewrites. Callers add the snapshot and record checks their
+// transition requires.
+func (c *SettlementClaim) sameHolder(claimID string, generation uint64, claimedAt int64) bool {
+	return c != nil && c.ID == claimID && c.Generation == generation && c.ClaimedAt == claimedAt
 }
 
 // State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
@@ -131,10 +150,6 @@ type State struct {
 	EmittedCount   uint64            `json:"emitted_count"`
 	SettledEmitted bool              `json:"settled_emitted"`
 	Claim          *SettlementClaim  `json:"claim,omitempty"`
-	// SettledHash keeps the last published snapshot a later listener writes, so a
-	// settlement does not lose it to this build's writes. This build sets none;
-	// each change that re-arms the head clears it, even if the snapshot returns.
-	SettledHash string `json:"settled_hash,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -189,10 +204,22 @@ type State struct {
 	// verifyBackoffMax (verifyBackoffAfter). VerifyRetryAt is zero for a give-up made once the
 	// head's last observation was the bucket's TTL old: that head is given up for good, and its
 	// record expires. While the record still hashes to VerifyStopped and VerifyRetryAt has not
-	// come, no listener claims the head (verifyStopped); a new observation, which moves the
-	// snapshot, ends the stop at once. A listener of an earlier release drops all three at its
-	// next write.
+	// come, no listener claims the head (verifyStopped); a new observation that moves the snapshot,
+	// which is any but a run of the merge window's own (Check.MergeWindow), ends the stop at once.
+	// A listener of an earlier release drops all three at its next write.
 	VerifyStopped string `json:"verify_stopped,omitempty"`
 	VerifyStops   int    `json:"verify_stops,omitempty"`
 	VerifyRetryAt int64  `json:"verify_retry_at,omitempty"`
+	// SettledHash is the snapshot (Hash) of a published settlement verified by Dispatch.
+	// MarkSettled writes it after a Verify claim and preserves it across resettlements of that
+	// snapshot. A publication with verify off cannot establish it.
+	// Each of these changes clears it, whether or not the change re-arms anything: an ordinary
+	// check run, a suite or commit status change that re-arms the record, and any write that moves
+	// the snapshot (sealRecord). A change and its return therefore cannot preserve verification.
+	// A marked merge-window run keeps it, as do writes that change neither the snapshot nor the
+	// settlement: a claim, a verify answer, a run's App alone, a suite's listing alone, or a commit
+	// status's newer time in the same state. While SettledHash equals Hash, the summary loop can
+	// settle the head again without a verify request (resettles).
+	// An earlier-release writer drops it, which costs the next settlement a verify read.
+	SettledHash string `json:"settled_hash,omitempty"`
 }
