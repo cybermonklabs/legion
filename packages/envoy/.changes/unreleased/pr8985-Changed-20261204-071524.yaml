@@ -31,6 +31,10 @@ body: |-
   the follower reads. Each committed agent edit logs one `dispatch: agent edit` line with the
   whole reads and renders it made and the cause of each, so an operator can see which edits
   still read or render the whole document.
+
+  Full-document uploads keep unchanged interior elements without running their attribute and
+  child writers. Missing browser-default sentinels and null-attribute removal still take the
+  write path.
 time: 2026-12-04T07:15:24Z
 custom:
   Issue: pr8985

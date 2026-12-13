@@ -503,6 +503,7 @@ type attrVisit struct {
 	found        bool
 	matched      int
 	raw          map[string]any
+	updating     *crdt.YXmlElement
 	carried      carriedAttrs
 	entries      []attrEntry
 	object       map[string]any
@@ -614,7 +615,7 @@ func (v *attrVisit) emitEntry(entry attrEntry) {
 		v.entries = append(v.entries, entry)
 		return
 	}
-	current, held := v.raw[entry.name]
+	current, held := v.updating.GetAttributeValue(entry.name)
 	if entry.value == nil {
 		v.found = v.found || held
 		return
@@ -1055,8 +1056,8 @@ func (a Attrs) withoutCarried(name string) Attrs {
 
 // matchesUpdate compares the attributes Update writes, not their readback: a null is deleted,
 // and a missing browser sentinel must still be written even when both read as an absent value.
-func (a Attrs) matchesUpdate(raw map[string]any, typ string) bool {
-	v := attrVisit{action: matchUpdateAttrs, raw: raw, live: true, carried: a.carried}
+func (a Attrs) matchesUpdate(txn *crdt.Transaction, element *crdt.YXmlElement, typ string) bool {
+	v := attrVisit{action: matchUpdateAttrs, updating: element, live: true, carried: a.carried}
 	if id, held := a.BlockID.Get(); held {
 		v.emitEntry(attrEntry{name: BlockIDAttr, value: id})
 	} else if a.BlockID.Present() {
@@ -1071,7 +1072,15 @@ func (a Attrs) matchesUpdate(raw map[string]any, typ string) bool {
 	for name, value := range a.carried {
 		v.emitEntry(attrEntry{name: name, value: value})
 	}
-	return !v.found && v.matched == len(raw)
+	if v.found {
+		return false
+	}
+	held := 0
+	txn.EachXMLAttribute(element, func(string, any) bool {
+		held++
+		return true
+	})
+	return v.matched == held
 }
 
 func (a Attrs) entries(typ string, live bool) []attrEntry {
