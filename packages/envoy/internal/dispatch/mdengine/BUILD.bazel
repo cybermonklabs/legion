@@ -52,6 +52,7 @@ go_test(
         "byte_order_mark_test.go",
         "engine_nocgo_test.go",
         "engine_test.go",
+        "engine_write_limits_test.go",
         "inline_source_test.go",
         "write_after_refusal_test.go",
         "write_request_test.go",

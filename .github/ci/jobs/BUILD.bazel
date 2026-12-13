@@ -158,8 +158,8 @@ filegroup(
         ":action_install_crane",
         ":action_setup_bun",
         "//:.github/ci-images.yaml",
-        "//:github_llvm",
         "//.github/actions/install-llvm:all_files",
+        "//:github_llvm",
         "//packages/proof-editor:scripts/build-engine-bundle.ts",
     ],
 )
