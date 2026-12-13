@@ -159,7 +159,7 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { useInboxOpenTiming } from "./inbox-open-timing";
+import { startInboxRowRead, useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
@@ -1964,8 +1964,12 @@ function InboxBody({
     paneSelection.id,
     paneRef
   );
+  const startOpen = (id: string, event: Event | undefined) => {
+    const timing = startOpenTiming(id, event);
+    if (id !== paneSelection.id) startInboxRowRead(queryClient, byId.get(id), timing);
+  };
   const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
-    startOpenTiming(id, event);
+    startOpen(id, event);
     landOnRow(id, target);
   };
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
@@ -2319,7 +2323,7 @@ function InboxBody({
     } else if (mode === "columns" && from === null && index !== -1) {
       handle?.carryFocus(next, index);
     }
-    startOpenTiming(next, event);
+    startOpen(next, event);
     paneSelection.select(next);
     onFocus?.(next);
   };

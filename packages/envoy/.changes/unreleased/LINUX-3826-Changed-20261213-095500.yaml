@@ -27,6 +27,11 @@ body: |-
   the replies already drawn. A key that moves the view, finds or selects, a press, wheel or touch
   in the thread's scroller, a scroll that nears the replies still to draw, the fold's control and
   any new answer of the thread draw every reply at once, before the browser acts.
+  A press or key that opens an Inbox thread row sends that thread's own read at once, before the
+  page draws the selection, where the page holds none of the thread yet and no read of it is out;
+  before, the read was sent only once that draw was done. The read is the one the thread's pane would
+  have sent, under the same query, timing and retries, and the pane joins it; a row that is only
+  hovered, shown or passed over sends nothing.
   The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
   selected thread's completed content: every visible body of the result, with no part still
   attaching. It carries `element_timing` (`supported`, `unsupported` or `unknown`), the

@@ -32,13 +32,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { api, isNotOfferedYet } from "../../api/client";
-import {
-  agentConversationQuery,
-  agentMessageReadOrder,
-  agentMessagesQuery,
-  issueQuery,
-} from "../../api/queries";
+import { isNotOfferedYet } from "../../api/client";
+import { agentConversationQuery, agentMessageReadOrder, issueQuery } from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -98,7 +93,14 @@ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRe
 import { useWrites } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { DocumentThreadPlacementContext } from "./document-thread-placement";
-import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
+import {
+  inboxAgentQuery,
+  inboxCommentQuery,
+  inboxMessageQuery,
+  useInboxAskRead,
+  useInboxOpenRead,
+  useInboxOpenResult,
+} from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
@@ -467,12 +469,9 @@ function CommentThreadBody({
   );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  const commentsKey = ["comment", thread.thread_id];
-  const timing = useInboxOpenRead(commentsKey, DISPATCH_TIMING_GET_ROUTES.comment);
-  const comments = useQuery({
-    queryKey: commentsKey,
-    queryFn: () => timing.read((press) => api.getComment(thread.thread_id, press)),
-  });
+  const options = inboxCommentQuery(thread.thread_id);
+  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.comment);
+  const comments = useQuery(inboxCommentQuery(thread.thread_id, timing.read));
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   // A document owner waits on this thread's content before it builds its document; a read given
   // up is content it will never have.
@@ -579,12 +578,9 @@ function MessageThreadBody({
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
-  const messagesKey = ["issue-message", issueKey, thread.thread_id];
-  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
-  const messages = useQuery({
-    queryKey: messagesKey,
-    queryFn: () => timing.read((press) => api.getMessage(issueKey, thread.thread_id, press)),
-  });
+  const options = inboxMessageQuery(issueKey, thread.thread_id);
+  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
+  const messages = useQuery(inboxMessageQuery(issueKey, thread.thread_id, timing.read));
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
@@ -743,7 +739,7 @@ function AgentThreadBody({
 }): ReactNode {
   const sessionId = thread.session.id;
   const client = useQueryClient();
-  const options = agentMessagesQuery(sessionId);
+  const options = inboxAgentQuery(sessionId);
   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
   const listOrder = agentMessageReadOrder(client, options.queryKey).answered;
   const focusedOrder = agentMessageReadOrder(client, focusedOptions.queryKey);
@@ -768,10 +764,7 @@ function AgentThreadBody({
     )
   );
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
-  const messages = useQuery({
-    ...options,
-    queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
-  });
+  const messages = useQuery(inboxAgentQuery(sessionId, timing.read));
   const live = useAgentStates({ sessions: [sessionId] });
   const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);

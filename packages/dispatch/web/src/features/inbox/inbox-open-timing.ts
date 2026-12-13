@@ -1,9 +1,22 @@
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryKey,
+  queryOptions,
+  type UseQueryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
 import { api } from "../../api/client";
-import { askThreadQuery } from "../../api/queries";
+import {
+  agentConversationQuery,
+  agentMessageReadOrder,
+  agentMessagesQuery,
+  askThreadQuery,
+} from "../../api/queries";
 import {
   armInboxOpenBound,
   beginNamedPress,
@@ -13,6 +26,8 @@ import {
   type NamedInboxPress,
 } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
+import { commentQuery, messageQuery } from "../refs/reference-target";
+import type { InboxListRow } from "./list-row";
 
 export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
@@ -129,6 +144,7 @@ export function useInboxOpenTiming(
       priorReads,
       timing,
     });
+    return timing;
   };
   return { slot, start };
 }
@@ -159,38 +175,137 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   }, [open, queryHash, route]);
   return {
     open,
-    read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>): Promise<T> => {
-      if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
-        return request();
-      }
-      const query = client.getQueryCache().get(queryHash);
-      if (query === undefined || query.state.data !== undefined) return request();
-      // The open times the first attempt of a cold read it makes, and each retry of that read
-      // while it has no answer: every attempt the read's result waits for is timed for the press.
-      // A read that was out or answered before the press is not the open's to time.
-      if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
-        return request();
-      }
-      open.timed = queryHash;
-      return request(open.press).then((data) => {
-        if (open.press.answeredRequestStart !== undefined) {
-          open.result = data;
-        }
-        return data;
-      });
-    },
+    read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>) =>
+      readInboxOpen(client, open, queryHash, cold, request),
   };
 }
 
 /** Both the pane's kind check and its card share the same ask query. */
 export function useInboxAskRead(threadId: string) {
-  const options = askThreadQuery(threadId);
+  const options = inboxAskQuery(threadId);
   const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
-  const thread = useQuery({
-    ...options,
+  const thread = useQuery(inboxAskQuery(threadId, read));
+  return { open, thread };
+}
+
+type InboxOpenReader = <T extends object>(
+  request: (press?: NamedInboxPress) => Promise<T>
+) => Promise<T>;
+
+function readInboxOpen<T extends object>(
+  client: QueryClient,
+  open: InboxOpenTiming | undefined,
+  queryHash: string | undefined,
+  cold: boolean,
+  request: (press?: NamedInboxPress) => Promise<T>
+): Promise<T> {
+  if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
+    return request();
+  }
+  const query = client.getQueryCache().get(queryHash);
+  if (query === undefined || query.state.data !== undefined) return request();
+  // A read already out or answered at the press is not the open's to time. Once the open
+  // starts its cold read, every retry while it still has no answer belongs to that same press.
+  if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
+    return request();
+  }
+  open.timed = queryHash;
+  return request(open.press).then((data) => {
+    if (open.press.answeredRequestStart !== undefined) {
+      open.result = data;
+    }
+    return data;
+  });
+}
+
+const untimedRead: InboxOpenReader = (request) => request();
+
+export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
+  queryOptions({
+    ...commentQuery(threadId),
+    queryFn: () => read((press) => api.getComment(threadId, press)),
+  });
+
+export const inboxMessageQuery = (
+  issueKey: string,
+  threadId: string,
+  read: InboxOpenReader = untimedRead
+) =>
+  queryOptions({
+    ...messageQuery(issueKey, threadId),
+    queryFn: () => read((press) => api.getMessage(issueKey, threadId, press)),
+  });
+
+const inboxAskQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
+  queryOptions({
+    ...askThreadQuery(threadId),
     queryFn: () => read((press) => api.getAsk(threadId, press)),
   });
-  return { open, thread };
+
+export const inboxAgentQuery = (sessionId: string, read: InboxOpenReader = untimedRead) =>
+  queryOptions({
+    ...agentMessagesQuery(sessionId),
+    queryFn: () => read((press) => api.listAgentMessages(sessionId, press)),
+  });
+
+/** Starts only the pressed thread's own cold read; its body keeps the query and its errors. */
+export function startInboxRowRead(
+  client: QueryClient,
+  row: InboxListRow | undefined,
+  open: InboxOpenTiming | undefined
+): void {
+  if (row?.kind !== "thread") return;
+  const start = <T extends object, TKey extends QueryKey>(
+    route: InboxPressRoute,
+    build: (read: InboxOpenReader) => UseQueryOptions<T, Error, T, TKey>,
+    beforeFetch?: () => void
+  ) => {
+    let queryHash: string;
+    const options = client.defaultQueryOptions(
+      build((request) => readInboxOpen(client, open, queryHash, true, request))
+    );
+    queryHash = options.queryHash;
+    const before = client.getQueryState(options.queryKey);
+    if (before !== undefined && (before.data !== undefined || before.fetchStatus !== "idle"))
+      return;
+    beforeFetch?.();
+    if (open?.isCurrent() && !open.press.marked) {
+      open.read = { hash: options.queryHash, route };
+    }
+    // fetchQuery/prefetchQuery disable an unspecified retry. Fetch the cache query as an
+    // observer does, with the same client defaults, and leave the refusal to the mounted body.
+    void client
+      .getQueryCache()
+      .build(client, options)
+      .fetch(options)
+      .catch(() => {});
+  };
+  const thread = inboxThreadRow(row.thread);
+  if (thread.kind === "agent") {
+    start(
+      DISPATCH_TIMING_GET_ROUTES.live,
+      (read) => inboxAgentQuery(thread.session.id, read),
+      () => {
+        // Register both orders before the first list request, just as AgentThreadBody does.
+        agentMessageReadOrder(client, agentMessagesQuery(thread.session.id).queryKey);
+        agentMessageReadOrder(
+          client,
+          agentConversationQuery(thread.session.id, thread.thread_id).queryKey
+        );
+      }
+    );
+  } else if (thread.kind === "ask") {
+    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) => inboxAskQuery(thread.thread_id, read));
+  } else if (thread.kind === "message") {
+    const issueKey = thread.issue?.key;
+    if (issueKey !== undefined) {
+      start(DISPATCH_TIMING_GET_ROUTES.issueMessage, (read) =>
+        inboxMessageQuery(issueKey, thread.thread_id, read)
+      );
+    }
+  } else if (thread.issue !== undefined || thread.document !== undefined) {
+    start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
+  }
 }
 
 /** Where the open's result for `threadId` stands in the reading column. An ask's result is its
