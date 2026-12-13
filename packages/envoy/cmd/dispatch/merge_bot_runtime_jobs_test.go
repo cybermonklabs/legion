@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -41,5 +43,29 @@ func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 	}
 	if !seen["ci-ok (dispatch)"] || !seen["pr-title (dispatch)"] || seen["private-names (staging)"] {
 		t.Errorf("dispatch job names = %v, want dispatch verdict and title without private-names", seen)
+	}
+}
+
+func TestRuntimeFailureArtifactCarriesEmptyGlobalDirs(t *testing.T) {
+	h := &mergeBotRuntime{scenario: runtimeScenario{Failure: "one"}}
+	_, name, data := h.artifact(runtimeRun{ID: 101, Push: 1})
+	if name != "bazel-failed-10104" {
+		t.Fatalf("artifact name = %q", name)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil || len(archive.File) != 1 {
+		t.Fatalf("artifact archive = %+v, %v", archive, err)
+	}
+	reader, err := archive.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		GlobalDirs []string `json:"global_dirs"`
+	}
+	decodeErr := json.NewDecoder(reader).Decode(&file)
+	closeErr := reader.Close()
+	if decodeErr != nil || closeErr != nil || file.GlobalDirs == nil || len(file.GlobalDirs) != 0 {
+		t.Fatalf("global_dirs = %v, decode=%v close=%v; want []", file.GlobalDirs, decodeErr, closeErr)
 	}
 }
