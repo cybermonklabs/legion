@@ -3,6 +3,7 @@
 package nativeclient_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -281,6 +282,14 @@ func (r *liveRig) startWith(servers []string, name string, configure func(*nativ
 		r.t.Fatalf("start the session: %v", err)
 	}
 	r.t.Cleanup(func() { _ = s.Close() })
+	r.t.Cleanup(func() {
+		if !r.t.Failed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		r.t.Logf("DIAGNOSTIC clock=%s armed=%v counts=%+v host=%v\n%s", r.clock.Now(), r.clock.Armed(), r.counts.all(), shown(r.host.calls.all()), nativeclient.DiagnosticState(s, ctx))
+	})
 	return s
 }
 

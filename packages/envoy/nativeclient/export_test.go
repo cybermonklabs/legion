@@ -2,6 +2,8 @@ package nativeclient
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -147,4 +149,22 @@ func SessionActivationPoint(s *Session, cid string) (uint64, bool) {
 	case <-s.done:
 		return 0, false
 	}
+}
+
+func DiagnosticState(s *Session, ctx context.Context) string {
+	state, err := onLoop(s, ctx, func() string {
+		var out strings.Builder
+		fmt.Fprintf(&out, "timers=%+v\n", s.m.armed)
+		for id, c := range s.m.contexts {
+			fmt.Fprintf(&out, "context=%s state=%+v attempt=%+v tail=%+v item=%+v writing=%+v\n", id, c, c.attempt, c.tail, c.item, c.writing)
+			for i, e := range c.buf {
+				fmt.Fprintf(&out, "buffer[%d]=%+v\n", i, e)
+			}
+		}
+		return out.String()
+	})
+	if err != nil {
+		return "state unavailable: " + err.Error()
+	}
+	return state
 }
