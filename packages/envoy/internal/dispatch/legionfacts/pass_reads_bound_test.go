@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -570,7 +571,7 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{
+	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{
 		Project: "LEGION", Trees: 2, Now: now, Queued: true, Merged: true, Filings: true, PlannedTree: true, CheckedTree: true,
 	})
 	run := startConsumer(history{database: database, fixture: fixture, now: now}, testBuild, now)

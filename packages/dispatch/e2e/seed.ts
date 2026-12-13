@@ -59,6 +59,10 @@ const keptTables: readonly { table: string; why: string; writeBack?: string }[] 
     why: "Each live process registers at boot how it reads issue versions in the keyword table (migration 20261202072449). Emptying its registration would make it read as an older build and leave the keyword pass unable to narrow its work (internal/dispatch/processes).",
   },
   {
+    table: "server_process_mergeable_barriers",
+    why: "Each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes).",
+  },
+  {
     table: "server_build_announcements",
     why: "Each build the fleet has announced as `server.started` (migration 0135), one row each time the commit every live process serves changes. Every 5 s a process reads the latest row, and where every live process serves one stamped commit that row does not name, it inserts a row for that commit, which a process with a bus publishes (startup/started.go, Announcer.announce). So a reset that emptied it would have the fleet announce the build it already serves again, under a seq the reset restarted, and publish it again in a bus run.",
   },

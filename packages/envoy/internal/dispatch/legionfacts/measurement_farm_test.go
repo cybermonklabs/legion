@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -77,7 +77,7 @@ func openFarmMeasurement(t *testing.T) *farmMeasurement {
 		t.Fatalf("read the measurement clock after the seed's inputs: %v", err)
 	}
 	m := &farmMeasurement{
-		run: startConsumer(history{database: database, fixture: legiontest.Fixture{Project: project}, now: now},
+		run: startConsumer(history{database: database, fixture: legionseed.Fixture{Project: project}, now: now},
 			"legionfacts-farm-measurement", now),
 		plans: plans, snapshots: storetest.SingleConnection(t, database), baseline: os.Getenv(farmBaselineEnv) == "1",
 		tracer: &timedTracer{},
