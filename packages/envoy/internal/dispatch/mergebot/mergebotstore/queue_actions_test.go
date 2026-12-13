@@ -10,6 +10,7 @@ import (
 )
 
 func TestQueueActionIntentIsDurableAndIdempotent(t *testing.T) {
+	t.Parallel()
 	s, p, staging := pushStaging(t)
 	if ok, err := s.EndStaging(t.Context(), staging.Repo, staging.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 		t.Fatalf("record passing staging: %t %v", ok, err)
@@ -48,6 +49,7 @@ func TestQueueActionIntentIsDurableAndIdempotent(t *testing.T) {
 }
 
 func TestQueueJournalRecordsObservedAutomaticRemovalOnce(t *testing.T) {
+	t.Parallel()
 	s, p, staging := pushStaging(t)
 	if ok, err := s.EndStaging(t.Context(), staging.Repo, staging.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 		t.Fatal(ok, err)
