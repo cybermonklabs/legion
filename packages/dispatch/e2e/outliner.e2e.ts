@@ -16,6 +16,7 @@ import {
   selectEditorQuote,
   selectEditorText,
 } from "./editor";
+import { type Item, listItems } from "./list-items";
 import { settledValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -34,16 +35,6 @@ async function openOutliner(page: Page, spec: string, last: string) {
   const issue = await createIssue({ project: "CORE", spec, title: "Outliner actions" });
   await openSpec(page, issue.key, last);
   return { editor: documentEditor(page), issue };
-}
-
-function listItems(editor: Locator): Promise<[string, string | null][]> {
-  return editor.locator("li").evaluateAll((items) =>
-    items.map((item) => {
-      const text = (element: Element) => element.querySelector(":scope > p")?.textContent ?? "";
-      const parent = item.parentElement?.closest("li");
-      return [text(item), parent ? text(parent) : null];
-    })
-  );
 }
 
 async function blockControl(
@@ -184,7 +175,7 @@ test("nested items move with their children by selection and by the gutter, neve
     "- Parent\n  - First\n  - **Second**\n    - Child\n  - Third\n- Outside\n",
     "Outside"
   );
-  const flat: [string, string | null][] = [
+  const flat: Item[] = [
     ["Parent", null],
     ["First", "Parent"],
     ["Second", "Parent"],
