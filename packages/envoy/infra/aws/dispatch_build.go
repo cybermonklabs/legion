@@ -30,6 +30,7 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
+	callerArn                                       pulumi.StringOutput
 	network                                         taskNetwork       // the network the component made, when it made one
 	groupRules                                      []pulumi.Resource // the rules of the task's group, which the service and each task wait for
 	vpcId                                           pulumi.StringOutput
@@ -69,7 +70,8 @@ func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
 // build registers every child, in the order each needs the ones before it.
 func (b *dispatchBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
-	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
+	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
+	b.account, b.callerArn = caller.AccountId(), caller.Arn()
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()

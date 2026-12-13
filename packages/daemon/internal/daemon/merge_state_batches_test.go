@@ -188,6 +188,7 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	}
 	node := batchNode(pull.Number, pull.Head.SHA, mergeable, strings.ToUpper(pull.MergeableState))
 	node["state"], node["headRefName"], node["baseRefName"], node["baseRefOid"] = state, pull.Head.Ref, pull.Base.Ref, pull.Base.SHA
+	node["closedAt"] = pull.ClosedAt
 	node["updatedAt"], node["body"] = pull.UpdatedAt, pull.Body
 	node["baseRepository"] = map[string]any{"nameWithOwner": pull.baseRepository()}
 	node["mergeCommit"], node["mergedAt"] = map[string]any{"oid": pull.MergeCommitSHA}, pull.MergedAt

@@ -949,6 +949,9 @@ func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	return claimed.Actor.Kind + ":" + claimed.Actor.ID, true
 }
 
+// UnreadExternalLinksPrefix identifies the unreadable external-links field note.
+const UnreadExternalLinksPrefix = "external_links "
+
 // issueEventLinks reads an issue event's links (external_links) as the pull requests they name,
 // each once, in Dispatch's order (pullRequestLink), and whether the event named the links at all.
 // An absent field (an event of a Dispatch before it sent them) says nothing of them, and so does a
@@ -965,7 +968,7 @@ func issueEventLinks(raw json.RawMessage, unread *[]string) ([]PullRequestLink, 
 		URL string `json:"url"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {
-		*unread = append(*unread, fmt.Sprintf("external_links %s is no list of links: %v", raw, err))
+		*unread = append(*unread, fmt.Sprintf(UnreadExternalLinksPrefix+"%s is no list of links: %v", raw, err))
 		return nil, false
 	}
 	if listed == nil {
@@ -1293,7 +1296,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 			mergedAt, _ := rawTimestamp(raw, "merged_at")
 			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
 		}
-		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt}, nil
+		closedAt, _ := rawTimestamp(raw, "closed_at")
+		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
 	case "dequeued":
 		// A removal from the merge queue is told at the head it left the queue at. One the
 		// listener sends with no head names none, so it is no fact, as a synchronize with none is no fact.

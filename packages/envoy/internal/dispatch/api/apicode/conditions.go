@@ -121,6 +121,13 @@ var (
 	// NotThePlan is a plan review of a document that is not its issue's plan, or a plan an upload
 	// stored as a file or an image.
 	NotThePlan = Condition{"plan review of a document that is not the plan"}
+	// CommentInAskThread is a comment of an ask's thread on a route of a comment thread's
+	// followers, which an ask's thread has none of: the ask's are its own.
+	CommentInAskThread = Condition{"comment in an ask's thread"}
+	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
+	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// followers, which name a thread by its root.
+	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )
 
 // The conditions of the state the object a request's path names stands in.
@@ -445,6 +452,7 @@ var (
 	AdvancesRevisionMoved    = Condition{"advances revision moved"}
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
+	NeedsInvalid             = Condition{"needs invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
@@ -568,8 +576,8 @@ var (
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
 	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
-	// reads, is not ready to read: its fill has not finished, or its search indexes are still
-	// being built.
+	// reads, is not ready to read: its fill has not finished, or the fill's record is missing. A
+	// search index still being built is no refusal: the search reads around it.
 	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
@@ -774,6 +782,9 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
+	// /api/v2/merge-bot/groups and /shadow.
+	MergeBotDayInvalid = Condition{"merge bot day invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -824,6 +835,11 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
+	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
+	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
+	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
+	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
 	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
 	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.

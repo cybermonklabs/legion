@@ -222,6 +222,7 @@ const parallelProjects = [
       /on a phone the approval chip and Request changes, pressed in More/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
+      /on a phone Skip to the answer slides the strip away/,
       /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
     ],
     use: { ...devices["iPhone 13"] },

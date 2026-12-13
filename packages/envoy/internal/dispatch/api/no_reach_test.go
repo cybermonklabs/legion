@@ -721,6 +721,8 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
 	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
+	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
+	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
 	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
@@ -784,6 +786,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// The reader's words, of both versions: alice reads her own.
 		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
 		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
+		// The observation window, which both versions require: seedTwoProjects writes one TEST
+		// observation at its own clock, inside the hour on each side of the probe.
+		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
+		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
 	}
 }
 

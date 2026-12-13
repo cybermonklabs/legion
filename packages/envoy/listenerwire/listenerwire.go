@@ -27,9 +27,11 @@
 // field whose absence the listener reads differently is a pointer, written whenever the client
 // sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
 // SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
-// LegionProjectRequest.Answering), or carries no omitempty, so an empty value arrives as the
-// empty value it is (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags
-// the listener has always written them with.
+// LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
+// (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
+// carries no omitempty, so an empty value arrives as the empty value it is
+// (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags the listener has
+// always written them with.
 // LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
 // it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
 // every answer it gives (recorded_at).
@@ -433,6 +435,15 @@ type NoLiveSessionRefusal struct {
 	Error    string       `json:"error"`
 	State    SessionState `json:"state"`
 	LastSeen int64        `json:"last_seen,omitempty"`
+	// Handoff is true on the 404 of a registry lookup (GET /v1/registry/<session_id>) when a send
+	// to this session would now go to its Legion daemon rather than be refused, by the test the
+	// send itself applies (the listener's answeringAgent): the Legion agent registry names the
+	// session, its project last said that its daemon answers, and the session has no record
+	// within the gone horizon. The send route's own 404 leaves it out, since that send was offered
+	// to the daemon before it was refused, and so does view=registration's, which reads the session
+	// bucket alone. An edge listener, which hands nothing off, never sets
+	// it, and a listener that predates the field leaves it out, which reads as false.
+	Handoff bool `json:"handoff,omitempty"`
 }
 
 // PublishResponse is the publish route's accepted answer. Holder and HolderState name the role
@@ -936,6 +947,13 @@ type RoleRefusal struct {
 	// listener can no longer name one.
 	LastSeen      *int64 `json:"last_seen,omitempty"`
 	ClaimReleased *bool  `json:"claim_released,omitempty"`
+	// Answering is true on GET /v1/roles/<role>'s 404 when the role is a Legion role token whose
+	// project last said that its daemon answers for its stopped agents (the listener's
+	// legionProjectAnswers), the flag a role send's hand-off to that daemon reads first, whether
+	// or not the registry holds a session of the role. The publish and send routes' 404s leave it
+	// out. An edge listener, which hands nothing off, never sets it, and a listener that predates
+	// the field leaves it out, which reads as false.
+	Answering bool `json:"answering,omitempty"`
 }
 
 // RoleSendFailure is the 504 of a role send through POST /v1/messages/publish whose delivery

@@ -61,26 +61,6 @@
     "customTimeouts": {},
     "dependsOn": []
   },
-  "example-listener-ci-head-suite-record-refused-filter": {
-    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
-    "inputs": {
-      "logGroupName": "/ecs/example-listener",
-      "metricTransformation": {
-        "defaultValue": "0",
-        "name": "WebhookRefusals",
-        "namespace": "Envoy/example-listener",
-        "value": "1"
-      },
-      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github, w1=ci, w2=head||w2=suite, w3=record, result=refused*, ...]"
-    },
-    "protect": false,
-    "retainOnDelete": false,
-    "deleteBeforeReplace": false,
-    "ignoreChanges": null,
-    "replaceOnChanges": null,
-    "customTimeouts": {},
-    "dependsOn": []
-  },
   "example-listener-ci-record-refused-filter": {
     "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
     "inputs": {
@@ -91,7 +71,7 @@
         "namespace": "Envoy/example-listener",
         "value": "1"
       },
-      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github, w1=ci, w2=record, result=refused*, ...]"
+      "pattern": "%^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+head\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+suite\\s+record\\s+refused%"
     },
     "protect": false,
     "retainOnDelete": false,

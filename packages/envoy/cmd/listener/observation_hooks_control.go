@@ -891,7 +891,7 @@ func observedRecipientRowOf(ctx context.Context, d *listenerDeps, sessionID, sub
 			return report, fmt.Errorf("read the claim of the lane %s: %w", subject, err)
 		}
 	}
-	judgment := newRecipientJudgment(subject, laneHolders)
+	judgment := judgmentOf(subject, laneHolders)
 	rowKeeps := report.Row != nil && judgment.keeps(sessionID, topics)
 	knownKeeps := known && judgment.keeps(sessionID, record.Topics)
 	counted := judgment.eachRecipient(d, func(candidate string) bool { return candidate != sessionID }, nil) == 1

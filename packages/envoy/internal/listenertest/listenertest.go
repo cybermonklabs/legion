@@ -8,6 +8,9 @@
 // import, and the tests of cmd/listener, of cmd/dispatch and of the programs beside it (the probe)
 // start the same listener.
 //
+// Tests without a listener use OpenCIStore, OpenRoleRegistry and OpenSessionRegistry so their
+// buckets carry the same configuration as the listener's.
+//
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.
 package listenertest
@@ -25,8 +28,14 @@ import (
 	"syscall"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -222,4 +231,39 @@ func (l *Listener) ExitCode() (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// OpenCIStore opens the listener's CI store and stops its watcher when the test ends.
+func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cistore.Store {
+	t.Helper()
+	opened, err := cistore.Open(testwait.Context(t), conn, logging.New("listener"), opts...)
+	if err != nil {
+		t.Fatalf("open the listener's CI store: %v", err)
+	}
+	t.Cleanup(opened.StopWatch)
+	return opened
+}
+
+// OpenRoleRegistry opens the listener's interest and role claim buckets and stops their watchers
+// when the test ends.
+func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn) *store.Registry {
+	t.Helper()
+	opened, err := store.Open(testwait.Context(t), conn)
+	if err != nil {
+		t.Fatalf("open the listener's role registry: %v", err)
+	}
+	t.Cleanup(opened.StopWatch)
+	return opened
+}
+
+// OpenSessionRegistry opens the listener's session registry and stops its watcher when the test
+// ends.
+func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...session.SessionRegistryOption) *session.SessionRegistry {
+	t.Helper()
+	opened, err := session.OpenSessionRegistry(testwait.Context(t), conn, opts...)
+	if err != nil {
+		t.Fatalf("open the listener's session registry: %v", err)
+	}
+	t.Cleanup(opened.StopWatch)
+	return opened
 }

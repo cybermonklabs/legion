@@ -24,8 +24,7 @@ const main = "origin/main"
 // origin/main against its own first parent. Either mode fails where it cannot read its history;
 // it never passes having checked nothing.
 //
-// With the no-base fact CI_COMPARISON_KIND=none
-// (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) there is no base to hold a map
+// With the no-base fact CI_COMPARISON_KIND=none there is no base to hold a map
 // to: the test skips, naming the missing base, whatever event the environment names. The other
 // tests of this package read their own fixtures' histories and run as ever.
 func TestRegistryMoves(t *testing.T) {

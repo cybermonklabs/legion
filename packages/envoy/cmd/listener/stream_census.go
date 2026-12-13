@@ -273,7 +273,7 @@ func readCensusLaneHolders(ctx context.Context, d *listenerDeps, batch []bus.Cen
 //   - session: each candidate the publish route's count walks (recipientJudgment.eachRecipient),
 //     the known-session records and the interest rows of every machine, that delivery's own
 //     judgment of its stored topics keeps for the subject, built as the publish route's count
-//     builds it (newRecipientJudgment). The envelope's source session is never one. A message on
+//     builds it (judgmentOf). The envelope's source session is never one. A message on
 //     a session's own agent subject, in either form, counts that session though its topics leave
 //     its inbox out, as its own consumer filters on that subject (sessionFilter), but only where
 //     it has a known-session record or an interest row: an unknown subject id makes no session.
@@ -302,7 +302,7 @@ func censusCountOf(d *listenerDeps, holders map[string]store.LaneHolders, listed
 	// A session the subject addresses is counted on its own, once, where its own consumer takes the
 	// message, and is never counted as a role forward's holder: the walk leaves it out either way.
 	ownInbox := addressed != "" && !forward && addressed != source && censusCandidateKnown(d, addressed)
-	count.sessions = newRecipientJudgment(subject, laneHolders).eachRecipient(d, func(sessionID string) bool {
+	count.sessions = judgmentOf(subject, laneHolders).eachRecipient(d, func(sessionID string) bool {
 		return sessionID == source || ((forward || ownInbox) && sessionID == addressed)
 	}, nil)
 	if ownInbox {
