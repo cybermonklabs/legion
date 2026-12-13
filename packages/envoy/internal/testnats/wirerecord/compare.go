@@ -291,9 +291,8 @@ const redeliveryBucket = "KV_envoy_webhook_redelivery"
 // that answer one, each named by its timer:
 //   - status messages 100 (an idle heartbeat or flow control) and 408 (a pull request that
 //     expired), and flow-control replies ($JS.FC.);
-//   - pull requests ($JS.API.CONSUMER.MSG.NEXT.), which a pull subscription sends again as each
-//     one expires;
-//   - unfiltered info reads, a $JS.API.INFO, $JS.API.STREAM.INFO.<stream> or
+//   - outside fixture steps, pull requests ($JS.API.CONSUMER.MSG.NEXT.), which renew on expiry;
+//   - outside fixture steps, unfiltered info reads, a $JS.API.INFO, $JS.API.STREAM.INFO.<stream> or
 //     $JS.API.CONSUMER.INFO.<stream>.<consumer> with no payload: the bus keeper's every 30 s
 //     (internal/bus/keeper.go), a KV watcher's stream probe every 2 s (internal/kvwatch), the
 //     listener's self-health probe and Dispatch's intake hold check every 5 s;
@@ -348,8 +347,10 @@ func isHousekeepingRequest(operation Operation) bool {
 		return false
 	}
 	switch {
-	case strings.HasPrefix(operation.Subject, "$JS.FC."), strings.HasPrefix(operation.Subject, "$JS.API.CONSUMER.MSG.NEXT."):
+	case strings.HasPrefix(operation.Subject, "$JS.FC."):
 		return true
+	case strings.HasPrefix(operation.Subject, "$JS.API.CONSUMER.MSG.NEXT."):
+		return !strings.HasPrefix(operation.Step, "step ")
 	case strings.Contains(operation.Subject, redeliveryBucket), strings.HasPrefix(operation.Subject, "$KV.envoy_webhook_redelivery."):
 		return true
 	case operation.Payload != "" || operation.PayloadBase64 != "":

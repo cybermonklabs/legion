@@ -8,13 +8,13 @@
 # builds envoy-listener, envoy-dispatch and natstail at each commit, and envoy-catchup at both where
 # the base carries packages/envoy/cmd/catchup, each commit in a worktree of its own under $TMPDIR and
 # each program stamped with its commit as the image build stamps it (packages/envoy/docker/Dockerfile).
-# It then runs TestWireCapture (scripts/wire-capture/capture_test.go, build tag wirecapture) from
-# this checkout on the two sets of programs: the base's run, the head's restart on the base's store
-# and the head's own run. The test writes base.json, head.json, restart.json, x0.json, x1.json,
-# differences.json and each program's log to <dir>, where this script also keeps the test's output
-# (go-test.log). It prints the test's output and every file, and ends with `wire-capture: PASS`,
-# exiting 0, or `wire-capture: FAIL`, exiting 1. A commit the clone lacks is fetched by its whole id,
-# from the remote github where the clone has one and from origin otherwise.
+# It runs TestWireCapture from this checkout on those programs. The base runs on S1; both its stopped
+# NATS store and its Dispatch database are copied. The base starts on that copy (xb) and the head on
+# the original (x1), then the head runs the fixture on fresh S2. Output includes raw and normalized
+# transcripts, timer-traffic subsets, x0/xb/x1 raw snapshots, the exact snapshot projection paths,
+# differences.json, program logs and go-test.log. The script prints every file and ends with
+# `wire-capture: PASS` (exit 0) or `wire-capture: FAIL` (exit 1). Missing commits are fetched by whole
+# id from github, if configured, or origin.
 #
 # envoy-dispatch's database is a database of the test's own on the PostgreSQL server
 # LEGION_TEST_PG_DSN names; the NATS servers are the test's own, in its process. A builds Job gives

@@ -88,13 +88,15 @@ func TestCompareStoreProjectsOnlyResponseObservations(t *testing.T) {
 	}
 }
 
-func TestCompareCountsAStepsInfoRead(t *testing.T) {
+func TestCompareCountsAStepsAPICalls(t *testing.T) {
 	t.Parallel()
-	operation := wirerecord.Operation{Step: "step 02 register", Direction: "client", Verb: "PUB", Subject: "$JS.API.STREAM.INFO.WIRE", Reply: "_INBOX.First"}
-	base := wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"program": {operation}}}
-	head := wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"program": {operation, operation}}}
-	if differences := wirerecord.Compare(base, head, wirerecord.Deltas{}); len(differences) == 0 {
-		t.Fatal("a duplicated API call inside a fixture step compared equal")
+	for _, subject := range []string{"$JS.API.STREAM.INFO.WIRE", "$JS.API.CONSUMER.MSG.NEXT.WIRE.intake"} {
+		operation := wirerecord.Operation{Step: "step 02 register", Direction: "client", Verb: "PUB", Subject: subject, Reply: "_INBOX.First"}
+		base := wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"program": {operation}}}
+		head := wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"program": {operation, operation}}}
+		if differences := wirerecord.Compare(base, head, wirerecord.Deltas{}); len(differences) == 0 {
+			t.Errorf("a duplicated API call to %s inside a fixture step compared equal", subject)
+		}
 	}
 }
 

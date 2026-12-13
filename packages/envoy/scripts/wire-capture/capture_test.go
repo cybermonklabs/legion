@@ -92,15 +92,9 @@ const (
 	maybeStored   = "maybe_stored"
 )
 
-// TestWireCapture runs the programs of the baseline (WIRE_CAPTURE_BASE_BINS) and of the head
-// (WIRE_CAPTURE_HEAD_BINS) on the fixture, each program through a recording proxy of its own, and
-// fails on every difference that deltas.json does not declare. The base programs run every step on
-// a fresh store S1, a NATS server and a Dispatch database of its own (base.json), and S1 is read
-// (x0.json); the base programs stop, the head programs start on S1, and S1 is read again before any
-// step (x1.json, restart.json for their start's record); the head programs then run every step on a
-// fresh store S2 (head.json). x0 and x1 must agree (wirerecord.CompareSnapshots), and base.json and
-// head.json must be equal but for deltas.json (wirerecord.Compare). Every file goes to
-// WIRE_CAPTURE_OUT, each program's output among them.
+// Both restart paths begin from the same stopped NATS store and PostgreSQL database. A restart
+// that the base itself makes (including re-creating an intake durable) is therefore measured
+// rather than guessed. Raw transcripts and raw snapshots remain available when comparison fails.
 func TestWireCapture(t *testing.T) {
 	out := outDir(t)
 	base := programsIn(t, os.Getenv(baseBinsVariable), baseBinsVariable)
@@ -1169,10 +1163,8 @@ func request(method, url string, body any, header http.Header) (int, []byte, err
 	return response.StatusCode, read, err
 }
 
-// differencesOf is the capture's verdict on base and head, two captures of the programs' runs on
-// the fixture, and on reads, S1's two reads, where they were made: each program a capture recorded
-// no operation of, each difference wirerecord.Compare answers, and each difference
-// wirerecord.CompareSnapshots answers for each store of reads.
+// A missing program is not an empty successful capture; it remains a difference even if the
+// fixture happens to produce no publication for another program.
 func differencesOf(base, head wirerecord.Capture, reads *storeReads, deltas wirerecord.Deltas) []wirerecord.Difference {
 	var differences []wirerecord.Difference
 	for _, side := range []struct {

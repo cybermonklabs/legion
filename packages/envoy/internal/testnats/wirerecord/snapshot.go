@@ -262,10 +262,18 @@ func renamedWith(value any, renaming map[string]string) any {
 		if !strings.HasPrefix(value, "_INBOX.") {
 			return value
 		}
-		if _, ok := renaming[value]; !ok {
-			renaming[value] = "_INBOX.<inbox#" + strconv.Itoa(len(renaming)+1) + ">"
+		tokens := strings.Split(value, ".")
+		for i := 1; i < len(tokens); i++ {
+			token := tokens[i]
+			if token == "*" || token == ">" {
+				continue
+			}
+			if _, ok := renaming[token]; !ok {
+				renaming[token] = "<inbox#" + strconv.Itoa(len(renaming)+1) + ">"
+			}
+			tokens[i] = renaming[token]
 		}
-		return renaming[value]
+		return strings.Join(tokens, ".")
 	}
 	return value
 }

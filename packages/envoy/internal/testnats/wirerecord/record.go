@@ -4,8 +4,8 @@
 // (packages/envoy/scripts/wire-capture). A Recorder records, through each program's own testnats
 // proxy, what the program sends NATS and what it receives; Normalize writes a capture with every
 // run-local token in a placeholder, and Compare answers how two captures differ, less the
-// differences a deltas file declares. Snapshot reads each stream's identity and each durable's
-// position in a store, and CompareSnapshots answers how a later read of the same store differs.
+// differences a deltas file declares. Snapshot preserves each stream's and durable's complete
+// response; CompareStore checks the head restart against a base restart on a copy of the same state.
 package wirerecord
 
 import (
