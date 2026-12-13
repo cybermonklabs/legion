@@ -152,6 +152,8 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 // first for every caller, and both versions of its removal for a caller that removes without the
 // person scope (removedDocument); each refuses an artifact that is no project document only after
 // it (requireProjectDocument), before the listener is asked.
+// Only a caller that sees the project is told the document's deleted mark; that refusal precedes
+// the project-document check and every listener call.
 func (s *server) seenDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -165,6 +167,10 @@ func (s *server) seenDocument(w http.ResponseWriter, r *http.Request) (model.Art
 	}
 	if artifact.Project != "" &&
 		!s.requireSeenProject(w, r, caller, artifact.Project, errorf(apicode.ArtifactNotFound, "artifact not found")) {
+		return model.Artifact{}, false
+	}
+	if refusal := artifactDeletedError(artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false
 	}
 	return artifact, true
@@ -303,6 +309,10 @@ func (s *server) removedDocument(w http.ResponseWriter, r *http.Request) (model.
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return model.Artifact{}, false
+	}
+	if refusal := artifactDeletedError(artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false
 	}
 	return artifact, true

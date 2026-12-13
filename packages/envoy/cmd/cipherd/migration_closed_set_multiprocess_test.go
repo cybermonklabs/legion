@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
-	"debug/buildinfo"
+	"debug/elf"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,25 +92,59 @@ func maintenancePredecessor(t *testing.T, module string) mixedPredecessor {
 		}
 		files[i] = map[string]any{"version": prior[i].Version, "name": prior[i].Name, "checksum": prior[i].Checksum}
 	}
-	info, err := buildinfo.ReadFile(base.Broker)
-	if err != nil {
-		t.Fatalf("read the predecessor binary's build settings: %v", err)
-	}
-	stamp := ""
-	for _, setting := range info.Settings {
-		if setting.Key == "-ldflags" {
-			stamp = setting.Value
-		}
-	}
-	if !strings.Contains(stamp, "-X main.buildCommit="+base.Commit) {
-		t.Fatalf("the predecessor binary's version stamp %q does not name its source %s", stamp, base.Commit)
+	stamp, err := stampedCommit(base.Broker)
+	if err != nil || stamp != base.Commit {
+		t.Fatalf("the predecessor binary's main.buildCommit is %q (%v), not its source %s", stamp, err, base.Commit)
 	}
 	return mixedPredecessor{build: base, identity: map[string]any{
 		"source_commit":        base.Commit,
 		"runner_source_sha256": runtimeBinaryDigest(t, filepath.Join(base.Module, "internal/cipher/store/store.go")),
 		"closed_files":         files,
-		"binary":               map[string]any{"path": base.Broker, "sha256": runtimeBinaryDigest(t, base.Broker), "source_root": base.Module, "head": base.Commit, "flags": []string{"-trimpath", "-ldflags", stamp}},
+		"binary":               map[string]any{"path": base.Broker, "sha256": runtimeBinaryDigest(t, base.Broker), "source_root": base.Module, "head": base.Commit, "stamped_commit": stamp, "flags": []string{"-trimpath", "-ldflags", "-X main.buildCommit=" + base.Commit}},
 	}}
+}
+
+// stampedCommit reads the string main.buildCommit holds in the executable at path, which the
+// build's -X set. The build info cannot answer: Go records no -ldflags for a -trimpath build
+// (go.dev/issue/52372).
+func stampedCommit(path string) (string, error) {
+	f, err := elf.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	symbols, err := f.Symbols()
+	if err != nil {
+		return "", err
+	}
+	for _, symbol := range symbols {
+		if symbol.Name != "main.buildCommit" {
+			continue
+		}
+		header, err := loadedBytes(f, symbol.Value, 16)
+		if err != nil {
+			return "", fmt.Errorf("main.buildCommit's string header: %w", err)
+		}
+		value, err := loadedBytes(f, f.ByteOrder.Uint64(header[:8]), f.ByteOrder.Uint64(header[8:]))
+		if err != nil {
+			return "", fmt.Errorf("main.buildCommit's bytes: %w", err)
+		}
+		return string(value), nil
+	}
+	return "", errors.New("the executable has no symbol main.buildCommit")
+}
+
+// loadedBytes reads n bytes at virtual address addr from the file bytes of f's loaded segments. An
+// unstamped string variable lies past its segment's file bytes, in zeroed memory, and is refused.
+func loadedBytes(f *elf.File, addr, n uint64) ([]byte, error) {
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_LOAD && addr >= p.Vaddr && addr+n <= p.Vaddr+p.Filesz {
+			b := make([]byte, n)
+			_, err := p.ReadAt(b, int64(addr-p.Vaddr))
+			return b, err
+		}
+	}
+	return nil, fmt.Errorf("%d bytes at %#x lie in no loaded segment's file bytes", n, addr)
 }
 
 // pendingClosedSet is a migrated test database whose two closed numbered indexes and their

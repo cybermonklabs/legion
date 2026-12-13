@@ -2,7 +2,7 @@ kind: Changed
 body: |-
     The broker has a database-only `envoy-broker migrate` command for ordered
     transactional and concurrent-index migrations, timestamp identifiers after the
-    numbered series closed at 0062, and bigint version storage. Serving boot builds
+    numbered series closed at 0063, and bigint version storage. Serving boot builds
     the closed numbered concurrent files 0061/0062 under the deployed `mixed-migration`
     session key 8330002 and rechecks their recorded state under that key. It leaves
     timestamped concurrent files and every later pending file for explicit migrate;

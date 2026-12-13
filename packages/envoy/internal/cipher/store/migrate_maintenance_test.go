@@ -91,6 +91,10 @@ func TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory(
 	ctx := context.Background()
 	s := emptySchemaStore(t)
 	numbered := numberedMigrations(t)
+	expected, err := pgmigrate.LoadBuilt(numbered, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner: %v", err)
 	}
@@ -116,8 +120,8 @@ func TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory(
 		t.Fatalf("base fixture records %d versions, want the %d numbered transactional files", len(before), len(numbered))
 	}
 	for i, row := range before {
-		if row.Version != int64(i+1) {
-			t.Fatalf("base history version %d = %d", i+1, row.Version)
+		if row.Version != int64(expected[i].Version) {
+			t.Fatalf("base history version %d = %d", expected[i].Version, row.Version)
 		}
 	}
 	if err := s.migrate(ctx, numbered); err != nil {

@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// migrationid closes Cipher's numbered series at 0062, so the concurrent files serving boot builds
-// are the two sign-in indexes for good.
+// migrationid closes Cipher's numbered series at 0063, a transactional file, so the concurrent files
+// serving boot builds are the two sign-in indexes for good.
 func TestTheClosedNumberedSetIsTheTwoSignInIndexes(t *testing.T) {
 	shared, err := closedConcurrentVersions()
 	if err != nil {
@@ -222,5 +222,32 @@ func TestMigrateAllReleasesMixedMigrationBeforeUnrelatedBuild(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "both concurrent builds to complete", done); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The parse of the set before a pending build is Go's work alone, which a loaded process can
+// stretch past idle_in_transaction_session_timeout. It runs with no transaction open, so the server
+// ends no session while it runs, and the set is parsed once.
+func TestTheSetIsParsedWithNoTransactionOpen(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := emptySchemaStore(t, "idle_in_transaction_session_timeout=500ms")
+	migrations, err := pgmigrate.LoadBuilt(closedSetFixture, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	parses := 0
+	check := &pendingCheck{builds: func(pgmigrate.Migration) bool { return true }, load: func() error {
+		parses++
+		time.Sleep(1500 * time.Millisecond)
+		return nil
+	}}
+	pending, err := s.migrateTransactionalOn(ctx, s.locking.ForRun(), conn.Conn(), migrations, check)
+	if err != nil || pending == nil || pending.Version != 61 || parses != 1 {
+		t.Fatalf("migrateTransactionalOn = %v, %v after %d parses; want 0061 pending after one parse", pending, err, parses)
 	}
 }
