@@ -420,7 +420,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
-	heldTodo, err := NewOutboxRow(issue, ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
+	// Admission keys a todo wake by the issue its event named. No other case names todoIssue, so
+	// the two todos stay out of the issue-filtered reads.
+	todoIssue := projectKey + "-1"
+	heldTodo, err := NewOutboxRow(todoIssue, ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
