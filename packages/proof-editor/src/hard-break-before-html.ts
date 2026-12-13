@@ -36,14 +36,15 @@
  * for inline HTML hold only on the lines `htmlOnBreakLines` finds. Where a line ending cannot stand
  * (a table cell, an ATX heading), the default writes a space for the break.
  * Writer only: a parse runs no handler.
- * `./lib-headless` spreads `hardBreakHandlers(readSyntax)`, which holds both and a `root` handler
- * that writes as the default does, in its markdown writer's `handlers`, given its own engine's
- * syntax read without the typed-block step, which the live editor's writer is as well (`./lib`).
+ * `./lib-headless` supplies the engine's own reader without the typed-block step. Its raw parse
+ * still distinguishes an HTML block from the paragraph the transforms draw, while its transforms
+ * recognize mark spans before the first-line guard judges their eligibility.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import { unsupportedDirectiveReason } from "./block-schema.js";
+import { type FirstLineHtml, type FirstLineReader, firstLineJudge } from "./html-first-line.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.
@@ -71,6 +72,41 @@ const NAMED_BLOCK_START = new RegExp(
   `^</?(?:${htmlBlockNames.join("|")})(?:[\\t\\n\\r >]|/>|$)`,
   "i"
 );
+
+/** Older builds still read stored writes with goldmark's first-line HTML block rules. */
+const SELF_CLOSING_RAW_TAG = new RegExp(`^<(?:${htmlRawNames.join("|")})/>`, "i");
+const META_BLOCK_START = /^<\/?meta(?:[\n\r >]|\/>|$)/i;
+const GOLDMARK_ATTRIBUTE = `(?:[\\r\\n \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r\\n \\t]*=[\\r\\n \\t]*(?:[^"'=<>\`\\x00-\\x20]+|'[^']*'|"[^"]*"))?)`;
+const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?> *$`, "i");
+const GOLDMARK_BLOCK_NAMES = new Set([...htmlBlockNames, "meta"]);
+const GOLDMARK_TAG_NAME = "[a-zA-Z]+[a-zA-Z0-9-]*";
+const GOLDMARK_SPACED_CLOSING_TAG = new RegExp(
+  `^[ ]{0,3}</[ ]+(${GOLDMARK_TAG_NAME})(?:[ ][^\\n]*|>[^\\n]*|/>[^\\n]*|)(?:\\r\\n|\\n)?$`
+);
+const GOLDMARK_COMPLETE_TAG_LINE = new RegExp(
+  `^[ ]{0,3}<(/[ ]*)?(${GOLDMARK_TAG_NAME})(${GOLDMARK_ATTRIBUTE}*)[ ]*(?:>|/>)[ ]*(?:\\r\\n|\\n)?$`
+);
+
+function opensGoldmarkOnlyBlock(html: string, alone: boolean): boolean {
+  return (
+    SELF_CLOSING_RAW_TAG.test(html) ||
+    META_BLOCK_START.test(html) ||
+    (alone && META_COMPLETE_TAG.test(html.split("\n", 1)[0] ?? ""))
+  );
+}
+
+/** Goldmark's type 7 cannot interrupt a paragraph, but can open on its first line. */
+export function opensGoldmarkOnlyFirstLine(line: string): boolean {
+  if (opensGoldmarkOnlyBlock(line, true)) return true;
+  const [, closingName] = GOLDMARK_SPACED_CLOSING_TAG.exec(line) ?? [];
+  if (closingName !== undefined && GOLDMARK_BLOCK_NAMES.has(closingName.toLowerCase())) return true;
+  const [, slash, tagName, attributes] = GOLDMARK_COMPLETE_TAG_LINE.exec(line) ?? [];
+  if (tagName === undefined) return false;
+  const name = tagName.toLowerCase();
+  if (GOLDMARK_BLOCK_NAMES.has(name)) return true;
+  const raw = name === "script" || name === "style" || name === "pre";
+  return !raw && !(slash === "/" && attributes !== "");
+}
 
 /** Whether `html`, at the start of a paragraph's later line, opens a block of HTML of types 1 to 6,
  *  which ends the paragraph. */
@@ -250,23 +286,24 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
  *  (`htmlOnBreakLines`): none where the writing starts below the tree's root. */
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
-/** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
- *  on the line a hard break opens (`breakLineHtml`), with the text handler in force writing the
- *  texts `escapeHeadRowPipes` names with their pipes escaped. */
-function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
-  breakLineHtml.set(state, htmlOnBreakLines(node));
-  const escaping = { texts: new Set<Phrasing>(), judged: new Set<Phrasing>() };
-  escapedPipes.set(state, escaping);
-  const text = state.handlers.text;
-  state.handlers.text = (child, childParent, childState, childInfo) => {
-    const written = text(child, childParent, childState, childInfo);
-    return escaping.texts.has(child) ? escapePipes(written) : written;
+/** The guard wraps the installed paragraph and heading handlers so their directive escapes stay. */
+function rootHandler(firstLineHtml: FirstLineHtml) {
+  return (node: Root, parent: Parent | undefined, state: State, info: Info): string => {
+    breakLineHtml.set(state, htmlOnBreakLines(node));
+    firstLineHtml.install(node, state);
+    const escaping = { texts: new Set<Phrasing>(), judged: new Set<Phrasing>() };
+    escapedPipes.set(state, escaping);
+    const text = state.handlers.text;
+    state.handlers.text = (child, childParent, childState, childInfo) => {
+      const written = text(child, childParent, childState, childInfo);
+      return escaping.texts.has(child) ? escapePipes(written) : written;
+    };
+    try {
+      return defaultHandlers.root(node, parent, state, info);
+    } finally {
+      state.handlers.text = text;
+    }
   };
-  try {
-    return defaultHandlers.root(node, parent, state, info);
-  } finally {
-    state.handlers.text = text;
-  }
 }
 
 /** Whether `node`, a child of `parent`, writes a line ending: a hard break the default writes with
@@ -425,13 +462,12 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
   return handler;
 }
 
-/** The `break` and `html` handlers of a markdown writer, which work only together: before inline
- *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open. The `break` and `html` handlers ask `readSyntax`, its engine's
- *  own reader, whether a line of HTML would change its paragraph. */
-export function hardBreakHandlers(readSyntax: ReadSyntax) {
+/** A hard break's HTML leaves its line ending to the HTML handler; the first-line guard wraps
+ *  the installed paragraph and heading handlers so their directive escapes stay in force. */
+export function hardBreakHandlers(readSyntax: ReadSyntax, reader: FirstLineReader) {
+  const firstLineHtml = firstLineJudge(reader, opensGoldmarkOnlyFirstLine);
   return {
-    root: rootHandler,
+    root: rootHandler(firstLineHtml),
     break: breakBeforeHtmlHandler(readSyntax),
     html: htmlAfterBreakHandler(readSyntax),
   };
