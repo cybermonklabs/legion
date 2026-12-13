@@ -188,7 +188,9 @@ func isASCIIAlphaNumeric(value byte) bool {
 // every merge is decided, so each decision is taken on the values as they are: two runs whose
 // links differ only in a U+0000 and a U+FFFD stay two runs. The browser editor holds two more line
 // breaks. A soft line break it keeps from a paste (a hard break with isInline) it draws as a
-// space, and one is written: both parsers read a soft break as one too. A line feed in text
+// space, and one is written: both parsers read a soft break as one too. Where only line breaks
+// follow it in its textblock, the editor writes it as the textblock's last line ending, which no
+// reader keeps, so it is written as nothing. A line feed in text
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
 // it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
@@ -521,10 +523,11 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 	return out
 }
 
-// writtenLineBreaks is a textblock's inline nodes with each soft break a space and each line feed
-// in text outside code followed by more than whitespace a hard break (asWritten), adjacent text
-// with the same marks merged, as the parser reads it. Whether only whitespace follows a node is
-// read once for the textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of
+// writtenLineBreaks is a textblock's inline nodes with each soft break a space, or nothing where
+// only line breaks follow it, and each line feed in text outside code followed by more than
+// whitespace a hard break (asWritten), adjacent text with the same marks merged, as the parser
+// reads it. Whether only whitespace, or only line breaks, follow a node is read once for the
+// textblock, walking back from its end (onlyWhitespaceAfter, onlyBreaksAfter), so a textblock of
 // many lines costs one walk of its nodes, not a walk of the rest of them at each line.
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
@@ -539,16 +542,21 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
 	}
 	onlyWhitespaceAfter := make([]bool, len(nodes))
-	whitespace := true
+	onlyBreaksAfter := make([]bool, len(nodes))
+	whitespace, breaks := true, true
 	for index := len(nodes) - 1; index >= 0; index-- {
 		onlyWhitespaceAfter[index] = whitespace
+		onlyBreaksAfter[index] = breaks
 		node := nodes[index]
 		whitespace = whitespace && node.Type == "text" && strings.TrimSpace(node.Text) == ""
+		breaks = breaks && node.Type == "hardbreak"
 	}
 	for index, node := range nodes {
 		switch {
 		case node.Type == "hardbreak" && attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value():
-			appendText(" ", nil)
+			if !onlyBreaksAfter[index] {
+				appendText(" ", nil)
+			}
 		case node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n"):
 			value := node.Text
 			lastNonWhitespace := len(strings.TrimRightFunc(value, unicode.IsSpace))

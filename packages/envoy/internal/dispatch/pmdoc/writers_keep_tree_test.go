@@ -81,28 +81,20 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 			}
 			want := asMarkdownHoldsIt(row.doc)
 			for _, writing := range writings[index] {
-				wanted := want
-				if row.proofRead != nil {
-					wanted = row.proofRead
-				}
 				if writing.exact != "" && writing.markdown != writing.exact {
 					t.Errorf("%s writes the tree as %q, want %q", writing.writer, writing.markdown, writing.exact)
 				}
 				if back, err := Parse(writing.markdown); err != nil {
 					t.Errorf("%s writes the tree as %q, which Go does not read: %v", writing.writer, writing.markdown, err)
 				} else {
-					writing.check(t, "Go", back, wanted)
+					writing.check(t, "Go", back, want)
 				}
 			}
 			for offset, writing := range writings[index] {
-				wanted := want
-				if row.proofRead != nil {
-					wanted = row.proofRead
-				}
 				if engine := readings[firstWriting[index]+offset]; engine == nil {
 					t.Errorf("%s writes the tree as %q, which the engine does not read", writing.writer, writing.markdown)
 				} else {
-					writing.check(t, "the engine", engine, wanted)
+					writing.check(t, "the engine", engine, want)
 				}
 			}
 		})
@@ -355,9 +347,6 @@ type writerTreeRow struct {
 	name string
 	// doc is the tree the editor held.
 	doc *Node
-	// proofRead, where set, is the tree each writing reads back as, where the writer moves an edge
-	// space out of a mark holding words; elsewhere it is doc.
-	proofRead *Node
 	// proofWrites is the exact Markdown each writer writes for doc, compared where set.
 	proofWrites string
 	// proofSpread is the spread the item itemHoldingBlockAfterContainer finds reads back with.
@@ -1013,15 +1002,16 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	add(writerTreeRow{name: "a bold space and tab between Zed and More"}, "ZedXMore\n", replacingText("X", " \t", "strong"))
 	add(writerTreeRow{name: "an italic space after Zed"}, "ZedX\n", replacingText("X", " ", "emphasis"))
 	add(writerTreeRow{name: "a strikethrough space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strike_through"))
-	// Space-only attention marks must not merge with a neighbouring asterisk mark. The two
-	// browser writers and Go use underscores for the space mark, at either end and in the middle.
+	// A space-only attention mark must not merge with a neighbouring asterisk mark. The writer
+	// writes the space, and the character on the other side of each junction, as a character
+	// reference, so each run of asterisks opens or closes only its own mark.
 	for _, space := range []struct{ name, seed, mark, proofWrites string }{
 		{"italic Zed then a bold space", "*Zed*X\n", "strong", "*Ze&#x64;***&#x20;**\n"},
 		{"bold Zed then an italic space and More", "**Zed**XMore\n", "emphasis", "**Ze&#x64;***&#x20;*&#x4D;ore\n"},
 		{"a bold space before italic More", "X*More*\n", "strong", "**&#x20;***&#x4D;ore*\n"},
 		{"a bold space between italic words", "*Zed*X*More*\n", "strong", "*Ze&#x64;***&#x20;***&#x4D;ore*\n"},
 		{"an italic space before bold More", "X**More**\n", "emphasis", "*&#x20;***&#x4D;ore**\n"},
-		{"an italic space before bold x", "X**x**\n", "emphasis", "_&#x20;_**x**\n"},
+		{"an italic space before bold x", "X**x**\n", "emphasis", "*&#x20;***&#x78;**\n"},
 		{"an italic space after bold Zed", "**Zed**X\n", "emphasis", "**Ze&#x64;***&#x20;*\n"},
 	} {
 		add(writerTreeRow{name: space.name, proofWrites: space.proofWrites},
@@ -1169,14 +1159,10 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// An emoji, a flag or a ZWJ sequence at the edge of a word mark beside a mark of only a space, in
 	// a paragraph, a quote and a list item. The engine reads one UTF-16 unit of the character, which
 	// is neither whitespace nor punctuation to it, so the writer writes each delimiter beside it to
-	// open or close. In the last input the italic covers the space and the emoji, and the writings
-	// read back as browserNodes give (proofRead).
+	// open or close. In the last input the italic covers the space and the emoji.
 	type emojiEdge struct {
 		name  string
 		nodes func() []*Node
-		// browserNodes, where set, is the paragraph's children as both browser writers' Markdown
-		// reads back, where Milkdown moves a space out of a mark.
-		browserNodes func() []*Node
 	}
 	var edges []emojiEdge
 	for _, character := range []struct{ name, value string }{{"an emoji", "😀"}, {"a flag", "🇺🇸"}, {"a ZWJ sequence", "👩\u200d💻"}} {
@@ -1197,20 +1183,10 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		nodes: func() []*Node {
 			return []*Node{textNode("A", nil), italic(" ", "*"), boldItalic("😀", "*"), textNode("x", nil)}
 		},
-		browserNodes: func() []*Node { return []*Node{textNode("A ", nil), boldItalic("😀", "*"), textNode("x", nil)} },
 	})
 	for _, edge := range edges {
 		for _, container := range inlineContainers {
 			add(writerTreeRow{name: "emoji edge: " + edge.name + ", in " + container.name}, container.seed, setInline(edge.nodes()))
-			if edge.browserNodes == nil {
-				continue
-			}
-			browserRead, err := Parse(container.seed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			setInline(edge.browserNodes())(t, browserRead)
-			rows[len(rows)-1].proofRead = browserRead
 		}
 	}
 

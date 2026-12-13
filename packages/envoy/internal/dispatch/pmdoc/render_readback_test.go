@@ -52,6 +52,17 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		}
 		return doc
 	}
+	// firstParagraphUpTo is doc with its first paragraph's children cut to the first count.
+	firstParagraphUpTo := func(doc *Node, count int) *Node {
+		paragraph := all(doc, "paragraph")[0]
+		paragraph.Children = paragraph.Children[:count]
+		return doc
+	}
+	// softFirst is doc with its first hard break one the editor draws inline.
+	softFirst := func(doc *Node) *Node {
+		all(doc, "hardbreak")[0].Attrs.Core = HardbreakAttrs{IsInline: Some(true)}
+		return doc
+	}
 	tight := func(markdown string) *Node {
 		doc := parsed(markdown)
 		for _, node := range append(all(doc, "bullet_list"), all(doc, "list_item")...) {
@@ -126,6 +137,10 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"soft break in a list item", soft(parsed("- a\\\n  b\n")), "- a b\n"},
 		{"soft break in a heading", soft(parsed("a\\\nb\n===\n")), "# a b\n"},
 		{"soft break in a table cell", soft(cells(table, cellChange{row: 1, inline: "a\\\nb\n"})), "| h |\n| --- |\n| a b |\n"},
+		// The editor writes a soft break that only line breaks follow as its paragraph's last line
+		// ending, which no reader keeps.
+		{"soft break at a paragraph's end", firstParagraphUpTo(soft(parsed("a\\\nb\n")), 2), "a\n"},
+		{"soft break and a hard break at a paragraph's end", firstParagraphUpTo(softFirst(parsed("a\\\n\\\nb\n")), 3), "a\n"},
 		// 2. A block whose first line would be a row of a table before it is written after a blank
 		// line, which spreads a tight item, as two paragraphs in one do; every other block keeps it
 		// tight.
