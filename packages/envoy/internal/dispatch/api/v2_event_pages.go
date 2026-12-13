@@ -223,7 +223,7 @@ func (s *server) readRestrictedIssueEventPagesV2(ctx context.Context, who model.
 		if before[index] <= int64(maxIntegerColumn) {
 			where, arguments = where+" and e.seq < $2", append(arguments, before[index])
 		}
-		events, err := s.readVisibleEventPage(ctx, who, where, arguments, eventWalk{order: bySeq, descending: true, limit: query.EventsLimit})
+		events, err := s.readVisibleEventPage(ctx, who, where, arguments, eventWalk{order: seqOrder, descending: true, limit: query.EventsLimit})
 		if err != nil {
 			return nil, err
 		}

@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -252,7 +251,7 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 	t.Cleanup(github.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopIntakes, err := delivery.StartIntakes(ctx, connect, database.Pool, deliveryLeases, testGitHubApp(t, github.URL),
-		events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil, nil)
+		events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the delivery intakes: %v", err)

@@ -198,6 +198,10 @@ var sessionTitleCensus = map[string]titleCensusReview{
 		reads:   "the listener sessions passed to sort.SliceStable",
 		answers: []titleCensusAnswer{{answer: "GET /api/v1/agents and GET /api/v2/agents", mask: "api.sessionsSeenThrough", row: titleRowAgentsList}},
 	},
+	"internal/dispatch/api/agents.go server.listAgentStates envoy.Session.Title#1": {
+		reads:   "the filtered listener session's title copied into its state row",
+		answers: []titleCensusAnswer{{answer: "GET /api/v1/agents/states and GET /api/v2/agents/states", mask: "api.sessionsSeenThrough", row: "TestAgentRosterReadsFollowTheirReadersSight"}},
+	},
 	"internal/dispatch/api/v2_misc.go server.listAgentsV2 passes api.agentResponse#1": {
 		reads:   "the agents answer passed through pageOf into WriteJSON",
 		answers: []titleCensusAnswer{{answer: "GET /api/v2/agents", mask: "api.sessionsSeenThrough", row: titleRowAgentsList}},
@@ -554,8 +558,8 @@ var sessionTitleCensus = map[string]titleCensusReview{
 	"internal/dispatch/api/issue_route_status.go routeRoster holds envoy.Session#1": {
 		reads: "the stored copy of the listener's sessions (route_roster)",
 		answers: []titleCensusAnswer{{
-			answer: "the agents list, the subscriber lists, the known sessions and the issue reads' route status",
-			reason: "every title it carries reaches an answer through the agents list's rows (agentResponse), a subscriber list's Title read and the known sessions' statement on route_roster, each an entry of its own; an issue's route status reads its states and roles alone (internal/dispatch/api/issue_route_status.go)",
+			answer: "the agents and states lists, the subscriber lists, the known sessions and the issue reads' route status",
+			reason: "every title it carries reaches an answer through the agents list's rows (agentResponse), the states list's Title read, a subscriber list's Title read and the known sessions' statement on route_roster, each an entry of its own; an issue's route status reads its states and roles alone (internal/dispatch/api/issue_route_status.go)",
 			via:    []string{"holds envoy.Session", "envoy.Session.Title", titleCensusRoster},
 		}},
 	},

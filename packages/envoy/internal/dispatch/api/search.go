@@ -410,7 +410,8 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // document_search at each document's latest version with markdown - and the join to artifacts
 // decides the arm's kind and issue. Its matches come from dispatch_document_matches, the arm's
 // candidate function (searchKeywordLegs), which reads document_search_vector as its owner and
-// narrows by the document's project.
+// narrows by the document's project. The retained search row must not make a deleted document
+// searchable; the anti-join leaves it available again after its restore without reindexing.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -432,7 +433,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-   where a.kind = 'doc'` + projects.matchesFilter("p.key") + " and " + searchReadable("p.key") +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)` + projects.matchesFilter("p.key") + " and " + searchReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
@@ -1629,7 +1630,9 @@ func (scope meaningProjectScope) joined() bool {
 // owner below its limit, and the owner's again above it: a candidate CTE cuts to its own limit by
 // distance before anything downstream filters it, so a node the acting person may not see, or
 // one of a project they may not read, would otherwise take a place in that cut and hide a node
-// they may.
+// they may. The document arm leaves out a document its delete marked the same way, inside its
+// limit: its windows stay embedded, so its restore finds it again with nothing written to the
+// index.
 //
 // The document arm probes document_search by its key once for each candidate artifact (the
 // lateral join), because a plain join let the planner read all of document_search and probe
@@ -1677,6 +1680,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `

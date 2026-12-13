@@ -266,7 +266,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	if readsAsTheOwner(r.Context()) {
 		events, err = s.readEventsAfterID(r.Context(), who, after, through, limit)
 	} else {
-		events, err = s.readVisibleEventPage(r.Context(), who, `e.id > $1 and e.id <= $2`, []any{after, through}, eventWalk{order: byID, limit: limit})
+		events, err = s.readVisibleEventPage(r.Context(), who, `e.id > $1 and e.id <= $2`, []any{after, through}, eventWalk{order: idOrder, limit: limit})
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -378,7 +378,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 			arguments = append(arguments, options.after)
 		}
 		exclude, arguments := options.excludeTypesCondition(arguments...)
-		return s.readVisibleEventPage(ctx, who, where+exclude, arguments, eventWalk{order: bySeq, descending: options.descending, limit: options.limit})
+		return s.readVisibleEventPage(ctx, who, where+exclude, arguments, eventWalk{order: seqOrder, descending: options.descending, limit: options.limit})
 	}
 	if options.descending {
 		if options.hasBefore {
@@ -588,8 +588,8 @@ type eventOrder struct {
 }
 
 var (
-	bySeq = eventOrder{column: "e.seq", of: func(event model.Event) int64 { return int64(event.Seq) }}
-	byID  = eventOrder{column: "e.id", of: func(event model.Event) int64 { return event.ID }}
+	seqOrder = eventOrder{column: "e.seq", of: func(event model.Event) int64 { return int64(event.Seq) }}
+	idOrder  = eventOrder{column: "e.id", of: func(event model.Event) int64 { return event.ID }}
 )
 
 // eventWalk is how readVisibleEventPage pages: by order, descending or not, at most limit events

@@ -98,37 +98,12 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // 20261211145959_bm25_candidates applies canonical item visibility, the graph's author
 // reservation and every live-owner/filter test before each candidate or count limit.
 //
-// Inside that owner function, each candidate carries its CTID rather than its text. One ordered
-// scan of search_items_bm25 supplies candidate scores through bm25_get_current_score, and a
-// candidate the scan does not reach is scored from its text. Scoring from text reads and parses
-// the whole text, about 108 ns a character: it took 485 ms of a 500 ms read of `outbox latency`
-// on the load test's seed. Both lists read the one score; OFFSET 0 keeps the planner from
-// copying the fallback into both lists' branches and scoring one candidate twice. While
-// search_items_bm25 is missing, each body scan supplies its own kind's score, on that kind's
-// statistics, so scores across kinds compare less well; a title-only candidate is scored from
-// its text on its kind's text index where that index is built, and has no text score otherwise.
-//
-// The index uses float4 scores. Unspilled rows use exact document lengths, while spilled rows
-// and text rescoring use fieldnorm-rounded lengths, exact only through 40 tokens. Scores can
-// therefore differ by percent, not merely float4 rounding, and an item's rank can move on spill
-// without an edit. With k1=1.2, b=0.75 and an average length of 300, a 95-token document's score
-// differs by about 1.3%, and a 2,500-token document's by about 6%. The list's other keys
-// (written_at, kind, id) order equal scores. Names are short, so the title list still scores
-// them from text against search_items_name_bm25.
-//
-// The owner renderer decides the score scan's depth, writing an integer literal: pg_textsearch
-// 1.5.1 attaches its top-k seed hint only to an int8 Const limit. It skips the scan for a caller
-// who does not read every row and when kind, status, author, since or until narrows the read.
-// Otherwise its score_depth_cap bounds the scan. A rare word's candidates lead the index, and
-// the scan stops early once it has them all; a common word's can stand far apart in it. Each
-// scanned row costs a heap read, so reaching the deepest candidate cost more than scoring every
-// text. On a copy of production's shape (701,617 items) the unbounded scan took `spec` to 2.6 s,
-// where scoring text took 547 ms (unscoped, warm). Measured there for five queries, each unscoped
-// and in one project, fastest of five warm runs, at 5,000, 10,000 and 20,000 rows: 10,000 kept
-// every one at or under the read that scores every text but `legion -spec` in one project
-// (440 ms against 411 ms), and cut `outbox latency` from 760 ms to 69 ms and `model gateway`
-// from 347 ms to 162 ms; 5,000 left `outbox latency` in one project at 392 ms, and 20,000 put
-// `spec` at 543 ms.
+// Each candidate's text is scored once against the all-kind index statistics, whichever lists
+// hold it. Text scoring uses fieldnorm-rounded lengths; the ordered index score of an unspilled
+// row uses its exact length and can order the same candidates differently. OFFSET 0 prevents the
+// planner from copying the text score into both list branches. While the all-kind index is
+// missing, body scans supply their kind's index score and title-only candidates use that kind's
+// text index where it is built.
 //
 // Each candidate's vector must hold a lexeme of the ranked words. The ordered index scan meets
 // that by construction, and searchBM25ReadPlanSettings holds the read to that plan; the condition
@@ -249,7 +224,9 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     join lateral (select * from artifacts a where a.id = item_key.id offset 0) a on true
     left join lateral (select * from issues i where i.key = a.issue_key offset 0) i on true
     join projects p on p.key = a.project_key
-   where b.kind = 'document' and a.kind = 'doc' and ` + projects.ofReadable("a.project_key")
+   where b.kind = 'document' and a.kind = 'doc'
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and ` + projects.ofReadable("a.project_key")
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],

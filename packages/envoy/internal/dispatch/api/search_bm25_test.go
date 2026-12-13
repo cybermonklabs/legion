@@ -1084,17 +1084,16 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
 // index scan of that kind's index for the body list and, for a kind with a name, one of that kind's
 // name index for the title list, each carrying the ordering it answers its matches in, which is the
-// ranked top-k scan the read is a statement of its own for, and one ordered scan of the index over
-// every kind's text, which gives an unrestricted read's candidates their scores. Where the search
-// asks for a kind with a name, the title list also reads the few names holding every word through
-// Boolean index conditions and once by ctid. Beside them is one read of a candidate's text by its
-// ctid (aliased candidate_text), for a candidate the score scan did not reach or does not run for.
-// These scans live in the owner-rendered dispatch_bm25_sql statement. There is no
-// other read of the table: the newest items a query of conditions alone reads are no read of a
+// ranked top-k scan the read is a statement of its own for. Where the search asks for a kind with
+// a name, the title list also reads the few names holding every word through Boolean index
+// conditions and once by ctid. Beside them is one read of a candidate's text by its ctid (aliased
+// candidate_text), which the candidate's score is computed from. These scans live in the
+// owner-rendered dispatch_bm25_sql statement. The index over every kind's text lends its statistics
+// and is scanned by none; the newest items a query of conditions alone reads are no read of a
 // query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	t.Helper()
-	want := []string{searchBM25Index}
+	var want []string
 	named := false
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
@@ -1127,7 +1126,7 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("%s's bm25 read reads search_items through %q, want %q, one ordered scan for each list and one for the scores:\n%s",
+		t.Errorf("%s's bm25 read reads search_items through %q, want %q, one ordered scan for each list:\n%s",
 			name, got, want, explaintest.Outline(t, plan))
 	}
 	if named && (everyWord == 0 || byCtid != 1) {
@@ -1135,8 +1134,8 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchBM25NameIndex, byCtid, explaintest.Outline(t, plan))
 	}
 	if texts != 1 {
-		t.Errorf("%s's bm25 read holds %d reads of a candidate's text by ctid, want one, for a candidate the scan of %s did not answer:\n%s",
-			name, texts, searchBM25Index, explaintest.Outline(t, plan))
+		t.Errorf("%s's bm25 read holds %d reads of a candidate's text by ctid, want one, which its score is computed from:\n%s",
+			name, texts, explaintest.Outline(t, plan))
 	}
 }
 

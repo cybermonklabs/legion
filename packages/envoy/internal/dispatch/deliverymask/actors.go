@@ -117,7 +117,7 @@ var (
 	issueClaimSites = []Site{{"claim.actor", SiteActor}, {"previous_claim.actor", SiteActor}}
 	artifactSites   = []Site{
 		{"artifact.approval.by", SiteActor}, {"artifact.approval.requested_by", SiteActor},
-		{"artifact.created_by", SiteActor}, {"artifact.versions[].authors[]", SiteActor},
+		{"artifact.created_by", SiteActor}, {"artifact.deleted_by", SiteActor}, {"artifact.versions[].authors[]", SiteActor},
 	}
 	askSites = []Site{
 		{"answer.act", SiteAct}, {"approval.approved.by", SiteActor}, {"author", SiteActor},
@@ -150,6 +150,7 @@ var EventActorSites = map[string][]Site{
 	"artifact.created":                     artifactSites,
 	"artifact.removed":                     artifactSites,
 	"artifact.renamed":                     artifactSites,
+	"artifact.restored":                    artifactSites,
 	"artifact.version":                     {{"version.authors[]", SiteActor}},
 	"ask.anchor_refreshed":                 askSites,
 	"ask.answered":                         askAnswerSite,

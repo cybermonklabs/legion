@@ -179,10 +179,9 @@ var keyedWriteGuardReads = map[string]keyedWriteRead{
 	// refuseUnknownCommit and linkedRepositories (api/results_linked.go), before a result's
 	// transaction opens.
 	"delivery.Attributor.LinkedPullRequests": {"internal/dispatch/delivery/linked_pull_requests.go:124",
-		"a.linkedQuery is linkedPullRequestsQuery(renames), which NewAttributor builds once: a `with recursive` select " +
+		"a.linkedQuery is linkedPullRequestsQuery(), which NewAttributor builds once: a `with recursive` select " +
 			"from linked_pulls, whose terms (linkedPullRequestTerms) select from issue_external_links, issues and the " +
-			"issue's repositories (refs.IssueRepoTerms); the rename pairs enter only as the expressions " +
-			"refs.CanonicalRepoSQL and attributionHeld write of them"},
+			"issue's repositories (refs.IssueRepoTerms)"},
 	// Reached with the pool from readResultRequest through refuseUnknownCommit, as
 	// LinkedPullRequests is, and from the results read's comparisons (api/results_ci.go,
 	// api/results_head_bases.go).

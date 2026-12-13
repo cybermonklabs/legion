@@ -165,10 +165,6 @@ type testServerOptions struct {
 	// trips on a traced store passes the untraced one here, so the resolution, the request
 	// layer's and not the read's, stays off the count.
 	system *store.Store
-	// renames is the rename pairs the server is given, as a boot gives its own (Deps.Renames).
-	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
-	// passes that store too. The zero value holds no pairs.
-	renames refs.Renames
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
@@ -635,7 +631,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		FormerOrigins:    options.formerOrigins,
 		Docs:             documentService,
 		Events:           broker,
-		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,

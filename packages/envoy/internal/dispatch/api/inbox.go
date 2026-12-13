@@ -104,7 +104,8 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 // any where $1 is empty. listInbox reads it twice, as its own filter and as the filter of
 // `subjects`, the issues its priority walk climbs from, so the walk climbs from the issue of every
 // ask the read can list: a change of which asks the Inbox lists moves the walk with it, and no
-// listed ask reads a resolved priority of null for want of a climb.
+// listed ask reads a resolved priority of null for want of a climb. The count reads use the same
+// filter in inboxCountRowsStatement so they count the asks this read lists.
 var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or ` + ownerProjectKey + ` = $1)`

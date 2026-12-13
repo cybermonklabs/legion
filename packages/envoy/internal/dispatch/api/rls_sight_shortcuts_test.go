@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -358,5 +359,125 @@ func TestAReaderOfEveryProjectKeepsBothListShortcuts(t *testing.T) {
 				t.Errorf("the 304 of %s carries Cache-Control %q, want %q", list.target, got, taggedAnswerCacheControl)
 			}
 		}
+	}
+}
+
+func TestInboxAndCountTagsFollowTheirReadersSight(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"project_turns_private", "reader_leaves_access_list"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			w := newSendsWorld(t, sendsSessions, nil)
+			if change == "project_turns_private" {
+				w.exec(t, `update projects set visibility = 'public' where key = $1`, rlsHush)
+			} else {
+				w.seeHush(t, true)
+			}
+			token := inboxSightToken(t, w.rlsServer)
+			ids := map[string][]string{}
+			for _, project := range []string{rlsOpen, rlsHush} {
+				session := sendsOutside
+				if project == rlsHush {
+					session = sendsHidden
+				}
+				document := createProjectDocument(t, w.handler, project, "inbox-sight.md", "# Inbox sight\n\nWhich route?\n")
+				ids[project] = []string{
+					openInboxSightAsk(t, w.rlsServer, token, "/api/v1/issues/"+w.issue[project]+"/asks", rlsMember, session),
+					openInboxSightAsk(t, w.rlsServer, token, "/api/v1/artifacts/"+document.ID+"/asks", rlsMember, session),
+				}
+			}
+			w.awaitWork(t)
+			all := append(slices.Clone(ids[rlsOpen]), ids[rlsHush]...)
+			requireInboxSightIDs(t, w.rlsServer, rlsMember, "/api/v2/asks?state=open", all)
+			projects, publicTags := map[string]string{}, map[string]string{}
+			lists := []sightList{{"v1", "/api/v1/inbox"}}
+			for _, version := range []string{"v1", "v2"} {
+				prefix := "/api/" + version
+				lists = append(lists, sightList{version, prefix + "/me/asks/waiting-count"}, sightList{version, prefix + "/me/asks/by-session"})
+				target := prefix + "/projects/" + rlsHush + "/asks/waiting-count"
+				first := w.readHolding(t, rlsMember, target, "")
+				projects[target] = listETagOf(t, first, "the visible private project's count")
+				if count := decodeBody[asksWaitingCount](t, first).Count; count != 2 {
+					t.Fatalf("%s counts %d before sight changes, want its issue and document asks", target, count)
+				}
+				public := prefix + "/projects/" + rlsOpen + "/asks/waiting-count"
+				response := w.readHolding(t, rlsMember, public, "")
+				publicTags[public] = listETagOf(t, response, "the public project's count")
+				if count := decodeBody[asksWaitingCount](t, response).Count; count != 2 {
+					t.Fatalf("%s counts %d, want 2", public, count)
+				}
+			}
+			w.requireNoShortcutOutlivesTheSight(t, rlsMember, lists, func(t *testing.T, list sightList, response *httptest.ResponseRecorder, seen bool) {
+				want := 2
+				if seen {
+					want = 4
+				}
+				switch {
+				case strings.HasSuffix(list.target, "/inbox"):
+					rows := decodeBody[[]model.Ask](t, response)
+					got := make([]string, 0, len(rows))
+					for _, row := range rows {
+						got = append(got, row.ID)
+					}
+					expected := ids[rlsOpen]
+					if seen {
+						expected = all
+					}
+					slices.Sort(got)
+					expected = slices.Clone(expected)
+					slices.Sort(expected)
+					if !slices.Equal(got, expected) {
+						t.Errorf("%s lists %v, want exactly %v", list.target, got, expected)
+					}
+				case strings.HasSuffix(list.target, "/waiting-count"):
+					if got := decodeBody[asksWaitingCount](t, response).Count; got != want {
+						t.Errorf("%s counts %d, want %d", list.target, got, want)
+					}
+				default:
+					answer := decodeBody[sessionAskCountsRead](t, response)
+					if len(answer.Sessions) != want/2 {
+						t.Errorf("%s lists %d session tallies, want %d", list.target, len(answer.Sessions), want/2)
+					}
+					for _, project := range []string{rlsOpen, rlsHush} {
+						session := sendsOutside
+						if project == rlsHush {
+							session = sendsHidden
+						}
+						index := slices.IndexFunc(answer.Sessions, func(row sessionAskCount) bool { return row.SessionID == session })
+						if project == rlsHush && !seen {
+							if index >= 0 {
+								t.Errorf("%s keeps hidden session tally %+v", list.target, answer.Sessions[index])
+							}
+							continue
+						}
+						if index < 0 {
+							t.Errorf("%s misses visible tally %s", list.target, session)
+							continue
+						}
+						row := answer.Sessions[index]
+						if row.WaitingOnYou != 2 || row.WaitingOnAgent != 0 || !slices.Equal(row.IssueKeys, []string{w.issue[project]}) {
+							t.Errorf("%s %s tally = %+v, want 2 waiting on bob, 0 on agent and [%s]", list.target, project, row, w.issue[project])
+						}
+					}
+				}
+			}, func(t *testing.T) {
+				if change == "project_turns_private" {
+					makeRLSPrivate(t, w.database, w.deps.Events, rlsHush)
+				} else {
+					w.seeHush(t, false)
+				}
+			})
+			for target, tag := range projects {
+				missing := strings.Replace(target, rlsHush, rlsMissingProject, 1)
+				for _, held := range []string{tag, ""} {
+					requireMissingProjectCount(t, w.readHolding(t, rlsMember, target, held), w.readHolding(t, rlsMember, missing, held))
+				}
+			}
+			for target, tag := range publicTags {
+				requireNotModified(t, w.readHolding(t, rlsMember, target, tag), tag, "unchanged visible "+target)
+			}
+			requireInboxSightIDs(t, w.rlsServer, rlsMember, "/api/v2/asks?state=open", ids[rlsOpen])
+			requireInboxSightIDs(t, w.rlsServer, rlsMember, "/api/v2/asks?state=open&project="+rlsHush+"&waiting_on=me", nil)
+		})
 	}
 }

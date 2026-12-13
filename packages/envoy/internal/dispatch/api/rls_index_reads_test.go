@@ -602,6 +602,23 @@ func groupDAtCut(statement string, arguments ...any) *indexExplain {
 	return groupDStatement(inventoryAtCut(statement, groupACut), arguments...)
 }
 
+func groupDDeletionRead(column string) *indexExplain {
+	explain := groupDAtCut(`select d.artifact_id, d.`+column+` from artifact_deletions d where d.artifact_id = $1::uuid`, groupCArtifact)
+	explain.fixture = append(slices.Clone(groupDFixture),
+		groupCRowsOf(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+			select %[2]s, now(), '{"kind":"user","id":"alice"}', 1 from generate_series(1, %[3]d) n`, "b"),
+		groupCRowsOf(`insert into events (issue_key, seq, type, actor, payload, created_at, notify)
+			select '%[1]s-' || n, 61001, 'artifact.removed', '{"kind":"user","id":"alice"}',
+				jsonb_build_object('artifact', jsonb_build_object('id', %[2]s::text)), '2001-01-01', false
+			from generate_series(1, %[3]d) n`, "b"),
+		groupCRowsOf(`insert into events (issue_key, seq, type, actor, payload, created_at, notify)
+			select '%[1]s-' || n, 61002, 'artifact.restored', '{"kind":"user","id":"alice"}',
+				jsonb_build_object('artifact', jsonb_build_object('id', %[2]s::text)), '2002-01-01', false
+			from generate_series(1, %[3]d) n`, "b"),
+		`analyze artifact_deletions, events`)
+	return explain
+}
+
 // groupDOwnWords is the EXPLAIN of a read of F3 over groupDFixture: statement bound to arguments,
 // whose candidate function candidates the read binds to candidateArguments.
 func groupDOwnWords(statement string, arguments []any, candidates string, candidateArguments ...any) *indexExplain {
@@ -1161,6 +1178,12 @@ var indexDisposition = map[string]indexUse{
 		{at: "asof/shadows_documents.go artifactsShadow, through dispatch_artifact_renamed_after", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDDocumentsRead, groupCTextEnd), "dispatch_artifact_renamed_after", groupCArtifact, groupASince)},
 	}},
+	"events_artifact_deleted": {group: "D", readers: []indexReader{
+		{at: "asof/shadows_documents.go artifactDeletionsShadow delete_count, through dispatch_artifact_deletes_at", form: indexFormOwnerLookup,
+			explain: withLookup(groupDDeletionRead("delete_count"), "dispatch_artifact_deletes_at", groupCArtifact, groupACut)},
+		{at: "asof/shadows_documents.go artifactDeletionsShadow lateral mark, through dispatch_artifact_deletion_at", form: indexFormOwnerLookup,
+			explain: withLookup(groupDDeletionRead("deleted_at"), "dispatch_artifact_deletion_at", groupCArtifact, groupACut)},
+	}},
 	// The shadows use events_comment_state; keyed recovery uses the creation-only index.
 	"events_comment_created_id": {group: "D", readers: []indexReader{
 		{at: "api/write_recipients.go recoveredPostEventQuery, comment arm (recoveredPostRecipients)", form: indexFormOwnerCandidates,
@@ -1238,9 +1261,8 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDCountDocument, "dispatch_document_anchored_asks", groupCArtifact)},
 		{at: "refs/scope.go const scopeSourcesQuery, read by the docs package's block index", form: indexFormSystem},
 	}},
-	"asks_anchor_artifact_id": {group: "E", readers: withReaders(docsAnchorReaders("asks"),
-		indexReader{at: "api/artifact_removal.go artifactIsUntouched", form: indexFormOwnerRead})},
-	"asks_open_approvals": {group: "E", systemOnly: "no read of this release keys it: asks_open_approval_documents serves the open request on a document (migration 20261102110100), and this index stays for the release before, which reads it"},
+	"asks_anchor_artifact_id": {group: "E", readers: docsAnchorReaders("asks")},
+	"asks_open_approvals":     {group: "E", systemOnly: "no read of this release keys it: asks_open_approval_documents serves the open request on a document (migration 20261102110100), and this index stays for the release before, which reads it"},
 	"asks_session_author_created_at_id_idx": {group: "E", readers: []indexReader{
 		{at: "api/agents.go const agentOpenAskCountsQuery", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(agentOpenAskCountsQuery, []string{groupDSession}), "dispatch_session_asks", []string{groupDSession})},
@@ -1254,8 +1276,7 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDInDocument, "dispatch_document_anchored_comments", groupCArtifact)},
 		indexReader{at: "refs/backlink_counts.go backlinkArms, a document's anchored comments", form: indexFormOwnerLookup,
 			explain: withLookup(groupDCountDocument, "dispatch_document_anchored_comments", groupCArtifact)},
-		indexReader{at: "refs/scope.go const scopeSourcesQuery, read by the docs package's block index", form: indexFormSystem},
-		indexReader{at: "api/artifact_removal.go artifactIsUntouched", form: indexFormOwnerRead})},
+		indexReader{at: "refs/scope.go const scopeSourcesQuery, read by the docs package's block index", form: indexFormSystem})},
 	"comments_ask_replies_by_user": {group: "E", readers: []indexReader{
 		// A person's reads of their own words.
 		{at: "api/answers.go func myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
@@ -1313,7 +1334,7 @@ var indexDisposition = map[string]indexUse{
 		// the one recorded.
 		{at: "delivery/attribution.go attributionCandidates", form: indexFormOwnerLookup,
 			explain: withLookup(groupGRecorded("from unnest($1::text[], $2::int[])", func(ctx context.Context, q store.Queryer) error {
-				_, err := delivery.NewAttributor(refs.Renames{}).ResolvedCandidates(ctx, q, []delivery.PullRequestKey{{Repo: groupGRepo, Number: groupCRead}})
+				_, err := delivery.NewAttributor().ResolvedCandidates(ctx, q, []delivery.PullRequestKey{{Repo: groupGRepo, Number: groupCRead}})
 				return err
 			}), "dispatch_issue_links_at_url", []string{groupGPullURL})},
 	}},
@@ -1325,7 +1346,7 @@ var indexDisposition = map[string]indexUse{
 			}), "dispatch_pull_request_heads_at_commit", groupGRepo, groupGHead)},
 		{at: "delivery/linked_pull_requests.go const linkedHeadJoin (HeadsAttributedTo)", form: indexFormOwnerLookup,
 			explain: withLookup(groupGRecorded("linked_pulls as materialized", func(ctx context.Context, q store.Queryer) error {
-				_, err := delivery.NewAttributor(refs.Renames{}).HeadsAttributedTo(ctx, q, groupCTextEnd, delivery.HeadAnswers{})
+				_, err := delivery.NewAttributor().HeadsAttributedTo(ctx, q, groupCTextEnd, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_head_of", groupGRepo, groupCRead)},
 		{at: "delivery/merge_holds.go var mergedPullRequestOfQuery (MergedPullRequestOf)", form: indexFormOwnerLookup,
@@ -1418,7 +1439,7 @@ var indexDisposition = map[string]indexUse{
 	// The tables of GitHub's reads of a pull request (20261130131123 to 20261130131134): no
 	// statement of the request packages names pull_request_reads_owed or pull_request_texts, so no
 	// request read keys an index of either.
-	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
+	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key"},
 	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	"merge_bot_queue_reads_groups": {group: "H", readers: []indexReader{
@@ -2338,9 +2359,6 @@ var plainIndexConditions = map[string]plainIndexCondition{
 		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
 	"api/text_rewrites.go const askRewritesStatement #1": {form: indexFormKept, explain: groupIAskRewrites,
 		why: "e.ask_id = k.id::text joins each ask to newest, its newest ask.edited read from the statement's materialized edits, which no index keys; the asks are read by asks_pkey through id = any($1::uuid[]), a leakproof uuid_eq, and their edits through dispatch_ask_edit_events and events_pkey (events_ask_payload_id, group D)"},
-	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
-	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
-	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/excerpts.go var staleExcerptDocumentsQuery #1":              {form: indexFormSystem, why: "the stale-excerpt walk's list of the documents it owes (refs.MarkStaleExcerpts), which only the excerpt reconciliation's first pass of each process runs, in batches on the system store (docs/reference_excerpts.go markStaleExcerpts); no request reads through it"},
 	"refs/excerpts.go var driftedExcerptsAtQuery #1":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
 	"refs/excerpts.go var driftedExcerptsAtQuery #2":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
@@ -2681,6 +2699,23 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 			"dispatch_project_settings_at", groupCProject, groupACut, groupACut)
 		requireIndexKept(t, database, "events_project_setting", sensitiveIndex{table: "events"},
 			"asof/shadows_settings.go projectRankOrdersShadow", indexFormOwnerLookup, explain, "")
+	})
+	t.Run("inbox_counts_keep_the_open_ask_index", func(t *testing.T) {
+		for _, read := range []struct {
+			name, statement, project string
+		}{
+			{"api/inbox_counts.go inboxCountRowsOfCaller (getAsksWaitingCount)", inboxCountRowsOfCaller, ""},
+			{"api/inbox_counts.go inboxCountRowsOfCaller (getProjectAsksWaitingCount)", inboxCountRowsOfCaller, groupCProject},
+			{"api/inbox_counts.go inboxCountRowsOfSessions (getSessionAskCounts)", inboxCountRowsOfSessions, ""},
+		} {
+			t.Run(read.name, func(t *testing.T) {
+				explain := groupDStatement(read.statement, read.project, "alice")
+				explain.fixture = append(slices.Clone(explain.fixture),
+					`update asks set state = 'answered', answer = jsonb_build_object('text', 'Done', 'user', 'alice', 'at', now()) where author->>'kind' = 'user'`,
+					"analyze asks", "set local enable_seqscan = off")
+				requireIndexKept(t, database, "asks_open", sensitiveIndex{table: "asks"}, read.name, indexFormKept, explain, "")
+			})
+		}
 	})
 	t.Run("a_graph_read_while_one_project_is_private", func(t *testing.T) {
 		requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t, database)

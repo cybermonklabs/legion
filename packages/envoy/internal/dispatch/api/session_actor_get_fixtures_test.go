@@ -24,6 +24,24 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 		}
 	}
 
+	for _, kind := range []string{"session", "act"} {
+		deleted := w.document(t, owner, "deleted-actor-"+kind+".md", "# Deleted actor\n\nThe retained text.\n").Artifact
+		projectDeleted := w.document(t, "/api/v1/projects/"+rlsOpen, "deleted-project-actor-"+kind+".md", "# Deleted actor\n\nThe retained text.\n").Artifact
+		for _, document := range []model.Artifact{deleted, projectDeleted} {
+			if kind == "session" {
+				w.writeT(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, http.StatusNoContent)
+			} else {
+				token := w.readerToken(t, rlsOwner, "get-deleter-"+document.ID, []string{model.ScopePerson})
+				wantStatus(t, "the person's delete through T", w.bearer(t, token.Token, http.MethodDelete,
+					"/api/v1/artifacts/"+document.ID+"?session="+sightHidden, nil), http.StatusNoContent)
+			}
+		}
+		link := w.document(t, owner, "deleted-links-"+kind+".md", "Read dispatch://"+w.issue+"/artifact/"+deleted.Slug+".\n")
+		both("/artifacts/{id}/references", "/artifacts/"+link.Artifact.ID+"/references")
+	}
+	both("/issues/{key}/artifacts", "/issues/"+w.issue+"/artifacts?include_deleted=true")
+	both("/projects/{key}/artifacts", "/projects/"+rlsOpen+"/artifacts?include_deleted=true")
+
 	// A map's lane head and its cards each declare their own claim occurrence. actorWriteNewIssue
 	// makes and claims each issue as session T, so the head, its grandchild, a second head and the
 	// second card under it each carry T's claim, each witnessed by a real claim write.

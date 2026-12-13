@@ -929,7 +929,7 @@ func movedApprovalArtifacts(
 	// of the column to text, calling uuid_out, would not.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id = any($1::text[]::uuid[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id = any($1::text[]::uuid[])
 	`, refs.CanonicalUUIDs(ids))
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

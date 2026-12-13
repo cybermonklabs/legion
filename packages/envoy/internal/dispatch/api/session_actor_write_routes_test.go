@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -68,6 +69,15 @@ func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 	both(http.MethodPost, "/artifacts/{id}/edits", "200", actorWriteDocumentEdit)
 	both(http.MethodPost, "/artifacts/{id}/plan-reviews", "201", actorWritePlanReview)
 	both(http.MethodPost, "/artifacts/{id}/reviews", "201", actorWriteDocumentReview)
+	both(http.MethodPost, "/artifacts/{id}/restores", "200", actorWriteArtifactRestore)
+	for _, route := range []string{
+		"/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+		"/api/v1/issues/{key}/lenses", "/api/v1/issues/{key}/risks",
+		"/api/v1/issues/{key}/nodes/{id}/findings", "/api/v1/issues/{key}/nodes/{id}/pointers",
+		"/api/v1/issues/{key}/nodes/{id}/settle", "/api/v1/issues/{key}/nodes/{id}/state",
+	} {
+		add(http.MethodPost, route, "410", actorWriteDeletedRefusal)
+	}
 	both(http.MethodPost, "/artifacts/{id}/versions", "201", actorWriteDocumentVersion)
 	add(http.MethodPost, "/api/v1/artifacts/{id}/versions/{number}/reviews", "201", actorWriteDocumentReview)
 	add(http.MethodPost, "/api/v1/asks/{id}/answer", "200", actorWriteAskState)
@@ -385,6 +395,37 @@ func actorWriteClaimConflict(t *testing.T, w *actorAnswerWorld, login string, si
 func actorWriteArtifactRename(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
 	document := actorWriteArtifactForSite(t, w, site)
 	return actorWriteAsPerson(t, w, login, site, map[string]string{"id": document.Artifact.ID}, map[string]any{"name": "Renamed " + uuid.NewString() + ".md"})
+}
+
+func actorWriteArtifactRestore(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
+	document := actorWriteArtifactForSite(t, w, site)
+	if documentRoleOf(document.Artifact) == "" {
+		actorWriteSeedT(t, w, http.MethodDelete, "/api/v1/artifacts/"+document.Artifact.ID, nil, http.StatusNoContent)
+	}
+	return actorWriteAsPerson(t, w, login, site, map[string]string{"id": document.Artifact.ID}, nil)
+}
+
+func actorWriteDeletedRefusal(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
+	document := actorWriteNewDocument(t, w, site).Artifact
+	ref := "dispatch://" + w.issue + "/artifact/" + document.Slug
+	lens := decodeBody[lensInvoked](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue+"/lenses",
+		map[string]any{"on": ref, "kind": graphstore.LensKindPreMortem}, http.StatusCreated))
+	if site.target == "ActorAct" {
+		token := w.readerToken(t, rlsOwner, "deleted-actor-"+uuid.NewString(), []string{model.ScopePerson})
+		wantStatus(t, "the person's deletion through T", w.bearer(t, token.Token, http.MethodDelete,
+			"/api/v1/artifacts/"+document.ID+"?session="+sightHidden, nil), http.StatusNoContent)
+	} else {
+		actorWriteSeedT(t, w, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, http.StatusNoContent)
+	}
+	w.values["actorWriteDeletedDocument"] = document.ID
+	fixture := &deletedFixture{issue: w.issue, project: rlsOpen}
+	subject := deletedSubject{kind: deletedIssueDocument, artifact: document, ref: ref, lens: lens.Address}
+	drive := deletedRoutes[site.method+" "+site.route]
+	var body any
+	if drive.body != nil {
+		body = drive.body(fixture, subject)
+	}
+	return w.asOK(t, login, site.method, drive.targetOf(site.method+" "+site.route, fixture, subject), body, http.StatusGone)
 }
 
 func actorWriteAskEdit(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
@@ -1054,6 +1095,9 @@ func actorWriteExpectStored(t *testing.T, w *actorAnswerWorld, site sessionActor
 	id, _ := body["id"].(string)
 	register := func(source any, path string) { actorWriteExpectSource(t, w, site, source, path) }
 	switch {
+	case site.status == "410" && strings.HasPrefix(site.path, "$.deleted_by"):
+		_, by := deletedMark(t, w.database, w.values["actorWriteDeletedDocument"])
+		register(map[string]any{"deleted_by": by}, site.path)
 	case strings.Contains(site.route, "/broadcasts"):
 		stored := map[string]any{"author": actorWriteStoredJSON(t, w, `select author from broadcasts where id=$1`, id)}
 		var recipients []any
@@ -1104,7 +1148,7 @@ func actorWriteExpectStored(t *testing.T, w *actorAnswerWorld, site sessionActor
 		}
 		authors := actorWriteStoredJSON(t, w, `select authors from artifact_versions where artifact_id=$1 and number=$2`, w.values["actorWriteArtifact"], int(version["number"].(float64)))
 		register(map[string]any{"authors": authors}, path)
-	case strings.HasSuffix(site.route, "/artifacts") || strings.HasSuffix(site.route, "/artifacts/{id}"):
+	case strings.HasSuffix(site.route, "/artifacts") || strings.HasSuffix(site.route, "/artifacts/{id}") || strings.HasSuffix(site.route, "/restores"):
 		artifactID := id
 		path := site.path
 		if value, ok := body["artifact"].(map[string]any); ok {

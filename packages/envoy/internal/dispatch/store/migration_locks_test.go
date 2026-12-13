@@ -364,6 +364,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// reads no lock of the migration that gives it its policy; the inventory counts that
 		// migration's one ACCESS EXCLUSIVE on the table.
 		"20261211150004_row_security_kept_delivery_expiries": {},
+		// The mark table is created by a pending migration, so this lock is counted only in
+		// the all-table inventory; the policy and trigger-mode change read and rewrite no row.
+		"20261213161747_row_security_artifact_deletions": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

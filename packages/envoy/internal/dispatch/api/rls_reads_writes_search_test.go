@@ -51,6 +51,7 @@ import (
 // results token. A row that writes is placed after the rows that read what it could change.
 func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	t.Parallel()
+	t.Run("condition16_inbox_and_counts", testCondition16InboxAndCounts)
 	w := newRLSWorld(t)
 	open, hush := w.content[rlsOpen], w.content[rlsHush]
 	bob := w.browser(rlsMember)
@@ -4202,11 +4203,11 @@ func TestACIResultsRefusalNamesNoProjectTheViewerCannotSee(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the CI-results reader's GitHub client: %v", err)
 	}
-	projects, err := specresults.DefaultRepositoryProjects(t.Context(), w.database.Pool, refs.Renames{}, repository)
+	projects, err := specresults.DefaultRepositoryProjects(t.Context(), w.database.Pool, repository)
 	if err != nil || !slices.Equal(projects, []string{rlsOpen, rlsVeil}) {
 		t.Fatalf("the projects sharing %s = %v, %v, want [OPEN VEIL] in that order", repository, projects, err)
 	}
-	read, err := delivery.NewCIResults(w.database.Pool, github, refs.Renames{}).Read(t.Context(), projects[0],
+	read, err := delivery.NewCIResults(w.database.Pool, github).Read(t.Context(), projects[0],
 		specresults.RunKey{Repository: repository, RunID: 9651, Attempt: 1})
 	if err != nil || read.Outcome != specresults.ReadRefused {
 		t.Fatalf("read the shared repository's run for %s: %+v, %v, want its recorded refusal", projects[0], read, err)

@@ -68,7 +68,8 @@ type Ledger struct {
 	// writer is the transaction whose writes this ledger queues: the joined transaction, a
 	// writer's own transaction, or a background pass's (queueFor). It is nil on a ledger whose
 	// writes run at once: the block-id backfill's and the decisions step's restore's (joinAtOnce).
-	writer pgx.Tx
+	writer    pgx.Tx
+	ownerWork bool
 	// ownTx marks a ledger whose operations run inside a transaction of the writer's own, which
 	// no caller joined: a settlement's (settleRoomWithin) and the block-id backfill's
 	// (backfillBlockIDs).
@@ -97,9 +98,11 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
-	// copies are the documents showing a copy of an ask this transaction answered or resolved,
-	// whose settlement it marked owed (SettleCopiesOf); Commit arms each once it has committed.
-	copies []string
+	// owedSettlements are the documents whose settlement this transaction marked owed, which
+	// Commit arms once it has committed: each document showing a copy of an ask this transaction
+	// answered or resolved (SettleCopiesOf, SettleCopiesOfWithdrawn), and a deleted document it
+	// restored (SettleRestoredDocument).
+	owedSettlements []string
 	// announced is, for each document this transaction appended to, the last version it appended,
 	// in the order it first appended to each: what its commit announces to every process, once
 	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
@@ -288,8 +291,31 @@ func (l *Ledger) Queue(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.queue = append(l.queue, step)
+	if l.ownerWork {
+		l.queue = append(l.queue, func(b *store.WriteBatch) (err error) {
+			store.QueueAsOwner(b, func(b *store.WriteBatch) { err = step(b) })
+			return err
+		})
+	} else {
+		l.queue = append(l.queue, step)
+	}
 	return nil
+}
+
+// AsOwner keeps a derived repair's reads and queued writes in the same owner section of the
+// caller's transaction. Switching only its reads would leave the later write phase under the
+// request policy and silently omit hidden rows. Callers must not return hidden repair data.
+func (l *Ledger) AsOwner(ctx context.Context, repair func(pgx.Tx) error) error {
+	if l.tx == nil {
+		return errUnjoined
+	}
+	if l.sealed {
+		return ErrQueueSealed
+	}
+	before := l.ownerWork
+	l.ownerWork = true
+	defer func() { l.ownerWork = before }()
+	return store.AsOwner(ctx, l.tx, repair)
 }
 
 // AfterWrites registers step to run in Commit right after the write phase's batch has run, in the
@@ -344,7 +370,14 @@ func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
 // nothing queues it. Every write a document operation makes goes through it.
 func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queue = append(ledger.queue, step)
+		if ledger.ownerWork {
+			ledger.queue = append(ledger.queue, func(b *store.WriteBatch) (err error) {
+				store.QueueAsOwner(b, func(b *store.WriteBatch) { err = step(b) })
+				return err
+			})
+		} else {
+			ledger.queue = append(ledger.queue, step)
+		}
 		return nil
 	}
 	if batch := batchFor(ctx, tx); batch != nil {
@@ -616,12 +649,15 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
-// exact: head is the version the history stands at; recovered, the ceiling of an interrupted prune
+// exact: head is the version the history stands at; deletes, the document's count of deletes
+// (artifact_deletions.delete_count) as read under that lock, which no write of this transaction changes
+// and nothing else can while it holds the lock; recovered, the ceiling of an interrupted prune
 // whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
 // says a queued rebuild deleted every row the table holds; appended counts the rows queued since,
 // appends and a rebuild's seed, and changed says one of them changed the document's content.
 type pendingRoom struct {
 	head      int64
+	deletes   int64
 	recovered *int64
 	rebuilt   bool
 	appended  int64
@@ -1285,8 +1321,8 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
 	l.storeVersionTrees(ctx)
-	for _, copy := range l.copies {
-		l.service.scheduleSettle(copy)
+	for _, room := range l.owedSettlements {
+		l.service.scheduleSettle(room)
 	}
 	return nil
 }

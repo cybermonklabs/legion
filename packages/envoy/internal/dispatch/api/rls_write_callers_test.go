@@ -422,10 +422,8 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-	// The documents: a removal, a rebuild, and a decision kept, each a person's write, which the
-	// shared token is refused. A rename and a subscriber's end record the session that makes them,
-	// so the session sweep's table writes them (sessionActorWrites).
-	both(http.MethodDelete, "/artifacts/{id}", personScope(fromTour("DELETE /api/v2/artifacts/{id}")))
+	// A rebuild and a decision kept need a person scope. Delete and restore instead record
+	// the admitted session as well as a person, so sessionActorWrites drives both credentials.
 	v1(http.MethodPost, "/artifacts/{id}/rebuild", personScope(fromTour("POST /api/v2/artifacts/{id}/rebuilds")))
 	v2(http.MethodPost, "/artifacts/{id}/rebuilds", personScope(fromTour("POST /api/v2/artifacts/{id}/rebuilds")))
 	v2(http.MethodPut, "/issues/{key}/decisions/{block_id}/state", personScope(fromTour("PUT /api/v2/issues/{key}/decisions/{block_id}/state")))

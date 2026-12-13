@@ -57,6 +57,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `cmd/dispatch` is the server's composition root: it reads its boot configuration from the environment and assembles the server.
 
+- The API serves request content through `Deps.Store`, whose pool runs as `dispatch_app` with the caller's viewer.
+  `Deps.System` resolves that viewer and serves server-owned work, keeping ordinary request SQL off the owner's connection.
+  Reviewed owner-work and indexed-lookup inventories bound the exceptions; hidden derived repairs share the request transaction without returning their rows to the caller.
+
 - `internal/dispatch/routes` is the router: it mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the web app's files.
 
 - A setting is a row declared through `declareSettingGroup` in its `cmd/dispatch/settings_<feature>.go` file, never an `os.Getenv`.

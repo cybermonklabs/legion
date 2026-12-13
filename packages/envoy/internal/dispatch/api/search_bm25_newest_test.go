@@ -277,7 +277,9 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	    join projects p on p.key = a.project_key
 	    join document_search d on d.artifact_id = a.id
 	    join artifact_versions v on v.artifact_id = a.id and v.number = d.number
-	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc' and ` + project("a.project_key") + ` offset 0)
+	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'
+	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+	      and ` + project("a.project_key") + ` offset 0)
 	  when 'comment' then exists (select from comments c
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id

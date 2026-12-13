@@ -274,7 +274,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		events, err = s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
 	} else {
 		events, err = s.readVisibleEventPage(r.Context(), s.requestReader(r), where, arguments,
-			eventWalk{order: byID, descending: order.Descending, limit: query.Limit, skip: query.Offset, largestRead: maxEventReplay})
+			eventWalk{order: idOrder, descending: order.Descending, limit: query.Limit, skip: query.Offset, largestRead: maxEventReplay})
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -362,7 +362,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		answer.Items, err = s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
 	} else {
 		answer.Items, err = s.readVisibleEventPage(ctx, who, where, arguments,
-			eventWalk{order: bySeq, descending: read.sort.Descending, limit: read.page.Limit, skip: read.page.Offset, largestRead: maxEventPage})
+			eventWalk{order: seqOrder, descending: read.sort.Descending, limit: read.page.Limit, skip: read.page.Offset, largestRead: maxEventPage})
 	}
 	if err != nil {
 		return logPage[model.Event]{}, err
@@ -460,7 +460,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -468,7 +468,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	var lastSeq int64
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Deleted since documentOwnerFromRequest read it: a document nothing holds (R7).
+			// Removed since documentOwnerFromRequest read it, by an earlier build's removal, which
+			// kept no row: a document nothing holds.
 			s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 			return
 		}
