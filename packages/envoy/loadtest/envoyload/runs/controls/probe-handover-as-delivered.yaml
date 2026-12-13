@@ -18,6 +18,9 @@ harness:
 builds:
   - program: listener
     commit: head
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_OBSERVATION_CLOCK: native
     controls: [controls/h-v-probe-handover-as-delivered.patch]
   - program: dispatch
     commit: head

@@ -375,6 +375,12 @@ func TestNoSampleIsComparedWhileARelayThatRanDuringAGapRuns(t *testing.T) {
 	owRange(t, "before the gap", samples["live@2"], 0, 0, "", 0, 0)
 	owNotCompared(t, "while the stopped session's relay runs", samples["live@3.1"], "relay r0 of s1")
 	owRange(t, "the relay the session's next registration started", samples["live@6"], 5.5, 5.5, "r1", 10, 10)
+	restarted.in.Gaps[0].ConnectionLoss = true
+	restarted.in.Gaps[0].Cause = "a subscription dropped frames"
+	owNotCompared(t, "a registration relay during a loss gap", owSamples(t, restarted.owed())["live@6"], "relay r1 of s1")
+	restarted.end(7, "m0a", "s1", "r1", 0)
+	restarted.round(8, map[string][2]float64{"m0a": {0, 0}, "m1a": {0, 0}, "m1b": {0, 0}})
+	owRange(t, "after every relay during the loss ended", owSamples(t, restarted.owed())["live@8"], 0, 0, "", 0, 0)
 }
 
 // A frame no transcript of its session gives a reply subject, as an absent session's, is given

@@ -1,5 +1,5 @@
 # h-v-probe at the head with the counters observer: the provisional one-times profile with the
-# listener's normal build and the probe's observation build (envoy_observation_test), whose clock
+# listener's native-clock observation build and the probe's controlled observation build, whose clock
 # probe_clock.go paces at the wall clock's speed through the probe's control, on the control address
 # the driver gives that build (ENVOY_PROBE_CONTROL_ADDR). The driver starts the probe's first
 # generation, probe-a, beside the listeners, pointed at machine-0's listener, and the run's probe
@@ -28,6 +28,9 @@ harness:
 builds:
   - program: listener
     commit: head
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_OBSERVATION_CLOCK: native
   - program: dispatch
     commit: head
   - program: probe

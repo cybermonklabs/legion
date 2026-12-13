@@ -11,7 +11,7 @@
 # 2 seconds. The record shows those moved samples, and counters.owed-age fails, with
 # counters.series, its aggregate; a record of this run that moved no compared sample reads
 # counters.owed-age incomplete, so the control fails as a control. It repeats
-# runs/h-v-counters.yaml's schedule, its listener's tags [envoyharnessrefusal], settings and flags
+# runs/h-v-counters.yaml's schedule, its listener's tags, settings and flags
 # among them (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of
 # side B" and "The oldest owed age".
 checks: [h-v-counters]
@@ -24,8 +24,9 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

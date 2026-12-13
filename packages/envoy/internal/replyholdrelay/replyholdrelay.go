@@ -14,13 +14,14 @@ import (
 
 // Relay passes publishes to the server but holds the answers to one subject's request publishes.
 // Other protocol frames pass in both directions, even while an answer is held, so a caller can
-// observe a committed write before releasing or dropping its reply. Every request publish on the
-// subject is held; Release and Drop affect answers already held. The caller owns its clients and
-// closes them before Close stops the relay's links.
+// observe a committed write before releasing or dropping its reply. Requests made while holding
+// is disabled pass with their replies. The caller owns its clients and closes them before Close
+// stops the relay's links.
 type Relay struct {
 	subject string
 	relay   *ProtocolRelay
 	mu      sync.Mutex
+	holding bool
 	replies map[replyAddress]int
 	held    []heldReply
 }
@@ -41,7 +42,7 @@ type heldReply struct {
 // MSG or HMSG to its reply subject stays at the relay until Release delivers it or Drop discards
 // it.
 func Start(ctx context.Context, address, target, subject string) (*Relay, error) {
-	r := &Relay{subject: subject, replies: make(map[replyAddress]int)}
+	r := &Relay{subject: subject, holding: true, replies: make(map[replyAddress]int)}
 	relay, err := StartProtocol(ctx, address, target, r.intercept, nil)
 	if err != nil {
 		return nil, err
@@ -52,6 +53,14 @@ func Start(ctx context.Context, address, target, subject string) (*Relay, error)
 
 // URL is the client URL that sends traffic through the relay.
 func (r *Relay) URL() string { return r.relay.URL() }
+
+// SetHolding selects whether new requests have their replies held. It changes neither requests
+// already selected nor answers already held; Release, Drop and Close keep their usual effect.
+func (r *Relay) SetHolding(holding bool) {
+	r.mu.Lock()
+	r.holding = holding
+	r.mu.Unlock()
+}
 
 // Held reports whether at least one answer is waiting at the relay.
 func (r *Relay) Held() bool {
@@ -98,7 +107,7 @@ func (r *Relay) intercept(link *Link, toServer bool, frame Frame) bool {
 	if toServer {
 		hasReply := (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) ||
 			(strings.EqualFold(fields[0], "HPUB") && len(fields) == 5)
-		if fields[1] == r.subject && hasReply {
+		if r.holding && fields[1] == r.subject && hasReply {
 			r.replies[replyAddress{link, fields[2]}]++
 		}
 		return true

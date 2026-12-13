@@ -169,7 +169,8 @@ const (
 	observationAddrSetting = "ENVOY_OBSERVATION_ADDR"
 	// observationHoldSetting is a comma-separated list of process barriers held from the start,
 	// each until the test releases it.
-	observationHoldSetting = "ENVOY_OBSERVATION_HOLD"
+	observationHoldSetting  = "ENVOY_OBSERVATION_HOLD"
+	observationClockSetting = "ENVOY_OBSERVATION_CLOCK"
 )
 
 // The kinds of the control stream's events (observationEvent).

@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/listenertest"
 )
@@ -32,10 +33,10 @@ func (c *listenerControls) client(ctx context.Context, instance string) (*listen
 		return client.(*listenertest.Control), nil
 	}
 	log, err := c.log(ctx, instance)
+	if err != nil {
+		return nil, err
+	}
 	if log.ControlAddr == "" {
-		if err != nil {
-			return nil, err
-		}
 		return nil, fmt.Errorf("the log of listener %s names no observation control: %w", instance, listenertest.ErrNoControl)
 	}
 	client, _ := c.clients.LoadOrStore(instance, listenertest.NewControlClient(log.ControlAddr))
@@ -94,6 +95,50 @@ func (c *listenerControls) ArmStartHolds(ctx context.Context, instance string, s
 func (c *listenerControls) StartHolds(ctx context.Context, instance string) (listenertest.StartHoldReport, error) {
 	return onControl(ctx, c, instance, func(client *listenertest.Control) (listenertest.StartHoldReport, error) {
 		return client.StartHoldsContext(ctx)
+	})
+}
+
+func (c *listenerControls) Await(ctx context.Context, instance string, after uint64, match func(listenertest.Event) bool) (listenertest.Event, error) {
+	return onControl(ctx, c, instance, func(client *listenertest.Control) (listenertest.Event, error) {
+		return client.AwaitContext(ctx, after, match)
+	})
+}
+
+func (c *listenerControls) CensusRecord(ctx context.Context, instance string) (listenertest.CensusRecord, error) {
+	return onControl(ctx, c, instance, func(client *listenertest.Control) (listenertest.CensusRecord, error) {
+		return client.CensusRecordContext(ctx)
+	})
+}
+
+func (c *listenerControls) RecipientRowObserved(ctx context.Context, instance, session, subject string) (listenertest.RecipientRow, error) {
+	return onControl(ctx, c, instance, func(client *listenertest.Control) (listenertest.RecipientRow, error) {
+		return client.RecipientRowObservedContext(ctx, session, subject)
+	})
+}
+
+func (c *listenerControls) MetricClock(ctx context.Context, instance string) (listenertest.Clock, error) {
+	return onControl(ctx, c, instance, func(client *listenertest.Control) (listenertest.Clock, error) {
+		return client.MetricClockContext(ctx)
+	})
+}
+
+func (c *listenerControls) AdvanceMetricClock(ctx context.Context, instance string, d time.Duration) (listenertest.Clock, error) {
+	return onControl(ctx, c, instance, func(client *listenertest.Control) (listenertest.Clock, error) {
+		return client.AdvanceMetricClockContext(ctx, d)
+	})
+}
+
+func (c *listenerControls) ProbeBinding(ctx context.Context, instance string) error {
+	_, err := onControl(ctx, c, instance, func(client *listenertest.Control) (struct{}, error) {
+		return struct{}{}, client.ProbeBindingContext(ctx)
+	})
+	return err
+}
+
+func (c *listenerControls) close() {
+	c.clients.Range(func(_, value any) bool {
+		value.(*listenertest.Control).CloseIdleConnections()
+		return true
 	})
 }
 

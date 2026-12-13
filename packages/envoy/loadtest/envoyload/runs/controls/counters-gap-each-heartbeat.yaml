@@ -3,7 +3,7 @@
 # again at each registration that names the same resume point below the stream's first sequence.
 # The planted gap's two heartbeats then count two more gaps, and counters.gap fails, with
 # counters.series, its aggregate. It repeats runs/h-v-counters.yaml's schedule, its listener's
-# tags [envoyharnessrefusal], settings and flags among them
+# tags, settings and flags among them
 # (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of side B".
 checks: [h-v-counters]
 driver: listener
@@ -15,9 +15,10 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     controls: [controls/h-v-counters-gap-each-heartbeat.patch]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

@@ -209,6 +209,9 @@ type OwedGap struct {
 	Session  string
 	From, To time.Time
 	Cause    string
+	// A loss can drop frames from a relay started before the subscription recovers; a registration
+	// alone proves recovery only after a deliberate close and re-subscription.
+	ConnectionLoss bool
 }
 
 // ranDuring is whether rel ran during g: it started by g's end and had not ended by g's start,
@@ -219,7 +222,7 @@ func (g OwedGap) ranDuring(rel *relayState) bool {
 	switch {
 	case g.Instance != "" && rel.instance() != g.Instance:
 		return false
-	case g.Session != "" && (rel.view.SessionID != g.Session || rel.startRec.Cause == "registration" && !rel.start.Before(g.From)):
+	case g.Session != "" && (rel.view.SessionID != g.Session || !g.ConnectionLoss && rel.startRec.Cause == "registration" && !rel.start.Before(g.From)):
 		return false
 	}
 	return !rel.start.After(g.To) && (!rel.ended || !rel.end.Before(g.From))

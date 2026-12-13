@@ -6,7 +6,7 @@
 # with reason redeliver, at least one and more than a tenth of the window's 8 lost restarts. The
 # lost value then leaves its 1% in the window, and counters.lost-window fails. Each paused session
 # stays silent until the settle. It otherwise repeats runs/h-v-counters.yaml's schedule, its
-# listener's tags [envoyharnessrefusal], settings and flags among them
+# listener's tags, settings and flags among them
 # (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of side B".
 checks: [h-v-counters]
 driver: listener
@@ -18,9 +18,10 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     controls: [controls/h-v-counters-redeliver-as-lost.patch]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

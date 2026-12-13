@@ -35,7 +35,7 @@ import (
 // (observation_barriers.go) and releases it, reads the one ordered stream of the barriers' events,
 // the relay loop's passes and stops, the gains' starts, every pull request the relays send and
 // every batch the census settled, reads the census record the listener serves, and reads and moves
-// the listener's controlled clock. It also arms relay-before-first-start by session id
+// the listener's observation clocks. It also arms relay-before-first-start by session id
 // (gateRelayBeforeFirstStart) and serves recipient-row-observed, a read-only report of a session's
 // cached interest row as delivery judges it. Settings, authentication, registration, the NATS
 // connections and metrics run the production code in this build as in every other. Events go to
@@ -49,11 +49,11 @@ import (
 //	GET  /test/holds               {"holds": [...]}: every hold armed, with the reaches it holds now
 //	POST /test/holds/{id}/release  release a hold: every reach it holds goes on
 //	GET  /test/events?after=N&wait=D  {"events": [...]}: the events numbered after N, waiting up to D for one
-//	GET  /test/clock               {"now", "armed"}: the controlled clock's present and pending deadlines
-//	POST /test/clock               {"advance": D} or {"set": time}: move the controlled clock, then answer as GET does
+//	GET  /test/clock               {"now", "armed"}: the presence/census clock and its controlled deadlines, if any
+//	POST /test/clock               {"advance": D} or {"set": time}: move the controlled clock; native mode refuses changes
 //	GET  /test/census              the census record the listener serves now: {"served", "epoch", "bucket", "record"}
 //	GET  /test/metric-clock        {"now"}: the independent metric-freshness clock
-//	POST /test/metric-clock        {"advance": D}: advance metric freshness only
+//	POST /test/metric-clock        {"advance": D}: advance metric freshness only; native mode refuses changes
 //	POST /test/binding-probe       run the production durable probe; events report raw reads and its health return
 //	POST /test/gates/relay-before-first-start          {"session_ids": [...]}: hold every new relay of each; 201
 //	                                                   {"gate", "instance", "process_id", "session_ids", "count"}: every
@@ -74,11 +74,8 @@ const observationEventsWaitMax = 30 * time.Second
 // listenerObservation is the observation build's barriers and control stream.
 var listenerObservation = newObservation()
 
-// observationClock is the listener's controlled clock: GET and POST /test/clock read and move it.
-// It drives only the presence observer and the census's schedule of consumer-list reads; the API,
-// the NATS deadlines, the pulls, the census's fetches and every session's timing keep the real
-// clock.
 var observationClock = clocktest.New(time.Now())
+var observationNativeClock bool
 
 // observedRuns is each session's latest relay run: its id, context and returned boundary,
 // which relay-before-move-heard waits on.
@@ -158,8 +155,13 @@ func init() {
 // a hold that names no process barrier, and holds with no address to release them through. It
 // keeps process, the process's identity, for the gate's answers.
 func startObservationControl(lookup func(string) (string, bool), logger *logging.Logger, process *metrics.ProcessIdentity) error {
+	value, clockSet := lookup(observationClockSetting)
+	if clockSet && value != "native" {
+		return fmt.Errorf("%s=%q is not supported. Use native or unset %s for controlled clocks", observationClockSetting, value, observationClockSetting)
+	}
+	observationNativeClock = clockSet
 	observationProcess.Store(process)
-	value, _ := lookup(observationHoldSetting)
+	value, _ = lookup(observationHoldSetting)
 	var holds []string
 	for _, barrier := range strings.Split(value, ",") {
 		if barrier = strings.TrimSpace(barrier); barrier == "" {
@@ -465,13 +467,19 @@ func servedCensusRecord() observedCensusRecord {
 	return served
 }
 
-// presenceClockControl is the clock the presence observer's cycles run on: the controlled clock,
-// which a test moves through POST /test/clock to step a cycle.
-func presenceClockControl() clock.Clock { return observationClock }
+func presenceClockControl() clock.Clock {
+	if observationNativeClock {
+		return clock.Real()
+	}
+	return observationClock
+}
 
-// censusListClockControl is the clock the census's schedule of consumer-list reads runs on: the
-// controlled clock, which a test moves through POST /test/clock to bring the next read due.
-func censusListClockControl() clock.Clock { return observationClock }
+func censusListClockControl() clock.Clock {
+	if observationNativeClock {
+		return clock.Real()
+	}
+	return observationClock
+}
 
 // beforeMoveHeard is the session cache's relay-before-move-heard (session.BeforeMoveHeard): a
 // record of a session a hold catches, and every later record of that session, wait unapplied; a
@@ -616,6 +624,10 @@ func observationRoutes(o *observation) http.Handler {
 		writeObservationClock(w)
 	})
 	mux.HandleFunc("POST /test/clock", func(w http.ResponseWriter, r *http.Request) {
+		if observationNativeClock {
+			writeObservationError(w, http.StatusConflict, fmt.Errorf("%s=native refuses clock changes", observationClockSetting))
+			return
+		}
 		var body struct {
 			Advance string     `json:"advance"`
 			Set     *time.Time `json:"set"`
@@ -650,7 +662,11 @@ func observationRoutes(o *observation) http.Handler {
 }
 
 func writeObservationClock(w http.ResponseWriter) {
-	writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationClock.Now(), "armed": observationClock.Armed()})
+	var armed []time.Time
+	if !observationNativeClock {
+		armed = observationClock.Armed()
+	}
+	writeObservationJSON(w, http.StatusOK, map[string]any{"now": presenceClock().Now(), "armed": armed})
 }
 
 func writeObservationJSON(w http.ResponseWriter, status int, body any) {
@@ -667,7 +683,12 @@ func writeObservationError(w http.ResponseWriter, status int, err error) {
 var observationMetricClock = clocktest.New(time.Now())
 var observationBindingProbe atomic.Pointer[func() error]
 
-func bindingMetricClockControl() clock.Clock { return observationMetricClock }
+func bindingMetricClockControl() clock.Clock {
+	if observationNativeClock {
+		return clock.Real()
+	}
+	return observationMetricClock
+}
 
 // bindingReadGenerationControl names the binding generation a read began on: the bind id of the
 // latest successful bind then, the id the bind's relay log record carries, new at each bind. It
@@ -690,9 +711,13 @@ func observeBindingProbeControl(probe func() error) { observationBindingProbe.St
 
 func bindingObservationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /test/metric-clock", func(w http.ResponseWriter, _ *http.Request) {
-		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": bindingMetricClock().Now()})
 	})
 	mux.HandleFunc("POST /test/metric-clock", func(w http.ResponseWriter, r *http.Request) {
+		if observationNativeClock {
+			writeObservationError(w, http.StatusConflict, fmt.Errorf("%s=native refuses clock changes", observationClockSetting))
+			return
+		}
 		var body struct {
 			Advance string `json:"advance"`
 		}
@@ -706,7 +731,7 @@ func bindingObservationRoutes(mux *http.ServeMux) {
 			return
 		}
 		observationMetricClock.Advance(d)
-		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": bindingMetricClock().Now()})
 	})
 	mux.HandleFunc("POST /test/binding-probe", func(w http.ResponseWriter, _ *http.Request) {
 		probe := observationBindingProbe.Load()

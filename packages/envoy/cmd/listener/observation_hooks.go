@@ -18,11 +18,9 @@ import (
 // observation_hooks_control.go. The hooks are variables, not functions under a negated build
 // tag, so the module needs no vet tag set without envoy_observation_test.
 
-// startObservation refuses ENVOY_OBSERVATION_ADDR and ENVOY_OBSERVATION_HOLD, naming the one set:
-// no build a deployment runs takes them. It takes the process's identity, whose lifetime the relay
-// log records name as their process id, and keeps nothing of it.
+// Deployed builds must not expose the controls that hold the listener's work.
 var startObservation = func(lookup func(string) (string, bool), _ *logging.Logger, _ *metrics.ProcessIdentity) error {
-	for _, setting := range []string{observationAddrSetting, observationHoldSetting} {
+	for _, setting := range []string{observationAddrSetting, observationHoldSetting, observationClockSetting} {
 		if _, set := lookup(setting); set {
 			return fmt.Errorf("%s is a setting of the listener's observation build (the build tag envoy_observation_test), which only tests build; this build refuses it, so unset it", setting)
 		}

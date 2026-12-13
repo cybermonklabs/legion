@@ -3,7 +3,7 @@
 # count of sessions without a consumer no run reaches, so the session the first restart_lost leaves
 # without its consumer, until restart_lost with register_after_alert registers it, fires no alert,
 # and counters.alert-missing fails. It repeats runs/h-v-counters.yaml's schedule, its listener's
-# tags [envoyharnessrefusal], settings and flags among them
+# tags, settings and flags among them
 # (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of side B".
 checks: [h-v-counters]
 driver: listener
@@ -15,8 +15,9 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

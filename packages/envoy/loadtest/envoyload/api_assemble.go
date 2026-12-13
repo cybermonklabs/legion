@@ -12,10 +12,6 @@ package envoyload
 // proof of the run's own harness commit are read as their builders read them. Nothing the evidence
 // does not give is filled in: a read, a sample, a record, a log or a proof that is missing or does
 // not read leaves its part incomplete, and each reason is returned beside the section.
-//
-// The proof is an input because ObserverContext gives an observer the run, the attempt's recorder,
-// whose store writes only into the attempt's own folder, and the working directory: an observer can
-// neither name the h-v-api-accounting run of its head nor read the results storage it is in.
 
 import (
 	"cmp"

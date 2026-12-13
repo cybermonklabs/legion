@@ -18,9 +18,7 @@ package envoyload
 // run through the driver's view (DriverView): the observer connection, the servers' monitors, each
 // generation's /metrics, the settle, the record so far, which it keeps as the end stop finds it for
 // its finalizers, the reader cases' parts, the probe, the results folder and the servers' logs.
-// Invalid or missing evidence is incomplete in the record, never dropped or read as zero, and so is
-// each input that has no source (recordGaps), each named with the interface of side A that would
-// give it where only side A can.
+// Invalid or missing evidence is incomplete in the record, never dropped or read as zero.
 
 import (
 	"bytes"
@@ -47,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/replyholdrelay"
 )
 
 // The checks that hold the reader cases: the census cases are h-v-recipients', the binding
@@ -77,6 +76,7 @@ type driverReads interface {
 	Generations() []DriverGeneration
 	Metrics(ctx context.Context, instanceID string) ([]byte, error)
 	Settle(ctx context.Context) (DriverSettle, error)
+	StoredThrough(ctx context.Context, seq uint64) ([]StoredMessage, error)
 	Record() DriverRecord
 	ReaderCases() *ReaderCaseDriver
 	Probe() ProbeControl
@@ -129,8 +129,7 @@ type ProgramMetrics struct {
 //   - ListenerBuild: the commit the run builds its listener from;
 //   - Stopping: when the run sent each listener generation SIGTERM (rolling_restart, run_end_stop).
 //
-// The other inputs have no source (recordGaps): absent names each, and each part of the comparison
-// that reads one is left incomplete, never compared with an empty input.
+// An unavailable input stays incomplete, with its source's concrete error.
 type runRecord struct {
 	Frames            []ReceiptFrame
 	Replies           []ReceiptReply
@@ -150,8 +149,12 @@ type runRecord struct {
 	ListenerBuild     *OwedAgeBuild
 	Stored            []StoredMessage
 	RoleSends         []RoleSend
+	RoleSendAttempts  []DriverRoleSend
 	Ledger            []countersLedgerCount
 	Stopping          map[string]time.Time
+	SessionLedger     DriverLedger
+	ConnectionGaps    []ConnectionGap
+	SubscriptionDrops []SubscriptionDrop
 	Operations        []APIOperationEvidence
 
 	// absent is each input of recordGaps the record has no source of, with why.
@@ -188,8 +191,8 @@ const (
 	inputOffered    = "each phase's offered label values"
 )
 
-// recordGaps is why each input has no source, with the interface of side A that would give it
-// where only side A can, and the clauses whose evidence reads that input. The records each caused
+// recordGaps maps required inputs to the clauses that cannot compare without their evidence.
+// The records each caused
 // event must cause are read from the run (expectedRecordsOf): they are absent only where an event
 // of the run has no row to read, or its record does not name what its row needs, and their gap
 // then names each such event.
@@ -198,19 +201,14 @@ var recordGaps = map[string]struct {
 	clauses []string
 }{
 	inputExpected: {"side B cannot read the records an event of the run must cause", []string{"events.records"}},
-	inputServed: {"side A's driver gives none: the builder removes its worktree after the build, and no build result holds " +
-		"cmd/listener/testdata/served-series.txt at the build's commit (BuildResult.ServedSeries)", []string{"counters.owed-age"}},
-	inputStored: {"side A's driver gives none: the workload's own ordered consumer (OfferedTracker) reads them, and no driver read gives them " +
-		"(DriverView.StoredThrough)", []string{"counters.minute-stored", "recipients.completion", "recipients.committed-uncounted", "recipients.record-loss",
+	inputServed:   {"the listener BuildResult holds no served-series file", []string{"counters.owed-age"}},
+	inputStored: {"the run has no completed DriverView.StoredThrough read at its fence", []string{"counters.minute-stored", "recipients.completion", "recipients.committed-uncounted", "recipients.record-loss",
 		"recipients.full-erasure", "recipients.baseline-clock"}},
-	inputRoleSends: {"side A's driver gives none: the record holds the sessions' sends only as spilled request answers, with no path or caller class " +
-		"(DriverRecord.RoleSends)", []string{"traffic.role-sends", "traffic.role-caller-log"}},
-	inputLedger: {"side A's driver gives none: the record holds no plugin, plugin version or role of a session, and no session's listener over time " +
-		"(DriverRecord.Ledger)", []string{"traffic.live-sessions", "traffic.roles"}},
+	inputRoleSends: {"DriverRecord.RoleSends is absent", []string{"traffic.role-sends", "traffic.role-caller-log"}},
+	inputLedger:    {"DriverRecord.Ledger is absent", []string{"traffic.live-sessions", "traffic.roles"}},
 	inputOperations: {"no event of the run is a scripted one-operation event: no maker runs one operation through a listener's observation control " +
 		"(POST /test/jsapi) and keeps its native result and its api-operation-settled report", []string{"traffic.operation-outcomes"}},
-	inputOffered: {"side A's driver gives none: the phase records hold no value the driver offered of a label kept whole (each phase record's offered_labels)",
-		[]string{"traffic.cardinality"}},
+	inputOffered: {"a phase has no readable offered_labels", []string{"traffic.cardinality"}},
 }
 
 // gap is why the record has no source of input, "" where it has one.
@@ -222,10 +220,14 @@ func (r *runRecord) gap(input string) string {
 }
 
 // missingFor names each input the record has no source of that a clause of one of checks reads.
-func (r *runRecord) missingFor(checks []string) []string {
+func (r *runRecord) missingFor(checks []string, variant string) []string {
 	var needed []string
 	for _, check := range checks {
-		clauses, _ := CountersCheckClauses(check)
+		manifest, ok := CheckClauseManifest(check)
+		if !ok {
+			continue
+		}
+		clauses, _ := manifest.RequiredClauses(variant)
 		needed = append(needed, clauses...)
 	}
 	var missing []string
@@ -248,6 +250,7 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 		rec.ConsumerReads, rec.Phases, rec.Evaluator = load.ConsumerReads, load.Phases, load.Evaluator
 	}
 	out := runRecord{BaselineServed: map[string][]string{}, absent: map[string]string{}}
+	out.ConnectionGaps, out.SubscriptionDrops = rec.ConnectionGaps, rec.SubscriptionDrops
 	for input, gap := range recordGaps {
 		out.absent[input] = gap.why
 	}
@@ -274,8 +277,11 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 	}
 	slices.SortStableFunc(out.Events, func(a, b EventRecord) int { return a.StartedAt.Compare(b.StartedAt) })
 
-	var phases []jvPhase
-	section("phases", rec.Phases, &phases)
+	var phases []struct {
+		jvPhase
+		Offered json.RawMessage `json:"offered_labels"`
+	}
+	offered := section("phases", rec.Phases, &phases) && len(phases) > 0
 	frames := slices.Clone(rec.Frames)
 	registrations := slices.Clone(rec.Registrations)
 	var stops []StopTranscript
@@ -293,12 +299,50 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 		if v, ok := p.Profile.Axes["live_sessions"]; ok {
 			c.LiveSessions = new(v)
 		}
+		if !presentJSON(p.Offered) || !section("phase "+p.Name+"'s offered_labels", p.Offered, &c.Offered) || c.Offered == nil {
+			offered = false
+		}
 		out.Phases = append(out.Phases, c)
+	}
+	if offered {
+		delete(out.absent, inputOffered)
 	}
 	out.Frames, out.Replies = receiptTranscripts(frames)
 	out.Arrivals = arrivalFrames(rec.Arrivals, frames)
-	out.SessionGaps = sessionGapsOf(stops, registrations, out.Events, rec.At)
-	out.States = sessionStatesOf(registrations, stops, held)
+	out.SessionGaps = append(sessionGapsOf(stops, registrations, out.Events, rec.At), connectionGapsOf(rec, stops, registrations)...)
+	slices.SortStableFunc(out.SessionGaps, func(a, b OwedGap) int { return cmp.Or(a.From.Compare(b.From), strings.Compare(a.Session, b.Session)) })
+	stateRegistrations, stateStops := ledgerStateInputs(rec.Ledger, slices.Clone(registrations), slices.Clone(stops))
+	out.SessionLedger = rec.Ledger
+	out.States = sessionStatesOf(stateRegistrations, stateStops, held)
+	if rec.Ledger.Sessions != nil && rec.Ledger.Roles != nil {
+		var err error
+		out.Ledger, err = ledgerCountsOf(rec.Ledger)
+		if err == nil {
+			delete(out.absent, inputLedger)
+		} else {
+			out.absent[inputLedger] = err.Error()
+		}
+	}
+	out.RoleSendAttempts = rec.RoleSends
+	if rec.RoleSends != nil {
+		delete(out.absent, inputRoleSends)
+		for _, send := range rec.RoleSends {
+			switch {
+			case send.Status == 0 || send.At.IsZero():
+				out.absent[inputRoleSends] = fmt.Sprintf("role %s's send through %s has no native answer or answer time", send.Role, send.Instance)
+			case send.Status >= 200 && send.Status < 300:
+				out.RoleSends = append(out.RoleSends, RoleSend{At: send.At, Instance: send.Instance, Path: send.Path, CallerClass: send.CallerClass, Caller: send.Caller})
+			}
+		}
+	}
+	operations, operationProblems := apiOperationsOf(out.Events)
+	out.Operations = operations
+	problems = append(problems, operationProblems...)
+	if slices.Contains(run.Run.Checks, trafficCheck) && len(operationProblems) == 0 && slices.ContainsFunc(operations, func(op APIOperationEvidence) bool {
+		return op.Coverage.Kind == APICoverageOneOperation && op.Event != "" && op.Settled != nil && op.SettledReport != nil && op.ProgramDelta != nil
+	}) {
+		delete(out.absent, inputOperations)
+	}
 	expected, unread := expectedRecordsOf(out.Events, registrations, relay, run.Settle)
 	out.Expected = expected
 	if len(unread) == 0 {
@@ -825,7 +869,7 @@ var stopEndCauses = []string{"listener_stopping", "binding_lost"}
 // alone.
 var noRecordEvents = append([]string{"reconnect", "kill_nats_server", "revoke_credential", "nojs_requests", restartLostEvent, repairAtConfirmEvent,
 	resumeSessionEvent, uncountedWindowEvent, registrationRefusalEvent, sendsUnresponsiveEvent, fanoutUnresponsiveEvent, reapSessionsEvent,
-	nakRecipientEvent, expireKeptCopiesEvent, deadLettersEvent}, plantedFaultNames...)
+	nakRecipientEvent, expireKeptCopiesEvent, deadLettersEvent, "api_operation"}, plantedFaultNames...)
 
 // expectations is a reading of the records each caused event must cause: each session's accepted
 // registrations in time order, every relay log record, the run's end, the run's settle bound, the
@@ -1313,24 +1357,25 @@ func relayRefusalsNotExercisedList(notExercised map[string]string) []relayRefusa
 // rounds' reads of a held session's registry; and each listener output stream read whole, with
 // whether every one of them read.
 type CountersEvidence struct {
-	Run           *EffectiveRun
-	Settle        *SettleResult
-	Baseline      []ProgramMetrics
-	Phases        []CountersPhaseScrape
-	Rounds        []CountersRound
-	Final         []ProgramMetrics
-	Served        []ServedSample
-	Records       runRecord
-	Cut           time.Time
-	Relay         []LocatedRecord
-	Readings      StreamReadings
-	Binding       BindingReads
-	Acks          *AckTapObservation
-	AckErr        error
-	Census        *CensusCaseRecord
-	Gauge         *GaugeCaseRecord
-	Holds         []RegistrationHold
-	RegistryReads []RegistryRead
+	Run              *EffectiveRun
+	Settle           *SettleResult
+	Baseline         []ProgramMetrics
+	Phases           []CountersPhaseScrape
+	Rounds           []CountersRound
+	Final            []ProgramMetrics
+	Served           []ServedSample
+	Records          runRecord
+	Cut              time.Time
+	Relay            []LocatedRecord
+	Readings         StreamReadings
+	Binding          BindingReads
+	Acks             *AckTapObservation
+	AckErr           error
+	Census           *CensusCaseRecord
+	Gauge            *GaugeCaseRecord
+	Holds            []RegistrationHold
+	RegistryReads    []RegistryRead
+	BindingProcesses []BindingGaugeProcess
 
 	outputs      []listenerOutput
 	outputsWhole bool
@@ -1407,6 +1452,9 @@ func (o *countersObserver) Prepare(_ context.Context, oc *ObserverContext) error
 	}
 	for _, m := range a.moments() {
 		oc.Driver.On(m, func(ctx context.Context, v *DriverView) error { return a.act(ctx, m, v.Phase, v) })
+	}
+	if a.gaugeCase == GaugeCaseBindingEvidenceExpiry {
+		oc.Driver.InterposeListenerNATS(a.interposeListenerNATS)
 	}
 	return nil
 }
@@ -1553,6 +1601,12 @@ type countersAttempt struct {
 	// stableProfileDone closes once C0, which startStableProfile starts once the first generations
 	// answer, has kept its record; nil where the run's census case is another or C0 did not start.
 	stableProfileDone chan struct{}
+	stored            []StoredMessage
+	storedErr         string
+	listenerLogs      map[string]*listenerLogFollow
+	controls          *listenerControls
+	bindingRelays     map[string]*replyholdrelay.Relay
+	bindingProcesses  []BindingGaugeProcess
 }
 
 // newCountersAttempt reads the knobs of side B's run rules: census_case, gauge_case and
@@ -1721,6 +1775,7 @@ func (a *countersAttempt) stop() {
 	if stopHolds != nil {
 		stopHolds()
 	}
+	a.closeInputs()
 }
 
 // scrape reads the /metrics of every program generation running now through the driver, each
@@ -2003,7 +2058,7 @@ func (a *countersAttempt) afterProducers(ctx context.Context, v driverReads) err
 		a.keepCensus(run, missing, func() CensusCaseRecord { return run.Run(ctx) })
 	}
 	if a.gaugeCase != "" {
-		run, missing := a.gaugeCaseRun(v, parts)
+		run, missing := a.gaugeCaseRun(ctx, v, parts)
 		record := GaugeCaseRecord{Case: run.Case, Steps: []CaseStep{}, Processes: []BindingGaugeProcess{}, Verdict: VerdictIncomplete, Problems: missing}
 		if len(missing) == 0 {
 			record = run.Run(ctx)
@@ -2064,19 +2119,6 @@ func readerCaseListeners(v driverReads) []ReplicaProcess {
 	return out
 }
 
-// The parts of the reader cases side A's driver gives no source of, each named with the interface
-// of side A that would give it.
-const (
-	// listenerControlGap is each listener's observation control: no listener of a load run serves
-	// one, since the driver sets no ENVOY_OBSERVATION_ADDR on a listener's observation build, and
-	// no driver read gives the generation's output, whose "observation control listening" line
-	// names the control's address (listener_log.go).
-	listenerControlGap = "each listener's observation control: side A's driver sets no ENVOY_OBSERVATION_ADDR on the listener's observation build " +
-		"and gives no listener generation's output (DriverGeneration.Spool), whose line \"observation control listening\" names the control's address"
-	// ledgerGap is the registration and role ledger of the run's sessions over time.
-	ledgerGap = "side A's driver gives no ledger of the sessions each listener generation holds and the roles they hold (DriverRecord.Ledger)"
-)
-
 // censusCaseRun is census_case's run of the knob's case: the listeners v's driver runs, the
 // replica controller, the next generation's name, the registrations and the profile's wait of side
 // A's reader-case parts, each listener's census scrape through v, the build's kind, the case's own
@@ -2084,11 +2126,7 @@ const (
 // C1ControllerLane), for a case that holds the census durable's pin TTL as the observer
 // connection reads it (ReadCensusPinnedTTL), the run's settle bound, when the producers stopped,
 // the attempt's store and the host clock. C0 changes nothing, so its stream is the observer
-// connection's reads (ObserverCensusStream). It names each part of the run that has no source:
-// side A's parts hold no harness connection for any other case's reads and changes of the stream,
-// the census bucket and durable, the interest bucket and the private test stream (Stream), and,
-// where the case uses it, no listener serves its observation control (Control); and an observer
-// connection or a pin TTL that does not read is named with its error.
+// connection's reads (ObserverCensusStream); mutation cases use the driver's harness connection.
 func (a *countersAttempt) censusCaseRun(ctx context.Context, v driverReads, parts *ReaderCaseDriver, stopped time.Time) (*CensusCaseRun, []string) {
 	run := &CensusCaseRun{Case: a.censusCase, Listeners: readerCaseListeners(v), NextInstance: parts.NextInstance, Processes: parts.Replicas,
 		Scrape: func(ctx context.Context, instance string) (CensusScrape, error) {
@@ -2108,16 +2146,22 @@ func (a *countersAttempt) censusCaseRun(ctx context.Context, v driverReads, part
 	name := func(part string) { missing = append(missing, "census case "+a.censusCase+": "+part) }
 	conn, connErr := v.ObserverConn(ctx)
 	switch {
+	case a.censusCase != CensusCaseStableProfile && parts.HarnessConn == nil:
+		name("ReaderCaseDriver.HarnessConn is nil (CensusCaseRun.Stream)")
 	case a.censusCase != CensusCaseStableProfile:
-		name("side A's driver gives no harness connection for the case's reads and changes of the stream, the census bucket and durable, " +
-			"the interest bucket and the private test stream (CensusCaseRun.Stream; ReaderCaseDriver.HarnessConn)")
+		run.Stream = harnessCensusStream{ObserverCensusStream{Conn: parts.HarnessConn, Now: a.clock.Now}}
 	case connErr != nil:
 		name("the observer connection, which C0 reads on (CensusCaseRun.Stream): " + connErr.Error())
 	default:
 		run.Stream = ObserverCensusStream{Conn: conn, Now: a.clock.Now}
 	}
-	if run.Control == nil && (run.Build == CensusTagged || len(censusCaseScopes[a.censusCase]) > 0) {
-		name(listenerControlGap + " (CensusCaseRun.Control)")
+	if run.Build == CensusTagged || len(censusCaseScopes[a.censusCase]) > 0 {
+		run.Control = a.listenerControls(v)
+		for _, listener := range run.Listeners {
+			if _, err := run.Control.Seq(ctx, listener.InstanceID); err != nil {
+				name("CensusCaseRun.Control: " + err.Error())
+			}
+		}
 	}
 	if slices.Contains(censusCaseScopes[a.censusCase], MutationHold) {
 		err := connErr
@@ -2142,18 +2186,9 @@ func censusBuildOf(run *EffectiveRun) CensusBuildKind {
 	return CensusNormal
 }
 
-// gaugeCaseRun is gauge_case's run of the knob's case: A, the first listener generation v's driver
-// runs, and the generation that replaces it; the replica controller and the recreation of A's
-// machine's binding durable of side A's reader-case parts; each process's scrape through v; the
-// run's settle bound, the attempt's store and the host clock. It names each part of the run no
-// source gives, with the interface of side A that would give it: no listener serves its
-// observation control (GaugeCaseRun.Control); side A's driver gives no generation's output, which
-// holds the ownership lines each process logged (Relaying); it starts no listener through a
-// response-hold relay, which a hold of A's binding consumer-info replies needs (HoldBindingReplies,
-// RepliesHeld); and it gives no ledger of the sessions and roles A holds, which the case's setup,
-// its stated counts and the role its delivery sends to need (Setup, Sessions, Roles, DeliverRole).
-func (a *countersAttempt) gaugeCaseRun(v driverReads, parts *ReaderCaseDriver) (*GaugeCaseRun, []string) {
-	run := &GaugeCaseRun{Case: a.gaugeCase, Processes: parts.Replicas,
+// gaugeCaseRun takes its counts and role from the driver's ledger, not a measured gauge.
+func (a *countersAttempt) gaugeCaseRun(ctx context.Context, v driverReads, parts *ReaderCaseDriver) (*GaugeCaseRun, []string) {
+	run := &GaugeCaseRun{Case: a.gaugeCase, Processes: parts.Replicas, Control: a.listenerControls(v),
 		Scrape: func(ctx context.Context, instance string) (GaugeScrape, error) {
 			started := a.clock.Now()
 			body, err := v.Metrics(ctx, instance)
@@ -2162,30 +2197,82 @@ func (a *countersAttempt) gaugeCaseRun(v driverReads, parts *ReaderCaseDriver) (
 			}
 			return ObserveGaugeScrape(instance, body, started, a.clock.Now())
 		},
+		Relaying: func(ctx context.Context, instance string) ([]bool, error) {
+			log, err := a.listenerLog(ctx, v, instance)
+			return log.Relaying, err
+		},
 		StoreObject: a.storeObject, Bound: a.run.Settle, Now: a.clock.Now, Sleep: a.clock.Sleep}
 	var missing []string
-	if listeners := readerCaseListeners(v); len(listeners) > 0 {
-		run.A = listeners[0]
-		run.A2Instance = parts.NextInstance(run.A)
-		machine := run.A.MachineID
-		run.RecreateDurable = func(ctx context.Context) error { return parts.RecreateDurable(ctx, machine) }
+	name := func(detail string) { missing = append(missing, "binding freshness case "+a.gaugeCase+": "+detail) }
+	listeners := readerCaseListeners(v)
+	if len(listeners) == 0 {
+		name("the driver gives no running listener generation for A")
+		return run, missing
 	}
-	for _, part := range []struct {
-		absent bool
-		name   string
-	}{
-		{run.A.InstanceID == "", "no source gives a listener generation the driver runs, the case's A"},
-		{run.A2Instance == "", "no source gives the run file's generation that replaces A"},
-		{run.Control == nil, listenerControlGap + " (GaugeCaseRun.Control)"},
-		{run.Relaying == nil, "the ownership lines each process logged: side A's driver gives no listener generation's output (GaugeCaseRun.Relaying; DriverGeneration.Spool)"},
-		{run.HoldBindingReplies == nil || run.RepliesHeld == nil, "a hold of A's binding consumer-info replies: side A's driver starts no listener generation through a response-hold relay " +
-			"(GaugeCaseRun.HoldBindingReplies; ReaderCaseDriver.HoldBindingReplies and RepliesHeld)"},
-		{run.Setup == nil || run.DeliverRole == nil || run.Sessions == 0 || run.Roles == 0, "the sessions and roles A holds, their counts, and a role a session of the run holds for the role delivery: " +
-			ledgerGap + " (GaugeCaseRun.Setup, Sessions, Roles and DeliverRole)"},
-	} {
-		if part.absent {
-			missing = append(missing, "binding freshness case "+a.gaugeCase+": "+part.name)
+	run.A = listeners[0]
+	if parts.NextInstance != nil {
+		run.A2Instance = parts.NextInstance(run.A)
+	}
+	if run.A2Instance == "" {
+		name("the run file has no generation that replaces A")
+	}
+	if parts.RecreateDurable != nil {
+		run.RecreateDurable = func(ctx context.Context) error { return parts.RecreateDurable(ctx, run.A.MachineID) }
+	}
+	if a.gaugeCase == GaugeCaseBindingEvidenceExpiry {
+		run.HoldBindingReplies = func(ctx context.Context) error { return a.holdBindingReplies(ctx, run.A.InstanceID) }
+		run.RepliesHeld = func() bool { return a.bindingRepliesHeld(run.A.InstanceID) }
+		a.mu.Lock()
+		prepared := a.bindingRelays[run.A.InstanceID] != nil
+		a.mu.Unlock()
+		if !prepared {
+			name("GaugeCaseRun.HoldBindingReplies: A has no prepared reply relay")
 		}
+	}
+	rec := v.Record()
+	var sessions []LedgerSession
+	selected := map[string]bool{}
+	for _, session := range rec.Ledger.Sessions {
+		if slices.ContainsFunc(session.Listeners, func(span LedgerSpan) bool { return span.Instance == run.A.InstanceID && span.To == nil }) {
+			sessions = append(sessions, session)
+			selected[session.SessionID] = true
+		}
+	}
+	var roles []LedgerRole
+	for _, role := range rec.Ledger.Roles {
+		if role.To == nil && selected[role.SessionID] {
+			roles = append(roles, role)
+		}
+	}
+	run.Sessions, run.Roles = len(sessions), len(roles)
+	if run.Sessions == 0 || run.Roles == 0 {
+		name("DriverRecord.Ledger gives no nonzero session and role set held by A")
+	} else if parts.Register == nil || parts.ClaimRole == nil || parts.DeliverRole == nil {
+		name("the reader-case driver lacks Register, ClaimRole or DeliverRole")
+	} else {
+		specs := map[string]SessionSpec{}
+		for _, spec := range rec.LiveSessions {
+			specs[spec.ID] = spec
+		}
+		run.Setup = func(ctx context.Context, instance string) error {
+			for _, session := range sessions {
+				if err := parts.Register(ctx, instance, session.SessionID, true, specs[session.SessionID].Topics); err != nil {
+					return err
+				}
+			}
+			for _, role := range roles {
+				if err := parts.ClaimRole(ctx, instance, role.SessionID, role.Role); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		run.DeliverRole = func(ctx context.Context, instance string) error {
+			return parts.DeliverRole(ctx, instance, roles[0].Role)
+		}
+	}
+	if _, err := run.Control.Seq(ctx, run.A.InstanceID); err != nil {
+		name("GaugeCaseRun.Control and GaugeCaseRun.Relaying: " + err.Error())
 	}
 	return run, missing
 }
@@ -2212,13 +2299,34 @@ func (a *countersAttempt) beforeEndStop(ctx context.Context, v driverReads) erro
 	case <-ctx.Done():
 		return fmt.Errorf("counters: the probe stops had not ended by the work deadline: %w", ctx.Err())
 	}
+	if bindingInputsRequired(a.run.Run) && !beforeCounters(a.run) && a.gaugeCase == "" && censusBuildOf(a.run) == CensusTagged {
+		problems := a.captureBindings(ctx, v)
+		a.mu.Lock()
+		a.readerErrs = append(a.readerErrs, problems...)
+		a.mu.Unlock()
+	}
 	source := countersSettleSource{a: a, v: v}
 	var census *SettleCensus
-	if slices.Contains(a.run.Run.Checks, censusCheck) {
+	if slices.Contains(a.run.Run.Checks, censusCheck) && (a.censusCase == "" || a.censusCase == CensusCaseStableProfile) {
 		source.census, census = true, a.settleCensus(v)
 	}
 	s := Settle{Bound: a.run.Settle, Now: a.clock.Now, Sleep: a.clock.Sleep, Source: source, Census: census}
 	result := s.Run(ctx)
+	fence := uint64(0)
+	driverSettle, err := v.Settle(ctx)
+	if err == nil {
+		fence = driverSettle.Fence
+		a.mu.Lock()
+		if a.census != nil && a.census.Fence != nil {
+			fence = max(fence, a.census.Fence.LastSeq)
+		}
+		a.mu.Unlock()
+		a.readStored(ctx, v, fence)
+	} else {
+		a.mu.Lock()
+		a.storedErr = err.Error()
+		a.mu.Unlock()
+	}
 	record := v.Record()
 	a.mu.Lock()
 	a.settle, a.endRecord = &result, &record
@@ -2226,45 +2334,32 @@ func (a *countersAttempt) beforeEndStop(ctx context.Context, v driverReads) erro
 	return nil
 }
 
-// settleCensus is the census part of the settle on v: the build's kind, and the committed record
-// the run's own settle read as the harness's reading user (DriverSettle.Census), with the
-// notification stream's identity and the census bucket's incarnation the observer connection
-// reads. Side A's driver gives no read of the stored sequences through the fence (Identities),
-// which its run's ordered stream consumer holds (DriverView.StoredThrough would give it), and on a
-// tagged build no listener serves its observation control (Control), which needs the driver to set
-// ENVOY_OBSERVATION_ADDR and give each generation's output (DriverGeneration.Spool); so a census
-// settle fails, naming each read it lacks (Settle.missingReads).
+// settleCensus reads a current committed snapshot on the observer connection. A stale snapshot
+// captured by the workload's earlier settle cannot prove that an awaited count has since ended.
 func (a *countersAttempt) settleCensus(v driverReads) *SettleCensus {
-	return &SettleCensus{Build: censusBuildOf(a.run), ReadCommitted: func(ctx context.Context) (CensusCommitted, error) {
-		settle, err := v.Settle(ctx)
-		if err != nil {
-			return CensusCommitted{}, err
-		}
-		read := settle.Census
-		switch {
-		case read.Error != "":
-			return CensusCommitted{}, fmt.Errorf("the run's settle's read of %s: %s", read.Key, read.Error)
-		case !read.Found:
-			return CensusCommitted{}, ErrNoCensusRecord
-		}
-		conn, err := v.ObserverConn(ctx)
-		if err != nil {
-			return CensusCommitted{}, err
-		}
-		js, err := conn.JetStream()
-		if err != nil {
-			return CensusCommitted{}, err
-		}
-		notifications, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
-		if err != nil {
-			return CensusCommitted{}, fmt.Errorf("the notification stream %s: %w", bus.Stream, err)
-		}
-		bucket, err := js.StreamInfo("KV_"+read.Bucket, nats.Context(ctx))
-		if err != nil {
-			return CensusCommitted{}, fmt.Errorf("the census bucket's stream: %w", err)
-		}
-		return ParseCensusFrontier(read.Value, read.Revision, read.CompletedAt, bucket.Created, notifications.Config.Metadata[bus.StreamIDMetadataKey])
-	}}
+	return &SettleCensus{Build: censusBuildOf(a.run),
+		Identities: func(ctx context.Context, fence SettleFence) ([]uint64, error) {
+			stored, err := storedAtFence(ctx, v, fence.StreamSeq)
+			if err != nil {
+				return nil, err
+			}
+			identities := make([]uint64, len(stored))
+			for i, m := range stored {
+				identities[i] = m.StreamSeq
+			}
+			return identities, nil
+		},
+		Control: func(ctx context.Context, instance string) (CensusControlRead, error) {
+			record, err := a.listenerControls(v).CensusRecord(ctx, instance)
+			return ControlReadOf(record, a.clock.Now()), err
+		},
+		ReadCommitted: func(ctx context.Context) (CensusCommitted, error) {
+			conn, err := v.ObserverConn(ctx)
+			if err != nil {
+				return CensusCommitted{}, err
+			}
+			return (ObserverCensusStream{Conn: conn, Now: a.clock.Now}).ReadCommitted(ctx)
+		}}
 }
 
 // countersSettleSource is the settle's source: the run's own settle (v.Settle), the observer's
@@ -2486,6 +2581,7 @@ func listenerGenerations(run *EffectiveRun, outputs []ProcessOutput, armedAt tim
 func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) (*CountersEvidence, []string) {
 	a.mu.Lock()
 	ev := &CountersEvidence{Run: a.run, Settle: a.settle, Baseline: a.baseline, Phases: slices.Clone(a.phases), Rounds: slices.Clone(a.rounds), Census: a.census, Gauge: a.gauge}
+	ev.BindingProcesses = slices.Clone(a.bindingProcesses)
 	requests, acks, stream, binding, view := a.requests, a.acks, a.stream, a.binding, a.view
 	var missing []string
 	if a.settle != nil && a.settle.State == SettleCompared {
@@ -2573,7 +2669,15 @@ func (a *countersAttempt) recordOf(v driverReads, fin *FinalizationInput, relay 
 	}
 	out, more := countersRecordOf(a.run, rec, load, relay, a.held())
 	problems = append(append(problems, more...), fillServedProcessIDs(out.Processes, a.allScrapes())...)
-	out.ListenerBuild = &OwedAgeBuild{Commit: a.listenerCommit(), ServedSeriesError: out.gap(inputServed)}
+	a.buildInput(&out, fin)
+	a.mu.Lock()
+	out.Stored = a.stored
+	if a.stored != nil && a.storedErr == "" {
+		delete(out.absent, inputStored)
+	} else if a.storedErr != "" {
+		out.absent[inputStored] = a.storedErr
+	}
+	a.mu.Unlock()
 	return out, problems
 }
 
@@ -2885,29 +2989,20 @@ func valuesAgree(a, b HarnessValue) bool {
 	return *a.Value == *b.Value
 }
 
-// connectionLossesUnobserved is why the comparison writer's record says that the frames a
-// session's own connection lost are not observed: a frame its subscription dropped as a slow
-// consumer, or lost while its connection was down, reads as a frame never sent, and no gap of the
-// session's subscription stands for it.
-const connectionLossesUnobserved = "side A's record holds no slow-consumer error, dropped count, disconnect or reconnect of a simulated session's own connection " +
-	"(DriverView.Record), so a frame that connection lost reads as a frame never sent and no gap of the session's subscription stands for it"
-
 // writeComparison writes comparison: the receipts, the binding, the never-relayed population, the
 // restart reasons and their windows, the lifecycle makers' feeds, the relay refusals, the oldest
 // owed age, the probe, the alert rows, the per-minute readings, the role-send log, the binding
 // gauges' harness values, the census, the series counts at two session cardinalities, the API
 // section and every series of the settled scrape; its record lists each gap of the sessions'
-// subscriptions with the branch the again count read it by, says that the frames a session's own
-// connection lost are not observed (connectionLossesUnobserved), and lists each hold of the
-// sessions' registrations and each read of a held session's registry the registry states were
-// built from. It returns the comparison object as its result's (FinalizerResult.Comparison) once
+// subscriptions with the branch the again count read it by, and lists the harness's registration
+// holds and registry reads. It returns the comparison object as its result's once
 // the record validates against comparison-v1, and stops the taps and readers. It passes where the
 // record validates and the settle compared; otherwise it is incomplete with each missing input,
-// each input side A's record gives no source of that the record's checks read, and each refusal.
+// each required input that could not be read, and each refusal.
 func (a *countersAttempt) writeComparison(ctx context.Context, fin *FinalizationInput) (FinalizerResult, error) {
 	defer a.stop()
 	ev, missing := a.evidence(ctx, fin)
-	missing = append(missing, ev.Records.missingFor(a.run.Run.Checks)...)
+	missing = append(missing, ev.Records.missingFor(a.run.Run.Checks, a.run.Run.Variant)...)
 	run := a.run.Run
 	checks := slices.DeleteFunc(slices.Clone(run.Checks), func(c string) bool { _, ok := CountersCheckClauses(c); return !ok && c != productionCheck })
 	rec := NewComparisonRecord(checks, a.run.Observers, beforeCounters(a.run))
@@ -2961,8 +3056,12 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 	harness.add("owed_age.go", owedAge.Harness...)
 	gaps := judgeSubscriptionGaps(ev.Records.SessionGaps, buildRelays(in.Records, in.Processes), ev.Records.Arrivals, in.Deliveries, deliveriesErr)
 	record["subscription_gaps"] = gaps
-	record["connection_losses_observed"], record["connection_losses_reason"] = false, connectionLossesUnobserved
+	record["connection_losses_observed"] = true
+	record["role_send_attempts"] = nonNilSlice(ev.Records.RoleSendAttempts)
 	record["registration_holds"], record["registry_reads"] = nonNilSlice(ev.Holds), nonNilSlice(ev.RegistryReads)
+	record["connection_gaps"], record["subscription_drops"] = nonNilSlice(ev.Records.ConnectionGaps), nonNilSlice(ev.Records.SubscriptionDrops)
+	record["registration_role_ledger"], record["ledger_counts"] = ev.Records.SessionLedger, nonNilSlice(ev.Records.Ledger)
+	record["binding_observations"] = nonNilSlice(ev.BindingProcesses)
 
 	if len(a.stopsByPhase) > 0 {
 		var problems []string
@@ -3142,7 +3241,7 @@ func (a *countersAttempt) owedAgeInput(ev *CountersEvidence, in ReceiptsInput, l
 	if b := ev.Records.ListenerBuild; b != nil {
 		owed.Build = *b
 	} else {
-		owed.Build = OwedAgeBuild{Commit: a.listenerCommit(), ServedSeriesError: "side A's record gives no served-series list of the listener's build"}
+		owed.Build = OwedAgeBuild{Commit: a.listenerCommit(), ServedSeriesError: "the finalized build metadata gives no served-series list of the listener's build"}
 	}
 	for _, r := range ev.Rounds {
 		round := OwedRound{At: r.At}
@@ -3320,7 +3419,10 @@ func judgeSubscriptionGaps(gaps []OwedGap, relays relayIndex, arrivals []OwedFra
 		}
 		// spans is each relay that ran during the gap from its start until it ended, or the gap
 		// ended first; until is the latest of their ends.
-		type span struct{ from, to time.Time }
+		type span struct {
+			from, to time.Time
+			instance string
+		}
 		var spans []span
 		var until time.Time
 		for _, rel := range bySession[g.Session] {
@@ -3332,7 +3434,7 @@ func judgeSubscriptionGaps(gaps []OwedGap, relays relayIndex, arrivals []OwedFra
 			if rel.ended && rel.end.Before(end) {
 				end = rel.end
 			}
-			spans = append(spans, span{rel.start, end})
+			spans = append(spans, span{rel.start, end, rel.instance()})
 			if end.After(until) {
 				until = end
 			}
@@ -3348,11 +3450,13 @@ func judgeSubscriptionGaps(gaps []OwedGap, relays relayIndex, arrivals []OwedFra
 			// unseen is whether no frame of d arrived at the session's subscription before the gap.
 			unseen := func(d PulledDelivery) bool {
 				return !slices.ContainsFunc(arrived[g.Session], func(f OwedFrame) bool {
-					return f.At.Before(g.From) && f.StreamSeq == d.StreamSeq && f.StoredAt.Equal(d.Stored) && uint64(f.Delivered) == d.Delivered
+					return d.Stream == bus.Stream && f.StreamID != "" && f.At.Before(g.From) && f.StreamSeq == d.StreamSeq && f.StoredAt.Equal(d.Stored) && uint64(f.Delivered) == d.Delivered
 				})
 			}
 			i := slices.IndexFunc(pulled[consumer], func(d PulledDelivery) bool {
-				return slices.ContainsFunc(spans, func(s span) bool { return !d.Reply.Taken.Before(s.from) && !d.Reply.Taken.After(s.to) }) && unseen(d)
+				return d.Stream == bus.Stream && slices.ContainsFunc(spans, func(s span) bool {
+					return d.Listener.InstanceID == s.instance && !d.Reply.Taken.Before(s.from) && !d.Reply.Taken.After(s.to)
+				}) && unseen(d)
 			})
 			if i < 0 {
 				rec.Branch, rec.Evidence = gapNoPull, fmt.Sprintf("the delivery tap saw no delivery pulled from %s while %s ran, to %s at the latest, whose frame had not arrived before the gap, so no relay sent a frame the gap missed",
@@ -3630,7 +3734,7 @@ func bindingGaugeValues(run *EffectiveRun, ev *CountersEvidence, listeners []Owe
 				slices.ContainsFunc(read.Holders(d.DeliverSubject), func(h BindingHolder) bool { return h.Instance == instance })
 		})
 	}
-	var processes []BindingGaugeProcess
+	processes := ev.BindingProcesses
 	if ev.Gauge != nil {
 		processes = ev.Gauge.Processes
 	}
@@ -3651,6 +3755,10 @@ func bindingGaugeValues(run *EffectiveRun, ev *CountersEvidence, listeners []Owe
 	var out []HarnessValue
 	for _, series := range []string{liveSessionsSeries, rolesHeldSeries} {
 		for _, labels := range labelSets[series] {
+			if read == nil {
+				out = append(out, HarnessValue{Program: cmdListener, Series: series, Labels: labels, Reason: "no complete binding read covers the settled scrape"})
+				continue
+			}
 			if why := ev.Records.gap(inputLedger); why != "" {
 				out = append(out, HarnessValue{Program: cmdListener, Series: series, Labels: labels, Reason: why})
 				continue
@@ -3661,12 +3769,24 @@ func bindingGaugeValues(run *EffectiveRun, ev *CountersEvidence, listeners []Owe
 				if !l.runsAt(at) {
 					continue
 				}
-				c := BindingContributor{InstanceID: l.InstanceID, Owned: owns(l.InstanceID), Count: ledgerCount(ev.Records.Ledger, l.InstanceID, series, labels, at)}
+				count := ledgerCount(ev.Records.Ledger, l.InstanceID, series, labels, at)
+				var ledgerUnknown string
+				if ev.Records.SessionLedger.Sessions != nil {
+					count, ledgerUnknown = liveLedgerCount(ev.Records, machines, l.InstanceID, series, labels, at)
+				}
+				c := BindingContributor{InstanceID: l.InstanceID, Owned: owns(l.InstanceID), Count: count}
+				if ledgerUnknown != "" && c.Owned {
+					unknown = append(unknown, ledgerUnknown)
+				}
 				if stopped, ok := ev.Records.Stopping[l.InstanceID]; ok && !stopped.After(at) {
 					c.Stopping = true
 				}
 				if i := slices.IndexFunc(processes, func(p BindingGaugeProcess) bool { return p.InstanceID == l.InstanceID }); i >= 0 {
-					c.Fresh = bindingFreshAt(processes[i], at).fresh
+					freshness := bindingFreshAt(processes[i], at)
+					c.Fresh = freshness.fresh
+					if !freshness.has && c.Owned && !c.Stopping {
+						unknown = append(unknown, l.InstanceID)
+					}
 				} else if c.Owned && !c.Stopping {
 					unknown = append(unknown, l.InstanceID)
 				}
@@ -3674,8 +3794,8 @@ func bindingGaugeValues(run *EffectiveRun, ev *CountersEvidence, listeners []Owe
 			}
 			if len(unknown) > 0 {
 				out = append(out, HarnessValue{Program: cmdListener, Series: series, Labels: labels,
-					Reason: "no source gives the freshness of the binding evidence of " + strings.Join(unknown, ", ") + ", which owns delivery and is not stopping: " +
-						"only the listener's own positive binding reads give it, which the observation build alone reports, and no binding freshness case recorded them"})
+					Reason: "the binding contribution is incomplete for " + strings.Join(unknown, ", ") +
+						": no current positive binding-read report or live-session state covers the settled scrape"})
 				continue
 			}
 			out = append(out, BindingGaugeHarnessValue(series, labels, contributors))
@@ -4121,6 +4241,9 @@ func (a *countersAttempt) proofRun(ctx context.Context) (*APIProofRun, []string)
 	var problems []string
 	for _, id := range runs {
 		results, err := folder.NewestResults(ctx, id)
+		if errors.Is(err, ErrNoResults) {
+			continue
+		}
 		var r APIProofRun
 		if err == nil {
 			r, err = apiProofRunOf(folder.Prefix(), results)
@@ -4136,10 +4259,7 @@ func (a *countersAttempt) proofRun(ctx context.Context) (*APIProofRun, []string)
 			best = &r
 		}
 	}
-	if best != nil {
-		return best, nil
-	}
-	return nil, problems
+	return best, problems
 }
 
 // apiProofRunOf is results, a run's newest attempt as a results folder whose prefix is prefix read

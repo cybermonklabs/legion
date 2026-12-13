@@ -2042,6 +2042,65 @@
         }
       ]
     },
+    "api_operation_evidence": {
+      "type": "object",
+      "required": ["event", "caller", "kind", "native", "settled", "settled_report", "program_delta", "coverage"],
+      "properties": {
+        "event": { "type": "string" },
+        "caller": { "type": "string" },
+        "kind": { "enum": ["api", "publish"] },
+        "native": {
+          "type": "object",
+          "required": ["returned_error", "code"],
+          "properties": {
+            "returned_error": { "type": ["string", "null"] },
+            "code": { "type": ["string", "null"] }
+          }
+        },
+        "settled": {
+          "type": ["object", "null"],
+          "required": ["caller", "kind", "outcome", "code"],
+          "properties": {
+            "caller": { "type": "string" },
+            "kind": { "enum": ["api", "publish"] },
+            "outcome": { "enum": ["success", "coded_error", "returned_error"] },
+            "code": { "type": "string" }
+          }
+        },
+        "settled_report": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
+        "program_delta": { "type": ["integer", "null"] },
+        "coverage": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["one_operation", "j_row"] },
+            "case": { "type": "string" }
+          }
+        }
+      }
+    },
+    "api_operation_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["api_operations"],
+      "properties": {
+        "api_operations": { "type": "array", "items": { "$ref": "#/$defs/api_operation_evidence" } },
+        "listener": { "type": "string" },
+        "call": { "type": "string" },
+        "operation_client": {
+          "type": "object",
+          "required": ["nats_user", "inbox_prefix"],
+          "properties": {
+            "nats_user": { "type": "string" },
+            "inbox_prefix": { "type": "string" }
+          }
+        },
+        "command": { "type": "object" },
+        "opening_cut": { "type": "object" },
+        "native_result": { "$ref": "#/$defs/object_ref" },
+        "closing_cut": { "type": "object" }
+      }
+    },
     "events": {
       "$comment": "One field for each event of the README's catalogue, each a list of the event's instances in the run. A side B maker records under comparison, by side B's schema.",
       "type": "object",
@@ -2087,7 +2146,8 @@
         "nak_recipient": { "type": "array", "items": { "$ref": "#/$defs/nak_recipient_event" } },
         "expire_kept_copies": { "type": "array", "items": { "$ref": "#/$defs/expire_kept_copies_event" } },
         "dead_letters": { "type": "array", "items": { "$ref": "#/$defs/dead_letters_event" } },
-        "relay_refusal": { "type": "array", "items": { "$ref": "#/$defs/relay_refusal_event" } }
+        "relay_refusal": { "type": "array", "items": { "$ref": "#/$defs/relay_refusal_event" } },
+        "api_operation": { "type": "array", "items": { "$ref": "#/$defs/api_operation_event" } }
       }
     },
     "comparison_side": {

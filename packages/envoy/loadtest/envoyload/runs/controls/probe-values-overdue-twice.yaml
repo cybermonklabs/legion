@@ -14,6 +14,9 @@ harness:
 builds:
   - program: listener
     commit: head
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_OBSERVATION_CLOCK: native
   - program: dispatch
     commit: head
   - program: probe

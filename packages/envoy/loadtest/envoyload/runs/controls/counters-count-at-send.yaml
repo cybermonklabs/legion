@@ -17,8 +17,9 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessfault, envoyharnessrefusal]
+    tags: [envoyharnessfault, envoyharnessrefusal, envoy_observation_test]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

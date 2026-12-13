@@ -13,6 +13,9 @@ harness:
 builds:
   - program: listener
     commit: head
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_OBSERVATION_CLOCK: native
     controls: [controls/h-v-traffic-next-histogram-bucket.patch]
   - program: dispatch
     commit: head
@@ -62,6 +65,12 @@ phases:
       - event: resume_session
         at: 3m
         sessions: 20
+      - event: api_operation
+        at: 4m
+        listener: machine-0-a
+        method: raw_consumer_names
+        caller: stream_subjects
+        kind: api
       - event: registration_refusal
         at: 5m
         cause: no_grant
@@ -72,6 +81,13 @@ phases:
     axes: {live_sessions: 10}
     ramp: 2m
     duration: 10m
+    events:
+      - event: api_operation
+        at: 3m
+        listener: machine-0-a
+        method: raw_consumer_names
+        caller: stream_subjects
+        kind: api
 settle:
   bound: 2m
 expect_fail: [traffic.series]

@@ -132,7 +132,7 @@ Each file is one real request's returned error, captured in the package's test p
 The `baseline` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-baseline.yaml` in a builds Job through side A's external-test executor, against listener and Dispatch builds of commit `6cece6d2631cdcae657df24b08c873a9acc6e08d`, which the render resolved for `commit: baseline` as `git merge-base origin/main <harness commit>` (`../../README.md`, "Builds").
 
 - Job: `envoy-harness-capture-baseline-261212-070055-192a-rwt8x` (UID `e692a756-33c5-497b-bd13-27dae743a3d7`), run `capture-baseline-261212-070055-192a`
-- Pod: `envoy-harness-capture-baseline-261212-070055-192a-rwt8x-dvbjq` (UID `d89efe74-1b9a-48e2-b931-e946e9f4fd03`) on cluster `theorem-us-central1`, node pool `nap-c4d-highcpu` (the node's name in the pod's Cloud Logging entries; the node was gone before its machine type was read)
+- Pod: `envoy-harness-capture-baseline-261212-070055-192a-rwt8x-dvbjq` (UID `d89efe74-1b9a-48e2-b931-e946e9f4fd03`) on the build worker; Cloud Logging retained its node assignment, but the node was gone before its machine type was read
 - Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`; harness commit `5ef72c4db263f120eefa30569bc88cd626bea718`
 - Timing (UTC): created `2026-12-12T07:00:55Z`, attempt `2026-12-12T07:05:24.689884417Z` to `2026-12-12T07:07:10.597923311Z`, manager Job condition `Complete=True` (`CompletionsReached`); the run's record reads `complete` with no error
 - Storage: `artifacts/baseline.tgz` (`112,670` bytes, generation `1797059228576904`, SHA-256 `210b1753d96a448749dd73e44ff254d9e5d7bfaa77bf7cd803876b2f79366607`), read back by the issue pod
@@ -145,7 +145,7 @@ The run file marks both builds `before_counters: true`, so the capture records t
 The `head` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-head.yaml` through side A's external-test executor, against the listener, the probe and Dispatch built from the harness commit `cc8799f4f42dbe5807c923c186f34c4c2949458b`, the listener and the probe in their observation build.
 
 - Job: `envoy-harness-capture-head-261212-082549-302e-k225f` (UID `38639242-eec9-4216-9aad-131b5b041cc4`), run `capture-head-261212-082549-302e`
-- Pod: `envoy-harness-capture-head-261212-082549-302e-k225f-4dx22` (UID `30f6ff02-8fed-4091-baa7-6f82119ce097`) on cluster `theorem-us-central1`, node pool `nap-c4d-highcpu` (the node's name in the pod's Cloud Logging entries)
+- Pod: `envoy-harness-capture-head-261212-082549-302e-k225f-4dx22` (UID `30f6ff02-8fed-4091-baa7-6f82119ce097`) on the build worker; Cloud Logging retained its node assignment
 - Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`
 - Timing (UTC): created `2026-12-12T08:25:49Z`, attempt `2026-12-12T08:30:26.05808937Z` to `2026-12-12T08:39:39.026768686Z`, manager Job condition `Complete=True`; the run's record reads `complete` with no error
 - Storage: `artifacts/head.tgz` (`1,904,002` bytes, generation `1797064774920322`, SHA-256 `3ac6950e417a2bce894138fe3b4051a3b2d9488ef1efa9d563bedb4c7f1a4df3`), read back by the issue pod
@@ -170,7 +170,7 @@ The comparison applies one rule to a `forget` of every cause, so `forget` with c
 The `contract` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-contract.yaml` through side A's external-test executor at the harness commit `2999a36956be97c70950027fa4d2560259b30ea6`: the inherited J1 to J10 test with its API proof sink, the producer's capture helpers and `TestCaptureConsumerContractShapes`, each against the Job's own Postgres and NATS.
 
 - Job: `envoy-harness-capture-contract-261212-080754-fd61-dzqhf` (UID `3d16a900-6c79-4dc8-8e60-78cf4aefb6fe`), run `capture-contract-261212-080754-fd61`
-- Pod: `envoy-harness-capture-contract-261212-080754-fd61-dzqhf-jgzd4` (UID `9a929b64-dcae-41a0-a0f2-f91faa7ed1e9`) on cluster `theorem-us-central1`, node pool `nap-c3d-highcpu` (the node's name in the pod's Cloud Logging entries)
+- Pod: `envoy-harness-capture-contract-261212-080754-fd61-dzqhf-jgzd4` (UID `9a929b64-dcae-41a0-a0f2-f91faa7ed1e9`) on the build worker; Cloud Logging retained its node assignment
 - Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`
 - Timing (UTC): created `2026-12-12T08:07:54Z`, attempt `2026-12-12T08:12:20.115178072Z` to `2026-12-12T08:19:16.418221549Z`, manager Job condition `Complete=True`; the run's record reads `complete` with no error
 - Storage: `artifacts/contract.tgz` (`6,763,615` bytes, generation `1797063554020316`, SHA-256 `29212bc1330408c56a32df9c7aa3fdb5d566c7178a9ff0d231f8186d45cb1085`), read back by the issue pod

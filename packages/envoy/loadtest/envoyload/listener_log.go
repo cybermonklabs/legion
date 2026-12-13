@@ -77,6 +77,7 @@ type ListenerLog struct {
 	ControlAddr     string                `json:"control_addr"`
 	MissingConsumer []MissingConsumerLine `json:"missing_consumer"`
 	Records         []RelayRecord         `json:"records"`
+	Relaying        []bool                `json:"relaying"`
 }
 
 // ParseListenerLog reads data, a listener generation's whole output. A line that is no JSON
@@ -107,6 +108,7 @@ type logLine struct {
 	Addr                 string     `json:"addr"`
 	Event                string     `json:"event"`
 	ProcessID            string     `json:"process_id"`
+	Relaying             *bool      `json:"relaying"`
 	SessionID            string     `json:"session_id"`
 	RelayID              string     `json:"relay_id"`
 	RunID                string     `json:"run_id"`
@@ -135,6 +137,7 @@ var (
 	relayRecordText     = []byte(relayRecordMessage)
 	missingConsumerText = []byte(missingConsumerMessage)
 	controlText         = []byte(listenertest.ControlListeningLine)
+	relayingText        = []byte("session relays follow the durable binding")
 )
 
 // take reads one line of the log.
@@ -143,7 +146,7 @@ func (l *ListenerLog) take(raw []byte) error {
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil
 	}
-	if !bytes.Contains(raw, relayRecordText) && !bytes.Contains(raw, missingConsumerText) && !bytes.Contains(raw, controlText) {
+	if !bytes.Contains(raw, relayRecordText) && !bytes.Contains(raw, missingConsumerText) && !bytes.Contains(raw, controlText) && !bytes.Contains(raw, relayingText) {
 		if l.MachineID == "" {
 			var line struct {
 				MachineID string `json:"machine_id"`
@@ -184,6 +187,11 @@ func (l *ListenerLog) take(raw []byte) error {
 			return errors.New("the observation control's line names no addr")
 		}
 		l.ControlAddr = line.Addr
+	case "session relays follow the durable binding":
+		if line.Relaying == nil {
+			return errors.New("an ownership line names no relaying value")
+		}
+		l.Relaying = append(l.Relaying, *line.Relaying)
 	}
 	return nil
 }
@@ -334,6 +342,7 @@ func (f *listenerLogFollow) snapshot() ListenerLog {
 	log := f.log
 	log.MissingConsumer = log.MissingConsumer[:len(log.MissingConsumer):len(log.MissingConsumer)]
 	log.Records = log.Records[:len(log.Records):len(log.Records)]
+	log.Relaying = log.Relaying[:len(log.Relaying):len(log.Relaying)]
 	return log
 }
 
@@ -360,6 +369,10 @@ func (s *workloadSessions) listenerLog(ctx context.Context, instance string) (Li
 	}
 	v, _ := listenerLogFollows.LoadOrStore(listenerKey{s, instance}, newListenerLogFollow())
 	f := v.(*listenerLogFollow)
+	return f.read(ctx, child, reader, instance)
+}
+
+func (f *listenerLogFollow) read(ctx context.Context, child *ProcessSpool, reader ObjectReader, instance string) (ListenerLog, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed != nil {

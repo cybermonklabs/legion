@@ -95,6 +95,7 @@ func init() {
 	RegisterRunRule("counters-gauge-case-knob", namesKnob(gaugeCaseKnob), gaugeCaseRule)
 	RegisterRunRule("counters-probe-stops-knob", namesKnob(probeStopsKnob), probeStopsRule)
 	RegisterRunRule("counters-refusal-faults-need-the-refusal-build", namesEvent(registrationRefusalEvent), refusalFaultsBuild)
+	RegisterRunRule("counters-api-operation-needs-its-control", namesEvent(apiOperationEvent), apiOperationRunRule)
 }
 
 // runsCheck applies a rule to a run of any of checks.
@@ -437,4 +438,36 @@ func refusalFaultsBuild(rf *RunFile) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func apiOperationRunRule(rf *RunFile) error {
+	if !slices.Contains(rf.Checks, ruleCheckTraffic) {
+		return errors.New("api_operation needs h-v-traffic, which declares each listener generation's operation user")
+	}
+	if !slices.Contains(rf.Observers, countersObserverName) {
+		return errors.New("api_operation needs the counters observer and its listener control")
+	}
+	if err := needsObservedListeners(rf, apiOperationEvent); err != nil {
+		return err
+	}
+	if build, ok := listenerBuild(rf); ok && build.BeforeCounters {
+		return errors.New("api_operation cannot run against a before-counters listener")
+	}
+	for _, placed := range phaseEvents(rf, []string{apiOperationEvent}) {
+		if err := apiOperationParameters(placed.event.Params); err != nil {
+			return fmt.Errorf("%s: %w", placed.where, err)
+		}
+		instance := eventString(placed.event.Params, "listener")
+		first := false
+		for _, program := range rf.Programs {
+			if program.Program == programListener && len(program.Generations) > 0 && program.Generations[0].InstanceID == instance {
+				first = true
+				break
+			}
+		}
+		if !first {
+			return fmt.Errorf("%s: listener %s must be a running first generation", placed.where, instance)
+		}
+	}
+	return nil
 }

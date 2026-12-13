@@ -3,7 +3,7 @@
 # the head's listener, whose census counts every tenth stored message twice in
 # envoy_stream_messages_stored_total, raising each minute's stored count by 10%. That series then
 # leaves its tolerance, and counters.minute-stored fails, with counters.series, its aggregate. It
-# repeats runs/h-v-counters.yaml's schedule, its listener's tags [envoyharnessrefusal], settings
+# repeats runs/h-v-counters.yaml's schedule, its listener's tags, settings
 # and flags among them (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The
 # checks of side B".
 checks: [h-v-counters]
@@ -16,9 +16,10 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     controls: [controls/h-v-counters-stored-plus-ten.patch]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

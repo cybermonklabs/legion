@@ -614,7 +614,8 @@ func TestEachProbeStopIsTimedToItsPhase(t *testing.T) {
 	// started itself, its client the generation's control address and its lines the generation's
 	// spool; P4's kill is the control's Kill of that generation, and its restart the control's
 	// StartNext, whose generation the restarted probe's client and lines are.
-	t.Run("P4 on the run's probe control", func(t *testing.T) {
+	testP4WithSpool := func(t *testing.T, actDelay time.Duration) {
+		t.Helper()
 		t.Parallel()
 		clk := clocktest.New(probeTestBase)
 		ctx := testwait.Context(t)
@@ -623,7 +624,11 @@ func TestEachProbeStopIsTimedToItsPhase(t *testing.T) {
 		if _, err := control.start(); err != nil {
 			t.Fatal(err)
 		}
-		paced, _, err := StartPacedProbe(ctx, clk, ProbeStarterOf(control, clk, store), time.Time{})
+		polls := []*clocktest.Fake{clocktest.New(probeTestBase), clocktest.New(probeTestBase)}
+		start := func(ctx context.Context, generation int) (*ProbeProcess, error) {
+			return ProbeStarterOf(control, clocktest.WithNow(polls[generation-1], clk.Now), store)(ctx, generation)
+		}
+		paced, _, err := StartPacedProbe(ctx, clk, start, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -632,38 +637,77 @@ func TestEachProbeStopIsTimedToItsPhase(t *testing.T) {
 		if base := paced.Current().Control.base; base != first.server.URL {
 			t.Fatalf("the first process's control client calls %s, want the run's generation's control address %s", base, first.server.URL)
 		}
-		from := paced.Current().Lines.Mark()
-		done := stopOf(func() ProbeStopRecord { return ProbeStops{Clock: clk}.ProcessEnd(ctx, paced, from) })
-		// The wall clock moves at each of the pacer's moves, every 100 ms, while the lines follow
-		// the spool every 200 ms, until P4 has killed the probe and sleeps its 3 minutes.
-		held := func(next time.Time) func(time.Time) bool {
-			return func(at time.Time) bool { return at.Sub(next) >= time.Minute }
+		lines := paced.Current().Lines
+		from := lines.Mark()
+		runStop := func() <-chan ProbeStopRecord {
+			return stopOf(func() ProbeStopRecord { return ProbeStops{Clock: clk}.ProcessEnd(ctx, paced, from) })
 		}
-		for {
+		var done <-chan ProbeStopRecord
+		if actDelay == 0 {
+			done = runStop()
+		}
+		// A spool poll must not stand in for the pacer's next completed HTTP cycle. Its waits
+		// have a clock of their own, while line and control timestamps still use the wall clock.
+		step := func() {
+			t.Helper()
 			next := clk.Now().Add(100 * time.Millisecond)
-			armed := clk.AwaitArmedWhere(t, "the pacer's next move or P4's 3 minutes down", func(armed []time.Time) bool {
-				return slices.Contains(armed, next) || slices.ContainsFunc(armed, held(next))
-			})
-			if slices.ContainsFunc(armed, held(next)) {
-				break
-			}
+			clk.AwaitArmedAt(t, "the pacer's next move", next)
 			clk.Advance(100 * time.Millisecond)
 		}
+		follow := func(generation int) {
+			t.Helper()
+			poll := polls[generation-1]
+			poll.AwaitArmedAt(t, "the spool's next poll", poll.Now().Add(200*time.Millisecond))
+			poll.Advance(200 * time.Millisecond)
+			poll.AwaitArmedAt(t, "the spool poll to finish", poll.Now().Add(200*time.Millisecond))
+		}
+		cycle := func(generation int) {
+			t.Helper()
+			step()
+			step()
+			follow(generation)
+		}
+		awaitSpooled := func(generation int) {
+			t.Helper()
+			g := control.Generations()[generation-1]
+			testwait.Until(t, g.InstanceID+"'s first sends to reach its real spool", func() (string, bool) {
+				data, err := g.Spool.StreamSince(ctx, store, "stdout", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data), bytes.Count(data, []byte{'\n'}) >= 2
+			})
+		}
+		for range 2 {
+			cycle(1)
+		}
+		step()
+		awaitSpooled(1)
+		step()
+		follow(1)
+		if _, err := lines.Await(ctx, from.Index, "P4's spooled first send", func(l ProbeLine) bool { return l.Event == "send" }); err != nil {
+			t.Fatal(err)
+		}
+		if actDelay > 0 {
+			for elapsed := time.Duration(0); elapsed < actDelay; elapsed += 200 * time.Millisecond {
+				cycle(1)
+			}
+			done = runStop()
+		}
+		killedAt := probeTestBase.Add(600*time.Millisecond + actDelay)
+		restartedAt := killedAt.Add(hold)
+		clk.AwaitArmedAt(t, "P4's 3 minutes down", restartedAt)
 		if !first.killed() || !slices.Equal(control.called(), []string{"kill probe-a"}) {
 			t.Fatalf("P4 holds with the probe killed %t and the control called %q, want probe-a's kill", first.killed(), control.called())
 		}
 		clk.Advance(hold)
 		second := control.fake(t, 1)
-		var record ProbeStopRecord
-		for record.Stop == "" {
-			select {
-			case record = <-done:
-			default:
-				next := clk.Now().Add(100 * time.Millisecond)
-				clk.AwaitArmedAt(t, "the restarted pacer's next move", next)
-				clk.Advance(100 * time.Millisecond)
-			}
+		for range 5 {
+			cycle(2)
 		}
+		awaitSpooled(2)
+		cycle(2)
+		record := testwait.Receive(t, "P4's record", done)
 
 		if got := control.called(); !slices.Equal(got, []string{"kill probe-a", "start probe-b"}) {
 			t.Fatalf("the run's probe control was called %q, want probe-a's kill and then the next generation's start", got)
@@ -684,12 +728,32 @@ func TestEachProbeStopIsTimedToItsPhase(t *testing.T) {
 		if base := paced.Current().Control.base; base != second.server.URL {
 			t.Fatalf("the restarted process's control client calls %s, want probe-b's control address %s", base, second.server.URL)
 		}
-		if record.Stop != "P4" || record.Verdict != "pass" || record.Failure != nil || record.Line == nil || !strings.HasPrefix(record.Line.ID, "probe-a-") ||
-			record.End == nil || record.ReadsWhileDown == nil || *record.ReadsWhileDown != 0 || record.Restart == nil || record.Restart.Generation != 2 ||
-			record.FirstSend == nil || !strings.HasPrefix(record.FirstSend.ID, "probe-b-") {
-			t.Fatalf("P4's record is %+v, want a pass timed to probe-a's spooled send line, killing it and starting probe-b, whose spooled first send it read", record)
+		wantVerdict := "pass"
+		if actDelay > 0 {
+			wantVerdict = "fail"
 		}
-	})
+		failure := ""
+		if record.Failure != nil {
+			failure = *record.Failure
+		}
+		if record.Stop != "P4" || record.Verdict != wantVerdict || actDelay == 0 && record.Failure != nil ||
+			record.Line == nil || !strings.HasPrefix(record.Line.ID, "probe-a-") || !record.Line.ReadAt.Equal(probeTestBase.Add(600*time.Millisecond)) ||
+			record.TimedToLineAt == nil || !record.TimedToLineAt.Equal(probeTestBase.Add(500*time.Millisecond)) ||
+			record.ActionAt == nil || !record.ActionAt.Equal(killedAt) || record.End == nil || record.End.PacerStoppedAt.After(record.End.KilledAt) ||
+			record.ReadsWhileDown == nil || *record.ReadsWhileDown != 0 || record.Restart == nil || record.Restart.Generation != 2 ||
+			!record.Restart.SeededAt.Equal(restartedAt) || record.Restart.SeededAt.Before(record.Restart.Pause.AnswerAt) ||
+			record.Restart.Resume.RequestAt.Before(record.Restart.FirstReadAt) || record.EndedAt == nil || !record.EndedAt.Equal(restartedAt) ||
+			record.FirstSend == nil || !strings.HasPrefix(record.FirstSend.ID, "probe-b-") || record.FirstSend.SentAt == nil ||
+			!record.FirstSend.SentAt.Equal(restartedAt.Add(time.Second)) || !record.FirstSend.SentAt.After(record.Restart.SeededTo) ||
+			record.FirstSend.ReadAt.Before(record.Restart.Resume.AnswerAt) {
+			t.Fatalf("P4's record is %+v (failure: %q), want %s timed to probe-a's spooled send line, killing at %s and starting probe-b at %s, seeded before its first send", record, failure, wantVerdict, killedAt, restartedAt)
+		}
+		if actDelay > 0 && !strings.Contains(failure, "P4 acted 2s after the line it is timed to") {
+			t.Fatalf("P4's failure is %q, want its act 2s after the spooled send line to exceed the unchanged 1s bound", failure)
+		}
+	}
+	t.Run("P4 on the run's probe control", func(t *testing.T) { testP4WithSpool(t, 0) })
+	t.Run("P4 late act on the run's probe control", func(t *testing.T) { testP4WithSpool(t, 2*time.Second) })
 
 	// P5 on the run's own first process, whose start the run chose: StartProbe takes it at once,
 	// as it is. P5 ends it at its phase's first send line, as P4 does but at once, and starts the

@@ -464,6 +464,25 @@ func (c *Control) AwaitWithin(t testing.TB, ctx context.Context, after uint64, w
 	}
 }
 
+// AwaitContext waits for a matching report without requiring a testing.TB.
+func (c *Control) AwaitContext(ctx context.Context, after uint64, match func(Event) bool) (Event, error) {
+	for {
+		events, err := c.eventsWithin(ctx, after, time.Second)
+		if err != nil {
+			return Event{}, err
+		}
+		for _, event := range events {
+			if match(event) {
+				return event, nil
+			}
+			after = event.Seq
+		}
+		if err := ctx.Err(); err != nil {
+			return Event{}, err
+		}
+	}
+}
+
 // AwaitReached is the reached event of the hold, the first after after, waited for as Await does.
 func (c *Control) AwaitReached(t testing.TB, after uint64, hold Hold) Event {
 	t.Helper()
@@ -534,9 +553,15 @@ func (c *Control) moveClock(t testing.TB, move map[string]any) Clock {
 // CensusRecord reads the census record the listener serves now.
 func (c *Control) CensusRecord(t testing.TB) CensusRecord {
 	t.Helper()
-	var record CensusRecord
-	c.call(t, http.MethodGet, "/test/census", nil, http.StatusOK, &record)
+	record, err := c.CensusRecordContext(testwait.Context(t))
+	must(t, err)
 	return record
+}
+
+func (c *Control) CensusRecordContext(ctx context.Context) (CensusRecord, error) {
+	var record CensusRecord
+	err := c.do(ctx, http.MethodGet, "/test/census", nil, http.StatusOK, &record)
+	return record, err
 }
 
 // StartHoldAck is the listener's answer to an arm of relay-before-first-start: its instance id
@@ -663,13 +688,19 @@ type RecipientRow struct {
 // not empty.
 func (c *Control) RecipientRowObserved(t testing.TB, sessionID, subject string) RecipientRow {
 	t.Helper()
+	row, err := c.RecipientRowObservedContext(testwait.Context(t), sessionID, subject)
+	must(t, err)
+	return row
+}
+
+func (c *Control) RecipientRowObservedContext(ctx context.Context, sessionID, subject string) (RecipientRow, error) {
 	query := url.Values{"session_id": {sessionID}}
 	if subject != "" {
 		query.Set("subject", subject)
 	}
 	var row RecipientRow
-	c.call(t, http.MethodGet, "/test/recipient-row-observed?"+query.Encode(), nil, http.StatusOK, &row)
-	return row
+	err := c.do(ctx, http.MethodGet, "/test/recipient-row-observed?"+query.Encode(), nil, http.StatusOK, &row)
+	return row, err
 }
 
 // call sends one request to the control server within the shared wait and decodes its answer into
@@ -741,26 +772,42 @@ type BindingReport struct {
 // MetricClock reads only the metric-freshness clock, not the presence or list scheduler's clock.
 func (c *Control) MetricClock(t testing.TB) Clock {
 	t.Helper()
-	var clk Clock
-	c.call(t, http.MethodGet, "/test/metric-clock", nil, http.StatusOK, &clk)
+	clk, err := c.MetricClockContext(testwait.Context(t))
+	must(t, err)
 	return clk
+}
+
+func (c *Control) MetricClockContext(ctx context.Context) (Clock, error) {
+	var clk Clock
+	err := c.do(ctx, http.MethodGet, "/test/metric-clock", nil, http.StatusOK, &clk)
+	return clk, err
 }
 
 // AdvanceMetricClock moves metric freshness alone, leaving all native deadlines unchanged.
 func (c *Control) AdvanceMetricClock(t testing.TB, d time.Duration) Clock {
 	t.Helper()
+	clk, err := c.AdvanceMetricClockContext(testwait.Context(t), d)
+	must(t, err)
+	return clk
+}
+
+func (c *Control) AdvanceMetricClockContext(ctx context.Context, d time.Duration) (Clock, error) {
 	body, err := json.Marshal(map[string]string{"advance": d.String()})
 	if err != nil {
-		t.Fatal(err)
+		return Clock{}, err
 	}
 	var clk Clock
-	c.call(t, http.MethodPost, "/test/metric-clock", body, http.StatusOK, &clk)
-	return clk
+	err = c.do(ctx, http.MethodPost, "/test/metric-clock", body, http.StatusOK, &clk)
+	return clk, err
 }
 
 // ProbeBinding starts the production durable probe with its raw evidence observer, without
 // changing delivery ownership. EventBindingProbeReturned reports its eventual health return.
 func (c *Control) ProbeBinding(t testing.TB) {
 	t.Helper()
-	c.call(t, http.MethodPost, "/test/binding-probe", nil, http.StatusAccepted, nil)
+	must(t, c.ProbeBindingContext(testwait.Context(t)))
+}
+
+func (c *Control) ProbeBindingContext(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, "/test/binding-probe", nil, http.StatusAccepted, nil)
 }

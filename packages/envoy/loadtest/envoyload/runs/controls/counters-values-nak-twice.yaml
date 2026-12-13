@@ -3,7 +3,7 @@
 # head's listener, which counts each session nak twice in
 # envoy_session_delivery_outcomes_total{outcome="nak"}. The 5 naks of nak_recipient then count 10,
 # the nak count leaves its 1%, and counters.nak fails, with counters.series, its aggregate. It
-# repeats runs/h-v-counters.yaml's schedule, its listener's tags [envoyharnessrefusal], settings
+# repeats runs/h-v-counters.yaml's schedule, its listener's tags, settings
 # and flags among them (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The
 # checks of side B".
 checks: [h-v-counters]
@@ -16,9 +16,10 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     controls: [controls/h-v-counters-nak-twice.patch]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

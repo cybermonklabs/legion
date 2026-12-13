@@ -5,7 +5,7 @@
 # with reason redeliver, well over a tenth of the run's restarts beside its 9 lost ones. The
 # restarts summed over every reason then leave their 1%, and counters.restart fails, with
 # counters.series, its aggregate. Each paused session stays silent until the settle. It repeats
-# runs/h-v-counters.yaml's schedule, its listener's tags [envoyharnessrefusal], settings and flags
+# runs/h-v-counters.yaml's schedule, its listener's tags, settings and flags
 # among them (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of side
 # B".
 checks: [h-v-counters]
@@ -18,9 +18,10 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     controls: [controls/h-v-counters-no-redeliver.patch]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

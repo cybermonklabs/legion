@@ -24,9 +24,8 @@
 # listener while they last (the reload causes) and not_ready, which starts machine-2-b beside
 # machine-2-a, go to machine-2, which relays no profile session; the edge causes go to the edge
 # listener edge-0. The eight causes no request, stand-in answer or reload reaches are planted by
-# cmd/listener/fault_refusal_<cause>.go, in the listener built with tags [envoyharnessrefusal], which
-# counts each frame at its receipt: six at machine-3 and the two edge causes at edge-0. COUNTERS.md,
-# "The checks of side B".
+# cmd/listener/fault_refusal_<cause>.go under envoyharnessrefusal: six at machine-3 and two at edge-0.
+# This tag leaves receipt-time frame counting unchanged. COUNTERS.md, "The checks of side B".
 checks: [h-v-counters]
 driver: listener
 executor: load
@@ -37,8 +36,9 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:

@@ -42,6 +42,7 @@ type countersTestView struct {
 	generations []DriverGeneration
 	metrics     func(ctx context.Context, instance string) ([]byte, error)
 	settle      DriverSettle
+	stored      func(context.Context, uint64) ([]StoredMessage, error)
 	record      DriverRecord
 	readerCases *ReaderCaseDriver
 	asked       int
@@ -84,6 +85,13 @@ func (v *countersTestView) Metrics(ctx context.Context, instance string) ([]byte
 }
 
 func (v *countersTestView) Settle(context.Context) (DriverSettle, error) { return v.settle, nil }
+
+func (v *countersTestView) StoredThrough(ctx context.Context, seq uint64) ([]StoredMessage, error) {
+	if v.stored != nil {
+		return v.stored(ctx, seq)
+	}
+	return []StoredMessage{}, nil
+}
 
 func (v *countersTestView) Record() DriverRecord { return v.record }
 
@@ -405,8 +413,7 @@ while :; do sleep 0.05; done`
 // series, the baseline build's from side A's record. It lacks no input h-v-events reads: the run
 // made no event, so no record each caused event must cause is missing; and with no served-series
 // list of the listener's build, its oldest owed age compares no sample of any round. Its own
-// record says that the frames a session's own connection lost are not observed, naming the record
-// side A gives none of, and lists no hold of a session's registrations and no registry read.
+// record accounts for session connection losses and lists no registration hold or registry read.
 func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	t.Parallel()
 	v := &countersTestView{metrics: capturedListenerMetrics(t), record: DriverRecord{BaselineSeries: map[string][]string{"m0a": baselineListenerServed(t)}}}
@@ -447,10 +454,8 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	if gaps, ok := f.Record["subscription_gaps"].([]subscriptionGapRecord); !ok || len(gaps) != 0 {
 		t.Errorf("the comparison writer's record lists the gaps of the sessions' subscriptions as %#v, want none in a run that closed no session's connection", f.Record["subscription_gaps"])
 	}
-	if observed, ok := f.Record["connection_losses_observed"].(bool); !ok || observed ||
-		!strings.Contains(fmt.Sprint(f.Record["connection_losses_reason"]), "slow-consumer error, dropped count, disconnect or reconnect") {
-		t.Errorf("the comparison writer's record says connection losses observed %v, for %v; want false, naming the record side A gives none of",
-			f.Record["connection_losses_observed"], f.Record["connection_losses_reason"])
+	if observed, ok := f.Record["connection_losses_observed"].(bool); !ok || !observed {
+		t.Errorf("the comparison writer did not account for the driver's connection losses: %v", f.Record["connection_losses_observed"])
 	}
 	holds, _ := f.Record["registration_holds"].([]RegistrationHold)
 	reads, _ := f.Record["registry_reads"].([]RegistryRead)
@@ -574,7 +579,9 @@ func TestTheComparisonWriterKeepsEachMissingInputIncomplete(t *testing.T) {
 	})
 	t.Run("a section the check needs and no source gives", func(t *testing.T) {
 		t.Parallel()
-		v := &countersTestView{record: baseline, metrics: capturedListenerMetrics(t)}
+		v := &countersTestView{record: baseline, metrics: capturedListenerMetrics(t), stored: func(context.Context, uint64) ([]StoredMessage, error) {
+			return nil, errors.New("the ordered consumer failed")
+		}}
 		res := write(t, countersTestRun([]string{"h-v-counters"}, nil), v, []string{"before", "after", "phase one", "phase two", "end"}, nil)
 		if res.Verdict != VerdictIncomplete || res.Record["schema"] == nil || res.Comparison != nil {
 			t.Errorf("a record of h-v-counters with no API section: %s %v, written %v", res.Verdict, res.Record["schema"], res.Comparison != nil)
@@ -724,10 +731,8 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 			t.Fatal("the binding freshness case ran no record")
 		case a.gauge.Case != GaugeCaseTwoProcessBinding || a.gauge.Verdict != VerdictIncomplete || len(a.gauge.Steps) != 0:
 			t.Errorf("the binding freshness case of a run whose parts lack its control: %s %s with %d steps", a.gauge.Case, a.gauge.Verdict, len(a.gauge.Steps))
-		case !named(a.gauge.Problems, "GaugeCaseRun.Control", "GaugeCaseRun.Relaying", "GaugeCaseRun.HoldBindingReplies") || named(a.gauge.Problems, "replaces A"):
-			t.Errorf("the binding freshness case's problems %v, want its control, ownership lines and reply hold named, and A2, m0a-next, not", a.gauge.Problems)
-		case !named(a.gauge.Problems, "DriverGeneration.Spool", "ReaderCaseDriver.HoldBindingReplies", "DriverRecord.Ledger"):
-			t.Errorf("the binding freshness case's problems %v, want each with the side A interface that would give it", a.gauge.Problems)
+		case !named(a.gauge.Problems, "GaugeCaseRun.Control", "GaugeCaseRun.Relaying", "DriverRecord.Ledger") || named(a.gauge.Problems, "replaces A"):
+			t.Errorf("the binding freshness case's problems %v, want its missing spool and ledger named, and A2, m0a-next, not", a.gauge.Problems)
 		}
 	})
 	t.Run("no reader-case parts", func(t *testing.T) {
@@ -752,9 +757,8 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 
 // A census case takes its own subject, the C1 controller lane and the census durable's pin TTL
 // from side B and the cluster: the subject and the lane from side B's own design, the pin from the
-// census durable's info read on the observer connection. Only the stream and the control, which
-// side A's driver gives no source of, are named missing; a durable that cannot be read names its
-// pin with the read's error.
+// census durable's info read on the observer connection. A view with no harness connection or
+// listener spool names those inputs missing; a failed pin read keeps its concrete error.
 func TestTheCensusCaseTakesItsSubjectLaneAndPinFromSideBAndTheCluster(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, durable bool) []string {
@@ -785,16 +789,16 @@ func TestTheCensusCaseTakesItsSubjectLaneAndPinFromSideBAndTheCluster(t *testing
 	t.Run("a census durable with a pin", func(t *testing.T) {
 		t.Parallel()
 		problems := run(t, true)
-		if len(problems) != 2 || !has(problems, "CensusCaseRun.Stream") || !has(problems, "CensusCaseRun.Control") ||
+		if !has(problems, "CensusCaseRun.Stream") || !has(problems, "CensusCaseRun.Control") || has(problems, "pin TTL") ||
 			!has(problems, "ReaderCaseDriver.HarnessConn") || !has(problems, "DriverGeneration.Spool") {
-			t.Errorf("the census case's problems %q, want its stream and its control alone, each with the side A interface it needs", problems)
+			t.Errorf("the census case's problems %q, want the missing harness connection and control spool, not the readable pin", problems)
 		}
 	})
 	t.Run("no census durable", func(t *testing.T) {
 		t.Parallel()
 		problems := run(t, false)
-		if len(problems) != 3 || !has(problems, "pin TTL") || !has(problems, bus.CensusDurable) {
-			t.Errorf("the census case's problems %q, want its stream, its control and the failed read of %s's pin", problems, bus.CensusDurable)
+		if !has(problems, "CensusCaseRun.Stream") || !has(problems, "CensusCaseRun.Control") || !has(problems, "pin TTL") || !has(problems, bus.CensusDurable) {
+			t.Errorf("the census case's problems %q, want its stream, control and failed pin read", problems)
 		}
 	})
 }
@@ -1222,7 +1226,7 @@ func TestTheRegistryStatesAreBuiltFromTheRunsRegistrationsHoldsReadsAndStops(t *
 			t.Errorf("span %d is %+v, want %s %s from %ds to %ds", i, s, w.session, w.state, w.from, w.to)
 		}
 	}
-	if missing := got.missingFor([]string{"h-v-counters"}); slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "registry state") }) {
+	if missing := got.missingFor([]string{"h-v-counters"}, VariantNormal); slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "registry state") }) {
 		t.Errorf("the record names the registry states missing: %v", missing)
 	}
 }
@@ -1635,6 +1639,8 @@ func TestTheAgainCountKeepsAGapOnlyWhereNoDeliveryWasPulledInIt(t *testing.T) {
 	w.end(99, "m1a", "s2", "r2", 0)
 	relays := buildRelays(w.in.Records, w.in.Processes)
 	stop := OwedGap{Session: "s1", From: rcAt(100), To: rcAt(101), Cause: "the stop of s1"}
+	loss := stop
+	loss.ConnectionLoss, loss.Cause = true, "the subscription dropped frames"
 	ended := OwedGap{Session: "s2", From: rcAt(100), To: rcAt(101), Cause: "the stop of s2"}
 	every := OwedGap{From: rcAt(100), To: rcAt(101), Cause: "kill_nats_server's kill of nats-2"}
 	// pull is the delivery of the message at seq that instance pulled for session at at, its first,
@@ -1664,6 +1670,7 @@ func TestTheAgainCountKeepsAGapOnlyWhereNoDeliveryWasPulledInIt(t *testing.T) {
 		{"a relay that pulled a delivery in the gap", stop, pulled, nil, gapPulled, []string{"r1"}, true, "stream sequence 5 pulled from s-s1 by m0a"},
 		{"a pull 5 ms before the gap whose frame never arrived", stop, unseen, nil, gapPulled, []string{"r1"}, true, "stream sequence 7 pulled from s-s1 by m0a"},
 		{"a pull before the gap whose frame arrived before it", stop, seen, nil, gapNoPull, []string{"r1"}, false, "no delivery pulled from s-s1"},
+		{"a loss while a new registration relay runs", loss, quiet, nil, gapPulled, []string{"r1", "r1n"}, true, "stream sequence 6 pulled from s-s1 by m0a"},
 		{"no record of the deliveries", stop, nil, errors.New("a consumer-sequence hole"), gapNoDeliveries, []string{"r1"}, true, "a consumer-sequence hole"},
 		{"a relay that ended before the gap", ended, pulled, nil, gapNoRelay, nil, false, "no relay of s2"},
 		{"a gap of every session", every, quiet, nil, gapEverySession, nil, true, "names no session"},
@@ -1677,8 +1684,12 @@ func TestTheAgainCountKeepsAGapOnlyWhereNoDeliveryWasPulledInIt(t *testing.T) {
 			t.Errorf("%s: %+v, want the branch %s, the relays %v, missed %v, the evidence naming %q", row.name, g, row.branch, row.relays, row.missed, row.evidence)
 			continue
 		}
-		if row.branch == gapPulled && (!g.MissedFrom.Equal(rcAt(100)) || !g.MissedTo.Equal(rcAt(100.5))) {
-			t.Errorf("%s: missed from %s to %s, want from the gap's start to r1's end", row.name, g.MissedFrom, g.MissedTo)
+		until := rcAt(100.5)
+		if row.gap.ConnectionLoss {
+			until = rcAt(101)
+		}
+		if row.branch == gapPulled && (!g.MissedFrom.Equal(rcAt(100)) || !g.MissedTo.Equal(until)) {
+			t.Errorf("%s: missed from %s to %s, want from the gap's start to %s", row.name, g.MissedFrom, g.MissedTo, until)
 		}
 		round := func(s int, again float64) CountersRound {
 			return CountersRound{At: rcAt(float64(s)), Metrics: []ProgramMetrics{{Program: programListener, InstanceID: "m0a", StartedAt: rcAt(float64(s)),
@@ -1856,8 +1867,8 @@ func TestSideAsRecordIsReadAsTheComparisonReadsIt(t *testing.T) {
 		t.Errorf("the evaluator %+v", got.Evaluator)
 	case !slices.Equal(got.BaselineServed[cmdListener], []string{"envoy_a", "envoy_b"}):
 		t.Errorf("the baseline series %v, want the listener's, once each", got.BaselineServed)
-	case len(got.absent) != len(recordGaps) || !strings.Contains(got.gap(inputStored), "OfferedTracker"):
-		t.Errorf("the inputs side A's record gives no source of %v", got.absent)
+	case got.gap(inputStored) == "" || !strings.Contains(got.gap(inputStored), "StoredThrough"):
+		t.Errorf("the record without a stored-stream read did not name its source: %v", got.absent)
 	}
 }
 
@@ -2269,8 +2280,14 @@ func TestTheGaugeHarnessValuesCountOnlyFreshContributingProcesses(t *testing.T) 
 	}
 	ev.Gauge = nil
 	for _, v := range bindingGaugeValues(run, ev, listeners) {
-		if v.Value != nil || !strings.Contains(v.Reason, "no source gives the freshness of the binding evidence of m0a") {
+		if v.Value != nil || !strings.Contains(v.Reason, "binding contribution is incomplete for m0a") || !strings.Contains(v.Reason, "positive binding-read") {
 			t.Errorf("with no case's evidence %s%v: %+v, want no value and the missing freshness named", v.Series, v.Labels, v)
+		}
+	}
+	ev.Binding = nil
+	for _, v := range bindingGaugeValues(run, ev, listeners) {
+		if v.Value != nil || !strings.Contains(v.Reason, "no complete binding read") {
+			t.Errorf("an absent binding read became a zero contribution: %+v", v)
 		}
 	}
 }

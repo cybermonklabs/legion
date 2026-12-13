@@ -1,7 +1,7 @@
 # A control of h-v-counters, the restart entry of the counters-alerts thresholds:
 # runs/h-v-counters.yaml with the restart rule's threshold raised by a rule override to a count no
 # run reaches, so the lost window's restarts fire no alert, and counters.alert-restart fails. It
-# repeats runs/h-v-counters.yaml's schedule, its listener's tags [envoyharnessrefusal], settings
+# repeats runs/h-v-counters.yaml's schedule, its listener's tags, settings
 # and flags among them (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The
 # checks of side B".
 checks: [h-v-counters]
@@ -14,8 +14,9 @@ harness:
 builds:
   - program: listener
     commit: head
-    tags: [envoyharnessrefusal]
+    tags: [envoyharnessrefusal, envoy_observation_test]
     settings:
+      ENVOY_OBSERVATION_CLOCK: native
       ENVOY_SESSION_GONE_HORIZON: 14m30s
       ENVOY_SESSION_REAP_INTERVAL: 10s
     flags:
