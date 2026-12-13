@@ -11,15 +11,9 @@ import {
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
+import { blockMarkdown } from "../web/src/features/inbox/citation-label";
 
-import {
-  blockMarkdown,
-  createIssue,
-  createProject,
-  getArtifactBlocks,
-  getArtifactText,
-  getIssue,
-} from "./api";
+import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
 import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
@@ -614,7 +608,8 @@ export async function openIssue(browser: Browser, title: string, spec: string) {
 export async function blockId(artifactId: string, text: string): Promise<string> {
   const { markdown } = await getArtifactText(artifactId);
   const blocks = await getArtifactBlocks(artifactId);
-  const block = blocks.find((candidate) => blockMarkdown(markdown, candidate) === text);
+  const bytes = new TextEncoder().encode(markdown);
+  const block = blocks.find((candidate) => blockMarkdown(bytes, candidate) === text);
   if (block === undefined) {
     throw new Error(`no block of ${artifactId} reads ${JSON.stringify(text)}: ${markdown}`);
   }

@@ -1063,15 +1063,6 @@ export function getArtifactBlocks(id: string, options: ApiOptions = {}) {
   return get("/api/v1/artifacts/{id}/blocks", { params: { id } }, options);
 }
 
-/** The markdown a block of `getArtifactBlocks` covers in `markdown`, its text read: the block's
- *  `from` and `to` count UTF-8 bytes, which a string index matches only before the first
- *  character outside ASCII. */
-export function blockMarkdown(markdown: string, block: { from: number; to: number }): string {
-  return new TextDecoder().decode(
-    new TextEncoder().encode(markdown).subarray(block.from, block.to)
-  );
-}
-
 /** `GET /api/v1/references/questions` for a document's own text: each question block the
  *  document's latest version declares, with the ask the server settled for it and that ask's
  *  address, which is what a `#id` in a text of that document's scope names. */

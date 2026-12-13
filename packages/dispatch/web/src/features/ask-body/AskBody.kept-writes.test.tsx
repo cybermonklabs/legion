@@ -1,5 +1,4 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -12,22 +11,13 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { Body, bodyOf, openAsk } from "./ask-body-fixture";
+import { Body, bodyOf, heldReads, openAsk } from "./ask-body-fixture";
 
 // A write of the ask body that a reload ended without Dispatch's verdict, taken up by the body
 // drawn after the reload. The rows mount the form's label of the question (`useQuestionLabel`),
 // which reads the question through the Markdown engine, a module loaded on first use
 // (`markdown-engine.ts`). So the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
-
-/** `client` with what its cache holds kept fresh, so the body reads nothing. */
-function heldReads(client: QueryClient): QueryClient {
-  client.setDefaultOptions({
-    mutations: { retry: false },
-    queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
-  });
-  return client;
-}
 
 // A Retry pressed on the body's own kept question back is a press in the page: where Dispatch
 // refuses it, the body keeps its note of the question back, which says Dispatch's refusal as the

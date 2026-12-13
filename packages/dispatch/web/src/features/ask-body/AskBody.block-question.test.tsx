@@ -6,22 +6,12 @@ import { api } from "../../api/client";
 import type { AskWithTrees } from "../../api/types";
 import { renderCard } from "../inbox/ask-card-fixture";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
-import { Body, bodyOf, openAsk } from "./ask-body-fixture";
+import { Body, bodyOf, heldReads, openAsk } from "./ask-body-fixture";
 
 // A decision block's ask whose question the body takes from its document (`useBlockQuestion`).
 // The rows draw the question through the Markdown engine, a module loaded on first use
 // (`markdown-engine.ts`), so it is loaded before they begin.
 beforeAll(warmMarkdownRenderer);
-
-/** A client signed in as alice whose cache stays fresh, so a row reads nothing it seeded. */
-function heldClient() {
-  const client = signedInClient();
-  client.setDefaultOptions({
-    mutations: { retry: false },
-    queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
-  });
-  return client;
-}
 
 const BLOCK_QUESTION_MARKDOWN = ":::ask{#decision-1}\nChoose $x$.\n\n- Ship\n- Hold\n:::\n";
 const BLOCK_QUESTION_READ = {
@@ -86,7 +76,7 @@ test("a block ask's card draws the document's stored math on a page that cannot 
         question: "The ask's plain question.",
       })}
     />,
-    heldClient()
+    heldReads(signedInClient())
   );
   try {
     const question = bodyOf(view.container).querySelector("[data-ask-question]");
@@ -107,7 +97,7 @@ test("a block ask's card draws the document's stored math on a page that cannot 
 });
 
 test("a block ask without a document tree keeps its own question and question tree", async () => {
-  const client = heldClient();
+  const client = heldReads(signedInClient());
   client.setQueryData(["artifact", "artifact-design", "text-with-blocks"], BLOCK_QUESTION_READ);
   const ask: AskWithTrees = {
     ...openAsk({
