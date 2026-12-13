@@ -3536,6 +3536,10 @@ func (w *workflowRuntime) runIntake(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		w.collectListenerWakes(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
 		w.pollHoldRelease(store.ForConcurrentWorker(running))
 		return nil
 	})
