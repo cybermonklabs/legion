@@ -79,7 +79,8 @@ It hands the test each build as `NATIVE_HTML_E2E_<ROLE>_COMMIT` and `NATIVE_HTML
 
 ## Through a build Job
 
-A run takes about half an hour of a pod with 7 CPUs and 8 GiB, so it runs in a build Job of the cluster rather than on a shared machine.
+In a pod with 7 CPUs and 8 GiB and Go's build cache restored, the command ran about six minutes: the test itself took two and a half, and vetting the package and building three commits took the rest.
+That is too heavy for a shared machine, so it runs in a build Job of the cluster.
 The Job checks out the output commit, which holds this driver and the pmdoc that computes the expected bytes, fetches the other commits it builds, and runs the script:
 
 ```sh

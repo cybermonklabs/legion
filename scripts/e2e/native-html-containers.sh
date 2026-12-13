@@ -165,14 +165,14 @@ status=0
   }
   export_test_database_url
   export NATIVE_HTML_E2E_MODE=$mode NATIVE_HTML_E2E_OUT=$out TMPDIR=$work/tmp
-  for role in "${!binaries[@]}"; do
-    stem=NATIVE_HTML_E2E_$(printf '%s' "$role" | tr 'a-z-' 'A-Z_')
-    export "${stem}_COMMIT=${commits[$role]}" "${stem}_BIN=${binaries[$role]}"
-  done
-  for role in "${!unbuilt[@]}"; do
-    stem=NATIVE_HTML_E2E_$(printf '%s' "$role" | tr 'a-z-' 'A-Z_')
-    export "${stem}_COMMIT=${commits[$role]}" "${stem}_UNBUILT=${unbuilt[$role]}"
-  done
+  # Each build by its own literal name, so the scan of start settings reads every one; a role not
+  # given exports empty values, which the test reads as absent.
+  export NATIVE_HTML_E2E_OUTPUT_COMMIT="${commits[output]}" NATIVE_HTML_E2E_OUTPUT_BIN="${binaries[output]}"
+  export NATIVE_HTML_E2E_CONTROL_COMMIT="${commits[control]}" NATIVE_HTML_E2E_CONTROL_BIN="${binaries[control]}"
+  export NATIVE_HTML_E2E_PREPARATION_COMMIT="${commits[preparation]:-}" NATIVE_HTML_E2E_PREPARATION_BIN="${binaries[preparation]:-}"
+  export NATIVE_HTML_E2E_PRE_PREPARATION_COMMIT="${commits[pre-preparation]:-}" NATIVE_HTML_E2E_PRE_PREPARATION_BIN="${binaries[pre-preparation]:-}"
+  export NATIVE_HTML_E2E_LEGACY_PRODUCER_COMMIT="${commits[legacy-producer]:-}" NATIVE_HTML_E2E_LEGACY_PRODUCER_BIN="${binaries[legacy-producer]:-}" \
+    NATIVE_HTML_E2E_LEGACY_PRODUCER_UNBUILT="${unbuilt[legacy-producer]:-}"
   go -C "$root/packages/envoy" test -tags e2e -count=1 -v -parallel 8 -timeout 90m -run '^TestNativeHTMLContainers$' ./cmd/dispatch
 ) 2>&1 | tee "$log" || status=$?
 
