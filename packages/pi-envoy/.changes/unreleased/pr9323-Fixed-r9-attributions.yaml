@@ -1,0 +1,5 @@
+kind: Fixed
+body: AskGate rejects writes that call a person's words a rule, ruling, order or decision, even with a source link. Spec-writing guidance requires the person's own post and keeps any broader rule as the design's own.
+time: 2026-12-13T00:35:31Z
+custom:
+    Issue: pr9323
