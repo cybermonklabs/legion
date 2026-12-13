@@ -80,10 +80,11 @@ const FACT_FIELDS = new Set([
   ...["Offset", "InCode", "Item", "IssueKey", "Project", "Session", "Document", "Pin"],
   ...["offsets", "same_markdown", "ends", "flags", "span_cells", "incremental", "Line", "Answer"],
   ...["24", "80", "280"],
+  ...["carried", "state", "origin"],
 ]);
 
 /** The packages whose Go error types a refusal kind may name. */
-const ERROR_PACKAGES = new Set(["pmdoc", "errors", "fmt", "json", "strconv", "text", "mentions"]);
+const ERROR_PACKAGES = new Set(["pmdoc", "docs", "errors", "fmt", "json", "strconv", "text", "mentions"]);
 const SENTINEL = /^Err[A-Z][A-Za-z0-9]*$/;
 const GO_TYPE = /^\*?([a-z][a-z0-9]*)\.[A-Za-z_][A-Za-z0-9_]*$/;
 const SPELLING_PART =
@@ -226,5 +227,6 @@ export function closedInputClass(name: string): string {
 
 /** A field as a counts-only report prints it: a name the dumps' own code wrote. */
 export function closedField(name: string): string {
+  if (/^controlled:(rebuild_tree|rebuild_markdown|approval_carry)$/.test(name)) return name;
   return /^((read|fact|write|edit|cut):[a-z0-9_]+|decode)$/.test(name) ? name : OTHER;
 }

@@ -89,6 +89,23 @@ build_ops_dump() { # <name> [cgo]
     cgo=(CGO_ENABLED=1 "CC=${CC:-clang}" "CXX=${CXX:-clang++}")
   fi
   cp "$tool/ops/docs_dump_test.go" "$docs/zz_engine_parity_docs_test.go"
+  cp "$tool/ops/controlled_docs_test.go" "$docs/zz_engine_parity_controlled_test.go"
+  local package prefix file sentinel sources=()
+  for package in "$docs" "$out/$name-tree/packages/envoy/internal/dispatch/pmdoc"; do
+    prefix=""
+    sources=()
+    if [ "$package" != "$docs" ]; then prefix="pmdoc."; fi
+    for file in "$package"/*.go; do
+      case $file in *_test.go) ;; *) sources+=("$file") ;; esac
+    done
+    for sentinel in $(sed -nE 's/^[[:space:]]*(var[[:space:]]+)?(Err[A-Z][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' "${sources[@]}" | sort -u); do
+      {
+        printf '//go:build engineparity\n\npackage docs\n\n'
+        if [ -n "$prefix" ]; then printf 'import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"\n\n'; fi
+        printf 'func init() { parityControlledErrors["%s"] = %s%s }\n' "$sentinel" "$prefix" "$sentinel"
+      } > "$docs/zz_engine_parity_controlled_${prefix}${sentinel}_test.go"
+    done
+  done
   if ! (cd "$docs" && env "${cgo[@]}" GOWORK=off go test -c -tags engineparity -o "$out/$name-ops.test" .) \
     > "$out/$name-ops.build.log" 2>&1; then
     echo "engine-parity: the $name operation dump does not build ($out/$name-ops.build.log)" >&2
@@ -101,6 +118,16 @@ ops_dump() { # <binary> <in> <out>
   ENGINE_PARITY_OPS_INPUT=$2 ENGINE_PARITY_OPS_OUT=$3 "$1" -test.run '^TestEngineParityOps$' \
     -test.count=1 -test.timeout=0 > "$3.log" 2>&1 ||
     { echo "engine-parity: the operation dump $(basename "$1") failed ($3.log)" >&2; return 1; }
+}
+
+controlled_dump() { # <binary> <in> <out>
+  [ -n "${ENGINE_PARITY_CALLER_DATABASE_URL:-}" ] ||
+    { echo "engine-parity: controlled callers require ENGINE_PARITY_CALLER_DATABASE_URL (an isolated test server)" >&2; return 2; }
+  env -u DISPATCH_TEST_DATABASE_URL_FROM \
+    DISPATCH_TEST_DATABASE_URL="$ENGINE_PARITY_CALLER_DATABASE_URL" \
+    ENGINE_PARITY_INPUT=$2 ENGINE_PARITY_OUT=$3 "$1" -test.run '^TestEngineParityControlledDocs$' \
+    -test.count=1 -test.timeout=0 > "$3.log" 2>&1 ||
+    { echo "engine-parity: the controlled caller dump failed" >&2; return 1; }
 }
 
 build_caller_dump() { # <name> <rev or directory> <api|judge> [cgo]

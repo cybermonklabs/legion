@@ -73,6 +73,8 @@ const { values } = parseArgs({
     "cut-head-test": { type: "string" },
     "spec-base-test": { type: "string" },
     "spec-head-test": { type: "string" },
+    "docs-base-test": { type: "string" },
+    "docs-head-test": { type: "string" },
     "browser-root": { type: "string" },
     engine: { type: "string", default: "auto" },
     budget: { type: "string", default: "170" },
@@ -93,6 +95,8 @@ if (
   !values["cut-head-test"] ||
   !values["spec-base-test"] ||
   !values["spec-head-test"] ||
+  !values["docs-base-test"] ||
+  !values["docs-head-test"] ||
   !Number.isInteger(WORKERS) ||
   WORKERS < 1
 ) {
@@ -102,6 +106,10 @@ if (
       "[--workers <n>] --cut-base-test <binary> --cut-head-test <binary> " +
       "--spec-base-test <binary> --spec-head-test <binary>"
   );
+  process.exit(2);
+}
+if (!process.env.ENGINE_PARITY_CALLER_DATABASE_URL) {
+  console.error("production: controlled callers require an isolated test database server");
   process.exit(2);
 }
 const started = performance.now();
@@ -155,6 +163,8 @@ const STEPS = [
   "specBase",
   "specOutline",
   "specHead",
+  "docsBase",
+  "docsHead",
   "compare",
 ] as const;
 type Step = (typeof STEPS)[number];
@@ -418,6 +428,8 @@ function identity(): Record<string, string> {
     values["cut-head-test"],
     values["spec-base-test"],
     values["spec-head-test"],
+    values["docs-base-test"],
+    values["docs-head-test"],
   ]
     .filter((path): path is string => path !== undefined)
     .map((path) => sha256(readFileSync(path)));
@@ -437,6 +449,7 @@ function identity(): Record<string, string> {
         "engine.ts",
         "dump_test.go",
         "ops/docs_dump_test.go",
+        "ops/controlled_docs_test.go",
         "fixtures/html-replacement.jsonl",
         "mixed-inputs.ts",
       ]),
@@ -688,7 +701,10 @@ class Server {
       env: {
         ...process.env,
         ...extraEnv,
-        DISPATCH_TEST_DATABASE_URL: undefined,
+        DISPATCH_TEST_DATABASE_URL:
+          step === "docsBase" || step === "docsHead"
+            ? process.env.ENGINE_PARITY_CALLER_DATABASE_URL
+            : undefined,
         DISPATCH_TEST_DATABASE_URL_FROM: undefined,
       },
       stdin: "pipe",
@@ -794,6 +810,8 @@ class Pipeline {
         values["spec-head-test"] as string,
         "TestEngineParitySpecExtract"
       ),
+      docsBase: goDump("docsBase", values["docs-base-test"] as string, "TestEngineParityControlledDocs"),
+      docsHead: goDump("docsHead", values["docs-head-test"] as string, "TestEngineParityControlledDocs"),
       compare: new Server(
         "compare",
         [
@@ -1167,6 +1185,8 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
       specBase,
       specOutline,
       specHead,
+      docsBase,
+      docsHead,
       compare,
     } = pipeline.servers;
     const cpu = {
@@ -1184,6 +1204,8 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
         in: file("spec-inputs.jsonl"),
         out: file("head-spec.jsonl"),
       }),
+      docsBase: await docsBase.call({ in: inputs, out: file("base-docs.jsonl") }),
+      docsHead: await docsHead.call({ in: inputs, out: file("head-docs.jsonl") }),
       compare: await compare.call({
         inputs,
         reference: file("base.jsonl"),
@@ -1194,6 +1216,8 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
         ...(existsSync(file("mixed.jsonl")) ? { mixed: file("mixed.jsonl") } : {}),
         specReference: file("base-spec.jsonl"),
         specCandidate: file("head-spec.jsonl"),
+        docsReference: file("base-docs.jsonl"),
+        docsCandidate: file("head-docs.jsonl"),
         resultsOut: file("results.jsonl"),
       }),
     };
