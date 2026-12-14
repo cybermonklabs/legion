@@ -216,8 +216,9 @@ func (b *BlockIndexing) planReadings(ctx context.Context, q store.Queryer, index
 // same tree.
 //
 // Each version is read whole, once (pmdoc.ReadVersion): the earlier one from the indexing before
-// this one in the transaction where it kept its read, else from the version's stored markdown;
-// this one from markdown. The earlier block is placed down its row's parents from the
+// this one in the transaction where it kept its read, else from the read an earlier indexing of
+// the document made of it (VersionBlocks.Earlier) where that read its stored markdown, else from
+// that markdown; this one from markdown. The earlier block is placed down its row's parents from the
 // top-level block that holds it. At each step the candidates under that parent whose slices have
 // the row's sum must account for all claiming rows and read alike. Their first reading stands for
 // each of them, without assigning an order to the rows. The answer
@@ -239,7 +240,7 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 		if err != nil {
 			return err
 		}
-		earlier = &indexedSource{version: b.version - 1, markdown: markdown}
+		earlier = newIndexedSource(b.version-1, markdown, b.earlier)
 	}
 	then, now := earlier.whole(), source.whole()
 	if then == nil || now == nil {

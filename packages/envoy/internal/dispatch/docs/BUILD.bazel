@@ -107,6 +107,7 @@ go_library(
         "typed_sources.go",
         "upload_rebuild.go",
         "version_listings.go",
+        "version_reads.go",
         "websocket.go",
         "write_queue.go",
     ],
