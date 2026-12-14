@@ -55,7 +55,7 @@ const store = draftStore("reply", REPLY_DRAFTS);
 
 /** Drops an ask's draft once its reply is sent, only while its text is still the text sent. */
 export function clearReplyDraft(askId: string, sent: string): void {
-  if (store.read(askId).text === sent) store.set(askId, EMPTY_REPLY_DRAFT);
+  if (store.read(askId).text.trim() === sent) store.set(askId, EMPTY_REPLY_DRAFT);
 }
 
 /**
