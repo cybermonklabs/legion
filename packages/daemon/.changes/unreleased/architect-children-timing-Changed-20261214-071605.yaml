@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The architect prompts no longer ask an architect to file every child before it requests approval, or to start every child at once.
+  A child starts when its work is due, with its first plan.
+time: 2026-12-14T07:16:05Z
+custom:
+  Issue: INFRA-3570
