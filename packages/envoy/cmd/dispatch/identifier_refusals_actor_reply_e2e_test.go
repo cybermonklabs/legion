@@ -42,6 +42,10 @@ func init() {
 		// The valid-definition-writer branch requires Define's model group to be configured so
 		// POST /api/v2/definitions records its definition, writer and side question; a dead
 		// loopback endpoint fails only the provider call, matching the reply-path capture driver.
+		// The act family's contributor, registered before this one by file order, points every
+		// role at its stand-in model, beside which every build refuses a group's endpoint and key
+		// at boot, so these stacks drop the stand-in rather than call a model that answers.
+		delete(env, "DISPATCH_TEST_MODEL_URL")
 		keyFile := filepath.Join(t.TempDir(), "reply-define-model-key")
 		if err := os.WriteFile(keyFile, []byte("idref-unused-define-key\n"), 0o600); err != nil {
 			t.Fatalf("write define model key file: %v", err)
