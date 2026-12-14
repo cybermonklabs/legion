@@ -1378,6 +1378,7 @@ go_test(
         "lone_cr_keyed_refusal_test.go",
         "lone_cr_keyed_requests_test.go",
         "lone_cr_keyed_rules_test.go",
+        "lone_cr_listener_reason_test.go",
         "lone_cr_logs_test.go",
         "lone_cr_metadata_writes_test.go",
         "lone_cr_model_writes_test.go",
