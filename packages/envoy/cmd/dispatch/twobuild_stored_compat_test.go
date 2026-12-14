@@ -31,7 +31,11 @@ import (
 // and this tree, which no previous build keeps once a release carries the switch.
 // ci-job-dispatch-two-builds.yaml's HISTORICAL_398B_COMMIT holds the same commit.
 const storedCompatBaseline = "398b70c60159342a5175dc81bf6a27d3dfde8aac"
-const storedCompatMain = "47db61791228a58a99b917bcb3a630bedf5d3ede"
+
+// storedCompatMain is a main commit at the highest renderer stamp any merged build has used, 11
+// (#8655), not at main's current stamp: #9498 took main back to 10, but texts stored at 11 stay, so
+// the switch's stamp stays one above 11. Moving the pin back to a commit at 10 would ask for 11.
+const storedCompatMain = "fd466c8eb29549598b0eaa4e26aba8b8429543ab"
 
 func historical398bBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
