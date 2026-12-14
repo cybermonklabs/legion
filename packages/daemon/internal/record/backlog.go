@@ -30,11 +30,17 @@ func (i Issue) SavingForBacklog() bool {
 	return i.Backlog != nil && i.Backlog.SavedAt == nil
 }
 
+// StoppedForBacklog is whether a move to backlog paused issue and its save succeeded: its agents
+// stand stopped with their sessions kept until admission brings it back.
+func (i Issue) StoppedForBacklog() bool {
+	return i.Backlog != nil && i.Backlog.SavedAt != nil
+}
+
 // ReturnsFromBacklog is whether a todo brought a saved pause back into the workflow: the issue
 // waits in the line for a slot (Waiting, LineReturnedFromBacklog), and its promotion starts its
 // claims where they stopped.
 func (i Issue) ReturnsFromBacklog() bool {
-	return i.Backlog != nil && i.Backlog.SavedAt != nil && InWorkflow(i)
+	return i.StoppedForBacklog() && InWorkflow(i)
 }
 
 // backlogPauseOf is the pause the issue columns read hold.
