@@ -2511,6 +2511,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - pkg: github.com/sjawhar/envoy/ciphertest$
             - pkg: github.com/sjawhar/envoy/clitest$
+            - pkg: github.com/sjawhar/envoy/consumernames/consumernamestest$
             - pkg: github.com/sjawhar/envoy/internal/alonetest$
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$
