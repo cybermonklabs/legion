@@ -1567,6 +1567,9 @@ var stepRules = []string{
 	"pull request event of another pull request", "pull request event changes nothing more",
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"reviewer's completion at the conflicting head, out of the workflow",
+	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
+	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
+	"merged-forward refusal while the head's own ask holds the reporter",
 }
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
@@ -1650,6 +1653,47 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			if row.Completed == e.At && len(row.Reviews) > len(old.Reviews) {
 				seen["review history filed"] = true
 			}
+		}
+		// The merge state's holds (mergeOutcomeOf), the linked rounds (reviewRound) and the attesting
+		// approval (approveAttestation): each rule is its first observable answer.
+		holds := func(s workflow.State) map[string]int {
+			n := map[string]int{}
+			for _, row := range s.Rows {
+				for _, f := range row.Decision.Told {
+					n[f.Hold]++
+				}
+			}
+			for _, pr := range s.Linked {
+				for _, f := range pr.Decision.Told {
+					n[f.Hold]++
+				}
+			}
+			return n
+		}
+		was, now := holds(before), holds(after)
+		if now["mergeable-null"] > was["mergeable-null"] {
+			seen["stuck round told for GitHub's null mergeable"] = true
+		}
+		if now["review-requested"] > was["review-requested"] {
+			seen["stuck round told for review requests"] = true
+		}
+		for i := range min(len(before.Linked), len(after.Linked)) {
+			if len(after.Linked[i].Decision.Told) > len(before.Linked[i].Decision.Told) {
+				seen["stuck round told on a linked pull request"] = true
+			}
+		}
+		if e.Kind == workflow.EventReport && e.Report.Role == workflow.Reviewer {
+			for _, a := range after.Evidence {
+				if a.Verdict == workflow.VerdictPass && !slices.Contains(before.Evidence, a) {
+					seen["reviewer's approval attests its inputs"] = true
+				}
+			}
+		}
+		if mf, pr := before.PullRequest.MergeForward, before.PullRequest; refused == "HANDOFF_HEAD_MERGED_FORWARD" &&
+			pr.State == workflow.PullRequestOpen && mf.Head != "" && mf.Head == pr.Head && mf.Landed == "" && !mf.Withdrawn &&
+			slices.Contains([]string{workflow.Planner, workflow.Tester, workflow.Reviewer, workflow.Merger}, e.Report.Role) &&
+			mf.Role != e.Report.Role {
+			seen["merged-forward refusal while the head's own ask holds the reporter"] = true
 		}
 		switch e.Kind {
 		case workflow.EventRestart:
