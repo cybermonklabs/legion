@@ -2249,18 +2249,25 @@ server starts and says so.
 `legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
 reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
 answers only for a credential of its own: one entry per project whose daemon Dispatch reads, the
-project's key (`project`, a Dispatch project key named once) and the Secret Manager secret's
-resource path (`secret`) whose value is the bearer that daemon's `state_token_file` holds. Every
-entry is mounted through the one SecretProviderClass `<hostname>-legion-state-tokens` and its CSI
-volume, read-only at `/var/run/secrets/legion-state-tokens`, as the file named by its project key,
-the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, each under a grant of its own
+project's key (`project`, a Dispatch project key named once), the daemon's URL as that project's
+Legion daemon setting names it (`stateUrl`), and the Secret Manager secret's resource path
+(`secret`) whose value is the bearer that daemon's `state_token_file` holds. Every entry is
+mounted through the one SecretProviderClass `<hostname>-legion-state-tokens` and its CSI volume,
+read-only at `/var/run/secrets/legion-state-tokens`, as the file named by its project key, the
+directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, each under a grant of its own
 (`<hostname>-legion-state-token-<key>-accessor`, the key in lower case) the app Deployment waits
-for. The CSI driver writes the files when a pod starts, and the component's cluster turns on no
-Secret Manager rotation, so a new token version reaches Dispatch only when its pods restart: after
-a rotation, restart the project's daemon, which reads `state_token_file` at boot, and then roll the
-Dispatch app Deployment. Between the two restarts, Dispatch's whole reads of that daemon answer 403.
-The component refuses a key that is no Dispatch project key, a key named twice and an entry with
-no secret. Unset, nothing of it renders, and the intake's reads present no credential.
+for. Each `stateUrl` is bound to its project's bearer in `DISPATCH_LEGION_STATE_TOKEN_URLS`, and
+Dispatch presents the bearer to that URL alone: a caller who may write a project's Legion daemon
+setting need not be one who may hold its bearer, so a read of a setting that names another URL
+fails before any request, and its log line names the project and both URLs. After a project's
+daemon moves, change its entry's `stateUrl` with its setting. The CSI driver writes the files when
+a pod starts, and the component's cluster turns on no Secret Manager rotation, so a new token
+version reaches Dispatch only when its pods restart: after a rotation, restart the project's
+daemon, which reads `state_token_file` at boot, and then roll the Dispatch app Deployment. Between
+the two restarts, Dispatch's whole reads of that daemon answer 403. The component refuses a key
+that is no Dispatch project key, a key named twice, a `stateUrl` that a Legion daemon setting
+cannot hold (an absolute http(s) URL with a host and no path, user, query or fragment), and an
+entry with no secret. Unset, nothing of it renders, and the intake's reads present no credential.
 
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from
 `ghcr.io/cybermonklabs/legion/envoy` before pinning it, with the `gh attestation verify` command

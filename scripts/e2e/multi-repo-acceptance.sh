@@ -210,10 +210,28 @@ fi
 
 dispatch_token=$(cat "$DISPATCH_TOKEN_FILE") || fail "could not read DISPATCH_TOKEN_FILE"
 [ -n "$dispatch_token" ] || fail "DISPATCH_TOKEN_FILE is empty"
-# Read before either curl config below exists: a refusal here exits before the EXIT trap that
-# removes them is installed.
+# Both bearers are read before either curl config below exists, so a refusal here leaves no file.
 daemon_token=$(cat "$LEGION_E2E_DAEMON_TOKEN_FILE") || fail "could not read LEGION_E2E_DAEMON_TOKEN_FILE"
 [ -n "$daemon_token" ] || fail "LEGION_E2E_DAEMON_TOKEN_FILE is empty"
+
+# arm_signal_traps installs the script's standing INT/TERM handlers: clean up, then exit with the
+# shell's conventional 128+signal code, so an interrupted run both cleans up and actually stops —
+# a bare `cleanup` with no `exit` would let the run press on after a SIGTERM into the
+# next, unrelated read, which would then fail for the wrong reason instead of the script stopping at
+# 143. raw_fetch below re-arms these once its own local traps are no longer needed.
+arm_signal_traps() {
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
+}
+
+# cleanup removes the two curl configs. Each name is empty until its mktemp below, and the traps are
+# armed first, so a failed write or a signal between the two configs leaves neither bearer in $TMPDIR.
+dispatch_curl_config='' daemon_curl_config=''
+cleanup() {
+  rm -f -- ${dispatch_curl_config:+"$dispatch_curl_config"} ${daemon_curl_config:+"$daemon_curl_config"}
+}
+trap cleanup EXIT
+arm_signal_traps
 
 # The Dispatch bearer never reaches argv (never a curl -H argument, which /proc/<curl>/cmdline and
 # any echoed command line would then carry): it is written once, owner-only, into a curl config
@@ -228,22 +246,6 @@ printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_cur
 daemon_curl_config=$(mktemp)
 chmod 600 "$daemon_curl_config"
 printf 'header = "Authorization: Bearer %s"\n' "$daemon_token" >"$daemon_curl_config"
-
-# arm_signal_traps installs the script's standing INT/TERM handlers: clean up, then exit with the
-# shell's conventional 128+signal code, so an interrupted run both cleans up and actually stops —
-# a bare `cleanup` with no `exit` would let the run press on after a SIGTERM into the
-# next, unrelated read, which would then fail for the wrong reason instead of the script stopping at
-# 143. raw_fetch below re-arms these once its own local traps are no longer needed.
-arm_signal_traps() {
-  trap 'cleanup; exit 130' INT
-  trap 'cleanup; exit 143' TERM
-}
-
-cleanup() {
-  rm -f "$dispatch_curl_config" "$daemon_curl_config"
-}
-trap cleanup EXIT
-arm_signal_traps
 
 # raw_fetch <evidence file> <label> <command...> runs command with its stdout redirected straight
 # to a fresh, uniquely-named temporary file (byte for byte, trailing bytes included — never through

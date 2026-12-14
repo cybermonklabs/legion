@@ -2904,6 +2904,7 @@ Roll it out in this order:
 
 2. **The Dispatch release, with `legionStateTokens`.**
    The `envoy-infra` Dispatch component's `legionStateTokens` mounts each project's token as the file of its key under `/var/run/secrets/legion-state-tokens`, the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, and the intake's whole read presents it.
+   Each entry's `stateUrl` is the project's daemon URL as its Legion daemon setting names it, and Dispatch presents the token to that URL alone (`DISPATCH_LEGION_STATE_TOKEN_URLS`), since callers who may not hold the token can write the setting; a read of a setting that names another URL fails, and its log line names both URLs.
    A daemon of an earlier release ignores the header, so this release reads it as before.
    The mount is written when a Dispatch pod starts, and the component's cluster turns on no Secret Manager rotation, so after a later rotation of a token restart that project's daemon and then Dispatch; between the two restarts, Dispatch's reads of that daemon answer the 403.
 

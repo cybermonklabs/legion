@@ -2,11 +2,14 @@ kind: Added
 body: |-
     Dispatch's Legion state intake presents a read-only bearer when it reads a project's daemon
     whole: the file of the project's key in the new `DISPATCH_LEGION_STATE_TOKEN_DIR`, read at each
-    read, which a daemon of daemon API contract entry 20261130025255 on requires. The `envoy-infra`
-    Dispatch component's new `legionStateTokens` input mounts each project's token from Secret
-    Manager there, each under a grant of its own; the mount is written when a pod starts, so after a
-    token rotation restart the project's daemon and then Dispatch. A project with no file is read
-    with no credential, as before.
+    read, which a daemon of daemon API contract entry 20261130025255 on requires. It presents a
+    project's bearer only to the daemon URL the new `DISPATCH_LEGION_STATE_TOKEN_URLS` binds to that
+    project (`KEY=URL` entries), since callers who may not hold the bearer can write the project's
+    Legion setting: a read of any other URL fails before any request. The `envoy-infra` Dispatch
+    component's new `legionStateTokens` input (`project`, `stateUrl`, `secret`) mounts each
+    project's token from Secret Manager there, each under a grant of its own, and writes the
+    binding; the mount is written when a pod starts, so after a token rotation restart the project's
+    daemon and then Dispatch. A project with no file is read with no credential, as before.
 time: 2026-11-30T03:03:32Z
 custom:
     Issue: INFRA-6740

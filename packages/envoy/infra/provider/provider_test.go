@@ -99,11 +99,13 @@ func TestSchemaTypes(t *testing.T) {
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
-	// A Legion state token names its project and its secret, and the secret's path is marked
-	// secret, as chatTokenSecret is (daemon API contract entry 20261130025255).
+	// A Legion state token names its project, the daemon URL it is presented to and its secret,
+	// and the secret's path is marked secret, as chatTokenSecret is (daemon API contract entry
+	// 20261130025255); the URL is plain, since Dispatch's own setting shows it.
 	token := s.Types["envoy-infra:gcp:DispatchLegionStateToken"]
-	require.ElementsMatch(t, []string{"project", "secret"}, token.Required)
+	require.ElementsMatch(t, []string{"project", "stateUrl", "secret"}, token.Required)
 	require.True(t, token.Properties["secret"].Secret)
+	require.False(t, token.Properties["stateUrl"].Secret)
 	client := s.Types["envoy-infra:aws:TaskClient"]
 	require.ElementsMatch(t, []string{"key", "securityGroupId"}, slices.Collect(maps.Keys(client.Properties)))
 	require.ElementsMatch(t, []string{"key", "securityGroupId"}, client.Required)

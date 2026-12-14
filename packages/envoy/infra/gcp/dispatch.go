@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -800,17 +801,21 @@ type DispatchArgs struct {
 
 	// LegionStateTokens are the read-only bearers Dispatch's Legion state intake presents to the
 	// Legion daemon of each project it reads (daemon API contract entry 20261130025255), each the
-	// project's key and the Secret Manager secret's resource path (projects/<project>/secrets/<id>)
-	// whose value is the bearer that daemon's state_token_file holds. All are mounted through one
+	// project's key, the daemon's URL as the project's Legion daemon setting names it (stateUrl),
+	// and the Secret Manager secret's resource path (projects/<project>/secrets/<id>) whose value is
+	// the bearer that daemon's state_token_file holds. All are mounted through one
 	// SecretProviderClass, <hostname>-legion-state-tokens, as the files of
 	// /var/run/secrets/legion-state-tokens named by the project keys, the directory
 	// DISPATCH_LEGION_STATE_TOKEN_DIR names, each under a grant of its own
-	// (<hostname>-legion-state-token-<key>-accessor) the app's Deployment waits for. The CSI driver
-	// writes the files when a pod starts, and the cluster turns on no Secret Manager rotation, so a
-	// new version reaches Dispatch only when its pods restart: after a rotation, restart the
-	// project's daemon and then Dispatch. A key that is no Dispatch project key, a key named twice
-	// and an entry with no secret are refused. Unset renders nothing, and the intake's reads present
-	// no credential.
+	// (<hostname>-legion-state-token-<key>-accessor) the app's Deployment waits for, and each
+	// stateUrl is bound to its project's bearer in DISPATCH_LEGION_STATE_TOKEN_URLS, so Dispatch
+	// presents the bearer to that URL alone: a caller who may write a project's Legion setting may
+	// not hold its bearer. The CSI driver writes the files when a pod starts, and the cluster turns
+	// on no Secret Manager rotation, so a new version reaches Dispatch only when its pods restart:
+	// after a rotation, restart the project's daemon and then Dispatch. A key that is no Dispatch
+	// project key, a key named twice, a stateUrl that is no Legion setting's state_url
+	// (legion.StateURL) and an entry with no secret are refused. Unset renders nothing, and the
+	// intake's reads present no credential.
 	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
 
 	// The embedder's endpoint takes exactly one credential. AzureEmbedKeySecret is the key form:
@@ -870,6 +875,9 @@ type DispatchLegionStateTokenArgs struct {
 	// Project is the Dispatch project key whose daemon presents this token's value as its
 	// state_token_file, and the name of the file Dispatch reads it from.
 	Project string `pulumi:"project"`
+	// StateURL is that daemon's URL as the project's Legion daemon setting names it, the only URL
+	// Dispatch presents the token to (DISPATCH_LEGION_STATE_TOKEN_URLS).
+	StateURL string `pulumi:"stateUrl"`
 	// Secret is the Secret Manager secret's resource path whose value is the token.
 	Secret pulumi.StringInput `pulumi:"secret" provider:"secret"`
 }
@@ -880,24 +888,33 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "DispatchLegionStateToken")
 }
 
-// dispatchLegionStateTokenKeys is the project key of each entry of legionStateTokens, in its order.
-// A key that is no Dispatch project key (dispatchProjectKey, the file's name Dispatch reads), a
-// key named twice and an entry with no secret are refused, naming the input and the entry.
-func dispatchLegionStateTokenKeys(tokens []DispatchLegionStateTokenArgs) ([]string, error) {
-	keys := make([]string, 0, len(tokens))
+// dispatchLegionStateTokens is the project key of each entry of legionStateTokens, in its order,
+// and the value of DISPATCH_LEGION_STATE_TOKEN_URLS binding each key to its entry's stateUrl as
+// Dispatch stores a Legion setting's URL (legion.StateURL). A key that is no Dispatch project key
+// (dispatchProjectKey, the file's name Dispatch reads), a key named twice, a stateUrl
+// legion.StateURL refuses and an entry with no secret are refused, naming the input and the entry,
+// and never the URL's text, which could carry a password.
+func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
+	keys = make([]string, 0, len(tokens))
+	bound := make([]string, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
-			return nil, core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
 		}
 		if slices.Contains(keys, token.Project) {
-			return nil, core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
+		}
+		stateURL, refusal := legion.StateURL(token.StateURL)
+		if refusal != "" {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s).stateUrl %s: it is the daemon URL that project's Legion setting names, the only URL Dispatch presents the token to", i, token.Project, refusal)
 		}
 		if token.Secret == nil {
-			return nil, core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
 		}
 		keys = append(keys, token.Project)
+		bound = append(bound, token.Project+"="+stateURL)
 	}
-	return keys, nil
+	return keys, strings.Join(bound, ","), nil
 }
 
 // dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern
@@ -1194,8 +1211,10 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	issueCreateScope                            bool
-	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once.
+	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
+	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
 	legionStateTokens                           []string
+	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
@@ -2677,7 +2696,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.issueCreateScope = args.IssueCreateScope
-	if s.legionStateTokens, err = dispatchLegionStateTokenKeys(args.LegionStateTokens); err != nil {
+	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
 	s.outsideOrigin = outsideOrigin

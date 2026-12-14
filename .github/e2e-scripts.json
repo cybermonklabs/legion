@@ -692,7 +692,7 @@
     },
     {
       "script": "consumer-lag-sample.sh",
-      "needs": "a legion that reads the deployed daemon's state (legion state --json, with the arguments that name that daemon) and jq, run from the deploy for 24 hours"
+      "needs": "a legion that reads the deployed daemon's state (legion state --json, with the arguments that name that daemon and present its operator bearer, which every state read needs: --config <the pod's legion.yaml>, or --port with --operator-token-file) and jq, run from the deploy for 24 hours"
     },
     {
       "script": "approved-version-news.sh",

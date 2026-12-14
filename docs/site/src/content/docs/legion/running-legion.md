@@ -1150,8 +1150,9 @@ What each part is for:
   answer only a credential of the daemon: the operator's bearer, a registered session's secret with
   its claim in `Legion-Claim`, or this bearer, which opens no other route. Make it a long random
   string of its own, never the operator's, and give Dispatch the same value for this project
-  (`DISPATCH_LEGION_STATE_TOKEN_DIR`). Without it no service reads the state. A file that cannot be
-  read refuses the start.
+  (`DISPATCH_LEGION_STATE_TOKEN_DIR`), bound to this daemon's URL
+  (`DISPATCH_LEGION_STATE_TOKEN_URLS`), the only URL Dispatch presents it to. Without it no service
+  reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected

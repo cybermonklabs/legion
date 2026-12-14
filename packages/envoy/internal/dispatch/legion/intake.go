@@ -242,9 +242,10 @@ type Intake struct {
 	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
 	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
 	stateOptions []Option
-	// stateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, the directory of the read-only bearers a
-	// whole read presents to each project's daemon (fetchWhole, stateToken); "" for none.
-	stateTokenDir string
+	// stateReaders is what a whole read presents to each project's daemon (fetchWhole): the
+	// read-only bearers of DISPATCH_LEGION_STATE_TOKEN_DIR, each only to the daemon URL
+	// DISPATCH_LEGION_STATE_TOKEN_URLS binds it to; the zero value presents none.
+	stateReaders StateReaders
 	// takeOverHook, when set, is handed takenOver's body at each take-over and runs it, at once or
 	// later, so a test can hold the body back until the messages its schedule needs are keyed. Nil
 	// outside tests: takenOver then runs its body itself.
@@ -281,20 +282,20 @@ type reportKey struct {
 // JetStream subscription), holding its durable under a hold and a consumer lease it takes on leases
 // (ReserveLeases), reading the settings again on each signal of settingsWake: in the server, the
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
-// bearer stateTokenDir holds for it (DISPATCH_LEGION_STATE_TOKEN_DIR).
-func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, stateTokenDir string) *Intake {
-	in := newIntake(pool, settingsWake, stateTokenDir)
+// bearer readers holds for it, only at the URL bound to it (StateReaders).
+func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders) *Intake {
+	in := newIntake(pool, settingsWake, readers)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
 
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake and
-// presenting the read-only bearers stateTokenDir holds ("" for none), with every field NewIntake
-// makes but the durable: the wall clock, the hand-back, the retry waits and every map. NewIntake
-// completes it with the durable, and ReadWhole uses it as it is: its read runs on no runner of a
-// durable.
-func newIntake(pool *store.Pool, settingsWake <-chan struct{}, stateTokenDir string) *Intake {
-	return &Intake{pool: pool, settingsWake: settingsWake, stateTokenDir: stateTokenDir, clock: clock.Real(),
+// presenting the read-only bearers readers holds (the zero value for none), with every field
+// NewIntake makes but the durable: the wall clock, the hand-back, the retry waits and every map.
+// NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs on no
+// runner of a durable.
+func newIntake(pool *store.Pool, settingsWake <-chan struct{}, readers StateReaders) *Intake {
+	return &Intake{pool: pool, settingsWake: settingsWake, stateReaders: readers, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
 		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{}}
 }
@@ -319,20 +320,20 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // StartIntake runs an Intake until ctx is cancelled, on a bus client of its own that connect opens
 // under intakeConnectionName, and returns the error of a connect that fails with nothing started.
 // leases is the intake's reservation of the lease pool (ReserveLeases), settingsWake the wake
-// NewIntake reads the settings again on, and stateTokenDir the directory of the read-only bearers
-// its whole reads present (DISPATCH_LEGION_STATE_TOKEN_DIR).
+// NewIntake reads the settings again on, and readers the read-only bearers its whole reads present
+// and the URL each is bound to (DISPATCH_LEGION_STATE_TOKEN_DIR, DISPATCH_LEGION_STATE_TOKEN_URLS).
 //
 // The returned stop, called once ctx is cancelled, waits for Run, which returns once the intake has
 // stopped delivering under the intakes' stop budget from ctx's end. Then it closes the client and
 // waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, stateTokenDir string) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}
-	intake := NewIntake(client, pool, leases, settingsWake, stateTokenDir)
+	intake := NewIntake(client, pool, leases, settingsWake, readers)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

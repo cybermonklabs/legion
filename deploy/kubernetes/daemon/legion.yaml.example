@@ -95,7 +95,7 @@ operator_token_file: ./operator-token  # the operator's bearer, in a file only y
 #                                      # state (GET /legion/v1/state); it opens that route, an issue's
 #                                      # record and the issue's pod release records, and no other
 #                                      # route. The same value goes in Dispatch's legionStateTokens
-#                                      # for this project.
+#                                      # for this project, with this daemon's URL as its stateUrl.
 dispatch_url: https://dispatch.example.com
 dispatch_token_file: ./dispatch-token
 envoy_url: http://envoy.example.com:9020

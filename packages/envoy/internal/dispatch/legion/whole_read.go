@@ -12,13 +12,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // ReadRetryAfter is how long a project's whole read waits after the one before it began, for
@@ -141,14 +145,21 @@ type wholeRead struct {
 // failed read. A daemon that runs no workflow is judged by its settings first, whatever stateSeq it
 // serves: it commits no state event, so it serves stateSeq 0 too. The read's start is started, the
 // intake's clock before the call, and its time now's once the daemon has answered. The call
-// presents the read-only bearer Dispatch holds for the setting's project in tokenDir
-// (DISPATCH_LEGION_STATE_TOKEN_DIR, stateToken), which a daemon requires of every state read
-// (daemon API contract entry 20261130025255); a token the read cannot use fails it before the
-// daemon is called. Every Client shares the default transport, so a client per read still reuses
-// the connection the last read left; options are the Client's (Intake.stateOptions), none in a
-// program.
-func fetchWhole(ctx context.Context, setting Settings, tokenDir string, started time.Time, now func() time.Time, options ...Option) *wholeRead {
-	token, err := stateToken(tokenDir, setting.Project)
+// presents the read-only bearer Dispatch holds for the setting's project (readers.TokenDir,
+// DISPATCH_LEGION_STATE_TOKEN_DIR, stateToken), which a daemon requires of every state read
+// (daemon API contract entry 20261130025255), and presents it only to the daemon URL bound to that
+// project's bearer (readers.URLs, DISPATCH_LEGION_STATE_TOKEN_URLS): the setting's URL can be
+// written by callers who may not hold the bearer, so a setting naming another URL, or a bearer
+// bound to no URL, fails the read before any request, and the failure, which the read's log line
+// carries, names the project and both URLs and never the bearer. A token the read cannot use
+// fails it before the daemon is called too. Every Client shares the default transport, so a
+// client per read still reuses the connection the last read left; options are the Client's
+// (Intake.stateOptions), none in a program.
+func fetchWhole(ctx context.Context, setting Settings, readers StateReaders, started time.Time, now func() time.Time, options ...Option) *wholeRead {
+	token, err := stateToken(readers.TokenDir, setting.Project)
+	if err == nil && token != "" {
+		err = boundTo(readers.URLs, setting)
+	}
 	if err != nil {
 		return &wholeRead{stateURL: setting.StateURL, started: started, at: now().UTC(), failure: err}
 	}
@@ -198,6 +209,93 @@ func fetchWhole(ctx context.Context, setting Settings, tokenDir string, started 
 // project's key.
 const StateTokenDirVariable = "DISPATCH_LEGION_STATE_TOKEN_DIR"
 
+// StateTokenURLsVariable names the setting that binds each project's read-only bearer
+// (StateTokenDirVariable) to the one daemon URL a whole read presents it to (StateTokenURLs).
+const StateTokenURLsVariable = "DISPATCH_LEGION_STATE_TOKEN_URLS"
+
+// StateReaders is what Dispatch's whole reads present to each project's daemon (fetchWhole).
+// TokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, the directory of the read-only bearers, "" for none.
+// URLs is DISPATCH_LEGION_STATE_TOKEN_URLS read (StateTokenURLs): the daemon URL each project's
+// bearer is bound to, the only URL a read presents that bearer to.
+type StateReaders struct {
+	TokenDir string
+	URLs     map[string]string
+}
+
+// projectKey is a whole Dispatch project key (contracts.ProjectKeyPattern).
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+// StateURL is raw as a Legion setting's state_url is stored, trimmed and its trailing slash
+// dropped, or, with "", why raw cannot be one: the daemon base URL every call Dispatch makes to a
+// daemon puts a fixed path after, so an absolute http(s) URL with a host and no path, carrying no
+// user, password, query or fragment, the rule DISPATCH_AGENT_SECRETS_URL is held to. The setting's
+// route (api's legionStateURL), DISPATCH_LEGION_STATE_TOKEN_URLS (StateTokenURLs) and the
+// envoy-infra component's legionStateTokens all take a daemon URL by it, so a bound URL and a
+// setting's are compared as the same string.
+func StateURL(raw string) (stateURL, refusal string) {
+	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", "is required"
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
+		return "", "must be an absolute http(s) URL with a host and no path"
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", "must carry no user, password, query or fragment"
+	}
+	return trimmed, ""
+}
+
+// StateTokenURLs reads DISPATCH_LEGION_STATE_TOKEN_URLS: comma-separated KEY=URL entries, each
+// binding the read-only bearer of project KEY to the daemon URL, taken as a Legion setting's
+// state_url is stored (StateURL), since a read compares it with the setting's URL as it is. A
+// value of nothing but whitespace is unset. An entry that is not KEY=URL, whose KEY is no Dispatch
+// project key or is named by another entry, or whose URL StateURL refuses, refuses the start,
+// naming the entry by its position, and its URL by its value where redact.URL prints it.
+func StateTokenURLs(value string) (map[string]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	urls := make(map[string]string, len(entries))
+	for i, entry := range entries {
+		key, raw, found := strings.Cut(strings.TrimSpace(entry), "=")
+		if !found {
+			return nil, fmt.Errorf("%s entry %d of %d is not KEY=URL", StateTokenURLsVariable, i+1, len(entries))
+		}
+		if !projectKey.MatchString(key) {
+			return nil, fmt.Errorf("%s entry %d of %d names %q, which is no Dispatch project key", StateTokenURLsVariable, i+1, len(entries), key)
+		}
+		if _, named := urls[key]; named {
+			return nil, fmt.Errorf("%s names %s twice: one daemon URL is bound to each project's token", StateTokenURLsVariable, key)
+		}
+		stateURL, refusal := StateURL(raw)
+		if refusal != "" {
+			return nil, fmt.Errorf("%s entry %d of %d binds %s to %q: a Legion setting's state_url %s",
+				StateTokenURLsVariable, i+1, len(entries), key, redact.URL(strings.TrimSpace(raw)), refusal)
+		}
+		urls[key] = stateURL
+	}
+	return urls, nil
+}
+
+// boundTo is nil where urls binds setting's project's bearer to the URL setting names, and
+// otherwise the failure of a read that does not present the bearer: one naming the project and
+// both URLs, through redact.URL, and never the bearer.
+func boundTo(urls map[string]string, setting Settings) error {
+	bound, found := urls[setting.Project]
+	switch {
+	case !found:
+		return fmt.Errorf("%w: %s binds no daemon URL to %s's state reader token, so the read of %s does not present it",
+			ErrUnavailable, StateTokenURLsVariable, setting.Project, redact.URL(setting.StateURL))
+	case bound != setting.StateURL:
+		return fmt.Errorf("%w: %s binds %s's state reader token to %s, and the setting names %s, so the read does not present it",
+			ErrUnavailable, StateTokenURLsVariable, setting.Project, redact.URL(bound), redact.URL(setting.StateURL))
+	}
+	return nil
+}
+
 // stateToken is the read-only bearer a whole read of project's daemon presents: the trimmed
 // contents of the file of project's key in dir, read at each read. A Secret Manager mount that is
 // not rotated in place, as the envoy-infra component's is not, holds the version of its pod's
@@ -235,7 +333,7 @@ func stateToken(dir, project string) (string, error) {
 // (owedRead.clears). It answers readWhole's error, or the error of the cursor it could not read
 // (position).
 func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
-	in := newIntake(pool, nil, "")
+	in := newIntake(pool, nil, StateReaders{})
 	_, current, _, err := in.position(ctx, setting.Project)
 	if err != nil {
 		return err
@@ -280,7 +378,7 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 		}
 		in.reads(owed.setting.Project, &started)
 		defer in.reads(owed.setting.Project, nil)
-		read = fetchWhole(ctx, owed.setting, in.stateTokenDir, started, in.clock.Now, in.stateOptions...)
+		read = fetchWhole(ctx, owed.setting, in.stateReaders, started, in.clock.Now, in.stateOptions...)
 		if err := ctx.Err(); err != nil {
 			// The read was cut short by the stop, not by the daemon: nothing is recorded but its
 			// start, written above, which the next read waits ReadRetryAfter after (row 7.6).

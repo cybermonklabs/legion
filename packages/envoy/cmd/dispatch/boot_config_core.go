@@ -79,6 +79,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
 		}
 	}
+	if boot.LegionStateTokenURLs, err = legion.StateTokenURLs(env.get(legion.StateTokenURLsVariable)); err != nil {
+		return bootConfig{}, err
+	}
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)

@@ -261,7 +261,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"chatModel", func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }},
 		{"chatTokenSecret", func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }},
 		{"legionStateTokens", func(a *gcp.DispatchArgs) {
-			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{{Project: "LEGION", Secret: pulumi.String(legionStateTokenSecret("LEGION"))}}
+			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},

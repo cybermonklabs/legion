@@ -13,7 +13,7 @@ import (
 // then Next of the wait it last used.
 func TestAnApplyRetryKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
-	backoff := newIntake(nil, nil, "").applyBackoff()
+	backoff := newIntake(nil, nil, StateReaders{}).applyBackoff()
 	want := []time.Duration{
 		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
 		30 * time.Second, 30 * time.Second,
