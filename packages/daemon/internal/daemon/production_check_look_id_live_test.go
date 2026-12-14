@@ -1146,7 +1146,8 @@ func (a *lookIDAgent) begin(prompt string) {
 // nothing, as the plugin reports at each turn's end (finish) and at its first reading between
 // turns, SESSION_ACTIVITY_PERIOD_MS after its session starts (pi-legion/extensions/legion.ts). It
 // logs any failure to post the report, as the plugin logs one and goes on, and answers whether the
-// daemon took the report (204).
+// daemon took the report: 204, or the CLAIM_RETIRED refusal the real client also accepts
+// (reportActivity).
 func (a *lookIDAgent) reportIdle() bool {
 	a.f.t.Helper()
 	if err := a.f.d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
@@ -3463,7 +3464,7 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 	if !tester.reportIdle() {
 		r.t.Fatalf("the daemon did not take the tester's report that its session runs nothing, which the boot's stale-plugin lane reads before it relaunches the claim")
 	}
-	r.note("the tester's plugin reported between turns that its session runs nothing, as its first reading after the session's start reports it: 204")
+	r.note("the tester's plugin reported between turns that its session runs nothing, as its first reading after the session's start reports it, and the daemon took the report")
 	r.note("%s stays out of the workflow, as its merge left it", f.key)
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: given, look: 1,
 		then: "when it runs a start row of look 1 that this release queued and the way back stripped of its look id, the root out of the workflow, the row's text giving the id the way back kept", keepsID: true},

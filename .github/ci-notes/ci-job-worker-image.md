@@ -380,7 +380,7 @@ Only `ci.yaml`'s merge-group and daily calls pass `ci-ok-changes`.
 The report step therefore runs on those calls and no others.
 Where this job's result decides a merge group, it posts the failing ci-ok at once rather than at the end of the run.
 `.github/actions/ci-ok-report` describes how.
-The router requires every called workflow's job to end with this step, and rule 16 of `check-workflow-files.sh` holds it there.
+The router requires every called workflow's job to end with this step, but a call of `ci-image-build.yaml`, which posts no ci-ok of its own and is handed no `ci-ok-changes`; rule 16 of check-workflow-files.sh holds both, through `.github/scripts/ci_workflow_rules.py#UNREPORTED_CALLS`.
 The build checked out the run's own commit, whose `.github` holds the action, so no second checkout is needed.
 
 ## Why the image has a GitHub attestation
