@@ -3282,31 +3282,34 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	return err
 }
 
-// capPrompt publishes the review round cap's prompt (record.CapPrompt) to the Envoy topic of the
-// claim the row names, the worker on the step of one agent of the task (workflow's capAgents), and
-// to nothing else. The prompt asks that agent for work — a revised plan that answers every finding,
-// which the task's agents then finish together in place of another review round — so it must
-// reach the agent: it publishes with keep and names no source session, through the flow every
-// kept role message takes (publishKeptToRole, which says what each answer does to the row). A role
-// whose pod an idle release took is woken, and the attempts after the resume has launched publish
-// to its woken session; a role no session holds yet makes the row its keeper for up to an hour
-// after the later of the row's making and the role's last ready (keptRoleMessageHoldBound,
-// keptRoleMessageEnded). It rides the role-message lane (record.LaneRoleMessage), so it waits
-// behind no architect notice of its issue, and it stops nothing it reaches.
+// capPrompt publishes a kept prompt to one agent of a task (record.CapPrompt) to the Envoy topic of
+// the claim the row names, the worker on that agent's step, and to nothing else. The workflow writes
+// one for the review round cap to each agent of the task (workflow's capAgents), for the head of an
+// input task to an implementation task that reads it (workflow's tellInputHead), and for a rejected
+// review to its reviewer or to the implementation tasks it failed (workflow's
+// clarifyAttestationFailure and deliverLateAttestationReport). Each asks that agent for work or
+// tells it what its work reads, so it must reach the agent: it publishes with keep and names no
+// source session, through the flow every kept role message takes (publishKeptToRole, which says
+// what each answer does to the row). A role whose pod an idle release took is woken, and the
+// attempts after the resume has launched publish to its woken session; a role no session holds yet
+// makes the row its keeper for up to an hour after the later of the row's making and the role's
+// last ready (keptRoleMessageHoldBound, keptRoleMessageEnded). It rides the role-message lane
+// (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
+// nothing it reaches.
 //
 // The row's end, a claim that failed or was retired or an hour that passed with no wake coming
 // (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
 // no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
-// nothing on the issue: the cap's message there names each agent the prompt was for, which the
-// issue's architect reads with its pr-blocked notice.
+// nothing on the issue. For the review round cap, the cap's message on the issue names each agent
+// the prompt was for, which the issue's architect reads with its pr-blocked notice.
 func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
 	if r.notices == nil {
 		return errors.New("cap prompt executor has no Envoy publisher")
 	}
 	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", payload.Claim}
 	ended, err := r.publishKeptToRole(ctx, row, payload.Claim, keptRoleMessage{
-		what: "the review round cap's prompt", subject: "the review round cap's prompt for " + row.Issue,
-		who: "the " + string(payload.Role), after: "the cap was reached", took: "it", role: payload.Role, message: payload.Body,
+		what: "the task agent's prompt", subject: "the task agent's prompt for " + row.Issue,
+		who: "the " + string(payload.Role), after: "the prompt was written", took: "it", role: payload.Role, message: payload.Body,
 		kept: "outbox cap prompt finished: the listener keeps it for the role's next holder", fields: fields,
 	})
 	if ended != nil {
