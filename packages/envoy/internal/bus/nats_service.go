@@ -113,9 +113,6 @@ func (r *ServiceRequest) Reply() string { return r.request.Reply() }
 // Data is the request's body.
 func (r *ServiceRequest) Data() []byte { return r.request.Data() }
 
-// Header is the request's headers, nil for a request that carries none.
-func (r *ServiceRequest) Header() map[string][]string { return r.request.Headers() }
-
 // Respond answers the request with data and header (none where header is nil). A send nats.go
 // refuses while it reconnects the connection is ErrReconnecting.
 func (r *ServiceRequest) Respond(data []byte, header map[string][]string) error {

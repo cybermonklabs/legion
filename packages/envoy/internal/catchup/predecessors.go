@@ -85,9 +85,10 @@ func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error)
 }
 
 type progressKey struct {
-	key, subject string
-	last         uint64
-	value        listenerwire.CatchupPredecessorProgress
+	name    string
+	subject string
+	last    uint64
+	value   listenerwire.CatchupPredecessorProgress
 }
 
 func (s *Service) readProgress(ctx context.Context, sid, cid, pred, identity string) (progressKey, error) {
@@ -101,12 +102,12 @@ func (s *Service) readProgress(ctx context.Context, sid, cid, pred, identity str
 	}
 	msg, err := s.store.LastBySubject(ctx, positionsStream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return progressKey{key: name, subject: subject}, nil
+		return progressKey{name: name, subject: subject}, nil
 	}
 	if err != nil {
 		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)
 	}
-	key := progressKey{key: name, subject: subject, last: msg.Sequence}
+	key := progressKey{name: name, subject: subject, last: msg.Sequence}
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
 		return key, nil
 	}
@@ -143,7 +144,7 @@ func (s *Service) changeProgress(ctx context.Context, sid, cid, pred, identity s
 			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err = s.store.UpdateKey(attempt, native.PositionsBucket, key.key, data, key.last)
+		_, err = s.store.UpdateKey(attempt, native.PositionsBucket, key.name, data, key.last)
 		cancel()
 		switch {
 		case err == nil:
@@ -227,7 +228,10 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string,
 	if frame.Mailbox != native.MailboxKindSession || frame.MailboxSession != pred || frame.Item.Type != native.ItemTypeCopy || item == nil {
 		return false, nil
 	}
-	if !directTo(item.OriginSubject, pred) {
+	// A predecessor's own agent input is its direct mail; the successor must receive it only to
+	// refuse and dead-letter it, never as ordinary mail.
+	input := native.ParseAgentInputSubject(item.OriginSubject)
+	if !directTo(item.OriginSubject, pred) && (input.Class != native.AgentInputInFamily || input.Input.Session != pred) {
 		return false, nil
 	}
 	floor, err := s.floor(ctx, floors, frame.MailboxContext)

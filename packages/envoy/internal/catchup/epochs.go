@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"strconv"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -44,8 +46,43 @@ func (s *Service) currentHeadEpoch(ctx context.Context) (headEpoch, error) {
 		current.restored = true
 		current.restoredThrough = restore.RestoredThrough
 	}
+	notifications, err := s.store.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return headEpoch{}, fmt.Errorf("read the source of %s: %w", bus.Stream, err)
+	}
+	sourced, named, err := sourceEpoch(notifications.Sources)
+	if err != nil {
+		return headEpoch{}, err
+	}
+	if named {
+		if sourced < epoch {
+			return headEpoch{}, fmt.Errorf("%s sources %s through epoch %d, below the bucket's restore epoch %d", bus.Stream, contextRecordsStream, sourced, epoch)
+		}
+		epoch = sourced
+	}
 	current.hash = sourceConsumerHash(headSourceConsumerPrefix + strconv.FormatUint(epoch, 10))
 	return current, nil
+}
+
+// sourceEpoch is the newest epoch whose consumer ENVOY_NOTIFICATIONS sources the bucket's stream
+// through. A restore of either stream attaches the next epoch's consumer, and only a restore of
+// the bucket records that epoch in the bucket's recovery record. named is false when no source of
+// the bucket names a consumer.
+func sourceEpoch(sources []bus.StreamSource) (uint64, bool, error) {
+	var newest uint64
+	named := false
+	for _, source := range sources {
+		if source.Name != contextRecordsStream || source.Consumer == "" {
+			continue
+		}
+		raw, ok := strings.CutPrefix(source.Consumer, headSourceConsumerPrefix)
+		epoch, err := strconv.ParseUint(raw, 10, 64)
+		if !ok || err != nil || epoch == 0 {
+			return 0, false, fmt.Errorf("%s sources %s through the consumer %q, which names no epoch", bus.Stream, contextRecordsStream, source.Consumer)
+		}
+		newest, named = max(newest, epoch), true
+	}
+	return newest, named, nil
 }
 
 func (e headEpoch) current(r headRecord) bool {

@@ -336,6 +336,29 @@ func TestLandingDoesNotTakeDeleteOrPurgeMarkersForRecords(t *testing.T) {
 	}
 }
 
+// A restore of ENVOY_NOTIFICATIONS alone starts the next epoch and writes no bucket recovery
+// record: only ENVOY_NOTIFICATIONS's source names the new epoch's consumer, and a head written
+// after the restore lands through it.
+func TestAHeadLandsThroughTheEpochANotificationsRestoreStarts(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, recoveryReplicaConfig())
+	before := contextIDOf(t, rigSession, 0)
+	revision := r.writer.WriteHead(rigSession, before, listenerwire.CatchupContextCreation{Create: true}, 0)
+	r.writer.Landed(rigSession, before, revision)
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: "test-written-notifications-recovery", PreviousStreamID: r.writer.NotificationsIdentity(),
+		StreamID: "notifications-after-restore", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
+	})
+	catchuptest.AttachHeadSource(t, r.cluster, 2, revision+1)
+	after := contextIDOf(t, rigSession, 1)
+	next := r.writer.WriteHead(rigSession, after, listenerwire.CatchupContextCreation{Create: true}, 0)
+	want := r.writer.Landed(rigSession, after, next)
+	seq, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, rigSession, after)
+	if err != nil || stale || seq != want {
+		t.Fatalf("a head written in the epoch a notifications restore started did not land: seq %d stale %v error %v, want seq %d", seq, stale, err, want)
+	}
+}
+
 func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch uint64) {
 	t.Helper()
 	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
@@ -499,6 +522,9 @@ func TestALateEarlierConsumerHashRemainsPreRestoreHistory(t *testing.T) {
 	if late <= records[1].Seq || natsgo.Header(records[len(records)-1].Header).Get("Nats-Stream-Source") == "" {
 		t.Fatal("the earlier consumer did not deliver a real sourced message after epoch 2 attached")
 	}
+	// Once it has delivered that history, the old consumer must not source later syncs as well:
+	// two live sources would race to put the newest sync record.
+	pauseHeadSource(t, r, 1)
 	a := r.start("a", 2, recoveryReplicaConfig())
 	seq, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx)
 	if err == nil || stale || seq != 0 {

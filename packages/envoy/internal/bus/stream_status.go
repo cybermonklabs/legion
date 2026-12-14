@@ -25,9 +25,9 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // StreamIDMetadataKey metadata it carries, empty for a stream that carries none), when it was
 // created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
-// max payload), whether it allows a per-message TTL (Nats-TTL), and, for a read under a filter,
-// the count of messages it holds on each subject under that filter. A bucket's status is its
-// stream's, KV_<bucket>.
+// max payload), whether it allows a per-message TTL (Nats-TTL), the streams it sources (Sources),
+// and, for a read under a filter, the count of messages it holds on each subject under that filter.
+// A bucket's status is its stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -37,7 +37,15 @@ type StreamStatus struct {
 	Metadata         map[string]string
 	MaxMessageSize   int32
 	AllowsMessageTTL bool
+	Sources          []StreamSource
 	Subjects         map[string]uint64
+}
+
+// StreamSource is one stream a stream sources, and the durable consumer it sources through, ""
+// for a source that names none.
+type StreamSource struct {
+	Name     string
+	Consumer string
 }
 
 // streamStatusPage is one STREAM.INFO answer StreamStatus reads: the page of the stream's subject
@@ -49,6 +57,12 @@ type streamStatusPage struct {
 		MaxMsgSize  int32             `json:"max_msg_size"`
 		AllowMsgTTL bool              `json:"allow_msg_ttl"`
 		Metadata    map[string]string `json:"metadata"`
+		Sources     []struct {
+			Name     string `json:"name"`
+			Consumer *struct {
+				Name string `json:"name"`
+			} `json:"consumer,omitempty"`
+		} `json:"sources"`
 	} `json:"config,omitempty"`
 }
 
@@ -149,6 +163,14 @@ func streamStatusPageAt(ctx context.Context, conn *nats.Conn, stream, filter str
 
 // status is the StreamStatus page holds, with no subjects.
 func (page *streamStatusPage) status() StreamStatus {
+	var sources []StreamSource
+	for _, source := range page.Config.Sources {
+		consumer := ""
+		if source.Consumer != nil {
+			consumer = source.Consumer.Name
+		}
+		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer})
+	}
 	return StreamStatus{
 		ID:               page.Config.Metadata[StreamIDMetadataKey],
 		Created:          page.Created,
@@ -158,6 +180,7 @@ func (page *streamStatusPage) status() StreamStatus {
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
+		Sources:          sources,
 	}
 }
 
