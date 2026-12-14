@@ -1,21 +1,28 @@
 import Cores.Daemon.DeliveryC5
-import Cores.Sessions.Proofs.C5
+import Cores.Sessions.Proofs.WaitFrame
 import Cores.Delivery.C5Triggers
+import Cores.Daemon.TableProofs
+import Cores.Daemon.SessionsTrace
 
 /-!
 # What a declared wait's wake needs of the cores, whatever routes their requests
 
 R7 lets a declared wait end when its time comes by opening a task row; R8 has the composed step
 apply each request of one core to the other in the same commit. A route theorem that the wake passes
-into the delivery core's deliver obligation rests on three facts of the cores, proved here for every
+into the delivery core's deliver obligation rests on these facts of the cores, proved here for every
 limits, state and event, so they hold however the composed step routes the requests:
 
-- `wake_first`: the sessions core closes a wait as `woken` only after the `wake` of the same wait,
-  earlier in the same step's effects, unless its event is itself a `wait_ended` of cause `woken`;
+- `wake_first`: among the sessions core's wakes and Closes as `woken`, each Close comes right after
+  the `wake` of the wait whose episode it closes (`wakeTask`), so each has its own wake, in order;
+- `wake_run`: each wake names, by agent, wait and run, a wait of the state the step started from;
 - `task_cause` and `place_task_cause`: the delivery core, and its place in the composed step, end a
   wait only with cause `task`, so no request of the delivery core closes a wait as `woken`;
-- `ready_opens`: a `task_ready` of entry 0, neither news-only nor a resend, for an agent the delivery
-  core is ready for (`ReadyForTask`), emits the Open of the task's deliver obligation.
+- `ready_records`: a `task_ready` of entry 0, neither news-only nor a resend, for an agent the
+  delivery core is ready for (`ReadyForTask`), leaves the core owing a deliver obligation the task
+  carries: one it opened in the step, or one it owed before, carried over from a news-only task;
+- `place_records`: the place's step on it leaves the place's table holding that obligation's entry,
+  where the table held the entries of the obligations the core owed and opened none of the task's
+  subject at or above the core's next episode.
 -/
 
 namespace Daemon.Wake
@@ -87,6 +94,39 @@ theorem Before.getElem {l : List α} (h : Before p q l) :
   have hj' : j < i := by simpa using (Nat.lt_of_lt_of_le hj (List.length_take_le _ _))
   exact ⟨j, hj', by simpa [List.getElem_take] using hq⟩
 
+/-- Every element `p` takes comes right after an element that serves it by `q`. -/
+def Adjacent (p : α → Prop) (q : α → α → Prop) (l : List α) : Prop :=
+  ∀ l1 x l2, l = l1 ++ x :: l2 → p x → ∃ l0 y, l1 = l0 ++ [y] ∧ q y x
+
+theorem Adjacent.nil : Adjacent p q [] := fun l1 x l2 h => by
+  cases l1 <;> simp at h
+
+theorem Adjacent.snoc {l : List α} {x : α} (h : Adjacent p q l) (hx : p x → ∃ l0 y, l = l0 ++ [y] ∧ q y x) :
+    Adjacent p q (l ++ [x]) := by
+  intro l1 z l2 he hp
+  rcases List.append_eq_append_iff.1 he with ⟨a', h1, h2⟩ | ⟨c', h1, h2⟩
+  · rcases a' with _ | ⟨b, a'⟩
+    · simp only [List.nil_append, List.cons.injEq] at h2
+      obtain ⟨rfl, -⟩ := h2
+      simp only [List.append_nil] at h1
+      subst h1
+      exact hx hp
+    · simp at h2
+  · rcases c' with _ | ⟨b, c'⟩
+    · simp only [List.nil_append, List.cons.injEq] at h2
+      obtain ⟨rfl, -⟩ := h2
+      simp only [List.append_nil] at h1
+      subst h1
+      exact hx hp
+    · simp only [List.cons_append, List.cons.injEq] at h2
+      obtain ⟨rfl, -⟩ := h2
+      exact h l1 z c' h1 hp
+
+theorem Adjacent.before {l : List α} (h : Adjacent p q l) : Before p q l := by
+  intro l1 x l2 he hp
+  obtain ⟨l0, y, rfl, hq⟩ := h l1 x l2 he hp
+  exact ⟨y, List.mem_append_right _ (List.mem_singleton_self _), hq⟩
+
 end
 
 /-! ## The sessions core: a Close as `woken` comes after its wait's `wake` -/
@@ -98,14 +138,15 @@ open Sessions
 def WokenClose (x : Sessions.Effect) : Prop :=
   x.kind = EffectClose ∧ x.close.kind = KindWait ∧ x.close.outcome = "woken"
 
-/-- `y` is the `wake` of the wait `x` closes: its task is `wait:` and the subject, and its agent and
-wait form the subject. -/
+/-- `y` is the `wake` of the episode `x` closes: its task is `wakeTask` of the wait and that episode
+(`wait:`, the subject, `:` and the episode), and its agent and wait form the subject. -/
 def WakeOf (y x : Sessions.Effect) : Prop :=
-  y.kind = EffectWake ∧ y.wake.task = "wait:" ++ x.close.subject ∧
+  y.kind = EffectWake ∧ y.wake.task = "wait:" ++ x.close.subject ++ ":" ++ toString x.close.episode ∧
     x.close.subject = y.wake.agent ++ "/" ++ y.wake.wait
 
-/-- The sessions core's effects in which every Close as `woken` comes after its wait's `wake`. -/
-abbrev WakeFirst (fx : List Sessions.Effect) : Prop := Before WokenClose WakeOf fx
+/-- The sessions core's wakes and Closes as `woken`, in which each Close comes right after the
+`wake` of the episode it closes: one wake for each such Close, in order. -/
+abbrev WakeFirst (fx : List Sessions.Effect) : Prop := Adjacent WokenClose WakeOf fx
 
 /-- The effects `WakeFirst` reads: wakes and Closes as `woken`. -/
 def wakeOrWoken (x : Sessions.Effect) : Bool :=
@@ -292,17 +333,22 @@ theorem Ctx.wk_waitDeclared (c : Ctx) ev : wk (c.waitDeclared ev) = wk c := by
     | rfl
     | simp [Ctx.wk_endWait _ _ _ (show waitNewWait ≠ "woken" by decide)]
 
-theorem Ctx.wk_waitEnded (c : Ctx) (ev : WaitEnded) (h : ev.cause ≠ "woken") :
-    wk (c.waitEnded ev) = wk c := by
+/-- An outside `wait_ended` ends a wait only with cause task or news; any other cause is refused. -/
+theorem Ctx.wk_waitEnded (c : Ctx) (ev : WaitEnded) : wk (c.waitEnded ev) = wk c := by
   unfold Ctx.waitEnded
   dsimp only
   split
-  · rfl
-  · split
+  · exact wk_emit_ _ _ (by simp [wakeOrWoken, EffectRefused, EffectWake, EffectClose])
+  · rename_i hal
+    split
     · rfl
     · split
-      · simp
-      · exact Ctx.wk_endWait _ _ _ h
+      · rfl
+      · split
+        · simp
+        · apply Ctx.wk_endWait
+          intro hw
+          simp [hw, WaitEndedTask, WaitEndedNews, WaitEndedFresh, WaitEndedRunEnd] at hal
 
 theorem Ctx.wk_mootWaits (c : Ctx) p b : wk (c.mootWaits p b) = wk c := by
   unfold Ctx.mootWaits
@@ -317,33 +363,52 @@ attribute [local simp] Ctx.wk_issueOrNew
 theorem Ctx.wk_issueFactsSet (c : Ctx) ev : wk (c.issueFactsSet ev) = wk c := by
   unfold Ctx.issueFactsSet; frame
 attribute [local simp] Ctx.wk_issueFactsSet
-theorem Ctx.wk_issueFacts (c : Ctx) ev : wk (c.issueFacts ev) = wk c := by unfold Ctx.issueFacts; frame
+theorem Ctx.wk_endWaitsAtClose (c : Ctx) p : wk (c.endWaitsAtClose p) = wk c := by
+  unfold Ctx.endWaitsAtClose
+  dsimp only
+  rw [wk_setS, wk_foldl _ (fun c w => Ctx.wk_moot c w _)]
+theorem Ctx.wk_issueFacts (c : Ctx) ev : wk (c.issueFacts ev) = wk c := by
+  unfold Ctx.issueFacts
+  dsimp only
+  repeat' split
+  all_goals simp only [Ctx.wk_mootWaits, Ctx.wk_reopenWaits, Ctx.wk_endWaitsAtClose, Ctx.wk_issueFactsSet]
 theorem Ctx.wk_podSeen (c : Ctx) ev : wk (c.podSeen ev) = wk c := by unfold Ctx.podSeen; frame
-theorem Ctx.wk_desired (c : Ctx) ev : wk (c.desired ev) = wk c := by
-  unfold wk; rw [(Ctx.desired_frame c ev).2.1]
+theorem Ctx.wk_desired (c : Ctx) ev : wk (c.desired ev) = wk c := by unfold Ctx.desired; frame
 
 theorem not_wokenClose_of_kind {x : Sessions.Effect} (h : x.kind ≠ EffectClose) : ¬ WokenClose x :=
   fun hx => h hx.1
 
-/-- A wake keeps the order: its `wake` comes before its Close as `woken`. -/
+/-- A wake keeps the order: its `wake` comes right before its Close as `woken`, and names the
+episode the Close ends. -/
 theorem WakeFirst.wakeC {c : Ctx} (h : WakeFirst (wk c)) (w : Wait) : WakeFirst (wk (c.wakeC w)) := by
-  unfold Ctx.wakeC Ctx.wake
-  split
-  · dsimp only
+  have hW : ∀ (c1 : Ctx) (n : Int64), wk c1 = wk c → (w.episode ≠ 0 → n = w.episode) →
+      WakeFirst (wk ((c1.emit_ { kind := EffectWake, wake := {
+        task := wakeTask w n, agent := w.agent, run := w.run, wait := w.id } }).endWait w waitWoken)) := by
+    intro c1 n hc1 hn
+    have h1 := (hc1 ▸ h).snoc (x := { ({ kind := EffectWake, wake := {
+        task := wakeTask w n, agent := w.agent, run := w.run, wait := w.id } } : Sessions.Effect) with
+        id := c1.s.lastEffect + 1 })
+      (fun hp => absurd hp (not_wokenClose_of_kind (show (EffectWake : String) ≠ EffectClose by decide)))
     unfold Ctx.endWait
     dsimp only
-    have h1 := h.snoc (x := { ({ kind := EffectWake, wake := {
-        task := "wait:" ++ waitSubject w, agent := w.agent, run := w.run, wait := w.id } } : Sessions.Effect) with
-        id := c.s.lastEffect + 1 })
-      (fun hp => absurd hp (not_wokenClose_of_kind (show (EffectWake : String) ≠ EffectClose by decide)))
     split
-    · rw [wk_emit_snoc, Ctx.wk_removeWait, wk_emit_snoc]
+    · rename_i hep
+      have hn' := hn (by simpa using hep)
+      subst hn'
+      rw [wk_emit_snoc, Ctx.wk_removeWait, wk_emit_snoc]
       simp only [wakeOrWoken, waitWoken, beq_self_eq_true, Bool.true_or, Bool.or_true, Bool.and_self,
         ↓reduceIte]
-      refine h1.snoc fun _ => ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl⟩
+      refine h1.snoc fun _ => ⟨_, _, rfl, rfl, rfl, rfl⟩
     · rw [Ctx.wk_removeWait, wk_emit_snoc]
       simp only [wakeOrWoken, beq_self_eq_true, Bool.true_or, ↓reduceIte]
       exact h1
+  unfold Ctx.wakeC Ctx.wake
+  split
+  · cases hep : (w.episode == 0)
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      exact hW c w.episode rfl fun _ => rfl
+    · simp only [↓reduceIte]
+      exact hW _ _ rfl fun h0 => absurd (by simpa using hep) h0
   · exact h
 
 theorem WakeFirst.workPoint {c : Ctx} (h : WakeFirst (wk c)) (ev : WorkPoint) :
@@ -390,9 +455,8 @@ theorem WakeFirst.settle : ∀ (n : Nat) {c : Ctx}, WakeFirst (wk c) → WakeFir
     · exact h.reconcile
     · exact WakeFirst.settle n h.reconcile
 
-/-- The handler of every event but a `wait_ended` of cause `woken` keeps the order. -/
-theorem WakeFirst.apply {c : Ctx} {e : Event} (h : WakeFirst (wk c))
-    (he : ¬ (e.kind = EventWaitEnded ∧ e.waitEnded.cause = "woken")) : WakeFirst (wk (c.apply e)) := by
+/-- Every event's handler keeps the order. -/
+theorem WakeFirst.apply {c : Ctx} {e : Event} (h : WakeFirst (wk c)) : WakeFirst (wk (c.apply e)) := by
   have hd : ∀ {c₁ c₂ : Ctx} {p : Prop} [Decidable p], (p → WakeFirst (wk c₁)) → (¬p → WakeFirst (wk c₂)) →
       WakeFirst (wk (if p then c₁ else c₂)) := by
     intro c₁ c₂ p _ h₁ h₂; split
@@ -412,7 +476,7 @@ theorem WakeFirst.apply {c : Ctx} {e : Event} (h : WakeFirst (wk c))
   refine hd (fun _ => hw (Ctx.wk_need ..)) fun _ => ?_
   refine hd (fun _ => hw (Ctx.wk_retry ..)) fun _ => ?_
   refine hd (fun _ => hw (Ctx.wk_waitDeclared ..)) fun _ => ?_
-  refine hd (fun hk => hw (Ctx.wk_waitEnded _ _ fun hc => he ⟨by simpa using hk, hc⟩)) fun _ => ?_
+  refine hd (fun _ => hw (Ctx.wk_waitEnded ..)) fun _ => ?_
   refine hd (fun _ => h.workPoint _) fun _ => ?_
   refine hd (fun _ => hw (Ctx.wk_forget ..)) fun _ => ?_
   refine hd (fun _ => hw (Ctx.wk_stopAsked ..)) fun _ => ?_
@@ -432,18 +496,412 @@ theorem WakeFirst.apply {c : Ctx} {e : Event} (h : WakeFirst (wk c))
   refine hd (fun _ => hw (Ctx.wk_releaseKept ..)) fun _ => ?_
   exact h
 
-/-- `wake_first`: in the sessions core's effects, every Close of a wait as `woken` comes after the
-`wake` of that wait, unless the event is itself a `wait_ended` of cause `woken`. -/
-theorem wake_first (l : Sessions.Limits) (s : Sessions.State) (e : Sessions.Event)
-    (he : ¬ (e.kind = EventWaitEnded ∧ e.waitEnded.cause = "woken")) : WakeFirst (Sessions.step l s e).2 := by
+/-- `wake_first`: among the wakes and Closes as `woken` of the sessions core's step, each Close comes
+right after the `wake` of the episode it closes, so each has its own wake, in order. -/
+theorem wake_first (l : Sessions.Limits) (s : Sessions.State) (e : Sessions.Event) :
+    WakeFirst ((Sessions.step l s e).2.filter wakeOrWoken) := by
   unfold Sessions.step
   dsimp only
-  refine Before.of_filter wakeOrWoken (fun x hx => by simp [wakeOrWoken, hx.1, hx.2.2]) ?_
   show WakeFirst (wk _)
   rw [Ctx.wk_updateAlarm, Ctx.wk_tellFacts]
-  refine WakeFirst.settle _ (WakeFirst.apply ?_ he)
+  refine WakeFirst.settle _ (WakeFirst.apply ?_)
   rw [Ctx.wk_expire]
-  exact Before.nil
+  exact Adjacent.nil
+
+/-! ### Each wake names a wait the step started with, by agent, id and run -/
+
+/-- `w` is, by id, agent and run, a wait of `s`. -/
+def Stored (s : State) (w : Wait) : Prop := ∃ w0 ∈ s.waits, w0.id = w.id ∧ w0.agent = w.agent ∧ w0.run = w.run
+
+/-- Each wake among `fx` names, by agent, wait and run, a wait of `s`. -/
+def WakesStored (s : State) (fx : List Sessions.Effect) : Prop :=
+  ∀ y ∈ fx, y.kind = EffectWake → ∃ w0 ∈ s.waits, w0.agent = y.wake.agent ∧ w0.id = y.wake.wait ∧ w0.run = y.wake.run
+
+/-- The waits of a step under way. -/
+def ws (c : Ctx) : List Wait := c.s.waits
+
+theorem ws_of_wq {c c' : Ctx} (h : wq c' = wq c) : ws c' = ws c := congrArg (·.1) h
+theorem ws_emit_ (c : Ctx) (e : Sessions.Effect) : ws (c.emit_ e) = ws c := rfl
+theorem ws_setS (c : Ctx) (s : State) (h : s.waits = c.s.waits) : ws (c.setS s) = ws c := h
+theorem ws_modAgent (c : Ctx) k f : ws (c.modAgent k f) = ws c := rfl
+theorem ws_modIssue (c : Ctx) k f : ws (c.modIssue k f) = ws c := rfl
+theorem ws_modOp (c : Ctx) k f : ws (c.modOp k f) = ws c := rfl
+theorem ws_ite (p : Prop) [Decidable p] (a b : Ctx) : ws (if p then a else b) = if p then ws a else ws b := by
+  split <;> rfl
+
+theorem ws_foldl {β : Type} (g : Ctx → β → Ctx) (h : ∀ c b, ws (g c b) = ws c) :
+    ∀ (xs : List β) (c : Ctx), ws (xs.foldl g c) = ws c
+  | [], _ => rfl
+  | x :: xs, c => by rw [List.foldl_cons, ws_foldl g h xs, h]
+
+theorem ws_foldl2 {β : Type} (g : Ctx × Bool → β → Ctx × Bool) (h : ∀ cb b, ws (g cb b).1 = ws cb.1) :
+    ∀ (xs : List β) (cb : Ctx × Bool), ws (xs.foldl g cb).1 = ws cb.1
+  | [], _ => rfl
+  | x :: xs, cb => by rw [List.foldl_cons, ws_foldl2 g h xs, h]
+
+theorem Ctx.ws_stop (c : Ctx) k w : ws (c.stop k w) = ws c := ws_of_wq (Ctx.wq_stop ..)
+theorem Ctx.ws_settleDown (c : Ctx) k : ws (c.settleDown k) = ws c := ws_of_wq (Ctx.wq_settleDown ..)
+theorem Ctx.ws_chargeLaunch (c : Ctx) k w : ws (c.chargeLaunch k w) = ws c := ws_of_wq (Ctx.wq_chargeLaunch ..)
+theorem Ctx.ws_failAgent (c : Ctx) k w t : ws (c.failAgent k w t) = ws c := ws_of_wq (Ctx.wq_failAgent ..)
+theorem Ctx.ws_removeHold (c : Ctx) k n : ws (c.removeHold k n) = ws c := ws_of_wq (Ctx.wq_removeHold ..)
+theorem Ctx.ws_tellFailed (c : Ctx) k w : ws (c.tellFailed k w) = ws c := ws_of_wq (Ctx.wq_tellFailed ..)
+theorem Ctx.ws_modHold (c : Ctx) k n f : ws (c.modHold k n f) = ws c := ws_of_wq (Ctx.wq_modHold ..)
+theorem Ctx.ws_takePendingC (c : Ctx) id : ws (c.takePendingC id) = ws c := ws_of_wq (Ctx.wq_takePendingC ..)
+theorem Ctx.ws_cancelC (c : Ctx) id : ws (c.cancelC id) = ws c := ws_of_wq (Ctx.wq_cancelC ..)
+theorem Ctx.ws_markOwed (c : Ctx) k : ws (c.markOwed k) = ws c := ws_of_wq (Ctx.wq_markOwed ..)
+theorem Ctx.ws_agentRule (c : Ctx) k : ws (c.agentRule k) = ws c := ws_of_wq (Ctx.wq_agentRule ..)
+theorem Ctx.ws_registrationDue (c : Ctx) k : ws (c.registrationDue k) = ws c :=
+  ws_of_wq (Ctx.wq_registrationDue ..)
+theorem Ctx.ws_restopDue (c : Ctx) k : ws (c.restopDue k) = ws c := ws_of_wq (Ctx.wq_restopDue ..)
+theorem Ctx.ws_holdDue (c : Ctx) k : ws (c.holdDue k) = ws c := ws_of_wq (Ctx.wq_holdDue ..)
+theorem Ctx.ws_emitPhase (c : Ctx) k : ws (c.emitPhase k) = ws c := ws_of_wq (Ctx.wq_emitPhase ..)
+theorem Ctx.ws_endParkEarly (c : Ctx) k : ws (c.endParkEarly k) = ws c := ws_of_wq (Ctx.wq_endParkEarly ..)
+theorem Ctx.ws_failedTry (c : Ctx) k : ws (c.failedTry k) = ws c := ws_of_wq (Ctx.wq_failedTry ..)
+theorem Ctx.ws_setPod (c : Ctx) k p u v : ws (c.setPod k p u v) = ws c := ws_of_wq (Ctx.wq_setPod ..)
+theorem Ctx.ws_tellSave (c : Ctx) k w : ws (c.tellSave k w) = ws c := ws_of_wq (Ctx.wq_tellSave ..)
+theorem Ctx.ws_tellUnsaved (c : Ctx) k w : ws (c.tellUnsaved k w) = ws c := ws_of_wq (Ctx.wq_tellUnsaved ..)
+theorem Ctx.ws_movedTo (c : Ctx) k t : ws (c.movedTo k t) = ws c := ws_of_wq (Ctx.wq_movedTo ..)
+theorem Ctx.ws_recapture (c : Ctx) k t : ws (c.recapture k t) = ws c := ws_of_wq (Ctx.wq_recapture ..)
+theorem Ctx.ws_replaceGateC (c : Ctx) : ws c.replaceGateC = ws c := ws_of_wq (Ctx.wq_replaceGateC ..)
+theorem Ctx.ws_moot (c : Ctx) w b : ws (c.moot w b) = ws c := by unfold Ctx.moot; split <;> rfl
+theorem Ctx.ws_openWaitC (c : Ctx) w : ws (c.openWaitC w) = ws c := rfl
+theorem Ctx.ws_removeWait (c : Ctx) w : ws (c.removeWait w) = (ws c).filter fun x => !(x.agent == w.agent && x.id == w.id) := rfl
+
+attribute [local simp] ws_emit_ ws_setS ws_modAgent ws_modIssue ws_modOp ws_ite Ctx.ws_stop Ctx.ws_settleDown
+  Ctx.ws_chargeLaunch Ctx.ws_failAgent Ctx.ws_removeHold Ctx.ws_tellFailed Ctx.ws_modHold Ctx.ws_takePendingC
+  Ctx.ws_cancelC Ctx.ws_markOwed Ctx.ws_agentRule Ctx.ws_registrationDue Ctx.ws_restopDue Ctx.ws_holdDue
+  Ctx.ws_emitPhase Ctx.ws_endParkEarly Ctx.ws_failedTry Ctx.ws_setPod Ctx.ws_tellSave Ctx.ws_tellUnsaved
+  Ctx.ws_movedTo Ctx.ws_recapture Ctx.ws_replaceGateC Ctx.ws_moot Ctx.ws_openWaitC
+
+theorem Ctx.ws_grant (c : Ctx) k : ws (c.grant k) = ws c := by unfold Ctx.grant; frame
+attribute [local simp] Ctx.ws_grant
+theorem Ctx.ws_line (c : Ctx) : ws c.line = ws c := by
+  unfold Ctx.line
+  rw [ws_foldl2]
+  rintro ⟨c, hb⟩ k
+  frame
+theorem Ctx.ws_desired (c : Ctx) ev : ws (c.desired ev) = ws c := by unfold Ctx.desired; frame
+theorem Ctx.ws_issueOrNew (c : Ctx) k : ws (c.issueOrNew k) = ws c := by unfold Ctx.issueOrNew; frame
+attribute [local simp] Ctx.ws_issueOrNew
+theorem Ctx.ws_podSeen (c : Ctx) ev : ws (c.podSeen ev) = ws c := by unfold Ctx.podSeen; frame
+theorem Ctx.ws_issueFactsSet (c : Ctx) ev : ws (c.issueFactsSet ev) = ws c := by
+  unfold Ctx.issueFactsSet; frame
+
+theorem Stored.of_keys {s : State} {w w' : Wait} (h : Stored s w) (h1 : w'.id = w.id) (h2 : w'.agent = w.agent)
+    (h3 : w'.run = w.run) : Stored s w' := by
+  obtain ⟨w0, hw0, e1, e2, e3⟩ := h
+  exact ⟨w0, hw0, e1.trans h1.symm, e2.trans h2.symm, e3.trans h3.symm⟩
+
+/-- Every wait under way is one of `s`. -/
+def AllS (s : State) (c : Ctx) : Prop := ∀ w ∈ c.s.waits, Stored s w
+
+/-- Every due wait under way is one of `s`. -/
+def DueS (s : State) (c : Ctx) : Prop := ∀ w ∈ c.s.waits, w.due = true → Stored s w
+
+/-- Every wake emitted so far names a wait of `s`. -/
+def WR (s : State) (c : Ctx) : Prop := WakesStored s (wk c)
+
+theorem AllS.of_ws {s : State} {c c' : Ctx} (h : AllS s c) (he : ws c' = ws c) : AllS s c' := fun w hw =>
+  h w (by have : c'.s.waits = c.s.waits := he; rwa [this] at hw)
+theorem DueS.of_ws {s : State} {c c' : Ctx} (h : DueS s c) (he : ws c' = ws c) : DueS s c' := fun w hw =>
+  h w (by have : c'.s.waits = c.s.waits := he; rwa [this] at hw)
+theorem WR.of_wk {s : State} {c c' : Ctx} (h : WR s c) (he : wk c' = wk c) : WR s c' := by
+  unfold WR; rw [he]; exact h
+theorem AllS.dueS {s : State} {c : Ctx} (h : AllS s c) : DueS s c := fun w hw _ => h w hw
+
+theorem AllS.removeWait {s : State} {c : Ctx} (h : AllS s c) (w : Wait) : AllS s (c.removeWait w) :=
+  fun x hx => h x (List.mem_filter.1 hx).1
+theorem DueS.removeWait {s : State} {c : Ctx} (h : DueS s c) (w : Wait) : DueS s (c.removeWait w) :=
+  fun x hx => h x (List.mem_filter.1 hx).1
+
+theorem AllS.modWait {s : State} {c : Ctx} (h : AllS s c) (w : Wait) (f : Wait → Wait)
+    (hf : ∀ x, (f x).id = x.id ∧ (f x).agent = x.agent ∧ (f x).run = x.run) : AllS s (c.modWait w f) := by
+  intro y hy
+  obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+  split
+  · exact (h x hx).of_keys (hf x).1 (hf x).2.1 (hf x).2.2
+  · exact h x hx
+
+theorem AllS.endWait {s : State} {c : Ctx} (h : AllS s c) (w : Wait) (o : String) : AllS s (c.endWait w o) := by
+  unfold Ctx.endWait
+  dsimp only
+  split
+  · exact (h.removeWait w).of_ws rfl
+  · exact h.removeWait w
+theorem DueS.endWait {s : State} {c : Ctx} (h : DueS s c) (w : Wait) (o : String) : DueS s (c.endWait w o) := by
+  unfold Ctx.endWait
+  dsimp only
+  split
+  · exact (h.removeWait w).of_ws rfl
+  · exact h.removeWait w
+
+theorem AllS.wakeC {s : State} {c : Ctx} (h : AllS s c) (w : Wait) : AllS s (c.wakeC w) := by
+  rw [Ctx.wakeC_eq]
+  split
+  · refine AllS.endWait (AllS.of_ws h ?_) _ _
+    unfold Ctx.wakeFrom; split <;> rfl
+  · exact h
+theorem DueS.wakeC {s : State} {c : Ctx} (h : DueS s c) (w : Wait) : DueS s (c.wakeC w) := by
+  rw [Ctx.wakeC_eq]
+  split
+  · refine DueS.endWait (DueS.of_ws h ?_) _ _
+    unfold Ctx.wakeFrom; split <;> rfl
+  · exact h
+
+theorem wk_endWait_sub (c : Ctx) (w : Wait) (o : String) :
+    ∀ y ∈ wk (c.endWait w o), y ∈ wk c ∨ y.kind = EffectClose := by
+  intro y hy
+  unfold Ctx.endWait at hy
+  dsimp only at hy
+  split at hy
+  · rw [wk_emit_snoc] at hy
+    rcases List.mem_append.1 hy with h | h
+    · exact Or.inl h
+    · split at h
+      · simp only [List.mem_singleton] at h
+        subst h
+        exact Or.inr rfl
+      · simp at h
+  · exact Or.inl hy
+
+theorem WR.wakeC {s : State} {c : Ctx} (h : WR s c) (w : Wait) (hw : Stored s w) : WR s (c.wakeC w) := by
+  rw [Ctx.wakeC_eq]
+  split
+  · intro y hy hk
+    rcases wk_endWait_sub _ w waitWoken y hy with h1 | h1
+    · rw [wk_emit_snoc] at h1
+      rcases List.mem_append.1 h1 with h2 | h2
+      · have h3 : wk (c.wakeFrom w) = wk c := by unfold Ctx.wakeFrom; split <;> rfl
+        rw [h3] at h2
+        exact h y h2 hk
+      · split at h2
+        · simp only [List.mem_singleton] at h2
+          subst h2
+          obtain ⟨w0, hw0, e1, e2, e3⟩ := hw
+          exact ⟨w0, hw0, e2, e1, e3⟩
+        · simp at h2
+    · rw [h1] at hk; exact absurd hk (by decide)
+  · exact h
+
+theorem AllS.foldl {β : Type} {s : State} (g : Ctx → β → Ctx) (hg : ∀ c b, AllS s c → AllS s (g c b)) :
+    ∀ (xs : List β) (c : Ctx), AllS s c → AllS s (xs.foldl g c)
+  | [], _, h => h
+  | x :: xs, c, h => AllS.foldl g hg xs _ (hg c x h)
+
+theorem AllS.mootWaits {s : State} {c : Ctx} (h : AllS s c) p b : AllS s (c.mootWaits p b) := by
+  unfold Ctx.mootWaits
+  refine AllS.foldl _ (fun c w hc => ?_) _ _ h
+  split
+  · split
+    · exact hc
+    · exact (hc.of_ws (Ctx.ws_moot ..)).modWait _ _ fun _ => ⟨rfl, rfl, rfl⟩
+  · exact hc
+
+theorem AllS.reopenWaits {s : State} {c : Ctx} (h : AllS s c) p : AllS s (c.reopenWaits p) := by
+  unfold Ctx.reopenWaits
+  refine AllS.foldl _ (fun c w hc => ?_) _ _ h
+  split
+  · split
+    · exact hc
+    · dsimp only
+      split
+      · exact hc
+      · simp only [Ctx.openWait_eq]
+        exact (hc.of_ws (Ctx.ws_openWaitC ..)).modWait _ _ fun _ => ⟨rfl, rfl, rfl⟩
+  · exact hc
+
+theorem AllS.endWaitsAtClose {s : State} {c : Ctx} (h : AllS s c) p : AllS s (c.endWaitsAtClose p) := by
+  unfold Ctx.endWaitsAtClose
+  dsimp only
+  generalize hL : List.filter _ c.s.waits = L
+  have hf : ws (L.foldl (fun c w => c.moot w Core.RunEnd) c) = ws c :=
+    ws_foldl _ (fun c w => Ctx.ws_moot c w _) _ _
+  intro w hw
+  have hw' := (List.mem_filter.1 hw).1
+  have : (L.foldl (fun c w => c.moot w Core.RunEnd) c).s.waits = c.s.waits := hf
+  rw [this] at hw'
+  exact h w hw'
+
+theorem AllS.issueFacts {s : State} {c : Ctx} (h : AllS s c) ev : AllS s (c.issueFacts ev) := by
+  unfold Ctx.issueFacts
+  dsimp only
+  have h0 := h.of_ws (Ctx.ws_issueFactsSet c ev)
+  repeat' split
+  all_goals first
+    | exact h0.mootWaits _ _
+    | exact h0.reopenWaits _
+    | exact h0.endWaitsAtClose _
+    | exact h0
+
+theorem AllS.pauseSet {s : State} {c : Ctx} (h : AllS s c) p : AllS s (c.pauseSet p) := by
+  unfold Ctx.pauseSet
+  dsimp only
+  have h0 : AllS s (c.setS { c.s with paused := p }) := h.of_ws rfl
+  repeat' split
+  all_goals first
+    | exact h0.mootWaits _ _
+    | exact h0.reopenWaits _
+    | exact h0
+
+theorem AllS.waitEnded {s : State} {c : Ctx} (h : AllS s c) ev : AllS s (c.waitEnded ev) := by
+  unfold Ctx.waitEnded
+  dsimp only
+  split
+  · exact h.of_ws rfl
+  · split
+    · exact h
+    · split
+      · exact h.modWait _ _ fun _ => ⟨rfl, rfl, rfl⟩
+      · split
+        · exact (h.removeWait _).of_ws (Ctx.ws_moot ..)
+        · exact h.endWait _ _
+
+theorem waitDeclared_dueS {s : State} {c : Ctx} (h : AllS s c) ev : DueS s (c.waitDeclared ev) := by
+  unfold Ctx.waitDeclared
+  dsimp only
+  split
+  · exact h.dueS
+  · split
+    · exact h.dueS
+    · simp only [Ctx.openWait_eq]
+      intro y hy hd
+      rcases mem_putBy hy with rfl | hy'
+      · simp at hd
+      · revert hy'
+        split
+        all_goals try split
+        all_goals intro hy'
+        all_goals first
+          | exact (h.endWait _ _) y hy'
+          | exact h y hy'
+          | exact ((h.endWait _ _).of_ws (Ctx.ws_openWaitC ..)) y hy'
+          | exact (h.of_ws (Ctx.ws_openWaitC ..)) y hy'
+
+theorem AllS.workPoint {s : State} {c : Ctx} (h : AllS s c) (hr : WR s c) ev :
+    AllS s (c.workPoint ev) ∧ WR s (c.workPoint ev) := by
+  unfold Ctx.workPoint
+  split
+  · exact ⟨h, hr⟩
+  · split
+    · exact ⟨h, hr⟩
+    · rename_i w hw
+      have hs : Stored s w := h w (List.mem_of_find?_eq_some hw)
+      simp only [Ctx.wake_eq]
+      split
+      · exact ⟨h.wakeC w, hr.wakeC w hs⟩
+      · exact ⟨(h.wakeC w).modWait _ _ fun _ => ⟨rfl, rfl, rfl⟩, (hr.wakeC w hs).of_wk (Ctx.wk_modWait ..)⟩
+
+theorem DueS.wakeDue {s : State} {c : Ctx} (h : DueS s c) (hr : WR s c) : DueS s c.wakeDue ∧ WR s c.wakeDue := by
+  unfold Ctx.wakeDue
+  suffices hf : ∀ (L : List Wait), (∀ w ∈ L, w.due = true → Stored s w) → ∀ (c : Ctx), DueS s c → WR s c →
+      DueS s (L.foldl (fun c w => if w.due = true then (c.wake w).1 else c) c) ∧
+      WR s (L.foldl (fun c w => if w.due = true then (c.wake w).1 else c) c) from hf _ h _ h hr
+  intro L
+  induction L with
+  | nil => intro _ c h hr; exact ⟨h, hr⟩
+  | cons w L ih =>
+    intro hL c h hr
+    simp only [List.foldl_cons]
+    refine ih (fun x hx => hL x (List.mem_cons_of_mem _ hx)) _ ?_ ?_
+    · split
+      · exact h.wakeC w
+      · exact h
+    · split
+      · exact hr.wakeC w (hL w (List.mem_cons_self ..) ‹_›)
+      · exact hr
+
+theorem DueS.reconcile {s : State} {c : Ctx} (h : DueS s c) (hr : WR s c) :
+    DueS s c.reconcile ∧ WR s c.reconcile := by
+  unfold Ctx.reconcile
+  dsimp only
+  refine DueS.wakeDue ?_ ?_
+  · refine h.of_ws ?_
+    rw [Ctx.ws_line, ws_foldl _ (fun c k => by rw [Ctx.ws_agentRule, Ctx.ws_markOwed]),
+      ws_of_wq (Ctx.wq_openReplacements _), ws_foldl _ (fun c k => ws_of_wq (Ctx.wq_opStep c k))]
+  · refine hr.of_wk ?_
+    rw [Ctx.wk_line, wk_foldl _ (fun c k => by rw [Ctx.wk_agentRule, Ctx.wk_markOwed]), Ctx.wk_openReplacements,
+      wk_foldl _ (fun c k => Ctx.wk_opStep c k)]
+
+theorem DueS.settle {s : State} : ∀ (n : Nat) {c : Ctx}, DueS s c → WR s c →
+    DueS s (Ctx.settle n c) ∧ WR s (Ctx.settle n c)
+  | 0, _, h, hr => ⟨h, hr⟩
+  | n + 1, c, h, hr => by
+    unfold Ctx.settle
+    dsimp only
+    obtain ⟨h1, h2⟩ := h.reconcile hr
+    split
+    · exact ⟨h1, h2⟩
+    · exact DueS.settle n h1 h2
+
+/-- Every event's handler leaves the due waits of `s` and the wakes naming waits of `s`. -/
+theorem AllS.apply {s : State} {c : Ctx} {e : Event} (h : AllS s c) (hr : WR s c) :
+    DueS s (c.apply e) ∧ WR s (c.apply e) := by
+  have hd : ∀ {c₁ c₂ : Ctx} {p : Prop} [Decidable p], (p → DueS s c₁ ∧ WR s c₁) → (¬p → DueS s c₂ ∧ WR s c₂) →
+      DueS s (if p then c₁ else c₂) ∧ WR s (if p then c₁ else c₂) := by
+    intro c₁ c₂ p _ h₁ h₂; split
+    · exact h₁ ‹_›
+    · exact h₂ ‹_›
+  have hw : ∀ {c' : Ctx}, ws c' = ws c → wk c' = wk c → DueS s c' ∧ WR s c' :=
+    fun h1 h2 => ⟨h.dueS.of_ws h1, hr.of_wk h2⟩
+  have hq : ∀ {c' : Ctx}, wq c' = wq c → wk c' = wk c → DueS s c' ∧ WR s c' :=
+    fun h1 h2 => hw (ws_of_wq h1) h2
+  have ha : ∀ {c' : Ctx}, AllS s c' → wk c' = wk c → DueS s c' ∧ WR s c' :=
+    fun h1 h2 => ⟨h1.dueS, hr.of_wk h2⟩
+  unfold Ctx.apply
+  dsimp only
+  refine hd (fun _ => hw (Ctx.ws_desired ..) (Ctx.wk_desired ..)) fun _ => ?_
+  refine hd (fun _ => ha (h.issueFacts _) (Ctx.wk_issueFacts ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_admitted ..) (Ctx.wk_admitted ..)) fun _ => ?_
+  refine hd (fun _ => ha (h.pauseSet _) (Ctx.wk_pauseSet ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_replacePod ..) (Ctx.wk_replacePod ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_drift ..) (Ctx.wk_drift ..)) fun _ => ?_
+  refine hd (fun _ => hw (Ctx.ws_podSeen ..) (Ctx.wk_podSeen ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_need ..) (Ctx.wk_need ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_need ..) (Ctx.wk_need ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_retry ..) (Ctx.wk_retry ..)) fun _ => ?_
+  refine hd (fun _ => ⟨waitDeclared_dueS h _, hr.of_wk (Ctx.wk_waitDeclared ..)⟩) fun _ => ?_
+  refine hd (fun _ => ha (h.waitEnded _) (Ctx.wk_waitEnded ..)) fun _ => ?_
+  refine hd (fun _ => (fun p => ⟨p.1.dueS, p.2⟩) (h.workPoint hr _)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_forget ..) (Ctx.wk_forget ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_stopAsked ..) (Ctx.wk_stopAsked ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_ended ..) (Ctx.wk_ended ..)) fun _ => ?_
+  refine hd (fun _ => hq (wq_foldl _ (fun c b => Ctx.wq_ended c b) _ _)
+    (wk_foldl _ (fun c b => Ctx.wk_ended c b) _ _)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_inventory ..) (Ctx.wk_inventory ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_stale ..) (Ctx.wk_stale ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_registered ..) (Ctx.wk_registered ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_registerRefused ..) (Ctx.wk_registerRefused ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_ready ..) (Ctx.wk_ready ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_begin ..) (Ctx.wk_begin ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_result ..) (Ctx.wk_result ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_replace ..) (Ctx.wk_replace ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_fail ..) (Ctx.wk_fail ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_progress ..) (Ctx.wk_progress ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_work ..) (Ctx.wk_work ..)) fun _ => ?_
+  refine hd (fun _ => hq (Ctx.wq_releaseKept ..) (Ctx.wk_releaseKept ..)) fun _ => ?_
+  exact ⟨h.dueS, hr⟩
+
+/-- `wake_run`: each wake of the sessions core's step names, by agent, wait and run, a wait of the
+state the step started from. -/
+theorem wake_run (l : Sessions.Limits) (s : Sessions.State) (e : Sessions.Event) :
+    WakesStored s (Sessions.step l s e).2 := by
+  have h0 : AllS s (({ l, s := { s with now := max s.now e.at } } : Ctx).expire) := by
+    intro w hw
+    have : ws (({ l, s := { s with now := max s.now e.at } } : Ctx).expire) = s.waits := ws_of_wq (Ctx.wq_expire _)
+    exact ⟨w, by rw [← this]; exact hw, rfl, rfl, rfl⟩
+  have hr0 : WR s (({ l, s := { s with now := max s.now e.at } } : Ctx).expire) := by
+    intro y hy
+    rw [Ctx.wk_expire] at hy
+    exact absurd hy List.not_mem_nil
+  obtain ⟨h1, h2⟩ := h0.apply (e := e) hr0
+  unfold Sessions.step
+  dsimp only
+  generalize (({ l, s := { s with now := max s.now e.at } } : Ctx).expire.apply e) = c1 at h1 h2
+  obtain ⟨-, h3⟩ := DueS.settle (3 * c1.s.agents.length + 2 * c1.s.issues.length + 2) h1 h2
+  generalize Ctx.settle _ c1 = c2 at h3
+  have h4 : WR s c2.tellFacts.updateAlarm := h3.of_wk (by rw [Ctx.wk_updateAlarm, Ctx.wk_tellFacts])
+  intro y hy hk
+  exact h4 y (List.mem_filter.2 ⟨hy, by simp [wakeOrWoken, hk]⟩) hk
 
 end Sessions
 
@@ -891,18 +1349,214 @@ end tk
 theorem not_pos_neg (x : Int64) (h1 : x > 0) (h2 : x < 0) : False :=
   Int64.lt_irrefl (Int64.lt_trans h1 h2)
 
-/-- The row of a `task_ready` of entry 0, neither news-only nor a resend, for an agent the core
-knows and holds unblocked, with no task of that id, no obligation of its subject and no news-only
-task carrying a record, emits the Open of the task's deliver obligation. -/
-theorem taskReady_opens_ready (st : St) (ev : TaskReady)
+/-! ### The core keeps what it owes while it dispatches -/
+
+/-- `st'` owes every obligation `st` owes, carrier and all. -/
+def OW (st st' : St) : Prop := ∀ o ∈ st.s.owed, o ∈ st'.s.owed
+
+theorem OW.refl (st : St) : OW st st := fun _ h => h
+theorem OW.trans {a b c : St} (h1 : OW a b) (h2 : OW b c) : OW a c := fun o h => h2 o (h1 o h)
+theorem OW.of_eq {st st' : St} (h : st'.s.owed = st.s.owed) : OW st st' := fun _ ho => h ▸ ho
+
+namespace ow
+variable (st : St)
+theorem emit (x : Effect) : OW st (st.emit x) := OW.refl st
+theorem emitAwaited (x : Effect) : OW st (st.emitAwaited x).1 := OW.refl st
+theorem setState (s : State) (h : ∀ o ∈ st.s.owed, o ∈ s.owed) : OW st (st.setState s) := h
+theorem setSessions (xs : List Session) : OW st (st.setSessions xs) := OW.refl st
+theorem setTasks (us : List Task) : OW st (st.setTasks us) := OW.refl st
+theorem setNotices (ns : List Notice) : OW st (st.setNotices ns) := OW.refl st
+theorem setPending (ps : List Pending) : OW st (st.setPending ps) := OW.refl st
+theorem onSession (a : String) (f : Session → Session) : OW st (st.onSession a f) := OW.refl st
+theorem onTask (seq : Int64) (f : Task → Task) : OW st (st.onTask seq f) := OW.refl st
+theorem onNotice (id : String) (f : Notice → Notice) : OW st (st.onNotice id f) := OW.refl st
+theorem onNoticeIdx (i : Nat) (f : Notice → Notice) : OW st (st.onNoticeIdx i f) := OW.refl st
+theorem addTask (u : Task) : OW st (st.addTask u) := OW.refl st
+theorem removeTask (seq : Int64) : OW st (st.removeTask seq) := OW.refl st
+theorem removeNotice (id : String) : OW st (st.removeNotice id) := OW.refl st
+theorem begin (id : Core.EffectID) : OW st (st.begin id) := OW.refl st
+theorem ensureSession (a : String) : OW st (st.ensureSession a) := OW.of_eq (by simp)
+theorem takePending (id : Core.EffectID) : OW st (st.takePending id).1 := OW.of_eq (by simp)
+theorem cancel (id : Core.EffectID) : OW st (st.cancel id).1 := OW.of_eq (by simp)
+theorem observe (a : String) (obs : Obs) : OW st (st.observe a obs).1 := OW.of_eq (by simp)
+theorem entry (a role : String) (f : RoleEntry → RoleEntry) : OW st (st.entry a role f) := OW.of_eq (by simp)
+theorem dropWithdrawn (seq : Int64) : OW st (st.dropWithdrawn seq).1 := OW.of_eq (by simp)
+theorem owe (o : Owed) : OW st (st.owe o) := fun _ h => Delivery.mem_insertBy_of_mem _ _ _ h
+end ow
+
+/-- The functions `ow_peel` peels, each by its lemma `ow.<function>`. -/
+def owPeelable : List Lean.Name :=
+  [``St.requeueOrDrop, ``St.requeued, ``St.addNotice, ``St.openDeliver, ``St.chargePrompt, ``St.busy,
+   ``St.unneed, ``St.dropWithdrawn, ``St.entry, ``St.observe, ``St.cancel, ``St.takePending,
+   ``St.ensureSession, ``St.begin, ``St.removeNotice, ``St.removeTask, ``St.addTask, ``St.onSession,
+   ``St.onTask, ``St.onNotice, ``St.onNoticeIdx, ``St.setSessions, ``St.setTasks, ``St.setNotices,
+   ``St.setPending, ``St.setState, ``St.emit, ``St.emitAwaited, ``St.owe, ``St.round, ``St.roundSessions,
+   ``St.roundNotices, ``St.dispatchNotice, ``St.noticeRoute, ``St.noticeVoid, ``St.noticeSend,
+   ``St.voidPublishing, ``St.ask, ``St.relaunchRecord, ``St.send, ``St.tellWork, ``St.updateAlarm]
+
+theorem ow_foldl_st {α : Type} (g : St → α → St) (hg : ∀ st a, OW st (g st a)) :
+    ∀ (L : List α) (st : St), OW st (L.foldl g st)
+  | [], _ => OW.refl _
+  | a :: as, st => (hg st a).trans (ow_foldl_st g hg as _)
+
+theorem ow_foldl_pair {α : Type} (g : St × Bool → α → St × Bool) (hg : ∀ acc a, OW acc.1 (g acc a).1) :
+    ∀ (L : List α) (acc : St × Bool), OW acc.1 (L.foldl g acc).1
+  | [], _ => OW.refl _
+  | a :: as, acc => (hg acc a).trans (ow_foldl_pair g hg as _)
+
+open Lean Elab Tactic Meta in
+/-- Puts the goals that are `OW` first, the side conditions after them. -/
+def owFirst : TacticM Unit := do
+  let gs ← getGoals
+  let isOW := fun (g : MVarId) => do return (← instantiateMVars (← g.getType)).isAppOf ``OW
+  let ows ← gs.filterM isOW
+  let others ← gs.filterM fun g => do return !(← isOW g)
+  setGoals (ows ++ others)
+
+open Lean Elab Tactic Meta in
+/-- Peels the outermost call of the chain on the right of an `OW` goal, as `we_peel` does for `WE`. -/
+elab "ow_peel" : tactic => withMainContext do
+  let g ← getMainGoal
+  let ty := (← instantiateMVars (← g.getType)).consumeMData
+  unless ty.isAppOf ``OW do throwError "ow_peel: not an OW goal"
+  let args := ty.getAppArgs
+  let st := args[0]!
+  let t := args[1]!.consumeMData.headBeta
+  if t == st then
+    evalTactic (← `(tactic| exact OW.refl _))
+    return
+  if t.isAppOfArity ``Prod.fst 3 && t.appArg!.consumeMData.isAppOfArity ``Prod.mk 4 then
+    evalTactic (← `(tactic| dsimp only))
+    return
+  let call := if t.isAppOfArity ``Prod.fst 3 then t.appArg!.consumeMData.headBeta else t
+  if call.isAppOfArity ``List.foldl 5 then
+    if t.isAppOfArity ``Prod.fst 3 then
+      evalTactic (← `(tactic| refine OW.trans ?_ (ow_foldl_pair _ ?_ _ _)))
+    else
+      evalTactic (← `(tactic| refine OW.trans ?_ (ow_foldl_st _ ?_ _ _)))
+    owFirst
+    return
+  let some h := call.getAppFn.constName? | throwError "ow_peel: no call in {call}"
+  unless owPeelable.contains h do throwError "ow_peel: {h} is not peeled"
+  let some x := call.getAppArgs[0]? | throwError "ow_peel: no argument"
+  let xs ← Term.exprToSyntax x
+  let lem := mkIdent (Name.mkStr `Daemon.Wake.ow h.getString!)
+  evalTactic (← `(tactic| refine OW.trans (b := $xs) ?_ ?_))
+  evalTactic (← `(tactic| rotate_left))
+  evalTactic (← `(tactic| apply $lem:ident))
+  if h == ``St.setState then evalTactic (← `(tactic| try exact fun _ h => h))
+  owFirst
+
+macro "ow_body" : tactic => `(tactic| repeat' (first | ow_peel | dsimp only | split))
+macro "ow_fold" : tactic => `(tactic| (intro _ _; ow_body))
+
+namespace ow
+variable (st : St)
+theorem unneed (n : Notice) : OW st (st.unneed n) := by unfold St.unneed; ow_body
+theorem busy (a task : String) (newer : Bool) : OW st (st.busy a task newer) := by unfold St.busy; ow_body
+theorem chargePrompt (a : String) : OW st (st.chargePrompt a) := by unfold St.chargePrompt; ow_body
+theorem openDeliver (a id : String) : OW st (st.openDeliver a id) := by unfold St.openDeliver; ow_body
+theorem addNotice (id to issue cause : String) (telling : Bool) :
+    OW st (st.addNotice id to issue cause telling) := by unfold St.addNotice; ow_body
+theorem requeued (seq : Int64) : OW st (st.requeued seq) := by unfold St.requeued; ow_body
+theorem requeueOrDrop (seq : Int64) : OW st (st.requeueOrDrop seq) := by unfold St.requeueOrDrop; ow_body
+theorem ask (b : String) : OW st (st.ask b).1 := by unfold St.ask; ow_body
+theorem relaunchRecord (b : String) : OW st (st.relaunchRecord b).1 := by unfold St.relaunchRecord; ow_body
+theorem send (b : String) : OW st (st.send b).1 := by unfold St.send; ow_body
+theorem voidPublishing (i : Nat) (n : Notice) : OW st (st.voidPublishing i n).1 := by
+  unfold St.voidPublishing; ow_body
+theorem noticeRoute (i : Nat) (n : Notice) : OW st (st.noticeRoute i n).1 := by unfold St.noticeRoute; ow_body
+theorem noticeVoid (i : Nat) : OW st (st.noticeVoid i).1 := by unfold St.noticeVoid; ow_body
+theorem noticeSend (i : Nat) : OW st (st.noticeSend i).1 := by unfold St.noticeSend; ow_body
+theorem dispatchNotice (i : Nat) : OW st (st.dispatchNotice i).1 := by unfold St.dispatchNotice; ow_body
+theorem roundSessions (ch : Bool) : OW st (st.roundSessions ch).1 := by
+  unfold St.roundSessions; ow_body
+  all_goals ow_fold
+theorem roundNotices (ch : Bool) : OW st (st.roundNotices ch).1 := by
+  unfold St.roundNotices; ow_body
+  all_goals ow_fold
+theorem round : OW st st.round.1 := by unfold St.round; ow_body
+theorem tellWork : OW st st.tellWork := by
+  unfold St.tellWork; ow_body
+  all_goals ow_fold
+theorem updateAlarm : OW st st.updateAlarm := by unfold St.updateAlarm; ow_body
+
+theorem dispatchN : ∀ (n : Nat) (st : St), OW st (Delivery.dispatchN n st)
+  | 0, _ => OW.refl _
+  | n + 1, st => by
+    unfold Delivery.dispatchN; dsimp only; split
+    · exact (round st).trans (dispatchN n _)
+    · exact round st
+
+theorem dispatch : OW st st.dispatch := dispatchN _ _
+end ow
+
+/-- The delivery core owes, in `d'`, a deliver obligation that `a`'s task `id` carries: one an Open
+among `fx` opened, or one `d` owed already, carried over to the task. -/
+def CarriesRecord (d d' : Delivery.State) (fx : List Delivery.Effect) (a id : String) : Prop :=
+  ∃ o ∈ d'.owed, o.kind = KindDeliver ∧ o.carrier = deliverSubject a id ∧
+    ((∃ x ∈ fx, x.kind = EffectOpen ∧ x.«open».kind = KindDeliver ∧ x.«open».subject = o.subject ∧
+        x.«open».episode = o.episode) ∨
+      ∃ o0 ∈ d.owed, o0.kind = o.kind ∧ o0.subject = o.subject ∧ o0.episode = o.episode)
+
+theorem deliverSubject_inj {a x y : String} (h : deliverSubject a x = deliverSubject a y) : x = y := by
+  unfold deliverSubject at h
+  have h2 := congrArg String.toList h
+  simp only [String.toList_append] at h2
+  exact String.ext (List.append_cancel_left h2)
+
+/-- `openDeliver` of an agent the core knows and holds unblocked, with no obligation of the subject,
+emits one Open last, of the next episode, and owes that obligation, carried by its own subject. -/
+theorem openDeliver_record (st : St) (a id : String) (hk : (st.sess a).known = true)
+    (hb : (st.sess a).facts.blocked = "") (ho : (st.owedOf KindDeliver (deliverSubject a id)).isSome = false) :
+    ∃ x, (st.openDeliver a id).effects = st.effects ++ [x] ∧ x.kind = EffectOpen ∧ x.«open».kind = KindDeliver ∧
+      x.«open».subject = deliverSubject a id ∧ x.«open».episode = st.s.lastEpisode + 1 ∧
+      (⟨KindDeliver, deliverSubject a id, st.s.lastEpisode + 1, deliverSubject a id⟩ : Owed) ∈
+        (st.openDeliver a id).s.owed := by
+  refine ⟨_, openDeliver_effects st a id hk hb ho, rfl, rfl, rfl, rfl, ?_⟩
+  unfold St.openDeliver
+  dsimp only
+  rw [ite_eq_right (by simp [hk, hb, ho])]
+  exact Delivery.mem_insertBy _ _ _
+
+/-- What a `task_ready` row from `st` leaves in `st'`: an obligation of subject or carrier `X` the
+task carries, opened by the row's one Open, last, of the next episode, or carried over from one `st`
+owed. -/
+def RowRecord (st st' : St) (X : String) : Prop :=
+  ∃ o ∈ st'.s.owed, o.kind = KindDeliver ∧ o.carrier = X ∧
+    ((∃ pre x, st'.effects = pre ++ [x] ∧ opens pre = opens st.effects ∧ x.kind = EffectOpen ∧
+        x.«open».kind = KindDeliver ∧ x.«open».subject = o.subject ∧ x.«open».episode = o.episode ∧
+        o.subject = X ∧ o.episode = st.s.lastEpisode + 1) ∨
+      ∃ o0 ∈ st.s.owed, o0.kind = o.kind ∧ o0.subject = o.subject ∧ o0.episode = o.episode)
+
+/-- The tail of a `task_ready` row that carried nothing over: its task added, then its deliver
+obligation opened. -/
+theorem tail_record (st Z : St) (u : Task) (a id : String) (hk : (Z.sess a).known = true)
+    (hb : (Z.sess a).facts.blocked = "") (ho : (Z.owedOf KindDeliver (deliverSubject a id)).isSome = false)
+    (he : opens Z.effects = opens st.effects) (hl : Z.s.lastEpisode = st.s.lastEpisode) :
+    RowRecord st (((Z.setState { Z.s with lastSeq := Z.s.lastSeq + 1 }).addTask u).openDeliver a id)
+      (deliverSubject a id) := by
+  obtain ⟨x, hx, hxk, hxo, hxs, hxe, hmem⟩ :=
+    openDeliver_record ((Z.setState { Z.s with lastSeq := Z.s.lastSeq + 1 }).addTask u) a id hk hb ho
+  refine ⟨_, hmem, rfl, rfl, Or.inl ⟨_, x, hx, he, hxk, hxo, hxs, hxe, rfl, ?_⟩⟩
+  show Z.s.lastEpisode + 1 = st.s.lastEpisode + 1
+  rw [hl]
+
+theorem opens_emit_waitEnded (fx : List Effect) (id : Core.EffectID) (w : WaitEnded) :
+    opens (fx ++ [{ waitEndedEffect w with id := id }]) = opens fx := by
+  simp [opens, waitEndedEffect, effect, EffectWaitEnded, EffectOpen]
+
+/-- The row of a `task_ready` of entry 0, neither news-only nor a resend, for an agent the core knows
+and holds unblocked, with no task of that id and no obligation of its subject, leaves the core owing
+a deliver obligation the task carries: it opens one, or moves to the task the records its agent's
+superseded news-only tasks carried. -/
+theorem taskReady_record (st : St) (ev : TaskReady)
     (hsome : (st.session ev.agent).isSome = true) (hknown : (st.sess ev.agent).known = true)
     (hblocked : (st.sess ev.agent).facts.blocked = "")
     (hnt : ∀ u ∈ st.s.tasks, u.agent = ev.agent → u.id ≠ ev.task)
     (howe : ∀ o ∈ st.s.owed, o.kind = KindDeliver → o.subject ≠ deliverSubject ev.agent ev.task)
-    (hnews : ∀ u ∈ st.s.tasks, u.agent = ev.agent → u.newsOnly = true → ∀ o ∈ st.s.owed, carriedBy u o = false)
     (hent : ev.entry = 0) (hno : ev.newsOnly = false) (hre : ev.resend = false) :
-    ∃ x ∈ (st.taskReady ev).effects, x.kind = EffectOpen ∧ x.«open».kind = KindDeliver ∧
-      x.«open».subject = deliverSubject ev.agent ev.task := by
+    RowRecord st (st.taskReady ev) (deliverSubject ev.agent ev.task) := by
   have hnone : st.taskOfID ev.agent ev.task = none := by
     unfold St.taskOfID
     rw [List.find?_eq_none]
@@ -918,76 +1572,100 @@ theorem taskReady_opens_ready (st : St) (ev : TaskReady)
     Bool.false_and, Bool.or_self]
   generalize hst2 : (if (st.sess ev.agent).facts.waiting = true then
       st.emit (waitEndedEffect ⟨ev.agent, "task", ev.task⟩) else st) = st2
-  have h2 : st2.s.tasks = st.s.tasks ∧ st2.s.owed = st.s.owed ∧ st2.s.sessions = st.s.sessions := by
-    rw [← hst2]; split <;> exact ⟨rfl, rfl, rfl⟩
+  have h2 : st2.s.tasks = st.s.tasks ∧ st2.s.owed = st.s.owed ∧ st2.s.sessions = st.s.sessions ∧
+      opens st2.effects = opens st.effects ∧ st2.s.lastEpisode = st.s.lastEpisode := by
+    rw [← hst2]; split
+    · exact ⟨rfl, rfl, rfl, opens_emit_waitEnded _ _ _, rfl⟩
+    · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   generalize hF : List.foldl _ (st2, false) _ = F
   refine (fun key => ?_) (foldl_inv_eq
-    (P := fun acc : St × Bool => acc.2 = false ∧ acc.1.s.owed = st.s.owed ∧ acc.1.s.sessions = st.s.sessions)
-    (a := (st2, false)) (fun acc u hu hP => ?_) ⟨rfl, h2.2.1, h2.2.2⟩ hF)
-  · obtain ⟨hc, ho3, hs3⟩ := key
-    simp only [hc, Bool.false_eq_true, ↓reduceIte]
-    rw [openDeliver_effects]
-    · exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl⟩
-    · simpa [St.sess, St.session, St.addTask, St.setTasks, St.setState, hs3] using hknown
-    · simpa [St.sess, St.session, St.addTask, St.setTasks, St.setState, hs3] using hblocked
-    · simp only [St.owedOf, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none, List.find?_eq_none,
-        Bool.and_eq_true, beq_iff_eq, not_and]
-      intro o ho hk
-      exact howe o (by simpa [St.addTask, St.setTasks, St.setState, ho3] using ho) hk
+    (P := fun acc : St × Bool => acc.1.s.sessions = st.s.sessions ∧ opens acc.1.effects = opens st.effects ∧
+      acc.1.s.lastEpisode = st.s.lastEpisode ∧
+      ((acc.2 = false ∧ acc.1.s.owed = st.s.owed) ∨
+        (acc.2 = true ∧ ∃ o ∈ acc.1.s.owed, o.kind = KindDeliver ∧ o.carrier = deliverSubject ev.agent ev.task ∧
+          ∃ o0 ∈ st.s.owed, o0.kind = o.kind ∧ o0.subject = o.subject ∧ o0.episode = o.episode)))
+    (a := (st2, false)) (fun acc u hu hP => ?_) ⟨h2.2.2.1, h2.2.2.2.1, h2.2.2.2.2, Or.inl ⟨rfl, h2.2.1⟩⟩ hF)
+  · obtain ⟨hs3, he3, hl3, hc⟩ := key
+    rcases hc with ⟨hc, ho3⟩ | ⟨hc, o, ho, hok, hoc, hold⟩
+    · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      refine tail_record st F.1 _ _ _ ?_ ?_ ?_ he3 hl3
+      · simpa [St.sess, St.session, hs3] using hknown
+      · simpa [St.sess, St.session, hs3] using hblocked
+      · simp only [St.owedOf, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none, List.find?_eq_none,
+          Bool.and_eq_true, beq_iff_eq, not_and]
+        intro o ho hk
+        exact howe o (by rw [← ho3]; exact ho) hk
+    · simp only [hc, ↓reduceIte]
+      exact ⟨o, ho, hok, hoc, Or.inr hold⟩
   · obtain ⟨st', c'⟩ := acc
     dsimp only at hP ⊢
-    obtain ⟨hc', ho', hs'⟩ := hP
+    obtain ⟨hs', he', hl', hc'⟩ := hP
     simp only [List.mem_filter, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq] at hu
-    obtain ⟨hu, ⟨hua, -⟩, hun⟩ := hu
-    have hun' : u.newsOnly = true := by
-      rcases hun with h | ⟨⟨⟨-, -⟩, h1⟩, h2⟩
-      · exact h
-      · exact (not_pos_neg _ h1 (hent ▸ h2)).elim
+    obtain ⟨hu, ⟨hua, -⟩, -⟩ := hu
     have hu0 : u ∈ st.s.tasks := h2.1 ▸ hu
-    have hcar : ∀ o ∈ st.s.owed, carriedBy u o = false := hnews u hu0 hua hun'
+    have hux : ∀ o, o.carrier = deliverSubject ev.agent ev.task → carriedBy u o = false := by
+      intro o ho
+      simp only [carriedBy, Bool.and_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
+      right
+      intro h
+      rw [ho, hua] at h
+      exact hnt u hu0 hua (deliverSubject_inj h).symm
     generalize hst'' : (if (u.effect != 0) = true then (st'.cancel u.effect).1 else st') = st''
-    have hO : st''.s.owed = st.s.owed := by
+    have hO : st''.s.owed = st'.s.owed := by
       rw [← hst'']; split
-      · rw [St.cancel_owed]; exact ho'
-      · exact ho'
-    have hS : st''.s.sessions = st.s.sessions := by
+      · rw [St.cancel_owed]
+      · rfl
+    have hS : st''.s.sessions = st'.s.sessions ∧ st''.effects = st'.effects ∧
+        st''.s.lastEpisode = st'.s.lastEpisode := by
       rw [← hst'']; split
       · unfold St.cancel; split
-        · exact hs'
-        · split <;> exact hs'
-      · exact hs'
-    refine ⟨?_, ?_, hS⟩
-    · have : st''.s.owed.any (carriedBy u) = false := by
-        rw [hO, List.any_eq_false]; intro o ho; simp [hcar o ho]
-      simp [hc', this]
-    · show (st''.s.owed.map _) = _
-      rw [hO]
-      exact (List.map_congr_left (g := fun a => a) fun o ho => by simp [hcar o ho]).trans (List.map_id' _)
+        · exact ⟨rfl, rfl, rfl⟩
+        · split <;> exact ⟨rfl, rfl, rfl⟩
+      · exact ⟨rfl, rfl, rfl⟩
+    refine ⟨hS.1.trans hs', by rw [← he']; exact congrArg opens hS.2.1, hS.2.2.trans hl', ?_⟩
+    show (c' || st''.s.owed.any (carriedBy u)) = false ∧ (st''.s.owed.map _) = st.s.owed ∨
+      (c' || st''.s.owed.any (carriedBy u)) = true ∧ ∃ o ∈ st''.s.owed.map _, _
+    rcases hc' with ⟨hc', ho'⟩ | ⟨hc', o, ho, hok, hoc, hold⟩
+    · rw [hO, ho', hc']
+      cases hany : st.s.owed.any (carriedBy u)
+      · refine Or.inl ⟨rfl, ?_⟩
+        rw [List.any_eq_false] at hany
+        exact (List.map_congr_left (g := fun a => a) fun o ho => by simp [hany o ho]).trans (List.map_id' _)
+      · refine Or.inr ⟨rfl, ?_⟩
+        obtain ⟨o0, ho0, hc0⟩ := List.any_eq_true.1 hany
+        refine ⟨{ o0 with carrier := deliverSubject ev.agent ev.task },
+          List.mem_map.2 ⟨o0, ho0, by simp [hc0]⟩, ?_, rfl, o0, ho0, rfl, rfl, rfl⟩
+        simp only [carriedBy, Bool.and_eq_true, beq_iff_eq] at hc0
+        exact hc0.1
+    · rw [hc']
+      refine Or.inr ⟨by simp, o, List.mem_map.2 ⟨o, hO ▸ ho, by simp [hux o hoc]⟩, hok, hoc, hold⟩
 
-/-- What the delivery core needs to open a deliver obligation of a new task `id` of `a` itself:
-it knows `a` and holds it unblocked, and holds no task `id` of `a`, no obligation of its subject,
-and no news-only task of `a` whose record the new task would carry instead. A queued one is
-superseded at once, and so is one the core's expiry puts back in the queue in the same step, so the
-condition names a news-only task in any phase. -/
+/-- What the delivery core needs to take on a new task `id` of `a`: it knows `a` and holds it
+unblocked, and holds no task `id` of `a` and no obligation of its subject. -/
 def ReadyForTask (d : Delivery.State) (a id : String) : Prop :=
   (d.sessOf a).known = true ∧ (d.sessOf a).facts.blocked = "" ∧
   (∀ u ∈ d.tasks, u.agent = a → u.id ≠ id) ∧
-  (∀ o ∈ d.owed, o.kind = KindDeliver → o.subject ≠ deliverSubject a id) ∧
-  (∀ u ∈ d.tasks, u.agent = a → u.newsOnly = true → ∀ o ∈ d.owed, carriedBy u o = false)
+  (∀ o ∈ d.owed, o.kind = KindDeliver → o.subject ≠ deliverSubject a id)
 
-/-- `ready_opens`: the delivery core's step on a `task_ready` of entry 0, neither news-only nor a
-resend, of an agent it is ready for, emits the Open of the task's deliver obligation. -/
-theorem ready_opens (l : Delivery.Limits) (d : Delivery.State) (te : Delivery.Event)
+/-- The delivery core's step on a ready agent's `task_ready`: it owes an obligation the task carries,
+opened by the step's first Open, of the next episode, or carried over from one it owed. -/
+theorem step_record (l : Delivery.Limits) (d : Delivery.State) (te : Delivery.Event)
     (hk : te.kind = EventTaskReady) (hent : te.taskReady.entry = 0) (hno : te.taskReady.newsOnly = false)
     (hre : te.taskReady.resend = false) (hr : ReadyForTask d te.taskReady.agent te.taskReady.task) :
-    ∃ x ∈ (Delivery.step l d te).2, x.kind = EffectOpen ∧ x.«open».kind = KindDeliver ∧
-      x.«open».subject = te.taskReady.agent ++ "/" ++ te.taskReady.task := by
-  obtain ⟨hknown, hblocked, hnt, howe, hnews⟩ := hr
-  obtain ⟨new, hstep, -⟩ := step_after_row l d te
+    ∃ o ∈ (Delivery.step l d te).1.owed, o.kind = KindDeliver ∧
+      o.carrier = deliverSubject te.taskReady.agent te.taskReady.task ∧
+      ((∃ pre x post, (Delivery.step l d te).2 = pre ++ x :: post ∧ opens pre = [] ∧ x.kind = EffectOpen ∧
+          x.«open».kind = KindDeliver ∧ x.«open».subject = o.subject ∧ x.«open».episode = o.episode ∧
+          o.subject = deliverSubject te.taskReady.agent te.taskReady.task ∧ o.episode = d.lastEpisode + 1) ∨
+        ∃ o0 ∈ d.owed, o0.kind = o.kind ∧ o0.subject = o.subject ∧ o0.episode = o.episode) := by
+  obtain ⟨hknown, hblocked, hnt, howe⟩ := hr
   have hkeep := TrigKeeps.expire (⟨l, { d with now := max d.now te.at }, []⟩ : St)
   have htk := tk.expire (⟨l, { d with now := max d.now te.at }, []⟩ : St)
-  generalize St.expire (⟨l, { d with now := max d.now te.at }, []⟩ : St) = st1 at hstep hkeep htk
-  obtain ⟨-, ho, -, -, hs, -⟩ := hkeep
+  unfold Delivery.step
+  dsimp only
+  rw [apply_taskReady _ _ hk]
+  generalize St.expire (⟨l, { d with now := max d.now te.at }, []⟩ : St) = st1 at hkeep htk ⊢
+  obtain ⟨-, ho1, hl1, hop1, hs, -⟩ := hkeep
   have hsess := sessOf_eq_of_keys (st := st1) (hs te.taskReady.agent) hknown
   have hk1 : (st1.sess te.taskReady.agent).known = true := hsess.1.trans hknown
   have hb1 : (st1.sess te.taskReady.agent).facts.blocked = "" := by rw [hsess.2.1]; exact hblocked
@@ -995,17 +1673,31 @@ theorem ready_opens (l : Delivery.Limits) (d : Delivery.State) (te : Delivery.Ev
     intro u hu ha
     obtain ⟨v, hv, hva, hvi, -⟩ := htk u hu
     rw [← hvi]; exact hnt v hv (hva.trans ha)
-  have hnews1 : ∀ u ∈ st1.s.tasks, u.agent = te.taskReady.agent → u.newsOnly = true →
-      ∀ o ∈ st1.s.owed, carriedBy u o = false := by
-    intro u hu ha hn o hoo
-    obtain ⟨v, hv, hva, hvi, hvn⟩ := htk u hu
-    have := hnews v hv (hva.trans ha) (hvn.trans hn) o (by rw [ho] at hoo; exact hoo)
-    simpa [carriedBy, hva, hvi] using this
-  obtain ⟨x, hx, hxk⟩ := taskReady_opens_ready st1 te.taskReady hsess.2.2.2 hk1 hb1 hnt1
-    (by rw [ho]; exact howe) hnews1 hent hno hre
-  refine ⟨x, ?_, hxk⟩
-  rw [hstep, apply_taskReady _ _ hk]
-  exact List.mem_append_left _ hx
+  have ho1' : st1.s.owed = d.owed := ho1
+  obtain ⟨o, ho, hok, hoc, hwhy⟩ := taskReady_record st1 te.taskReady hsess.2.2.2 hk1 hb1 hnt1
+    (by rw [ho1']; exact howe) hent hno hre
+  have hext := (St.dispatch_ext (O := (st1.taskReady te.taskReady).s.owed) (e := te) (st1.taskReady te.taskReady)).trans
+    ((St.tellWork_ext _).trans (St.updateAlarm_ext _))
+  obtain ⟨new, heff, -⟩ := hext
+  have how := (ow.dispatch (st1.taskReady te.taskReady)).trans ((ow.tellWork _).trans (ow.updateAlarm _))
+  refine ⟨o, how o ho, hok, hoc, ?_⟩
+  rcases hwhy with ⟨pre, x, hx, hpre, hxk, hxo, hxs, hxe, hos, hoe⟩ | ⟨o0, ho0, hk0⟩
+  · refine Or.inl ⟨pre, x, new, by rw [heff, hx]; simp, by rw [hpre, hop1]; rfl, hxk, hxo, hxs, hxe, hos, ?_⟩
+    rw [hoe, hl1]
+  · exact Or.inr ⟨o0, ho1' ▸ ho0, hk0⟩
+
+/-- `ready_records`: the delivery core's step on a `task_ready` of entry 0, neither news-only nor a
+resend, of an agent it is ready for, leaves it owing a deliver obligation the task carries: one it
+opened in the step, or one it owed before, carried over from a news-only task. -/
+theorem ready_records (l : Delivery.Limits) (d : Delivery.State) (te : Delivery.Event)
+    (hk : te.kind = EventTaskReady) (hent : te.taskReady.entry = 0) (hno : te.taskReady.newsOnly = false)
+    (hre : te.taskReady.resend = false) (hr : ReadyForTask d te.taskReady.agent te.taskReady.task) :
+    CarriesRecord d (Delivery.step l d te).1 (Delivery.step l d te).2 te.taskReady.agent te.taskReady.task := by
+  obtain ⟨o, ho, hok, hoc, hwhy⟩ := step_record l d te hk hent hno hre hr
+  refine ⟨o, ho, hok, hoc, ?_⟩
+  rcases hwhy with ⟨pre, x, post, hx, -, hxk, hxo, hxs, hxe, -, -⟩ | h
+  · exact Or.inl ⟨x, by rw [hx]; simp, hxk, hxo, hxs, hxe⟩
+  · exact Or.inr h
 
 end Ready
 
@@ -1122,13 +1814,177 @@ theorem place_task_cause (l : DeliveryLimits) (s : DeliveryState) (e : DeliveryE
 
 end Place
 
+/-! ## The place takes the record: its table holds the obligation's entry
+
+At a `task_ready` the delivery core ends no obligation (`Delivery.step_new`: a Close, a Moot or a
+`notice_carried` is allowed only at the events that report a work outcome or a withdrawal), so the
+only events the place gives its table are Opens, which keep every entry (`obligation_kept`). The
+task's own Open is the step's first, of the core's next episode, and the table takes it where it has
+opened no episode of that subject at or above it (`obligation_created`). -/
+
+section Record
+open Delivery
+
+/-- The table holds an entry of `id`. -/
+def InTable (t : Table) (id : ID) : Prop := find? id t.entries ≠ none
+
+/-- An effect the place gives its table as no end. -/
+def NoEnd (f : Delivery.Effect) : Prop :=
+  f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectNoticeCarried
+
+theorem noEnd_of_allowed {O : List Owed} {e : Event} {x : Effect} (hk : e.kind = EventTaskReady)
+    (h : Allowed O e x) : NoEnd x := by
+  obtain ⟨-, hc, hm, hn, -⟩ := h
+  refine ⟨fun hx => ?_, fun hx => ?_, fun hx => ?_⟩
+  · have := (hc hx).1
+    simp [CloseAt, hk, EventTaskReady, EventTurnStarted, EventPromptAnswer, EventPromptResult,
+      EventNoticeShown] at this
+  · have := (hm hx).1
+    simp [MootAt, hk, EventTaskReady, EventTaskWithdrawn, EventNoticeWithdrawn, EventFacts, EventRendered]
+      at this
+  · have := (hn hx).1
+    rw [hk] at this
+    exact absurd this (by decide)
+
+theorem routing_table_table (l : DeliveryLimits) (r : Routing) (e : TableEvent) :
+    (r.table l e).s.table = (stepTable l.table r.s.table e).1 := by
+  unfold Routing.table
+  cases stepTable l.table r.s.table e
+  rfl
+
+theorem route_delivery (l : DeliveryLimits) (at_ : Core.Time) (r : Routing) (f : Delivery.Effect) :
+    (r.route l at_ f).s.delivery = r.s.delivery := by
+  unfold Routing.route Routing.table
+  repeat' split
+  all_goals first | rfl | (rename_i h; cases h; rfl)
+
+theorem fold_delivery (l : DeliveryLimits) (at_ : Core.Time) :
+    ∀ (L : List Delivery.Effect) (r : Routing), (L.foldl (Routing.route l at_) r).s.delivery = r.s.delivery
+  | [], _ => rfl
+  | f :: L, r => by rw [List.foldl_cons, fold_delivery l at_ L, route_delivery]
+
+theorem route_keeps (l : DeliveryLimits) (at_ : Core.Time) (r : Routing) (f : Delivery.Effect) (hf : NoEnd f)
+    (id : ID) (h : InTable r.s.table id) : InTable (r.route l at_ f).s.table id := by
+  unfold Routing.route
+  split
+  · unfold InTable at h ⊢
+    rw [routing_table_table]
+    cases hx : find? id r.s.table.entries with
+    | none => exact absurd hx h
+    | some x =>
+      rcases (obligation_kept.1 l.table r.s.table (openEvent at_ f.«open») id x hx).1 with ⟨x', hx', -⟩ | ⟨-, hp⟩
+      · rw [hx']; exact Option.some_ne_none _
+      · exfalso; simp [PermittedEnd, openEvent] at hp
+  · split
+    · exact absurd ‹_› hf.1
+    · split
+      · exact absurd ‹_› hf.2.1
+      · split
+        · exact absurd ‹_› hf.2.2
+        · exact h
+
+theorem fold_keeps (l : DeliveryLimits) (at_ : Core.Time) :
+    ∀ (L : List Delivery.Effect) (r : Routing), (∀ f ∈ L, NoEnd f) → ∀ id, InTable r.s.table id →
+      InTable (L.foldl (Routing.route l at_) r).s.table id
+  | [], _, _, _, h => h
+  | f :: L, r, hL, id, h => fold_keeps l at_ L _ (fun g hg => hL g (List.mem_cons_of_mem _ hg)) id
+      (route_keeps l at_ r f (hL f (List.mem_cons_self ..)) id h)
+
+theorem route_quiet (l : DeliveryLimits) (at_ : Core.Time) (r : Routing) (f : Delivery.Effect) (hf : NoEnd f)
+    (ho : f.kind ≠ EffectOpen) : (r.route l at_ f).s.table = r.s.table := by
+  unfold Routing.route
+  rw [ite_eq_right ho, ite_eq_right hf.1, ite_eq_right hf.2.1, ite_eq_right hf.2.2]
+
+theorem fold_quiet (l : DeliveryLimits) (at_ : Core.Time) :
+    ∀ (L : List Delivery.Effect) (r : Routing), (∀ f ∈ L, NoEnd f) → opens L = [] →
+      (L.foldl (Routing.route l at_) r).s.table = r.s.table
+  | [], _, _, _ => rfl
+  | f :: L, r, hL, ho => by
+    have hf : f.kind ≠ EffectOpen := by
+      intro h
+      have : f ∈ opens (f :: L) := List.mem_filter.2 ⟨List.mem_cons_self .., by simp [h]⟩
+      rw [ho] at this
+      exact absurd this List.not_mem_nil
+    have hL' : opens L = [] := by
+      unfold opens at ho ⊢
+      rw [List.filter_cons, ite_eq_right (by simpa using hf)] at ho
+      exact ho
+    rw [List.foldl_cons, fold_quiet l at_ L _ (fun g hg => hL g (List.mem_cons_of_mem _ hg)) hL',
+      route_quiet l at_ r f (hL f (List.mem_cons_self ..)) hf]
+
+theorem find?_snoc_ne_none {id : ID} {x : Entry} (h : x.id = id) : ∀ L : List Entry, find? id (L ++ [x]) ≠ none
+  | [] => by simp [find?, h]
+  | e :: L => by
+    show (if e.id = id then some e else find? id (L ++ [x])) ≠ none
+    split
+    · exact Option.some_ne_none _
+    · exact find?_snoc_ne_none h L
+
+theorem route_takes (l : DeliveryLimits) (at_ : Core.Time) (r : Routing) (f : Delivery.Effect)
+    (hk : f.kind = EffectOpen) (habove : above r.s.table.highest (openID f.«open») = true)
+    (hv : OpenValid l.table f.«open») : InTable (r.route l at_ f).s.table (openID f.«open») := by
+  unfold Routing.route
+  rw [ite_eq_left hk, routing_table_table]
+  obtain ⟨x, hx, hid, -⟩ := obligation_created.1 l.table r.s.table (openEvent at_ f.«open») rfl habove hv
+  unfold InTable
+  rw [hx]
+  exact find?_snoc_ne_none hid _
+
+/-- `place_records`: the place's step on a `task_ready` of entry 0, neither news-only nor a resend,
+of an agent its delivery core is ready for, leaves the core owing a deliver obligation the task
+carries, and the place's table holding that obligation's entry, given that the table holds the
+entry of each deliver obligation the core owes and has opened no deliver episode of the task's
+subject at or above the core's next one. -/
+theorem place_records (l : DeliveryLimits) (d : DeliveryState) (te : Delivery.Event)
+    (hk : te.kind = EventTaskReady) (hent : te.taskReady.entry = 0) (hno : te.taskReady.newsOnly = false)
+    (hre : te.taskReady.resend = false) (hr : ReadyForTask d.delivery te.taskReady.agent te.taskReady.task)
+    (hheld : ∀ o ∈ d.delivery.owed, o.kind = KindDeliver → InTable d.table ⟨o.kind, o.subject, o.episode⟩)
+    (hfresh : above d.table.highest
+      ⟨KindDeliver, deliverSubject te.taskReady.agent te.taskReady.task, d.delivery.lastEpisode + 1⟩ = true) :
+    ∃ o ∈ (stepDelivery l d (deliveryCoreEvent te)).1.delivery.owed, o.kind = KindDeliver ∧
+      o.carrier = deliverSubject te.taskReady.agent te.taskReady.task ∧
+      InTable (stepDelivery l d (deliveryCoreEvent te)).1.table ⟨o.kind, o.subject, o.episode⟩ := by
+  have hd : te.kind ≠ Delivery.EventRestart := by rw [hk]; decide
+  rw [stepDelivery_core _ _ _ hd]
+  obtain ⟨o, ho, hok, hoc, hwhy⟩ := step_record l.delivery d.delivery te hk hent hno hre hr
+  have hall := (step_new l.delivery d.delivery te).1
+  have hval := delivery_opens_valid l.table l.delivery d.delivery te
+  unfold Routing.deliver
+  generalize Delivery.step l.delivery d.delivery te = p at ho hwhy hall hval ⊢
+  obtain ⟨core', out⟩ := p
+  dsimp only at ho hwhy hall hval ⊢
+  have hne : ∀ f ∈ out, NoEnd f := fun f hf => noEnd_of_allowed hk (hall f hf)
+  refine ⟨o, by rw [fold_delivery]; exact ho, hok, hoc, ?_⟩
+  rcases hwhy with ⟨pre, x, post, hx, hpre, hxk, hxo, hxs, hxe, hos, hoe⟩ | ⟨o0, ho0, hk0, hs0, he0⟩
+  · subst hx
+    rw [List.foldl_append, List.foldl_cons]
+    refine fold_keeps l core'.now post _ (fun f hf => hne f (by simp [hf])) _ ?_
+    have hq := fold_quiet l core'.now pre ⟨{ d with delivery := core' }, []⟩
+      (fun f hf => hne f (by simp [hf])) hpre
+    have hid : openID x.«open» = ⟨o.kind, o.subject, o.episode⟩ := by
+      unfold openID; rw [hxo, hxs, hxe, hok]
+    rw [← hid]
+    refine route_takes l core'.now _ x hxk ?_ (hval x (by simp) hxk)
+    rw [hq, hid, hok, hos, hoe]
+    exact hfresh
+  · have h0 := hheld o0 ho0 (by rw [hk0]; exact hok)
+    have := fold_keeps l core'.now out ⟨{ d with delivery := core' }, []⟩ hne _ h0
+    rw [hk0, hs0, he0] at this
+    exact this
+
+end Record
+
 /-- info: 'Daemon.Wake.wake_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms wake_first
+/-- info: 'Daemon.Wake.wake_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms wake_run
 /-- info: 'Daemon.Wake.task_cause' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms task_cause
 /-- info: 'Daemon.Wake.place_task_cause' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms place_task_cause
-/-- info: 'Daemon.Wake.ready_opens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ready_opens
+/-- info: 'Daemon.Wake.ready_records' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ready_records
+/-- info: 'Daemon.Wake.place_records' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms place_records
 
 end Daemon.Wake

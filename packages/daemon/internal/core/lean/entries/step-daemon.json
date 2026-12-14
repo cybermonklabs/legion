@@ -57,6 +57,13 @@
       "Cores.Daemon.SessionsWake",
       "Cores.Daemon.Faults.SessionsWokenWithoutWake",
       "Cores.Daemon.Faults.DeliveryReadyNoOpen",
+      "Cores.Daemon.Faults.DeliveryWaitEndedWoken",
+      "Cores.Daemon.Faults.SessionsWakeWrongRun",
+      "Cores.Daemon.Faults.SessionsDoubleWokenClose",
+      "Cores.Daemon.Faults.SessionsDropDeliverOpen",
+      "Cores.Daemon.Faults.SessionsBudgetBypass",
+      "Cores.Daemon.Faults.SessionsRefuseEarly",
+      "Cores.Daemon.Faults.SessionsUnloggedCall",
       "Cores.Daemon.SessionsTrace",
       "Cores.Daemon.SessionsRequests",
       "Cores.Daemon.SessionsWakePasses",
@@ -184,6 +191,11 @@
       "test": "TestLean_wake_first"
     },
     {
+      "name": "Daemon.Wake.wake_run",
+      "module": "Cores.Daemon.SessionsWake",
+      "test": "TestLean_wake_run"
+    },
+    {
       "name": "Daemon.Wake.task_cause",
       "module": "Cores.Daemon.SessionsWake",
       "test": "TestLean_task_cause"
@@ -194,14 +206,24 @@
       "test": "TestLean_place_task_cause"
     },
     {
-      "name": "Daemon.Wake.ready_opens",
+      "name": "Daemon.Wake.ready_records",
       "module": "Cores.Daemon.SessionsWake",
-      "test": "TestLean_ready_opens"
+      "test": "TestLean_ready_records"
+    },
+    {
+      "name": "Daemon.Wake.place_records",
+      "module": "Cores.Daemon.SessionsWake",
+      "test": "TestLean_place_records"
     },
     {
       "name": "Daemon.stepSessionsTraced_eq",
       "module": "Cores.Daemon.SessionsTrace",
       "test": "TestLean_stepSessionsTraced_eq"
+    },
+    {
+      "name": "Daemon.stepSessionsTraced_replays",
+      "module": "Cores.Daemon.SessionsTrace",
+      "test": "TestLean_stepSessionsTraced_replays"
     },
     {
       "name": "Daemon.routed_requests",
@@ -214,9 +236,19 @@
       "test": "TestLean_wake_passes"
     },
     {
+      "name": "Daemon.wake_record_final",
+      "module": "Cores.Daemon.SessionsWakePasses",
+      "test": "TestLean_wake_record_final"
+    },
+    {
       "name": "Daemon.SessionsWakeWitness.wakePasses_reached",
       "module": "Cores.Daemon.SessionsWakeWitness",
       "test": "TestLean_wakePasses_reached"
+    },
+    {
+      "name": "Daemon.SessionsWakeWitness.recordFinal_reached",
+      "module": "Cores.Daemon.SessionsWakeWitness",
+      "test": "TestLean_recordFinal_reached"
     },
     {
       "name": "Daemon.sessions_reach_of_routed",
@@ -235,6 +267,70 @@
     }
   ],
   "faults": [
+    {
+      "id": "delivery-wait-ended-woken",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DeliveryWaitEndedWoken",
+      "refutes": "Daemon.Wake.task_cause",
+      "witness": "Daemon.Faults.DeliveryWaitEndedWoken.refutes",
+      "test": "TestLean_wait_ended_woken_breaks_task_cause"
+    },
+    {
+      "id": "sessions-wake-wrong-run",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsWakeWrongRun",
+      "refutes": "Daemon.Wake.wake_run",
+      "witness": "Daemon.Faults.SessionsWakeWrongRun.refutes",
+      "test": "TestLean_wake_wrong_run_breaks_wake_run"
+    },
+    {
+      "id": "sessions-double-woken-close",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDoubleWokenClose",
+      "refutes": "Daemon.Wake.wake_first",
+      "witness": "Daemon.Faults.SessionsDoubleWokenClose.refutes",
+      "test": "TestLean_double_woken_close_breaks_wake_first"
+    },
+    {
+      "id": "sessions-drop-deliver-open",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDropDeliverOpen",
+      "refutes": "Daemon.wake_passes",
+      "witness": "Daemon.Faults.SessionsDropDeliverOpen.refutes",
+      "test": "TestLean_drop_deliver_open_breaks_wake_passes"
+    },
+    {
+      "id": "sessions-drop-deliver-open-final",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDropDeliverOpen",
+      "refutes": "Daemon.wake_record_final",
+      "witness": "Daemon.Faults.SessionsDropDeliverOpen.refutes_final",
+      "test": "TestLean_drop_deliver_open_breaks_wake_record_final"
+    },
+    {
+      "id": "sessions-budget-bypass",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsBudgetBypass",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsBudgetBypass.refutes",
+      "test": "TestLean_budget_bypass_breaks_routed_requests"
+    },
+    {
+      "id": "sessions-refuse-early",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsRefuseEarly",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsRefuseEarly.refutes",
+      "test": "TestLean_refuse_early_breaks_routed_requests"
+    },
+    {
+      "id": "sessions-unlogged-call",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsUnloggedCall",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsUnloggedCall.refutes",
+      "test": "TestLean_unlogged_call_breaks_routed_requests"
+    },
     {
       "id": "accept-invalid-close-outcome",
       "kind": "lean",
@@ -335,9 +431,9 @@
       "id": "delivery-ready-no-open",
       "kind": "lean",
       "module": "Cores.Daemon.Faults.DeliveryReadyNoOpen",
-      "refutes": "Daemon.Wake.ready_opens",
+      "refutes": "Daemon.Wake.ready_records",
       "witness": "Daemon.Faults.DeliveryReadyNoOpen.refutes",
-      "test": "TestLean_ready_no_open_breaks_ready_opens"
+      "test": "TestLean_ready_no_open_breaks_ready_records"
     },
     {
       "id": "sessions-drop-wake",
