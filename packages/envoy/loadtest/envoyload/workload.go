@@ -4013,8 +4013,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		absent := sessions.absentSessions()
 		// Each step's record names every delivery this count finds lost, as it counts it, and
 		// drop_after_storage's fault record names the same ones beside the frames it rejected.
-		lost := []LostDelivery{}
-		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
+		var lost []LostDelivery
+		accounting := DeliveryAccounting{Registrations: registrations}
+		if fault != nil && phase.Fault.Name == "drop_after_storage" {
+			accounting.OnLost = func(l LostDelivery) { lost = append(lost, l) }
+		}
 		counts := accounting.CountStorageToReceipt(stored, w.ledger, frames, absent)
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
