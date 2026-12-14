@@ -143,6 +143,7 @@ go_test(
         "intake_notice_test.go",
         "issue_roles_test.go",
         "join_reports_test.go",
+        "joined_review_plan_test.go",
         "judged_tables_test.go",
         "key_names_test.go",
         "launches_test.go",

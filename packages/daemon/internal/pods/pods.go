@@ -360,13 +360,21 @@ func RunningColumn(key, generation string) string {
 // RunningColumn holds the step in the first case alone. It does not say the round is open there:
 // record.Issue.ReviewRoundOpen decides that, so a held task is listed while its round is closed;
 // ReviewRoundStands still counts the round as standing there.
+//
+// It reads the tasks only where the run stores a join: a plan_steps row at the key and generation
+// marked together. A run with none answers NULL without that read, as the read itself would
+// answer, so the guard changes no answer. Over a list of issues PostgreSQL runs the guard as one
+// hashed subplan, a single scan of plan_steps, as it runs stepsColumn's guard on issue_plans, so
+// the read of the tasks and its probes of plan_steps run for the runs that join alone, not once
+// for every issue of the list.
 func JoinedReviewColumn(key, generation string) string {
-	return `(select array_agg(t.task order by t.task) from plan_tasks t ` +
+	return `case when exists (select 1 from plan_steps p where p.issue = ` + key + ` and p.generation = ` + generation + ` and p.together) then ` +
+		`(select array_agg(t.task order by t.task) from plan_tasks t ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.state in ('running', 'held') and t.running_kind = 'step' ` +
 		`and exists (select 1 from plan_steps j where j.issue = t.issue and j.generation = t.generation and j.task = t.task ` +
 		`and j.position = t.position + 1 and j.together) ` +
 		`and exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
-		`and s.role = 'reviewer' and ` + joinedToPlaceSQL + `))`
+		`and s.role = 'reviewer' and ` + joinedToPlaceSQL + `)) end`
 }
 
 // joinedToPlaceSQL holds for s, a step of the task of t, that stands at the task's place or is
