@@ -1394,15 +1394,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				}
 
 				work := pnWorkerStart(t, pool, spParent, claim.RoleReviewer).Task
-				for _, label := range []string{reviewround.CommitLabel + ":", reviewround.EntryLabel + ":"} {
-					if got := strings.Count(work, label); got != 1 {
-						t.Fatalf("the reviewer's task after the return = %q, which says %q %d times; want once", work, label, got)
-					}
+				if got := strings.Count(work, reviewround.CommitLabel+":"); got != 1 {
+					t.Fatalf("the reviewer's task after the return = %q, which says %q %d times; want once", work, reviewround.CommitLabel+":", got)
 				}
-				run := entryRun(t, pool, spParent, claim.RoleReviewer)
-				if entry := fmt.Sprintf(" %s: %d.", reviewround.EntryLabel, run.Entry.Entry); run.Entry.Entry != stopped.Entry.Entry+1 || !strings.HasSuffix(work, entry) {
-					t.Fatalf("the reviewer's task after the return = %q on its run's entry %d; want it to end with the return's entry %d, above the stopped %d: %q",
-						work, run.Entry.Entry, stopped.Entry.Entry+1, stopped.Entry.Entry, entry)
+				if run := entryRun(t, pool, spParent, claim.RoleReviewer); run.Entry.Entry != stopped.Entry.Entry+1 || !strings.HasSuffix(work, reviewround.RoundSentence("")) {
+					t.Fatalf("the reviewer's task after the return = %q on its run's entry %d; want the return's entry %d, above the stopped %d, and the task ending with the round's sentence",
+						work, run.Entry.Entry, stopped.Entry.Entry+1, stopped.Entry.Entry)
 				}
 				if named := pnMergedChildren(spParent, pnMerged(spChild, 51)); !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
 					t.Fatalf("the reviewer's task after the return = %q, want the held task %q followed by %q", work, wait.Task, named)
