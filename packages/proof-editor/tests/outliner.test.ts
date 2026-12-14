@@ -41,7 +41,7 @@ import { dispatchAsOwnUndoStep, EditorUndoManager } from "../src/shared-undo";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { press, withMarksEditor } from "./marks-editor";
-import { pastePlainText, withHTMLElementGlobal } from "./paste";
+import { pastePlainText, withDomGlobals, withHTMLElementGlobal } from "./paste";
 import { everyBlockText, paragraphs } from "./progressive-build-fixture";
 import { withTwoEditors } from "./two-editors";
 
@@ -1435,6 +1435,42 @@ test("on a touch screen a mouse shows the control of the block under it and touc
     // Touch is the input in use again: the control serves the caret's block alone.
     move("touch");
     expect(controls?.dataset.outlineBlockId).toBe(caret);
+  });
+});
+
+// A Tab from the editor moves the focus to the control. The page has no focused element from the
+// editor's blur to the control's focus, and the editor's own blur handlers dispatch in that span.
+test("the control of the caret's block stays shown while the focus moves to it from the editor, and hides once the focus leaves it", async () => {
+  await withMarksEditor("# Heading\n\nBody\n", ({ view }) => {
+    const outside = document.body.appendChild(document.createElement("button"));
+    const frames: FrameRequestCallback[] = [];
+    const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      frames.push(callback)
+    );
+    try {
+      // The control's frame and focus handlers read the globals `HTMLElement` and `Node`.
+      withDomGlobals(["HTMLElement", "Node"], () => {
+        caretIn(view, "Heading", 2);
+        for (const callback of frames.splice(0)) callback(0);
+        const controls = document.querySelector<HTMLElement>(".proof-outline-controls");
+        const control = controls?.querySelector("button");
+        if (!controls || !control) throw new Error("Missing outline control");
+        expect(controls.hidden).toBe(false);
+        expect(control.getAttribute("aria-label")).toBe("Fold block");
+        const focusedDuringBlur: unknown[] = [];
+        view.dom.addEventListener("blur", () => focusedDuringBlur.push(document.activeElement));
+        const before = view.state;
+        control.focus();
+        expect(focusedDuringBlur).toEqual([document.body]);
+        expect(view.state).not.toBe(before);
+        expect(document.activeElement).toBe(control);
+        expect(controls.hidden).toBe(false);
+        outside.focus();
+        expect(controls.hidden).toBe(true);
+      });
+    } finally {
+      frame.mockRestore();
+    }
   });
 });
 
