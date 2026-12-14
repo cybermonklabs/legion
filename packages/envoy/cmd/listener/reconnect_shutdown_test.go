@@ -310,7 +310,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	}
 	t.Cleanup(old.Close)
 	consumer := "listener-" + machineID
-	durable, err := startListenerSubscription(old, consumer, func(*natsgo.Msg) {})
+	durable, err := startListenerSubscription(t.Context(), old, consumer, func(*natsgo.Msg) {})
 	if err != nil {
 		t.Fatalf("bind the durable as the old task: %v", err)
 	}
