@@ -1,0 +1,8 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/zz-witness-writings.test.ts:
+(pass) witness writings [1611.01ms]
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [2.14s]
