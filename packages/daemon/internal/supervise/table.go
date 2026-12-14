@@ -306,7 +306,8 @@ type StaleTask struct {
 // Place is the place the boot took for that relaunch in the wake pacing, as RequestSpawn.Place is
 // for an unfinished launch: the boot places both in one pass, the relaunch of a charged death in
 // the pacing's first queue and that of an end from outside the pod in the second (WakeQueue,
-// dispatch://INFRA-5682 R2), and each queue's places in the order their claims' work was owed.
+// dispatch://INFRA-5682 R2), and each queue's places in the rank of their claims' issues and,
+// within one rank, the order their work was owed.
 // nil is a replay the gate joins a place for itself. A place the replay does not take up is given
 // up as its decision ends (Machine.handle).
 type RecordedDeath struct {
@@ -1453,9 +1454,10 @@ func fillTable(t *builder) {
 	// What the runtime says about the process. A verdict that finds running a process a gone
 	// verdict took for dead during a compaction gives the claim back as that compaction's end does
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
-	// (compacting.back).
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
+	// (compacting.back). A process gone with its pod while its claim owes no work ends in a
+	// suspension rather than a relaunch (relaunchIfOwed), from this row and every probe's.
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over; gone with its pod while the claim owes no work, suspend it with its session kept", observe,
+		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	// The shim.
@@ -1469,8 +1471,9 @@ func fillTable(t *builder) {
 	t.ignore(onHello, noProcess, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction), and a
+	// process gone with its pod while its claim owes no work suspends it (relaunchIfOwed).
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	// The prompt's own outcome, from the send's goroutine.
@@ -1536,7 +1539,7 @@ func fillTable(t *builder) {
 
 	// Timers.
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
-		[]ClaimState{StateLaunching, StateFailed}, booting...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, booting...)
 	t.ignore(onBootTimer, "the agent registered, so its process is no longer probed each interval", StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
@@ -1571,8 +1574,9 @@ func fillTable(t *builder) {
 	t.ignore(onAdoptionRetryTimer, noSend, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction), and a
+	// process gone with its pod while its claim owes no work suspends it (relaunchIfOwed).
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,

@@ -805,6 +805,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
+		plan.owesWork, plan.issueRank = workflow.owesWork, workflow.issueRank
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
@@ -1849,6 +1850,11 @@ type plan struct {
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
+	// owesWork and issueRank are the workflow's answers to whether a claim owes work and to the rank
+	// admission reads of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
+	// where every claim owes work and no launch is ranked.
+	owesWork  func(ctx context.Context, c supervise.Claim) (bool, error)
+	issueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
 	// cacheRepositories is the repositories the runtime keeps a repository cache of: those of the
 	// project's live issue records and of the launches since their last read
 	// (workflowRuntime.cacheRepositories). A daemon with no workflow keeps none.
@@ -3299,6 +3305,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RetroWakeHolds:            p.retroWakeHolds,
 		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
 		PhaseRole:                 p.phaseRole,
+		OwesWork:                  p.owesWork,
+		IssueRank:                 p.issueRank,
 		RootHears:                 p.rootHears,
 		RootTask:                  p.rootTask,
 		DesignNews:                p.designNews,

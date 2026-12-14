@@ -1275,8 +1275,8 @@ What each part is for:
   A let-out that wins the race with the suspension or stop spends the place.
 
   The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
-  launches in owed-work order instead. The operator's direct retry of a launch that still waits
-  runs immediately, without a paced turn.
+  launches in the rank of their issues and, within one rank, in owed-work order instead. The
+  operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
   A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
   Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
@@ -1284,9 +1284,14 @@ What each part is for:
   interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
   and `turnsWaited` count from the original join.
 
-  The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
-  sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
-  rank goes first there.
+  Each queue is ordered by the rank admission reads of the wake's issue: the priority Dispatch
+  resolves it to, P0 first and none after P3, then its board rank, or the board rank alone under
+  `board_rank_alone`. Wakes of one rank keep their join order. The share between the queues reads
+  no rank.
+
+  A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the
+  rate, and the daemon logs `supervise: an owed start waited past its bound in the wake pacing; it
+  runs now, outside the rate` at warning level with the claim, its `issue` and how long it `waited`.
 
   A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`,
   with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
