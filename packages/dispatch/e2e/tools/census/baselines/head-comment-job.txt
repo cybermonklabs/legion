@@ -1,7 +1,84 @@
+packages/dispatch/e2e/__tests__/baseline-sha-required.test.ts	packages/dispatch/e2e/__tests__/baseline-sha-required.test.ts
+packages/dispatch/e2e/__tests__/browser-consumption.test.ts	packages/dispatch/e2e/__tests__/browser-consumption.test.ts
+packages/dispatch/e2e/__tests__/catalog-inventory.test.ts	packages/dispatch/e2e/__tests__/catalog-inventory.test.ts
+packages/dispatch/e2e/__tests__/census-names.test.ts	packages/dispatch/e2e/__tests__/census-names.test.ts
+packages/dispatch/e2e/__tests__/census-scripts.test.ts	packages/dispatch/e2e/__tests__/census-scripts.test.ts
+packages/dispatch/e2e/__tests__/census-structure.test.ts	packages/dispatch/e2e/__tests__/census-structure.test.ts
+packages/dispatch/e2e/__tests__/check-programs.test.ts	packages/dispatch/e2e/__tests__/check-programs.test.ts
+packages/dispatch/e2e/__tests__/committed-tree.ts	packages/dispatch/e2e/__tests__/committed-tree.ts
+packages/dispatch/e2e/__tests__/door-rows.test.ts	packages/dispatch/e2e/__tests__/door-rows.test.ts
 packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	#6606
 packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	#7045
+packages/dispatch/e2e/__tests__/editor-import-rule.test.ts	packages/dispatch/e2e/__tests__/editor-import-rule.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-admission.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-admission.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-attribution.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-attribution.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-bound.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-bound.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-delivery.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-delivery.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-deployment-cloud.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-deployment-cloud.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-deployment-fixtures.ts	packages/dispatch/e2e/__tests__/expert-path-timing-deployment-fixtures.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-deployment.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-deployment.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-fixtures.ts	packages/dispatch/e2e/__tests__/expert-path-timing-fixtures.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-press.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-press.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-real-use.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-real-use.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-record.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-record.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-report-fixture.ts	packages/dispatch/e2e/__tests__/expert-path-timing-report-fixture.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-retry.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-retry.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-source.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-source.test.ts
+packages/dispatch/e2e/__tests__/expert-path-timing-window.test.ts	packages/dispatch/e2e/__tests__/expert-path-timing-window.test.ts
+packages/dispatch/e2e/__tests__/fake-github.test.ts	packages/dispatch/e2e/__tests__/fake-github.test.ts
+packages/dispatch/e2e/__tests__/fake-model.test.ts	packages/dispatch/e2e/__tests__/fake-model.test.ts
 packages/dispatch/e2e/__tests__/fake-models.test.ts	packages/dispatch/e2e/__tests__/fake-models.test.ts	#3924
-packages/dispatch/e2e/__tests__/harness-launcher.test.ts	packages/dispatch/e2e/__tests__/harness-launcher.test.ts	#7119
-packages/dispatch/e2e/__tests__/harness-switches.test.ts	packages/dispatch/e2e/__tests__/harness-switches.test.ts	#7119
+packages/dispatch/e2e/__tests__/fixtures/module-timing/broken.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/broken.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/cleanup-dependency.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/cleanup-dependency.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/config-dependency.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/config-dependency.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/first.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/first.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/global-setup.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/global-setup.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/global-teardown.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/global-teardown.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/killed.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/killed.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/observer-fault.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/observer-fault.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/playwright.config.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/playwright.config.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/reporter-dependency.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/reporter-dependency.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/reporter.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/reporter.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/row-dependency.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/row-dependency.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/second.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/second.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/setup-dependency.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/setup-dependency.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/shared.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/shared.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/teardown-dependency.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/teardown-dependency.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/throwing-setup.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/throwing-setup.ts
+packages/dispatch/e2e/__tests__/fixtures/module-timing/witness.ts	packages/dispatch/e2e/__tests__/fixtures/module-timing/witness.ts
+packages/dispatch/e2e/__tests__/harness-bus.test.ts	packages/dispatch/e2e/__tests__/harness-bus.test.ts
+packages/dispatch/e2e/__tests__/harness-control.test.ts	packages/dispatch/e2e/__tests__/harness-control.test.ts
+packages/dispatch/e2e/__tests__/manifest-resolution.test.ts	packages/dispatch/e2e/__tests__/manifest-resolution.test.ts
+packages/dispatch/e2e/__tests__/migration-tables.test.ts	packages/dispatch/e2e/__tests__/migration-tables.test.ts
+packages/dispatch/e2e/__tests__/module-timing-collector.test.ts	packages/dispatch/e2e/__tests__/module-timing-collector.test.ts
+packages/dispatch/e2e/__tests__/module-timing-fixtures.ts	packages/dispatch/e2e/__tests__/module-timing-fixtures.ts
+packages/dispatch/e2e/__tests__/module-timing-observer.test.ts	packages/dispatch/e2e/__tests__/module-timing-observer.test.ts
+packages/dispatch/e2e/__tests__/module-timing-reader.test.ts	packages/dispatch/e2e/__tests__/module-timing-reader.test.ts
+packages/dispatch/e2e/__tests__/module-timing-wire.ts	packages/dispatch/e2e/__tests__/module-timing-wire.ts
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	packages/dispatch/e2e/__tests__/priority-page-lab.test.ts
+packages/dispatch/e2e/__tests__/priority-page-production.test.ts	packages/dispatch/e2e/__tests__/priority-page-production.test.ts
+packages/dispatch/e2e/__tests__/program-membership.test.ts	packages/dispatch/e2e/__tests__/program-membership.test.ts
+packages/dispatch/e2e/__tests__/real-broker-selection.test.ts	packages/dispatch/e2e/__tests__/real-broker-selection.test.ts
 packages/dispatch/e2e/__tests__/real-models.test.ts	packages/dispatch/e2e/__tests__/real-models.test.ts	#3924
+packages/dispatch/e2e/__tests__/retention-pair.test.ts	packages/dispatch/e2e/__tests__/retention-pair.test.ts
+packages/dispatch/e2e/__tests__/run-server-model-group.test.ts	packages/dispatch/e2e/__tests__/run-server-model-group.test.ts
+packages/dispatch/e2e/__tests__/shard-weights-clean.test.ts	packages/dispatch/e2e/__tests__/shard-weights-clean.test.ts
+packages/dispatch/e2e/__tests__/stub-answer-match.test.ts	packages/dispatch/e2e/__tests__/stub-answer-match.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-answers-inventory.test.ts	packages/dispatch/e2e/__tests__/stub-answers-inventory.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-answers-types.ts	packages/dispatch/e2e/__tests__/stub-answers-types.ts	#7116
+packages/dispatch/e2e/__tests__/stub-conversation-page.test.ts	packages/dispatch/e2e/__tests__/stub-conversation-page.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-doc-frames.test.ts	packages/dispatch/e2e/__tests__/stub-doc-frames.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-live-frames.test.ts	packages/dispatch/e2e/__tests__/stub-live-frames.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-readback.test.ts	packages/dispatch/e2e/__tests__/stub-readback.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-row-check.test.ts	packages/dispatch/e2e/__tests__/stub-row-check.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-values-compare.test.ts	packages/dispatch/e2e/__tests__/stub-values-compare.test.ts	#7116
+packages/dispatch/e2e/__tests__/stub-values-helpers.test.ts	packages/dispatch/e2e/__tests__/stub-values-helpers.test.ts	#7116
+packages/dispatch/e2e/__tests__/today-chunks-routes.test.ts	packages/dispatch/e2e/__tests__/today-chunks-routes.test.ts
+packages/dispatch/e2e/__tests__/two-builds-pair.test.ts	packages/dispatch/e2e/__tests__/two-builds-pair.test.ts
+packages/dispatch/e2e/__tests__/typecheck-script.test.ts	packages/dispatch/e2e/__tests__/typecheck-script.test.ts
 packages/dispatch/e2e/__tests__/visual-run-order.test.ts	packages/dispatch/e2e/__tests__/visual-run-order.test.ts	#3924
+packages/dispatch/e2e/tools/ask-card-pictures-diff.ts	packages/dispatch/e2e/tools/ask-card-pictures-diff.ts
+packages/dispatch/e2e/tools/check-table-controls-coverage.ts	packages/dispatch/e2e/tools/check-table-controls-coverage.ts
+packages/dispatch/e2e/tools/module-timing-preload.cjs	packages/dispatch/e2e/tools/module-timing-preload.cjs
+packages/dispatch/e2e/tools/module-timing-records.ts	packages/dispatch/e2e/tools/module-timing-records.ts
+packages/dispatch/e2e/tools/retention-pair.ts	packages/dispatch/e2e/tools/retention-pair.ts

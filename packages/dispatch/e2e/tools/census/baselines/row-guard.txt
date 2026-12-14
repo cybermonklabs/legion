@@ -1,16 +1,22 @@
+packages/dispatch/e2e/__tests__/baseline-sha-required.test.ts	`${name} refuses a run that leaves BASELINE_SHA unset, naming it, and starts nothing`
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	eventually returns once the fact holds	#7089
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit("short", { atOnce: ["short", "listing"] }, "short")	#7089
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit("short", { atOnce: [] })	#7089
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit()	#7089
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	the harness runner returns both pipes and a nonzero exit with a Dispatch-relative label	#7089
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	whether retries until the fact holds or the process ends first	#7089
+packages/dispatch/e2e/__tests__/census-names.test.ts	CN6: a package.json under packages/dispatch other than the four allowed is a hit	#3924
 packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	`${driver} accepts the loopback authority ${new URL(databaseUrl).hostname}`
 packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	`${driver} refuses ${shape} before any HTTP request`
 packages/dispatch/e2e/__tests__/harness-launcher.test.ts	a SIGTERM stops the launcher and every stack	#7119
 packages/dispatch/e2e/__tests__/harness-launcher.test.ts	a launcher that ends before its ready line fails the start, naming its last lines	#7119
 packages/dispatch/e2e/__tests__/harness-launcher.test.ts	firstExit rejects naming the process when the launcher prints an exited line	#7119
 packages/dispatch/e2e/__tests__/harness-launcher.test.ts	the pool starts its stacks through the launcher and hands each worker its record	#7119
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	shellQuote > from %s > quotes $word as $quoted, which reads back whole in bash	#7089
 packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > every row passes on the owner commands, the workflow's checks and its window step, with no edge listener pin, no agents' input and no owner's browser session; the same stand-ins under OUTSIDE_GATE=all read the edge listener's pin
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > grants driver rows $rows with holder $self read $verdict
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > grants reject $fault before and after the workflow
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > grants retain holder and probe: $change
 packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > the owner rows: a token refused 403 BROWSER_SESSION_REQUIRED starts no run, an address already listed gets a link and fails unlisted, a remove that removes nobody holds T5, and OUTSIDE_PUBLIC_COMMAND is refused
 packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > the owner's acts by the owner's browser session, with the called origin's Origin: every row passes with no owner command; a write sent another Origin is refused 403 ORIGIN_REFUSED, which the rows name; and with neither, the rows read UNKNOWN naming both
 packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the full member's helper's login is revoked when a TERM ends the leg, and a failed preparation leaves no stand-in running
@@ -61,15 +67,31 @@ packages/dispatch/e2e/__tests__/priorities-production.test.ts	`${label} is a loo
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a fleet whose newest announcement names its commit an hour ago waits three hours from that time, ${label}`
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a look whose read of the fleet's announcement ${label} counts as before: from now on a first look, and from the FLEET_SINCE an earlier look named for the fleet's commit`
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a look with ${label} cannot measure, and reads nothing`
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a look with ${unset === "DISPATCH_TOKEN" ? "no bearer" : `${unset} unset`} cannot measure, and reads nothing`
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a probe id of another commit ${label}, and sends no read of the summary`
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	a /healthz that gives no answer cannot be measured, and the look reads no log
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	a WINDOW_START whose three hours are still to come is a look that waits, and it reads no log
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	a deploy during the wait starts the three hours over for the new commit
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a first answer of the summary that does not hold its two counts as numbers cannot be measured, and the probe stops there
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a fleet whose newest announcement names its commit four hours ago has served its three hours: the look reads those hours, not the three before now, and then sends its probe
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a full read with fewer than 200 reads beside a probe that owes a new one waits for the next three hours with no PROBE_ID
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a full read with fewer than 200 reads still sends the probe, and waits for the next three hours with the probe's values, which the next look reads back without a read of the summary
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	a log read that fails cannot be measured
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	a log whose lines all name /api/v2/priorities, as a real stack writes them, is read as the /api/v1 lines are: the full read and the summary told apart by bytes	#6606
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	a log whose lines all name /api/v2/priorities, as a real stack writes them, is read as the /api/v1 lines are: the full read and the summary told apart by bytes	#7045
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a look whose full read and probe are fast prints the two lines the check greps for and exits 0: the full read over people's lines at or above 2,048 bytes, the summary over the probe's 200 lines; its resume sends no read of the summary and reads the same
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a probe's own lines in the three hours count in neither form, whatever their bytes; a person's user agent that holds the probe's name inside its text counts
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	a read of the fleet's announcement that gcloud fails cannot be measured, and the look reads no log
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	an earlier look's FLEET_SINCE past the announcement stands: the three hours it named are the ones this look reads
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	exit 1 comes before exit 3: a full read over 200 ms fails the look while it holds fewer than 200 reads and the probe owes a new one
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	people's summaries, below 2,048 bytes, count in no verdict however slow they are
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the negative control whose full read passes cannot be measured: WINDOW_START sends no probe, so the summary is not read
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the negative control with fewer than 200 reads of the full read waits for the next three hours, and names WINDOW_START
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the negative control: WINDOW_START reads the three hours from that time, tests no commit of the fleet, sends no probe, and fails the slow full read
 packages/dispatch/e2e/__tests__/priorities-production.test.ts	the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the summary's negative control: 21 reads over 1,000 ms by curl's clock stop the probe, and its 21 lines over 200 ms fail the summary
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the summary's negative control: one line of the probe whose status is 500 fails the look
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the summary's negative control: probe lines of 250 ms put the summary over 200 ms, and the look fails
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`${label} cannot be measured, and the look reads no issue`
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`${label} is a look that waits, and it reads no issue`
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a fleet whose newest announcement names its commit an hour ago waits three hours from that time, ${label}`
@@ -77,6 +99,7 @@ packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a look whose r
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a look with ${label} cannot measure, and reads no issue`
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a look with ${unset === "DISPATCH_TOKEN" ? "no bearer" : `${unset} unset`} cannot measure, and reads nothing`
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a probe id of ${label} read another build: the look cannot measure, and reads nothing`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a clock that answers no count of seconds for the line a waiting look ends on cannot measure
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a deploy during the wait starts it over for the new commit
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a first answer that holds no issue fails, and the probe stops there
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a first answer that is not 200 cannot be measured, and the probe stops there
@@ -84,6 +107,7 @@ packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a fleet whose n
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a line whose status is not 200 fails its form
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log that holds no line of the probe after 10 minutes cannot be measured
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log that lacks lines two hours after PROBE_AT has lost them, and the look waits for a new probe
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log that lacks lines within two hours of PROBE_AT, of the form the probe stopped at and of one it read through, is read every 30 s for 10 minutes, then the look waits naming the probe
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log whose lines come late is read again until it holds every line
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a probe stopped by 21 slow reads whose server lines hold 21 over 200 ms fails that form
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a probe stopped by 21 slow reads whose server lines hold fewer over 200 ms is a look that waits for a new probe
@@ -96,6 +120,22 @@ packages/dispatch/e2e/__tests__/priority-list-production.test.ts	each stand-in a
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	exit 1 comes before exit 3: a form whose held lines already hold 21 over 200 ms fails while its other lines are missing and a stopped form owes a new probe
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	the negative control: before the deploy, BEFORE_DEPLOY=1 probes the fleet that does not carry the head without the wait and fails the page of 50; after it, the replay sends nothing and reads the same
 packages/dispatch/e2e/__tests__/priority-list-production.test.ts	the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	READS_WHOLE=1 at a checkout that exports ISSUE_PAGE_ROWS cannot be measured, and nothing is seeded
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	READS_WHOLE=1 at a checkout with no such module reads both whole, and the run goes on to the seed
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	READS_WHOLE=true cannot be measured, and nothing is seeded
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	`without READS_WHOLE, ${label} cannot be measured, and nothing is seeded`
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	a checkout that exports ISSUE_PAGE_ROWS draws a first page of that many rows beside the whole read, and the run goes on to the seed
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	a first-page read is a read from offset 0 whose limit is at most 200, and every load must send one
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	a listAll that reads its first page and then every later page at once fails the check, timed from its first request to its last answer
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	a listAll that reads its listing one page after another fails the check
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	a load's first-page read counts only where it answered 200, and each read of a load that answered otherwise is named
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	a paged load that held no whole read cannot measure
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	a read logged 499, closed by its client, is a read that did not answer 200: it is named, and a cut first page is no first page
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	listAll is timed where the app calls it: main's single read alone, then the checkout's own listAll beside its own first page
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	the listAll timing is information: a run over 1.10 times main's single read prints it and does not fail
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	the whole form times main's single read alone
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	the whole-read control may have zero held requests
+packages/dispatch/e2e/__tests__/priority-page-lab.test.ts	zero held requests do not replace an earlier defect with a harness exception
 packages/dispatch/e2e/__tests__/real-models.test.ts	with the real models and no model settings run-server.sh starts nothing and names each missing setting	#3924
 packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	`a key=value ${name} that holds a password key is refused before psql runs, naming the variable and none of its value`
 packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	`a refusal writes no password to stderr: ${shape}`

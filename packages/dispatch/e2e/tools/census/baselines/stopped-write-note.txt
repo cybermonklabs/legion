@@ -7,6 +7,7 @@ packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	sto
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { method: "POST", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/artifacts/ArtifactUpload.stopped.test.tsx	stoppedWriteNote("the upload", "stored", { stopped: new SendStoppedError(), })	#7045
+packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the delete of “Lauch notes”", "made", { again: "Delete", method: "DELETE", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/artifacts/DocumentWayBack.test.tsx	stoppedWriteNote("the removal of “Lauch notes”", "made", { again: "Remove", stopped: new SendStoppedError(), })	#7045
 packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx	stoppedWriteNote("the dismissal of this request", "made", { anew: "Pressing Dismiss again sends a new dismissal.", })
@@ -19,6 +20,7 @@ packages/dispatch/web/src/features/decision-card/DecisionCard.test.tsx	stoppedWr
 packages/dispatch/web/src/features/delivery/DeliverySettingsForm.test.tsx	stoppedWriteNote("the delivery settings", "saved", { anew: "Save delivery settings sends what the form holds now.", })
 packages/dispatch/web/src/features/delivery/SessionGroupsEditor.test.tsx	stoppedWriteNote("the deletion of the group Release crew", "saved", { anew: "Making it again sends it as a new write.", })
 packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx	stoppedWriteNote("your review", "made", { anew: "Request changes sends a new review." })
+packages/dispatch/web/src/features/doc/DocumentInsertions.test.tsx	stoppedWriteNote("the upload", "stored", { method: "POST", stopped })
 packages/dispatch/web/src/features/doc/NameVersionDialog.test.tsx	stoppedWriteNote("the new version", "made", { anew: "Saving it again names a new version.", })
 packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx	stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", { anew: "Rebuilding again sends a new rebuild.", })
 packages/dispatch/web/src/features/document/DocumentPage.test.tsx	stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", { method: "DELETE", stopped: new SendStoppedError(), })
@@ -40,6 +42,7 @@ packages/dispatch/web/src/features/inbox/AskRecipients.stopped-writes.test.tsx	s
 packages/dispatch/web/src/features/inbox/DeclineControl.test.tsx	stoppedWriteNote("your decline", "made", { anew: "Pressing Decline to answer again sends a new decline.", })
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	stoppedWriteNote("the snooze", "saved", { method: "PUT", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	stoppedWriteNote("the snooze", "saved", { method: "PUT", stopped: new SendStoppedError(), })
+packages/dispatch/web/src/features/inbox/Inbox.test.tsx	stoppedWriteNote("the snooze", "saved", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	stoppedWriteNote("the snooze", "saved", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/inbox/dismiss.test.tsx	stoppedWriteNote("the dismissal of 1 thread", "made", { anew: "Dismissing it again sends a new write.", })
 packages/dispatch/web/src/features/inbox/dismiss.test.tsx	stoppedWriteNote("the move of 1 thread back to the Inbox", "made", { anew: "Moving it back again sends a new write.", })

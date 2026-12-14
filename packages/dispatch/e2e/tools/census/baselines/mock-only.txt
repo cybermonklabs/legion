@@ -1,5 +1,15 @@
 packages/dispatch/web/src/__tests__/ask-card.test.tsx	AskCard copies its dispatch:// reference under its issue, else under the owning document
+packages/dispatch/web/src/__tests__/search-tier-route.test.tsx	enabling search starts both waits even when the words have not changed
 packages/dispatch/web/src/__tests__/sidebar.test.ts	sidebar never requests the full issue list
+packages/dispatch/web/src/api/issue-map.test.ts	a bounded refusal remains cached while the map is hidden beyond normal query collection
+packages/dispatch/web/src/api/live-socket.test.ts	a pending first RTT wait ends once on socket %s
+packages/dispatch/web/src/components/SegmentedControl.test.tsx	with %s, a press on a part calls the page's handler with that part's value
+packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx	Stop > 8: two Stop presses before React renders busy produce one request
+packages/dispatch/web/src/features/agent-view/useAgentStream.test.tsx	a drawn reply awaiting its first RTT gives missing_rtt on %s
+packages/dispatch/web/src/features/agent-view/useAgentStream.test.tsx	a reply uses its socket RTT and original draw interval when the RTT arrives %s
+packages/dispatch/web/src/features/agent-view/useAgentStream.test.tsx	an old socket heartbeat cannot complete a new socket's held reply
+packages/dispatch/web/src/features/agent-view/useAgentStream.test.tsx	an undrawn reply stays silent when its socket ends before the first RTT
+packages/dispatch/web/src/features/agent-view/useAgentStream.test.tsx	an undrawn reply times out silently and releases its first RTT wait
 packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents keeps an issue-attached legacy reply on its issue message route
 packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents loads only open issues when an optional picker is opened
 packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	Agents sends without an issue through the agent message route
@@ -8,27 +18,70 @@ packages/dispatch/web/src/features/agents/AgentsPage.test.tsx	a reply to an Asid
 packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx	a refused mark is sent once and then left alone, however often the row re-renders
 packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx	opening a broadcast marks the recipient's answers read by id, and only the session's own
 packages/dispatch/web/src/features/architecture/ArchitecturePage.test.tsx	the Not architectural… form on an Unassigned row PATCHes none with the reason
+packages/dispatch/web/src/features/conversation/ConversationTab.test.tsx	a targeted message's thread is marked read once its newest reply is on screen
+packages/dispatch/web/src/features/conversation/ConversationTab.test.tsx	on a phone, landing on a comment opens its thread dialog and reading it marks it
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	Ctrl+Enter sends while Enter, whitespace, and IME composition leave the draft intact
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a Ctrl+Enter that ends an IME composition in Safari, at keyCode 229, sends nothing
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a block cut and pasted elsewhere keeps its id in the edit's save
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a command on a plain legacy reply stays verbatim and sends no delivery
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a command overrides a targeted legacy reply's inherited delivery
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a comment that names nobody preserves /btw and omits delivery
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a direct-session reply inherits its thread delivery
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a draft naming a session and a role while no picker is open sends in the mode their state rows advertise, and reads no full list
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a legacy targeted-message reply keeps the message endpoint while a comment reply stays a comment
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	an edit whose body read fails sends nothing, its Save and its Retry each only read, and saves once a read is in
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	an unchanged edit of a comment stored with CR LF carries each block's id
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	editing a comment puts its body held to the ETag it read and never creates a delivery
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	opening the picker refetches the live agents
+packages/dispatch/web/src/features/conversation/draft-matrix.docked.test.tsx	`${HOST} · Cancel reply · ${held}`
+packages/dispatch/web/src/features/conversation/draft-matrix.edit.test.tsx	`${host.name} edit · Edit on the reader's reply in the thread, then on the comment again · ${held}`
+packages/dispatch/web/src/features/conversation/draft-matrix.edit.test.tsx	`${host.name} edit · never saved over a newer body · an edit an older page kept over the old route, which the comment holds, ends as made with no request`
+packages/dispatch/web/src/features/conversation/draft-matrix.phone-thread.test.tsx	`${HOST} · Reply on another comment, then back · ${held}`
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a change written over an edit an older page kept replaces that page's record only once the storage keeps the change
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a comment edit keeps its request through two reloads and through a reload that interrupts its Retry
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a comment edit retried after a reload sends the request its first save sent
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a kept save of an edit is held to its If-Match under a name the build before's editor never takes up, and a reload makes it again as it went out
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a kept save of an edit is kept as a write the build before lists in its Pending changes, in a record every shape of that build reads, and stays its editor's here
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a kept save whose record holds no ETag is never sent again, and is read as an edit an older page kept
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a live Send whose first attempt fails and whose retry is %s sends an over-bound mark only while its write is tried
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a live Send whose first attempt fails and whose retry is answered %s sends one measured mark from its press
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a save the build before wrote again after Dispatch refused its Retry for want of If-Match is made again by a reload, held to the ETag its edit was made against
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	a send kept with its edit as a bare comment id still restores
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	an edit an older page kept and wrote over waits with the later text where the comment holds only the body its save sent
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	an edit an older page kept stays kept through a take-up whose storage refuses every write and whose read fails or is stopped
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	an edit an older page kept, whose save went out over the old route, ends as made with no request where the comment holds it
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	an edit an older page kept, whose save went out over the old route, is never sent again where the comment does not hold it
+packages/dispatch/web/src/features/conversation/held-sends.test.ts	the composer's Check again of an edit an older page kept leaves that page's record whole while the storage refuses every write
+packages/dispatch/web/src/features/conversation/send-request.test.ts	a comment on a statement is sent with its quote and no occurrence
+packages/dispatch/web/src/features/conversation/send-request.test.ts	a reply under an ask names the ask by ask_id and no reply_to, and a reply to a comment names reply_to
+packages/dispatch/web/src/features/conversation/send-request.test.ts	a save of an edit is a PUT held to its If-Match, and a stale If-Match reads the comment to tell a lost answer from another save
+packages/dispatch/web/src/features/conversation/send-request.test.ts	an edit an older build kept only reads the comment, and a press over it is a new save held to the editor's read
+packages/dispatch/web/src/features/conversation/send-request.test.ts	an explicit comment mode leaves a delivery command in the body
+packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx	Dismiss on an expired row sends that record's dismissal and reads the list again
+packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx	reads the states of its sessions once for the whole list, not once per pending row
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	Deny on a box-approve request posts the code
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the credential request's state write	#6606
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the credential request's state write	#7045
 packages/dispatch/web/src/features/credentials/MachineLoginPage.test.tsx	ticking approve and pressing Approve sends scopes [approve] through the v1 approve route
+packages/dispatch/web/src/features/dashboard/ThreadItem.test.tsx	the reply control sends no agents read while its draft names nobody, and reads the state of a party it names
 packages/dispatch/web/src/features/delivery/WindowControl.test.tsx	a custom range applies its whole UTC days
 packages/dispatch/web/src/features/delivery/WindowControl.test.tsx	a preset calls back with that preset
 packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx	clicking Approve posts an approved review and refreshes the issue and inbox
+packages/dispatch/web/src/features/doc/AskBlockCard.test.tsx	Ask back on a project document's decision posts the clarification on the document
 packages/dispatch/web/src/features/going/ConversationView.test.tsx	Copy of an answer gives each time in it as the words it shows, never its link	#3924
 packages/dispatch/web/src/features/inbox/AskAnswerArea.test.tsx	opening the ask's @ picker reads the registry again, so a session started since the last poll is offered
+packages/dispatch/web/src/features/inbox/AskCard.test.tsx	`with markRead, the ${shape} thread is marked read once its newest reply is on screen, and not while only an older reply is`
+packages/dispatch/web/src/features/inbox/AskCard.test.tsx	`without markRead, the ${shape} thread is not marked read once its newest reply has been on screen`
+packages/dispatch/web/src/features/inbox/AskCard.test.tsx	an answer given after every reply marks the thread read through the answer once its record is on screen, and not while only the newest reply is
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	an unchanged old Inbox cache does not refetch every thread on remount
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	the people are read on the assignee control's first open and then kept, never on a render
+packages/dispatch/web/src/features/inbox/PaneDocument.test.tsx	a row left within the settle time reads no document
 packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	on a phone the item names the waiting lead document while the second is still being read
 packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	on a phone the item shows no approval state while the second document is still being read
+packages/dispatch/web/src/features/inbox/define-write.test.ts	a press after the Define settles asks Dispatch anew under a new key
+packages/dispatch/web/src/features/inbox/define-write.test.ts	a running Define belongs to its login, store, place and document version
+packages/dispatch/web/src/features/issue-map/IssueMap.test.tsx	production retries a 503 twice but never repeats the bounded map refusal
+packages/dispatch/web/src/features/issue-page/DecisionActions.test.tsx	nothing went out: a kept Change's Retry holds while the form's Send reads the document
 packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx	a value set elsewhere for Add's last entry shuts its open menu, so Add comes back with its menu closed
 packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx	a read that drops the focused row after a pin of another issue landed leaves the focus on the page's body and scrolls nothing
 packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx	a focused row under the view row that stays is placed below it, and one below it is left
@@ -39,6 +92,8 @@ packages/dispatch/web/src/features/issue-page/margin-reads.test.tsx	in Details b
 packages/dispatch/web/src/features/issue-page/margin-reads.test.tsx	with no drawer beside %s, a focus past 30 s reads the margin's asks, comments and decisions again
 packages/dispatch/web/src/features/issue-page/row-references.test.ts	a text's fifth list of keys evicts the slot asked longest ago, and keeps one just asked again
 packages/dispatch/web/src/features/issue-page/row-references.test.ts	the 65th set of keys forgets the first 64, counted from a table the row starts empty
+packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.test.tsx	the read mark (R9) > a record whose newest entry stood on screen under a second sends no mark, and once it stood a second one, with the thread's id and the newest entry's time
+packages/dispatch/web/src/features/issue/ChildrenTab.test.tsx	a hidden Children tab does not read its first child's map until it becomes visible
 packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage copies the issue key on click, its reference on a modifier click, and the Spec's reference at the shown version
 packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage does not mount an image as the hidden Spec document
 packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage does not save after a label is toggled off and back on
@@ -52,10 +107,28 @@ packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage ignores
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage retries a failed drained title before sending the queued route
 packages/dispatch/web/src/features/issue/parent-status/status-writers.test.tsx	every status writer of the page asks > `the header's ${name}, held while its question checks, keeps the focus and sends nothing more`
 packages/dispatch/web/src/features/issue/parent-status/status-writers.test.tsx	every status writer of the page asks > the issues table's New epic, over an issue in work, before its create
+packages/dispatch/web/src/features/margin/DecisionCard.test.tsx	nothing went out: a kept Change's Retry on the card holds while its form's Send reads the document
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	a press in the document leaves the hold armed while the layout reported is another document's
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	a press in the document takes over once the document has reported an empty layout
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	a relayout that scrolls the margin twice leaves the hold alone
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	a relayout's own scroll that lands after a long task leaves the hold alone
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	a scroll the margin did not perform, with nothing having changed, ends the hold
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	a stream of scrolls after one relayout does not slide the window along
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	a text update in the margin keeps its anchoring scroll from taking over
+packages/dispatch/web/src/features/margin/Margin.landing.test.tsx	the margin stops correcting a linked card once the reader scrolls the margin
 packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	Composer posts a document ask and comment to the artifact routes
 packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	edit Composer saves the text in the field at Save time, not the text of the last render
+packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	the margin's own re-send carries what the reader typed while it waited
 packages/dispatch/web/src/features/margin/ThreadCard.test.tsx	a document-owned comment thread posts its inline reply to the artifact route
+packages/dispatch/web/src/features/margin/ThreadCard.test.tsx	an expanded thread is marked read once its newest reply has been on screen
 packages/dispatch/web/src/features/priorities/IssuePriorityLine.test.tsx	a close writes the revision the draft was drawn from, though the issue was read again while it was open
+packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx	the keyboard moves a priority one place, as the drag does
+packages/dispatch/web/src/features/priorities/PriorityDescription.test.tsx	closing the editor while a write waits for the typing to rest writes it
+packages/dispatch/web/src/features/priorities/PriorityDescription.test.tsx	leaving the editor writes what it holds at once
+packages/dispatch/web/src/features/priorities/PriorityDescription.test.tsx	the page going while a write waits for the typing to rest writes it, once
+packages/dispatch/web/src/features/project/IssuesTable.test.tsx	a Finish whose writes sent again outlast the bound together, each sent within it, keeps its press live
+packages/dispatch/web/src/features/project/IssuesTable.test.tsx	ancestor reads have one retry policy rather than multiplying inner and outer retries
+packages/dispatch/web/src/features/project/IssuesTable.test.tsx	the open table read waits behind an unanswered Board move
 packages/dispatch/web/src/features/refs/Unfurl.test.tsx	Unfurl shows an issue's title and status from its summary, without the full issue read
 packages/dispatch/web/src/features/refs/Unfurl.test.tsx	Unfurl trims terminal punctuation before resolving a GitHub reference
 packages/dispatch/web/src/features/refs/Unfurl.test.tsx	Unfurl unfurls a dispatch ask reference with the question, reading no issue
@@ -67,4 +140,19 @@ packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an ask
 packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an issue warms the full issue and its spec text, which the hover card shows
 packages/dispatch/web/src/features/refs/reference-target.test.ts	hovering an issue's document warms its issue summary and its text, not the full issue
 packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx	offers words that matched nothing as a new issue and writes nothing until it is pressed
+packages/dispatch/web/src/features/settings/AgentTokensSection.test.tsx	a lost read-only mint is replaced by a read-only token
+packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx	a page still in use after a navigation began reloads for its next chunk failure
 packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx	warms the headless Markdown renderer once after the first paint
+packages/dispatch/web/src/features/threads/useMarkThreadRead.test.tsx	an owner with more unread threads than its set holds watches every thread
+packages/dispatch/web/src/features/writes/PendingWritesIndicator.test.tsx	`a kept save of an edit ${left} stays out of this build's Pending changes, pressed and taken up again`
+packages/dispatch/web/src/lib/browser-timings.test.ts	a live Send's own row, which keeps its id after storage, is saved once it names its stored message and is not held
+packages/dispatch/web/src/lib/browser-timings.test.ts	an Inbox first screen whose first row, %s, is drawn again before Chromium reports it keeps the first paint
+packages/dispatch/web/src/lib/browser-timings.test.ts	the %s pane's Send and %s reply are timed only in their own visible session
+packages/dispatch/web/src/lib/first-screen-remounted.test.ts	a live first screen where %s reports the first front paint
+packages/dispatch/web/src/lib/first-screen-scrolled.test.ts	a first screen whose main content scrolls away %s keeps its Element Timing paint
+packages/dispatch/web/src/lib/named-answer-scrolled.test.ts	a named answer whose completion never draws on screen gives no mark
+packages/dispatch/web/src/lib/named-answer-scrolled.test.ts	a named answer whose completion the page scrolls away after it draws keeps its mark
+packages/dispatch/web/src/lib/named-press-live-first.test.ts	a named comment whose saved row a live update drew before the POST answered still gives its mark
+packages/dispatch/web/src/lib/timing-bound.test.ts	a first screen with no draw at its bound sends one over-bound mark there only on a page still shown (%s)
+packages/dispatch/web/src/lib/timing-bound.test.ts	a first screen's bound counts from its start, not from its watcher (%s)
+packages/dispatch/web/src/lib/timing-bound.test.ts	a frame bound saved before the bound and still waiting for its paint there is sent as the measured draw

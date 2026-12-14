@@ -1,9 +1,34 @@
+packages/dispatch/e2e/acceptance/answered-decisions.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/answered-decisions.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/answered-decisions.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/answered-decisions.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/answered-decisions.sh	sleep 0.1
 packages/dispatch/e2e/acceptance/block-graph.sh	sleep 2
+packages/dispatch/e2e/acceptance/decision-nodes.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/decision-nodes.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/decision-nodes.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/decision-nodes.sh	sleep 1
+packages/dispatch/e2e/acceptance/decision-nodes.sh	sleep 1
+packages/dispatch/e2e/acceptance/document-delete.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/document-delete.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/document-delete.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/document-delete.sh	sleep 1
+packages/dispatch/e2e/acceptance/document-delete.sh	sleep 1
 packages/dispatch/e2e/acceptance/graph-sizing.sh	sleep 0.2
 packages/dispatch/e2e/acceptance/graph-sizing.sh	sleep 0.2
 packages/dispatch/e2e/acceptance/graph-sizing.sh	sleep 0.2
 packages/dispatch/e2e/acceptance/graph-store.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/lib-baseline.sh	sleep 0.2
+packages/dispatch/e2e/acceptance/lib-baseline.sh	sleep 1
+packages/dispatch/e2e/acceptance/lib-processes.sh	sleep 0.5
 packages/dispatch/e2e/acceptance/node-projects.sh	sleep 1
+packages/dispatch/e2e/acceptance/node-visibility-census-lib.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/node-visibility-census-lib.sh	sleep 1
+packages/dispatch/e2e/acceptance/node-visibility-census-lib.sh	sleep 1
+packages/dispatch/e2e/acceptance/node-visibility-census.sh	sleep 1
+packages/dispatch/e2e/acceptance/node-visibility-census.sh	sleep 1
+packages/dispatch/e2e/acceptance/node-visibility-census.sh	sleep 5
+packages/dispatch/e2e/acceptance/node-visibility-census.sh	sleep 5
 packages/dispatch/e2e/acceptance/omp-roundtrip.sh	sleep 0.1
 packages/dispatch/e2e/acceptance/omp-roundtrip.sh	sleep 0.1
 packages/dispatch/e2e/acceptance/omp-roundtrip.sh	sleep 0.1
@@ -18,9 +43,27 @@ packages/dispatch/e2e/acceptance/outside-agent-public.sh	sleep 10
 packages/dispatch/e2e/acceptance/outside-agent-public.sh	sleep 3
 packages/dispatch/e2e/acceptance/outside-agent-tailnet.sh	sleep 10
 packages/dispatch/e2e/acceptance/outside-path-reach.sh	results=$( round=0 while [ "$round" -lt "$rounds" ]; do if [ "$round" -gt 0 ]; then sleep 6 || echo 'rounds not spread' fi index=0 while [ "$index" -le "$count" ]; do probe "$index" "$round" & index=$((index + 1)) done round=$((round + 1)) done wait )
+packages/dispatch/e2e/acceptance/premortem-risks.sh	sleep 0.5
+packages/dispatch/e2e/acceptance/priority-page-lab.sh	sleep 1
+packages/dispatch/e2e/acceptance/priority-page-lab.sh	sleep 2
 packages/dispatch/e2e/acceptance/replace-blocks.sh	sleep 0.2
 packages/dispatch/e2e/acceptance/replace-blocks.sh	sleep 0.5
 packages/dispatch/e2e/acceptance/replace-blocks.sh	sleep 2
+packages/dispatch/e2e/acceptance/restore-redirects.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/seed-decisions.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/seed-decisions.sh	sleep 0.1
+packages/dispatch/e2e/acceptance/seed-decisions.sh	sleep 0.1
 packages/dispatch/e2e/acceptance/with-harness.sh	sleep 1
 packages/dispatch/e2e/acceptance/write-guards.sh	sleep 0.25
+packages/dispatch/e2e/acceptance/writer-refusals.sh	sleep 0.2
+packages/dispatch/e2e/acceptance/writer-refusals.sh	sleep 0.2
+packages/dispatch/e2e/acceptance/writer-refusals.sh	sleep 0.25
+packages/dispatch/e2e/document-delete.sh	sleep 0.5	#7089
+packages/dispatch/e2e/document-delete.sh	sleep 0.5	#7089
+packages/dispatch/e2e/document-delete.sh	sleep 0.5	#7089
+packages/dispatch/e2e/document-delete.sh	sleep 1	#7089
+packages/dispatch/e2e/document-delete.sh	sleep 1	#7089
 packages/dispatch/e2e/run-broker.sh	sleep 0.5
+packages/dispatch/e2e/writer-refusals.sh	sleep 0.2	#7089
+packages/dispatch/e2e/writer-refusals.sh	sleep 0.2	#7089
+packages/dispatch/e2e/writer-refusals.sh	sleep 0.25	#7089

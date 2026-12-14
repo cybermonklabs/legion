@@ -1,1 +1,3 @@
 packages/dispatch/web/src/features/refs/MarkdownBody.test.tsx	a body drawn with chips keeps the punctuation after a chip against it, on its line	#3924
+packages/dispatch/web/src/features/search/blocks/ChartBlock.test.tsx	a bar chart draws a bar per point, in order, each from 0 to its value on its axis's scale, under its place's label	#3924
+packages/dispatch/web/src/features/search/blocks/ChartBlock.test.tsx	a line chart draws a point per value, in order, each at its value on its axis's scale, joined by one line	#3924
