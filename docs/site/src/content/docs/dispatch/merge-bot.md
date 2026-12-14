@@ -83,6 +83,12 @@ A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
 
+In stage and land mode the issue's design gate is a readiness fact as well. The bot reads the
+daemon's published verdict under `DISPATCH_MERGE_BOT_GATE_ABSENT` when it builds a group, when a
+staging run ends and before each queue entry. A head whose gate does not read open stays out of
+the group as `design_gate_not_open`, so the next staging leaves it out rather than testing the
+same group again.
+
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)
 in stage-mode proposals. [SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go)

@@ -250,22 +250,15 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if err != nil {
 		return fmt.Errorf("member #%d person order is unreadable: %w", member.Number, err)
 	}
-	results := IssueResults{Read: true}
-	if !Ready(s.Repo, pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+	if !Ready(s.Repo, pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 		return fmt.Errorf("member #%d is not ready", member.Number)
 	}
-	if pr.Rank.HasIssue {
-		if !b.designGateReady(ctx, s.Repo, pr.Rank.IssueKey, member) || b.Results == nil {
-			return fmt.Errorf("member #%d design gate is not ready", member.Number)
-		}
-		bases := mergewindow.BaseHeads(seen.snapshot)
-		results, err = b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, member.Head, s.Repo, bases[pr.BaseRef])
-		if err != nil {
-			return err
-		}
+	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef])
+	if err != nil {
+		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	}
-	if !Ready(s.Repo, pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
-		return fmt.Errorf("member #%d issue results are not ready", member.Number)
+	if r := Ready(s.Repo, pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		return fmt.Errorf("member #%d is not ready: %s", member.Number, r.Reason)
 	}
 	return nil
 }

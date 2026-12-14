@@ -22,6 +22,12 @@ func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot
 	b.latest[repo] = evaluated{snapshot: snapshot, evaluation: evaluation}
 }
 
+// RecordGroupForTest records the group the latest evaluation builds, as each step's recheck does.
+func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
+	b.init()
+	return b.recordGroup(ctx, repo, b.latest[repo])
+}
+
 func ExpireStagingRefusalLogForTest(b *Bot, repo string) {
 	b.stagingLogs.mu.Lock()
 	defer b.stagingLogs.mu.Unlock()
