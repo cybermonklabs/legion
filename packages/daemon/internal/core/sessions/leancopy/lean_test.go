@@ -19,7 +19,8 @@ func TestLean_effect_decode_encode(t *testing.T) { codec.Check(t, "Sessions.effe
 func TestLean_limits_decode_encode(t *testing.T) { codec.Check(t, "Sessions.limits_decode_encode") }
 
 var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Sessions.Proofs", Names: []string{
-	"Sessions.c5_waits", "Sessions.no_idle_pod_stop", "Sessions.relaunch_started_wanted",
+	"Sessions.c5_waits", "Sessions.no_idle_pod_stop",
+	"Sessions.relaunch_only_desired", "Sessions.relaunch_started_wanted",
 	"Sessions.slot_holders_justified", "Sessions.late_admission_returned", "Sessions.backlog_starts_nothing",
 	"Sessions.kept_volume_kept",
 	"Sessions.Witness.restoring_justified", "Sessions.Witness.only_then_admits",
@@ -27,6 +28,11 @@ var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Sessions.P
 
 func TestLean_c5_waits(t *testing.T)         { proofs.Check(t, "Sessions.c5_waits") }
 func TestLean_no_idle_pod_stop(t *testing.T) { proofs.Check(t, "Sessions.no_idle_pod_stop") }
+func TestLean_relaunch_only_desired(t *testing.T) {
+	proofs.Check(t, "Sessions.relaunch_only_desired")
+}
+
+// Clause 1 of RelaunchOnlyDesired.
 func TestLean_relaunch_started_wanted(t *testing.T) {
 	proofs.Check(t, "Sessions.relaunch_started_wanted")
 }

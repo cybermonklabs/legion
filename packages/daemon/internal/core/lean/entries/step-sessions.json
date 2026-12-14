@@ -65,6 +65,11 @@
       "test": "TestLean_relaunch_started_wanted"
     },
     {
+      "name": "Sessions.relaunch_only_desired",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_relaunch_only_desired"
+    },
+    {
       "name": "Sessions.slot_holders_justified",
       "module": "Cores.Sessions.Proofs",
       "test": "TestLean_slot_holders_justified"
