@@ -1429,13 +1429,12 @@ fetch_source_heads() {
 # imports the new HEAD and snapshots against its tree. git writes the commit's own trees loose, so
 # the command reads from the pack only what the commit's diff reaches there: describedArgs reads
 # the commits of the fetch's new refs, and adoptionArgs the old tree of third_file's directory,
-# which no earlier commit of the copy changed (the walk file's tree is loose since the handoff
-# commit, so a second commit of it would read nothing from the pack). Each commit is
+# which no earlier commit of the copy changed (the walk file's tree is loose since the commit before
+# describedArgs, so a second commit of it would read nothing from the pack). Each commit is
 # one id on every copy whose HEAD was one commit before it. Its setup verdict holds when the commit
-# exits 0 and HEAD moved to a child of the HEAD before it; committed and commit_body keep its id and
-# its text without the parent line, by copy and command, for the verdicts that compare the copies'
-# commits.
-declare -A committed=() commit_body=()
+# exits 0 and HEAD moved to a child of the HEAD before it; committed keeps its id, by copy and
+# command, for the verdict that compares the R10 copies' commit ids.
+declare -A committed=()
 commit_before() {
   local copy=$1 dir=$2 command=$3 file=$4 before after parent status want
   want="exit 0, HEAD moved to a new commit whose parent is the HEAD before it"
@@ -1452,7 +1451,6 @@ commit_before() {
   echo "exit $status; HEAD $before before, $after after: $(setup_git -C "$dir" log -1 --format='tree %T, author %an <%ae> %aI, committer %cn <%ce> %cI' 2>&1)"
   if [ "$status" -eq 0 ] && [ "$after" != "$before" ] && [ "$parent" = "$before" ]; then
     committed[$copy/$command]=$after
-    commit_body[$copy/$command]=$(setup_git -C "$dir" cat-file commit HEAD | grep -v '^parent ')
     verdict "setup $copy commit before $command" pass "exit 0, HEAD moved from $before to $after, its child" "$want"
   else
     verdict "setup $copy commit before $command" fail "exit $status, HEAD $before before, $after after, whose parent is $parent" "$want"
@@ -1480,7 +1478,7 @@ import_rows() {
 # pushed keeps the commit each copy pushed.
 declare -A pushed=()
 jj_rows() {
-  local copy=$1 dir=$2 jj=$3 shared=$4
+  local copy=$1 dir=$2 jj=$3
   echo
   say "== the jj rows on the $copy copy, with $jj ($("$jj" --version 2>&1))"
   cd "$dir" || {
@@ -1500,10 +1498,10 @@ jj_rows() {
 }
 
 if going; then
-  jj_rows image "$ws" "$image_jj" "$clone"
+  jj_rows image "$ws" "$image_jj"
 fi
 if going; then
-  jj_rows control "$control_ws" "$control_jj" "$control_clone"
+  jj_rows control "$control_ws" "$control_jj"
 fi
 
 if going; then

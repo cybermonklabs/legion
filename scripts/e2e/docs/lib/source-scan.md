@@ -159,9 +159,9 @@ The row that asks for no finding matches this table by file and finding, not by 
 | `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:497`) holds that text, which `single_quoted` quotes for `:499`'s bare `printf`. |
 | `scripts/e2e/pack-memory-probe.sh:505` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh:505` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
-| `scripts/e2e/pack-memory-probe.sh:1473` | `JJ_RANDOMNESS_SEED` | `$seed` is `import_rows`'s fifth argument (`:1468`), which its one caller gives as `203` (`:1555`). |
-| `scripts/e2e/pack-memory-probe.sh:1476` | `JJ_RANDOMNESS_SEED` | `$((seed + 1))`, one past the fixed seed of `:1473`. |
-| `scripts/e2e/pack-memory-probe.sh:1651` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1620`, `:1642`). |
+| `scripts/e2e/pack-memory-probe.sh:1471` | `JJ_RANDOMNESS_SEED` | `$seed` is `import_rows`'s fifth argument (`:1466`), which its one caller gives as `203` (`:1553`). |
+| `scripts/e2e/pack-memory-probe.sh:1474` | `JJ_RANDOMNESS_SEED` | `$((seed + 1))`, one past the fixed seed of `:1471`. |
+| `scripts/e2e/pack-memory-probe.sh:1649` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1618`, `:1640`). |
 | `scripts/e2e/lib/pane-user-box.sh:276` | `LEGION_E2E_PG_DSN` | The value is `postgres://<daemon user>@127.0.0.1:5432/<daemon user>`, the loopback address of the cluster that `pane_user_box_provision` makes in its throwaway container, with a user and a database and no password; the daemon's password is only in that user's `~/.pgpass` (`:234`), and `pane_user_box_become_the_daemon_user` passes the URL through `sudo … env`, whose arguments carry a name across sudo's environment reset. |
 
 ## The line reader

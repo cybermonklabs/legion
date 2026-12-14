@@ -360,3 +360,61 @@ func TestEverySendOfTheTaskThatCarriedTheStartCommandCarriesItAgain(t *testing.T
 		})
 	}
 }
+
+// gatedMarkHarness is markedHarness whose raise of the mark waits for release, so a test can
+// decide an event between the acknowledged prompt that carried the start command and the
+// acknowledgement's own decision.
+func gatedMarkHarness(t *testing.T, mark *branchMark) (*harness, chan string, chan struct{}) {
+	t.Helper()
+	entered, release := make(chan string, 4), make(chan struct{}, 4)
+	h := newHarnessOf(t, queuedClaim())
+	h.deps.BranchStarted = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+		return mark.generation >= d.Generation, nil
+	}
+	h.deps.MarkBranchStarted = func(_ context.Context, _ Claim, d Delivery) error {
+		entered <- d.ID
+		<-release
+		mark.writes = append(mark.writes, len(h.prompts()))
+		mark.generation = max(mark.generation, d.Generation)
+		return nil
+	}
+	h.restart()
+	h.reach(StateReady)
+	return h, entered, release
+}
+
+// A relaunch decided between the acknowledged prompt that carried the start command and that
+// acknowledgement's decision keeps the task, and the task goes to the new process with the
+// command: no agent ran the prompt that carried it, and the mark it raised now stands.
+func TestATaskARelaunchKeptStillCarriesTheStartCommand(t *testing.T) {
+	mark := &branchMark{}
+	h, entered, release := gatedMarkHarness(t, mark)
+	if err := h.m.Handle(h.ctx, nextChangeTask()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the mark's raise after the acknowledged prompt", entered)
+	if first := h.prompts(); len(first) != 1 || !opensWith(first[0].Message, startCommand) {
+		t.Fatalf("the first send was %+v, want the task with its start command", first)
+	}
+	generation := h.claimOf(h.m).Generation
+	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Handle(h.ctx, RequestResume{Claim: testToken, By: SuspendedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	release <- struct{}{}
+	h.settle(h.m)
+	if now := h.claimOf(h.m).Generation; now == generation {
+		t.Fatalf("the relaunch left the claim at generation %d, want a new one", now)
+	}
+	h.reach(StateReady)
+
+	prompts := h.prompts()
+	if len(prompts) < 2 {
+		t.Fatalf("prompts %+v, want the task sent again to the new process", prompts)
+	}
+	if again := prompts[len(prompts)-1]; !opensWith(again.Message, startCommand) {
+		t.Fatalf("the task went again to the new process as %q, want it to open with %s", again.Message, startCommand)
+	}
+}

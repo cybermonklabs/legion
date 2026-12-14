@@ -4089,17 +4089,17 @@ describe("start settings controls", () => {
       ],
     },
     {
-      title: "a seed from a function's argument (pack-memory-probe.sh:1473)",
+      title: "a seed from a function's argument (pack-memory-probe.sh:1471)",
       lines: ['measure "$copy" "$@" --env "JJ_RANDOMNESS_SEED=$seed" -- "$jj"'],
       names: ["2: JJ_RANDOMNESS_SEED"],
     },
     {
-      title: "a seed from arithmetic (pack-memory-probe.sh:1476)",
+      title: "a seed from arithmetic (pack-memory-probe.sh:1474)",
       lines: ['measure "$copy" --env "JJ_RANDOMNESS_SEED=$((seed + 1))" -- "$jj"'],
       names: ["2: JJ_RANDOMNESS_SEED"],
     },
     {
-      title: "a seed in a subshell (pack-memory-probe.sh:1651)",
+      title: "a seed in a subshell (pack-memory-probe.sh:1649)",
       lines: ['(cd "$cwd" && measure "$copy" --env "JJ_RANDOMNESS_SEED=$((300 + n))" -- "$jj")'],
       names: ["2: JJ_RANDOMNESS_SEED"],
     },

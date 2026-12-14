@@ -4433,14 +4433,17 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	return false, nil
 }
 
-// keepCarried marks the pending task carried (StartAt.Carried) where an acknowledged prompt of it
-// carried the start command, whatever the fence then does with the acknowledgement: the issue's
-// mark stands from that prompt on, so a send that read it would carry the command no more, and a
-// task of the same generation pending on this claim is the task the prompt carried, under its id
-// or one a re-queue gave it. It reaches the store with the delivery's next write (unsaved).
+// keepCarried marks the pending task carried (StartAt.Carried) where an acknowledged prompt
+// carried the start command, whatever the fence then does with the acknowledgement and whatever
+// relaunch came between: the issue's mark stands from that prompt on, so a send that read it
+// would carry the command no more, and the pending task is the one the prompt carried, under its
+// id or the one a take-back or a relaunch gave it. A task that replaced it while its send was in
+// flight is marked too, and carries the command a second time, which moves nothing in a working
+// copy already at the branch (workspace.StartAtBranch). It reaches the store with the delivery's
+// next write (unsaved).
 func (m *Machine) keepCarried(ev PromptAcked) {
 	p := m.claim.Pending
-	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried || ev.Generation != m.claim.Generation {
+	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried {
 		return
 	}
 	p.StartAt.Carried = true

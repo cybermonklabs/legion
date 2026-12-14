@@ -275,7 +275,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 // The claim the fixture holds was last given an entry of the generation before and holds a task of
 // it alone, and the issue holds its slot with no start queued, so the pass's repair of a slot
 // whose worker has no task sends the role the work of the entry its run stands on (workflow's
-// SendOwedEntry). No start at the branch has run in the change's generation, so no start that
+// SendOwedEntry). No task has carried the start at the branch in the change's generation, so no start that
 // named the branch ever reached the worker, and the working copy it would work on is the
 // generation that merged.
 func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
@@ -304,7 +304,7 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 }
 
 // A later entry of the same role in a next change starts its worker on the working copy it holds,
-// naming no place (record.StartAt), once the change's start at the branch has run.
+// naming no place (record.StartAt), once a task of the change has carried the start at the branch.
 //
 // The fixture is a walk that has given the implementer alone a task in the change's generation:
 // the change's first entry ran — its claim was given that entry and took its task, and the
@@ -387,7 +387,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 
 // The return of a parent on its next change out of awaiting_children (workflow's
 // ReturnFromChildren) starts its worker's working copy at the issue's branch (record.StartAt)
-// where no start at the branch has run in the change's generation, whichever way the parent came
+// where no task has carried the start at the branch in the change's generation, whichever way the parent came
 // to wait. The rule it replaced named the branch at the gate's opening alone, so the return's
 // start, a start of its own on an entry of its own, named none, and the worker worked on the
 // generation that merged.
@@ -398,7 +398,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 //   - the admission pass finds the change's first start written and waiting for a slot, and ends
 //     it undelivered (workflow's StopForChildren);
 //   - the admission pass finds the worker in the middle of its phase, its task queued to its claim
-//     and its start at the branch refused by the shim, so no mark stands, and retires that task
+//     and no prompt carrying its start command acknowledged, so no mark stands, and retires that task
 //     (StopForChildren's retire_task);
 //   - the operator's retry of the stopped worker meets the open child, and the retry holds the
 //     phase for it (workflow's retryPhase).
@@ -432,17 +432,17 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 			spPass(t, pool, admission)
 			return admission
 		}},
-		{name: "the pass retired a task whose start at the branch the shim refused", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
+		{name: "the pass retired a task that no acknowledged prompt carried the start of", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 			admission := quiet(t, 1)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)
 			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry)
-			// The change's first task, queued to the claim and held there, since the shim refused
-			// its start at the branch: the owning architect was told, and nothing marked the start.
+			// The change's first task, queued to the claim and held there: no prompt carrying its
+			// start command was acknowledged, so nothing marked the start.
 			if _, err := pool.Exec(context.Background(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at,
 				generation, phase, entry, start_at) values ($1, 'outbox:21', $2, $3, $4, $5, $6, $7)`,
 				string(token), firstEntryTask(parent), fixedNow, int64(changeGeneration), string(phase.Implementing), int64(seededEntry),
-				`{"bookmark": "`+claim.IssueBranch(parent)+`", "base": "`+changeBase+`", "told": true}`); err != nil {
+				`{"bookmark": "`+claim.IssueBranch(parent)+`", "base": "`+changeBase+`"}`); err != nil {
 				t.Fatalf("record the task the claim %s holds: %v", token, err)
 			}
 			seedMirrorChild(t, pool, child, "backlog", parent)
@@ -489,7 +489,7 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 					parent, starts, role, seededEntry+1, changeGeneration)
 			}
 			if got, want := starts[0].StartAt, branchStart(parent); got == nil || *got != want {
-				t.Fatalf("the return's start of %s starts its working copy at %+v, want %+v: no start at the branch has run in generation %d",
+				t.Fatalf("the return's start of %s starts its working copy at %+v, want %+v: no task has carried the start at the branch in generation %d",
 					parent, got, want, changeGeneration)
 			}
 		})
