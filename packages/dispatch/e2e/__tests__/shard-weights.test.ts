@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 
 import { titleSeparator } from "../configurations";
-import { rowTimes, weightsOf } from "../tools/shard-weights";
+import { mainArtifacts, rowTimes, weightsOf } from "../tools/shard-weights";
 
 /** A report of one file, `a.e2e.ts`, whose rows ran in `chromium` with the durations given, in
  *  milliseconds, one attempt per entry. */
@@ -154,4 +154,26 @@ test("a row's titles stay whole in its key: a newline in a row's or a describe's
       },
     },
   });
+});
+
+test("main's artifacts are read past the tenth page, to the first page of fewer than a hundred", () => {
+  const artifact = (id: number, branch: string) => ({
+    id,
+    expired: false,
+    workflow_run: { id, head_branch: branch, head_sha: `commit-${id}` },
+  });
+  const pages: number[] = [];
+  const found = [
+    ...mainArtifacts((page) => {
+      pages.push(page);
+      return {
+        artifacts:
+          page <= 10
+            ? Array.from({ length: 100 }, (_, index) => artifact(page * 1_000 + index, "feature"))
+            : [artifact(11_000, "gh-readonly-queue/main/pr-1"), artifact(11_001, "main")],
+      };
+    }),
+  ];
+  expect(found.map(({ run }) => run)).toEqual([11_000, 11_001]);
+  expect(pages).toEqual(Array.from({ length: 11 }, (_, index) => index + 1));
 });

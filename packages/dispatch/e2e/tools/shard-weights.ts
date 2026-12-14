@@ -221,11 +221,6 @@ type Artifact = {
   } | null;
 };
 
-/** How many pages of a hundred artifacts the listing reads at most before it gives up: a pull
- *  request's run uploads the same artifact for its own lane, and those are most of the list -
- *  on 2026-11-22 the newest hundred held eleven of main's runs. */
-const pagesAtMost = 10;
-
 /** A run's merged report artifact: its id, the run that uploaded it and the commit that run ran. */
 type RunArtifact = { readonly commit: string; readonly id: number; readonly run: number };
 
@@ -241,12 +236,13 @@ function artifactPage(reach: Reach, page: number): { readonly artifacts: readonl
   );
 }
 
-/** Main's merged report artifacts in GitHub's newest-first order; fetch pages only as needed. */
+/** Main's merged report artifacts in GitHub's newest-first order. It fetches pages only as needed,
+ *  and the list ends at the first page of fewer than a hundred. */
 export function* mainArtifacts(
   listPage: (page: number) => { readonly artifacts: readonly Artifact[] } = (page) =>
     artifactPage(hostReach, page)
 ): Generator<MainArtifact> {
-  for (let page = 1; page <= pagesAtMost; page += 1) {
+  for (let page = 1; ; page += 1) {
     const { artifacts } = listPage(page);
     for (const artifact of artifacts) {
       const run = artifact.workflow_run;
@@ -402,8 +398,8 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
     }
     if (artifacts.length < count) {
       throw new Stop(
-        `the newest ${pagesAtMost * 100} ${artifactName} artifacts hold ${artifacts.length} of ` +
-          `main's full-lane runs, fewer than the ${count} asked for: ask for fewer`,
+        `the ${artifactName} artifacts hold ${artifacts.length} of main's full-lane runs, ` +
+          `fewer than the ${count} asked for: ask for fewer`,
         1
       );
     }

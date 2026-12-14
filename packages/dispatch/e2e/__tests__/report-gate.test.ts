@@ -1,5 +1,5 @@
 // Job: Check which Playwright report rows report-gate.ts resolves and judges as violations.
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,7 @@ import {
   recordMain,
 } from "../tools/report-gate";
 import { mainArtifacts } from "../tools/shard-weights";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { type BoundName, runBounded } from "./bounded-subprocess";
 
 const dispatch = fileURLToPath(new URL("../..", import.meta.url));
 const fixtures = fileURLToPath(new URL("./fixtures/report-gate", import.meta.url));
@@ -48,25 +48,25 @@ function stage(root: string, names: readonly string[] = []) {
   for (const name of names) copyFileSync(join(fixtures, name), join(source, name));
   for (const name of ["slow-rows.txt", "timeouts.txt"]) writeFileSync(join(lists, name), "");
   writeJSON(record, { rows: {} });
-  return { source, lists, record };
+  return { source, lists, record, listingBound: "fixturePlaywright" as const };
 }
 
 function writeJSON(path: string, data: unknown) {
   writeFileSync(path, JSON.stringify(data));
 }
 
-function run(argv: string[], cwd = dispatch, env = {}) {
+function run(bound: BoundName, argv: string[], cwd = dispatch, env = {}) {
   return runBounded({
     argv,
-    bound: "short",
+    bound,
     cwd,
     env: { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, ...env },
     from: import.meta.url,
   });
 }
 
-async function checked(argv: string[], cwd = dispatch) {
-  const result = await run(argv, cwd);
+async function checked(bound: BoundName, argv: string[], cwd = dispatch) {
+  const result = await run(bound, argv, cwd);
   expect(result.code, result.stdout + result.stderr).toBe(0);
   return result.stdout.trim();
 }
@@ -116,8 +116,7 @@ function directory(root: string, ...inputs: Report[]) {
   return parent;
 }
 
-function sample(code = 'test("the row", () => {});') {
-  const root = makeScratch();
+function sample(code = 'test("the row", () => {});', root = makeScratch()) {
   const options = stage(root);
   writeFileSync(join(options.source, casesFile), importTest + code);
   return { root, options };
@@ -159,35 +158,36 @@ function refuses(verdict: Result, ...messages: string[]) {
 let inventoryReport: string;
 let inventoryVerdict: Result;
 let expected: Pair[];
-beforeAll(
-  async () => {
-    requireHostTools("jq");
-    const inventoryOptions = stage(scratch, files);
-    inventoryReport = join(scratch, "report.json");
-    const runResult = await run([
-      "bunx",
-      "playwright",
-      "test",
-      "--config",
-      join(inventoryOptions.source, "playwright.config.ts"),
-      "--project=*",
-      "--reporter=json",
-    ]);
-    expect(runResult.code, runResult.stdout + runResult.stderr).toBe(0);
-    writeFileSync(inventoryReport, runResult.stdout);
-    const keys = await checked([
-      "jq",
-      "-r",
-      "-f",
-      join(fixtures, "expected-keys.jq"),
-      inventoryReport,
-    ]);
-    expected = keys.split("\n").map((line) => JSON.parse(line) as Pair);
-    expect(expected.length).toBeGreaterThan(0);
-    inventoryVerdict = await judgeReport(inventoryReport, inventoryOptions);
-  },
-  rowLimit("short", "short", "listing")
-);
+let inventoryOptions: GateOptions;
+beforeAll(async () => {
+  requireHostTools("jq");
+  inventoryOptions = stage(scratch, files);
+  inventoryReport = join(scratch, "report.json");
+  const runResult = await run("fixturePlaywright", [
+    "bunx",
+    "playwright",
+    "test",
+    "--config",
+    join(inventoryOptions.source, "playwright.config.ts"),
+    "--project=*",
+    "--reporter=json",
+  ]);
+  expect(runResult.code, runResult.stdout + runResult.stderr).toBe(0);
+  writeFileSync(inventoryReport, runResult.stdout);
+  const keys = await checked("harnessChild", [
+    "jq",
+    "-r",
+    "-f",
+    join(fixtures, "expected-keys.jq"),
+    inventoryReport,
+  ]);
+  expected = keys.split("\n").map((line) => JSON.parse(line) as Pair);
+  expect(expected.length).toBeGreaterThan(0);
+});
+
+beforeAll(async () => {
+  inventoryVerdict = await judgeReport(inventoryReport, inventoryOptions);
+});
 
 test("the resolver accounts for every passing row of the report", () => {
   inventory(
@@ -206,23 +206,19 @@ test("inventory plant: a dropped passing row is named by the comparison", () => 
   expect(() => inventory(expected, kept, [])).toThrow(`${removed.join(" in ")}: 0 matches`);
 });
 
-test(
-  "inventory plant: removing a fixture file from the listing names all its keys",
-  async () => {
-    const options = stage(
-      makeScratch(),
-      files.filter((file) => file !== titlesFile)
-    );
-    const verdict = await judgeReport(inventoryReport, { ...options, earlierTree: true });
-    inventory(expected, observations(verdict.resolved), observations(verdict.passedOver));
-    const missing = expected.filter(([key]) => key.includes(titlesFile));
-    expect(missing).toHaveLength(12);
-    expect(observations(verdict.passedOver).sort()).toEqual(missing.sort());
-    for (const [key] of missing) expect(text(verdict)).toContain(key);
-    succeeds(verdict);
-  },
-  rowLimit("listing")
-);
+test("inventory plant: removing a fixture file from the listing names all its keys", async () => {
+  const options = stage(
+    makeScratch(),
+    files.filter((file) => file !== titlesFile)
+  );
+  const verdict = await judgeReport(inventoryReport, { ...options, earlierTree: true });
+  inventory(expected, observations(verdict.resolved), observations(verdict.passedOver));
+  const missing = expected.filter(([key]) => key.includes(titlesFile));
+  expect(missing).toHaveLength(12);
+  expect(observations(verdict.passedOver).sort()).toEqual(missing.sort());
+  for (const [key] of missing) expect(text(verdict)).toContain(key);
+  succeeds(verdict);
+});
 
 test("a merged report's rows are its passing results, pooled over projects and retries, a failed attempt counting for nothing", async () => {
   const rows = passingRows(await readReport(green));
@@ -266,23 +262,19 @@ test("a merged report's rows are its passing results, pooled over projects and r
   expect(pooledRetry.maxMs).toBe(25_000);
 });
 
-test(
-  "a row with no passing result is judged by no rule",
-  async () => {
-    const { root, options } = sample();
-    const report = reports(
-      result(only),
-      result(key("gone.ts", "skipped"), 90_000, [], "skipped"),
-      result(key("gone.ts", "failed"), 90_000, [], "failed"),
-      result(key("gone.ts", "timed out"), 90_000, [], "timedOut")
-    );
-    const verdict = await judgeReport(save(root, "run", report), options);
-    expect(verdict.resolved.map((row) => row.key)).toEqual([only]);
-    expect(verdict.passedOver).toEqual([]);
-    succeeds(verdict);
-  },
-  rowLimit("listing")
-);
+test("a row with no passing result is judged by no rule", async () => {
+  const { root, options } = sample();
+  const report = reports(
+    result(only),
+    result(key("gone.ts", "skipped"), 90_000, [], "skipped"),
+    result(key("gone.ts", "failed"), 90_000, [], "failed"),
+    result(key("gone.ts", "timed out"), 90_000, [], "timedOut")
+  );
+  const verdict = await judgeReport(save(root, "run", report), options);
+  expect(verdict.resolved.map((row) => row.key)).toEqual([only]);
+  expect(verdict.passedOver).toEqual([]);
+  succeeds(verdict);
+});
 
 test("no report, and a report of no row, print UNKNOWN and fail", async () => {
   const { root, options } = sample();
@@ -299,73 +291,73 @@ for (const [input, mode] of [
   ["a directory holding one", "this tree's report"],
   ["a directory of two or more", "directory of reports"],
 ] as const) {
-  test(
-    `${input} chooses ${mode}`,
-    async () => {
-      const { root, options } = sample();
-      const report = result(only);
-      const file = save(root, "run", report);
-      const path =
-        input === "one report"
-          ? file
-          : input === "a directory holding one"
-            ? join(root, "run")
-            : directory(root, report, report);
-      const verdict = await judgeReport(path, options);
-      succeeds(verdict);
-      expect(text(verdict)).toContain(mode);
-    },
-    rowLimit("listing")
-  );
+  test(`${input} chooses ${mode}`, async () => {
+    const { root, options } = sample();
+    const report = result(only);
+    const file = save(root, "run", report);
+    const path =
+      input === "one report"
+        ? file
+        : input === "a directory holding one"
+          ? join(root, "run")
+          : directory(root, report, report);
+    const verdict = await judgeReport(path, options);
+    succeeds(verdict);
+    expect(text(verdict)).toContain(mode);
+  });
 }
 
-test(
-  "the rows read are counted per job tag, including both sign-in rows and a tag across files",
-  async () => {
-    const root = makeScratch();
-    const options = stage(root, [jobsFile, titlesFile]);
-    const report = reports(
-      result(key(jobsFile, "stock environment")),
-      result(key(jobsFile, "stock environment"), 1, ["job-visual"]),
-      result(key(jobsFile, "fake embedder"), 1, ["job-embedder"]),
-      result(key(titlesFile, "from identifier"), 1, ["job-embedder"]),
-      ...["multiprocess with embedder", "sign-in on Dispatch A", "completion on Dispatch B"].map(
-        (title) => result(key(jobsFile, title), 1, ["job-multiprocess"])
-      )
-    );
-    const verdict = await judgeReport(save(root, "run", report), options);
-    succeeds(verdict);
-    expect(text(verdict)).toContain(
-      "Rows read: 6 (no tag: 1, job-visual: 1, job-embedder: 2, job-multiprocess: 3)"
-    );
-    expect(
-      verdict.resolved
-        .filter((row) => row.tag === "job-multiprocess")
-        .map((row) => row.key)
-        .sort()
-    ).toEqual(
-      ["multiprocess with embedder", "sign-in on Dispatch A", "completion on Dispatch B"]
-        .map((title) => key(jobsFile, title))
-        .sort()
-    );
-    expect(verdict.passedOver).toEqual([]);
-  },
-  rowLimit("listing")
-);
+test("the rows read are counted per job tag, including both sign-in rows and a tag across files", async () => {
+  const root = makeScratch();
+  const options = stage(root, [jobsFile, titlesFile]);
+  writeFileSync(
+    join(options.source, jobsFile),
+    readFileSync(join(options.source, jobsFile), "utf8") +
+      `
+        import { resolve as fixtureResolve } from "node:path";
+        const fixtureB = process.env.DISPATCH_E2E_WEB_DIST_B;
+        if (fixtureB && fixtureResolve(${JSON.stringify(join(dispatch, "../envoy"))}, fixtureB) !==
+            fixtureResolve(${JSON.stringify(dispatch)}, "web/dist")) {
+          throw Error("The multiprocess listing's B dist must resolve from envoy to this tree's A dist");
+        }
+      `
+  );
+  const report = reports(
+    result(key(jobsFile, "stock environment")),
+    result(key(jobsFile, "stock environment"), 1, ["job-visual"]),
+    result(key(jobsFile, "fake embedder"), 1, ["job-embedder"]),
+    result(key(titlesFile, "from identifier"), 1, ["job-embedder"]),
+    ...["multiprocess with embedder", "sign-in on Dispatch A", "completion on Dispatch B"].map(
+      (title) => result(key(jobsFile, title), 1, ["job-multiprocess"])
+    )
+  );
+  const verdict = await judgeReport(save(root, "run", report), options);
+  succeeds(verdict);
+  expect(text(verdict)).toContain(
+    "Rows read: 6 (no tag: 1, job-visual: 1, job-embedder: 2, job-multiprocess: 3)"
+  );
+  expect(
+    verdict.resolved
+      .filter((row) => row.tag === "job-multiprocess")
+      .map((row) => row.key)
+      .sort()
+  ).toEqual(
+    ["multiprocess with embedder", "sign-in on Dispatch A", "completion on Dispatch B"]
+      .map((title) => key(jobsFile, title))
+      .sort()
+  );
+  expect(verdict.passedOver).toEqual([]);
+});
 
-test(
-  "a row resolves to its call through the listing after a line is inserted above it",
-  async () => {
-    const options = stage(makeScratch(), files);
-    const file = join(options.source, titlesFile);
-    writeFileSync(file, `// Inserted after the report was taken.\n${readFileSync(file, "utf8")}`);
-    const verdict = await judgeReport(inventoryReport, options);
-    succeeds(verdict);
-    const row = verdict.resolved.find((row) => row.key === key(titlesFile, "from identifier"));
-    expect(row?.file.getLineAndCharacterOfPosition(row.call.getStart(row.file)).line).toBe(5);
-  },
-  rowLimit("listing")
-);
+test("a row resolves to its call through the listing after a line is inserted above it", async () => {
+  const options = stage(makeScratch(), files);
+  const file = join(options.source, titlesFile);
+  writeFileSync(file, `// Inserted after the report was taken.\n${readFileSync(file, "utf8")}`);
+  const verdict = await judgeReport(inventoryReport, options);
+  succeeds(verdict);
+  const row = verdict.resolved.find((row) => row.key === key(titlesFile, "from identifier"));
+  expect(row?.file.getLineAndCharacterOfPosition(row.call.getStart(row.file)).line).toBe(5);
+});
 
 test("two rows of one title in different describe blocks resolve to their own calls", () => {
   succeeds(inventoryVerdict);
@@ -393,98 +385,78 @@ test("rows whose titles one call builds from a table each resolve to that call b
 });
 
 for (const mode of ["this tree", "earlier tree", "directory"] as const) {
-  test(
-    `one title of four that one call builds renamed at the head: its old key ${
-      mode === "this tree" ? "fails the gate" : "is passed over"
-    } (${mode})`,
-    async () => {
-      const root = makeScratch();
-      const options = stage(root, files);
-      const file = join(options.source, titlesFile);
-      const oldKey = key(titlesFile, "fourth");
-      writeFileSync(file, readFileSync(file, "utf8").replace('"fourth"', '"renamed"'));
-      let path = inventoryReport;
-      if (mode === "directory") {
-        const report = await readReport(inventoryReport);
-        path = directory(root, report, report);
-      }
-      const verdict = await judgeReport(path, { ...options, earlierTree: mode === "earlier tree" });
-      if (mode === "this tree") refuses(verdict, "unresolved source", oldKey);
-      else {
-        succeeds(verdict);
-        expect([...new Set(verdict.passedOver.map((row) => row.key))]).toEqual([oldKey]);
-      }
-    },
-    rowLimit("listing")
-  );
+  test(`one title of four that one call builds renamed at the head: its old key ${
+    mode === "this tree" ? "fails the gate" : "is passed over"
+  } (${mode})`, async () => {
+    const root = makeScratch();
+    const options = stage(root, files);
+    const file = join(options.source, titlesFile);
+    const oldKey = key(titlesFile, "fourth");
+    writeFileSync(file, readFileSync(file, "utf8").replace('"fourth"', '"renamed"'));
+    let path = inventoryReport;
+    if (mode === "directory") {
+      const report = await readReport(inventoryReport);
+      path = directory(root, report, report);
+    }
+    const verdict = await judgeReport(path, { ...options, earlierTree: mode === "earlier tree" });
+    if (mode === "this tree") refuses(verdict, "unresolved source", oldKey);
+    else {
+      succeeds(verdict);
+      expect([...new Set(verdict.passedOver.map((row) => row.key))]).toEqual([oldKey]);
+    }
+  });
 }
 
 for (const earlierTree of [true, false]) {
-  test(
-    `a planted test.setTimeout(300_000) in a row titled by an identifier fails the gate (${
-      earlierTree ? "earlier tree" : "directory"
-    })`,
-    async () => {
-      const { root, options } = sample(
-        'const title = "the row";\n// SLOW(>=2s): The timeout plant represents a slow passing row.\ntest(title, () => { test.setTimeout(300_000); });'
-      );
-      const report = result(only, 61_000);
-      const path = earlierTree ? save(root, "run", report) : directory(root, report, report);
-      refuses(await judgeReport(path, { ...options, earlierTree }), "timeout", only);
-    },
-    rowLimit("listing")
-  );
+  test(`a planted test.setTimeout(300_000) in a row titled by an identifier fails the gate (${
+    earlierTree ? "earlier tree" : "directory"
+  })`, async () => {
+    const { root, options } = sample(
+      'const title = "the row";\n// SLOW(>=2s): The timeout plant represents a slow passing row.\ntest(title, () => { test.setTimeout(300_000); });'
+    );
+    const report = result(only, 61_000);
+    const path = earlierTree ? save(root, "run", report) : directory(root, report, report);
+    refuses(await judgeReport(path, { ...options, earlierTree }), "timeout", only);
+  });
 }
 
 for (const hasCommit of [true, false]) {
-  test(
-    `this tree's report refuses an unresolved passing row ${hasCommit ? "with" : "without"} gitCommit metadata`,
-    async () => {
-      const { root, options } = sample();
-      const missing = key(casesFile, "gone");
-      const report = reports(result(only), result(missing));
-      const metadata = hasCommit ? { gitCommit: { hash: "different" } } : {};
-      const path = save(root, "run", { ...report, config: { metadata } });
-      const verdict = await judgeReport(path, options);
-      refuses(verdict, "unresolved source", missing);
-      expect(verdict.passedOver).toEqual([]);
-    },
-    rowLimit("listing")
-  );
+  test(`this tree's report refuses an unresolved passing row ${hasCommit ? "with" : "without"} gitCommit metadata`, async () => {
+    const { root, options } = sample();
+    const missing = key(casesFile, "gone");
+    const report = reports(result(only), result(missing));
+    const metadata = hasCommit ? { gitCommit: { hash: "different" } } : {};
+    const path = save(root, "run", { ...report, config: { metadata } });
+    const verdict = await judgeReport(path, options);
+    refuses(verdict, "unresolved source", missing);
+    expect(verdict.passedOver).toEqual([]);
+  });
 }
 
 for (const earlierTree of [true, false]) {
-  test(
-    `rows passed over are counted and listed without failure (${
-      earlierTree ? "earlier tree" : "directory"
-    })`,
-    async () => {
-      const { root, options } = sample();
-      const missing = key(casesFile, "gone");
-      const report = reports(result(only), result(missing, 100_000));
-      const path = earlierTree ? save(root, "run", report) : directory(root, report, report);
-      const verdict = await judgeReport(path, { ...options, earlierTree });
-      succeeds(verdict);
-      expect(text(verdict)).toContain("Passed over: 1");
-      expect(text(verdict)).toContain(missing);
-      expect(verdict.passedOver.map((row) => row.key)).toEqual([missing]);
-    },
-    rowLimit("listing")
-  );
+  test(`rows passed over are counted and listed without failure (${
+    earlierTree ? "earlier tree" : "directory"
+  })`, async () => {
+    const { root, options } = sample();
+    const missing = key(casesFile, "gone");
+    const report = reports(result(only), result(missing, 100_000));
+    const path = earlierTree ? save(root, "run", report) : directory(root, report, report);
+    const verdict = await judgeReport(path, { ...options, earlierTree });
+    succeeds(verdict);
+    expect(text(verdict)).toContain("Passed over: 1");
+    expect(text(verdict)).toContain(missing);
+    expect(verdict.passedOver.map((row) => row.key)).toEqual([missing]);
+  });
 }
 
-test(
-  "a directory holding report.json and report-html/ is one report (single mode)",
-  async () => {
-    const { root, options } = sample();
-    save(root, "artifact", result(only));
-    mkdirSync(join(root, "artifact", "report-html"));
-    const verdict = await judgeReport(join(root, "artifact"), options);
-    succeeds(verdict);
-    expect(text(verdict)).toContain("this tree's report");
-  },
-  rowLimit("listing")
-);
+test("a directory holding report.json and report-html/ is one report (single mode)", async () => {
+  const { root, options } = sample();
+  save(root, "artifact", result(only));
+  mkdirSync(join(root, "artifact", "report-html"));
+  const verdict = await judgeReport(join(root, "artifact"), options);
+  succeeds(verdict);
+  expect(text(verdict)).toContain("this tree's report");
+});
 
 test("the merge step's command in dispatch-browser-merge-reports.sh passes no --earlier-tree", () => {
   const script = readFileSync(
@@ -498,24 +470,20 @@ test("the merge step's command in dispatch-browser-merge-reports.sh passes no --
   expect(shell).not.toContain("--earlier-tree");
 });
 
-test(
-  "a row of the head's own report that resolves is never passed over",
-  async () => {
-    const root = makeScratch();
-    const options = stage(root);
-    const name = "artifact-dry-run.e2e.ts";
-    copyFileSync(join(fixtures, "rows-captured.fixture.ts"), join(options.source, name));
-    const report = await readReport(green);
-    const verdict = await judgeReport(
-      save(root, "run", { suites: report.suites.filter((suite) => suite.title === name) }),
-      options
-    );
-    succeeds(verdict);
-    expect(verdict.resolved).toHaveLength(2);
-    expect(verdict.passedOver).toEqual([]);
-  },
-  rowLimit("listing")
-);
+test("a row of the head's own report that resolves is never passed over", async () => {
+  const root = makeScratch();
+  const options = stage(root);
+  const name = "artifact-dry-run.e2e.ts";
+  copyFileSync(join(fixtures, "rows-captured.fixture.ts"), join(options.source, name));
+  const report = await readReport(green);
+  const verdict = await judgeReport(
+    save(root, "run", { suites: report.suites.filter((suite) => suite.title === name) }),
+    options
+  );
+  succeeds(verdict);
+  expect(verdict.resolved).toHaveLength(2);
+  expect(verdict.passedOver).toEqual([]);
+});
 
 const markerCases = [
   [
@@ -554,19 +522,23 @@ const markerCases = [
     [["the row"]],
     ["the row"],
   ],
+  [
+    "a marker above a call of a test alias the file defines marks that row, on one line or several, and an unmarked alias row fails",
+    'const paneTest = test.extend<{ rig: string }>({ rig: "served" });\n// SLOW(>=2s): The pane draws a whole document first.\npaneTest("marked", () => {});\npaneTest("unmarked", () => {});\n// SLOW(>=2s): The rig serves every address first.\npaneTest(\n  "several lines",\n  () => {}\n);',
+    [["marked"], ["unmarked"], ["several lines"]],
+    ["unmarked"],
+  ],
 ] as const;
 
-test.each(markerCases)(
-  "%s",
-  async (_name, code, paths, failures) => {
-    const { root, options } = sample(code);
-    const report = reports(...paths.map((path) => result(key(casesFile, ...path), 2000)));
-    const verdict = await judgeReport(save(root, "run", report), options);
-    if (failures.length === 0) succeeds(verdict);
-    else refuses(verdict, "slow row", ...failures.map((title) => key(casesFile, title)));
-  },
-  rowLimit("listing")
-);
+test.each(markerCases)("%s", async (_name, code, paths, failures) => {
+  const { root, options } = sample(code);
+  const report = reports(...paths.map((path) => result(key(casesFile, ...path), 2000)));
+  const verdict = await judgeReport(save(root, "run", report), options);
+  if (failures.length === 0) succeeds(verdict);
+  else refuses(verdict, "slow row", ...failures.map((title) => key(casesFile, title)));
+  const named = paths.filter((path) => text(verdict).includes(key(casesFile, ...path)));
+  expect(named.map((path) => path.at(-1))).toEqual([...failures]);
+});
 
 const slowCases = [
   [
@@ -600,59 +572,47 @@ const slowCases = [
   ],
 ] as const;
 
-test.each(slowCases)(
-  "%s",
-  async (_name, cases) => {
-    const { root, options } = sample(cases.map((_, i) => `test("row ${i}", () => {});`).join("\n"));
-    const rows = Object.fromEntries(
-      cases.flatMap(([, recorded], i) =>
-        recorded === null ? [] : [[key(casesFile, `row ${i}`), recorded]]
-      )
-    );
-    writeJSON(options.record, { rows });
-    const verdict = await judgeReport(
-      save(
-        root,
-        "run",
-        reports(...cases.map(([time], i) => result(key(casesFile, `row ${i}`), time)))
-      ),
-      options
-    );
-    expect(verdict.code, text(verdict)).toBe(cases.some(([, , fails]) => fails) ? 1 : 0);
-    cases.forEach(([, , fails], i) => {
-      expect(text(verdict).includes(key(casesFile, `row ${i}`))).toBe(fails);
-    });
-  },
-  rowLimit("listing")
-);
-
-test(
-  "an unmarked row of 2 s or more that the slow-row allow-list names passes",
-  async () => {
-    const { root, options } = sample();
-    writeFileSync(join(options.lists, "slow-rows.txt"), `${only}\n`);
-    succeeds(await judgeReport(save(root, "run", result(only, 2000)), options));
-  },
-  rowLimit("listing")
-);
-
-test(
-  "directory mode takes the slowest passing result across reports and reads no record",
-  async () => {
-    const { root, options } = sample();
-    writeFileSync(options.record, "not JSON");
-    const path = directory(
+test.each(slowCases)("%s", async (_name, cases) => {
+  const { root, options } = sample(cases.map((_, i) => `test("row ${i}", () => {});`).join("\n"));
+  const rows = Object.fromEntries(
+    cases.flatMap(([, recorded], i) =>
+      recorded === null ? [] : [[key(casesFile, `row ${i}`), recorded]]
+    )
+  );
+  writeJSON(options.record, { rows });
+  const verdict = await judgeReport(
+    save(
       root,
-      result(only, 1999),
-      result(only, 2000),
-      result(only, 60_000, [], "timedOut")
-    );
-    const verdict = await judgeReport(path, options);
-    refuses(verdict, "slow row", only, "2000 ms", "Reports read: 3");
-    expect(text(verdict)).not.toContain("60000 ms");
-  },
-  rowLimit("listing")
-);
+      "run",
+      reports(...cases.map(([time], i) => result(key(casesFile, `row ${i}`), time)))
+    ),
+    options
+  );
+  expect(verdict.code, text(verdict)).toBe(cases.some(([, , fails]) => fails) ? 1 : 0);
+  cases.forEach(([, , fails], i) => {
+    expect(text(verdict).includes(key(casesFile, `row ${i}`))).toBe(fails);
+  });
+});
+
+test("an unmarked row of 2 s or more that the slow-row allow-list names passes", async () => {
+  const { root, options } = sample();
+  writeFileSync(join(options.lists, "slow-rows.txt"), `${only}\n`);
+  succeeds(await judgeReport(save(root, "run", result(only, 2000)), options));
+});
+
+test("directory mode takes the slowest passing result across reports and reads no record", async () => {
+  const { root, options } = sample();
+  writeFileSync(options.record, "not JSON");
+  const path = directory(
+    root,
+    result(only, 1999),
+    result(only, 2000),
+    result(only, 60_000, [], "timedOut")
+  );
+  const verdict = await judgeReport(path, options);
+  refuses(verdict, "slow row", only, "2000 ms", "Reports read: 3");
+  expect(text(verdict)).not.toContain("60000 ms");
+});
 
 type TimeoutExpectation = [
   path: string,
@@ -959,9 +919,67 @@ function writeTimeoutFixture(options: GateOptions, file: string, code: string) {
 async function runTimeoutFixtures({ source }: GateOptions) {
   const config = join(source, "playwright.config.ts");
   return JSON.parse(
-    await checked(["bunx", "playwright", "test", "--config", config, "--reporter=json"])
+    await checked("fixturePlaywright", [
+      "bunx",
+      "playwright",
+      "test",
+      "--config",
+      config,
+      "--reporter=json",
+    ])
   ) as Report;
 }
+
+test("two independent timeout expressions start before either evaluation completes", async () => {
+  const root = makeScratch();
+  const options = timeoutFixture(root);
+  const file = "timeouts-concurrent.fixture.ts";
+  const pipe = join(root, "evaluators.fifo");
+  requireHostTools("mkfifo");
+  await checked("harnessChild", ["mkfifo", pipe]);
+  for (const [name, peer] of [
+    ["first", "second"],
+    ["second", "first"],
+  ]) {
+    writeFileSync(
+      join(options.source, `timeout-${name}.ts`),
+      `
+        import { existsSync, readFileSync, writeFileSync } from "node:fs";
+        if (process.versions.bun) {
+          writeFileSync(${JSON.stringify(join(options.source, `${name}-started`))}, "");
+          ${name === "first" ? `writeFileSync(${JSON.stringify(pipe)}, "ready");` : `readFileSync(${JSON.stringify(pipe)});`}
+          if (!existsSync(${JSON.stringify(join(options.source, `${peer}-started`))})) {
+            throw Error("The peer evaluator has not started");
+          }
+          writeFileSync(${JSON.stringify(join(options.source, `${name}-completed`))}, "${peer} started");
+        }
+        export const TABLE = Array(2).fill(0);
+      `
+    );
+  }
+  writeTimeoutFixture(
+    options,
+    file,
+    `
+      import { TABLE as FIRST } from "./timeout-first";
+      import { TABLE as SECOND } from "./timeout-second";
+      ${timeoutRow("first", "test.setTimeout(60_000 + FIRST.length * 30_000);")}
+      ${timeoutRow("second", "test.setTimeout(60_000 + SECOND.length * 30_000);")}
+    `
+  );
+  const verdict = await judgeReport(
+    save(
+      root,
+      "run",
+      reports(result(key(file, "first"), 5_000), result(key(file, "second"), 5_000))
+    ),
+    { ...options, earlierTree: true }
+  );
+  expectTimeout(verdict, key(file, "first"), 120_000);
+  expectTimeout(verdict, key(file, "second"), 120_000);
+  expect(readFileSync(join(options.source, "first-completed"), "utf8")).toBe("second started");
+  expect(readFileSync(join(options.source, "second-completed"), "utf8")).toBe("first started");
+});
 
 type FixtureAttempt = NonNullable<Report["suites"][number]["specs"]>[number]["tests"][number];
 
@@ -1016,61 +1034,68 @@ function baselineTimeoutSource(paths: string[]): string {
   for (const [title, rows] of groups) code += timeoutGroup(title, baselineTimeoutSource(rows));
   return code;
 }
+let timeoutInput: {
+  root: string;
+  options: GateOptions;
+  report: Report;
+};
 
-beforeAll(
-  async () => {
-    const root = makeScratch();
-    const options = timeoutFixture(root);
-    const expectedRows = new Map<string, TimeoutExpectation>();
-    for (const [index, form] of timeoutForms.entries()) {
-      const file = timeoutFile(index);
-      for (const row of form.rows) expectedRows.set(timeoutKey(file, row[0]), row);
-      writeTimeoutFixture(options, file, baselineTimeoutSource(form.rows.map(([path]) => path)));
-    }
-    const report = await runTimeoutFixtures(options);
-    const tests = timedTests(report);
-    expect([...tests.keys()].sort()).toEqual([...expectedRows.keys()].sort());
-    for (const [rowKey, attempt] of tests) {
-      expect(attempt.timeout).toBe(60_000);
-      expect(attempt.results.map((result) => result.status)).toEqual(["passed"]);
-      attempt.results[0].duration = expectedRows.get(rowKey)?.[2] ?? defaultDuration;
-    }
-    for (const [index, form] of timeoutForms.entries())
-      writeTimeoutFixture(options, timeoutFile(index), form.source);
-    writeTimeoutFixture(
-      options,
-      "timeouts-unreported.fixture.ts",
-      `
+beforeAll(async () => {
+  const root = makeScratch();
+  const options = timeoutFixture(root);
+  const expectedRows = new Map<string, TimeoutExpectation>();
+  for (const [index, form] of timeoutForms.entries()) {
+    const file = timeoutFile(index);
+    for (const row of form.rows) expectedRows.set(timeoutKey(file, row[0]), row);
+    writeTimeoutFixture(options, file, baselineTimeoutSource(form.rows.map(([path]) => path)));
+  }
+  const report = await runTimeoutFixtures(options);
+  const tests = timedTests(report);
+  expect([...tests.keys()].sort()).toEqual([...expectedRows.keys()].sort());
+  for (const [rowKey, attempt] of tests) {
+    expect(attempt.timeout).toBe(60_000);
+    expect(attempt.results.map((result) => result.status)).toEqual(["passed"]);
+    attempt.results[0].duration = expectedRows.get(rowKey)?.[2] ?? defaultDuration;
+  }
+  for (const [index, form] of timeoutForms.entries())
+    writeTimeoutFixture(options, timeoutFile(index), form.source);
+  writeTimeoutFixture(
+    options,
+    "timeouts-unreported.fixture.ts",
+    `
       if (process.argv.includes("--timeout=1")) throw Error("Listed an unreported file");
       ${timeoutRow()}
     `
-    );
-    writeFileSync(
-      join(options.source, "timeout-values.ts"),
-      `
+  );
+  writeFileSync(
+    join(options.source, "timeout-values.ts"),
+    `
       export const BIG = 40_000 * 3, TOO_BIG = 100_000 * 3;
       export const TABLE20 = Array(20).fill(0), TABLE60 = Array(60).fill(0);
       export function helper(testInfo, ms) { testInfo.setTimeout(ms); }
     `
-    );
-    const allowed = [...expectedRows].filter(([, row]) => row[3]).map(([rowKey]) => rowKey);
-    writeFileSync(join(options.lists, "timeouts.txt"), `${allowed.sort().join("\n")}\n`);
-    const recorded = [...expectedRows].filter(([, row]) => row[4] !== undefined);
-    writeJSON(options.record, {
-      rows: Object.fromEntries(recorded.map(([key, row]) => [key, row[4]])),
-    });
-    timeoutReadings = await Promise.all(judgeTimeoutModes(root, options, report));
-    for (const verdict of timeoutReadings) {
-      // The fixture excluded by the probe would turn this verdict into an unscoped refusal.
-      expect(
-        verdict.lines.filter(
-          (line) => line.startsWith("::error::") && !line.startsWith("::error::timeout:")
-        )
-      ).toEqual([]);
-    }
-  },
-  rowLimit("short", { atOnce: ["listing", "listing"] })
-);
+  );
+  const allowed = [...expectedRows].filter(([, row]) => row[3]).map(([rowKey]) => rowKey);
+  writeFileSync(join(options.lists, "timeouts.txt"), `${allowed.sort().join("\n")}\n`);
+  const recorded = [...expectedRows].filter(([, row]) => row[4] !== undefined);
+  writeJSON(options.record, {
+    rows: Object.fromEntries(recorded.map(([key, row]) => [key, row[4]])),
+  });
+  timeoutInput = { root, options, report };
+});
+
+beforeAll(async () => {
+  const { root, options, report } = timeoutInput;
+  timeoutReadings = await Promise.all(judgeTimeoutModes(root, options, report));
+  for (const verdict of timeoutReadings) {
+    // The fixture excluded by the probe would turn this verdict into an unscoped refusal.
+    expect(
+      verdict.lines.filter(
+        (line) => line.startsWith("::error::") && !line.startsWith("::error::timeout:")
+      )
+    ).toEqual([]);
+  }
+});
 
 for (const [index, form] of timeoutForms.entries()) {
   for (const [mode, name] of timeoutModes.entries()) {
@@ -1083,12 +1108,16 @@ for (const [index, form] of timeoutForms.entries()) {
   }
 }
 
-test(
-  "timeout: this tree's real report decides conditional, computed-member and serial retry timeouts",
-  async () => {
-    const root = makeScratch();
-    const options = timeoutFixture(root);
-    const file = "timeouts-own.fixture.ts";
+describe("the real timeout report", () => {
+  const root = temporaryDirectory("report-gate-own-timeouts-");
+  let options: GateOptions;
+  const file = "timeouts-own.fixture.ts";
+  const serial = timeoutKey(file, "serial/retry timeout");
+  let report: Report;
+  let observed: Map<string, FixtureAttempt>;
+  let ownPath: string;
+  beforeAll(async () => {
+    options = timeoutFixture(root);
     writeTimeoutFixture(
       options,
       file,
@@ -1110,20 +1139,22 @@ test(
     `
     );
     writeFileSync(join(options.lists, "timeouts.txt"), `${timeoutKey(file, "allowed zero")}\n`);
-    const report = await runTimeoutFixtures(options);
-    const observed = timedTests(report);
-    const serial = timeoutKey(file, "serial/retry timeout");
+    report = await runTimeoutFixtures(options);
+    observed = timedTests(report);
     const serialResults = observed.get(serial)?.results.map((result) => result.status);
     expect(serialResults).toEqual(["passed", "passed"]);
     const rows = Object.fromEntries([...observed.keys()].map((key) => [key, defaultDuration]));
     writeJSON(options.record, { rows });
     // Keep the real durations for this tree's read; the earlier reads use the adjusted report.
-    const ownPath = save(root, "own", report);
+    ownPath = save(root, "own", report);
     for (const attempt of observed.values()) {
       for (const result of attempt.results) {
         if (result.status === "passed") result.duration = defaultDuration;
       }
     }
+  });
+
+  test("timeout: this tree's real report decides conditional, computed-member and serial retry timeouts", async () => {
     const [own, ...otherReads] = await Promise.all([
       judgeReport(ownPath, options),
       ...judgeTimeoutModes(root, options, report),
@@ -1146,20 +1177,23 @@ test(
       expectTimeout(other, serial, disagree);
       expectTimeout(other, timeoutKey(file, "computed short"), unread);
     }
-  },
-  rowLimit("short", { atOnce: ["listing", "listing", "listing"] })
-);
+  });
+});
 
-test(
-  "timeout: a report-only override marks this tree, earlier reads ignore it, and a last failure uses source",
-  async () => {
-    const root = makeScratch();
-    const options = timeoutFixture(root);
-    const file = "timeouts-history.fixture.ts";
-    const code = (body: string) => timeoutRow("removed", body) + timeoutRow("last failed");
+describe("the historical timeout report", () => {
+  const root = temporaryDirectory("report-gate-history-");
+  const otherRoot = temporaryDirectory("report-gate-history-without-");
+  const file = "timeouts-history.fixture.ts";
+  const code = (body: string) => timeoutRow("removed", body) + timeoutRow("last failed");
+  let options: GateOptions;
+  let withoutOverride: GateOptions;
+  let report: Report;
+  let path: string;
+  beforeAll(async () => {
+    options = timeoutFixture(root);
+    withoutOverride = timeoutFixture(otherRoot);
     writeTimeoutFixture(options, file, code("test.setTimeout(120_000);"));
-    const report = await runTimeoutFixtures(options);
-    const removed = timeoutKey(file, "removed");
+    report = await runTimeoutFixtures(options);
     const lastFailed = timeoutKey(file, "last failed");
     for (const [rowKey, attempt] of timedTests(report)) {
       attempt.results[0].duration = 5_000;
@@ -1170,10 +1204,13 @@ test(
         expect(attempt.timeout).toBe(120_000);
       }
     }
-    const path = save(root, "own", report);
-    const otherRoot = makeScratch();
-    const withoutOverride = timeoutFixture(otherRoot);
+    path = save(root, "own", report);
     writeTimeoutFixture(withoutOverride, file, code(""));
+  });
+
+  test("timeout: a report-only override marks this tree, earlier reads ignore it, and a last failure uses source", async () => {
+    const removed = timeoutKey(file, "removed");
+    const lastFailed = timeoutKey(file, "last failed");
     const [withOverride, inThisTree, ...earlierReads] = await Promise.all([
       judgeReport(path, options),
       judgeReport(path, withoutOverride),
@@ -1186,30 +1223,35 @@ test(
       succeeds(verdict);
       expectTimeout(verdict, removed);
     }
-  },
-  rowLimit("short", { atOnce: ["listing", "listing", "listing", "listing"] })
-);
+  });
+});
 
 async function baseTree(root: string, options: GateOptions, files: Record<string, string>) {
-  await checked(["git", "init", "-q"], root);
+  await checked("harnessChild", ["git", "init", "-q"], root);
   for (const [name, contents] of Object.entries(files)) {
     writeFileSync(join(options.lists, name), contents);
   }
   if (Object.keys(files).length > 0) {
     await checked(
+      "harnessChild",
       ["git", "add", "--", ...Object.keys(files).map((name) => join(options.lists, name))],
       root
     );
   }
-  return checked(["git", "write-tree"], root);
+  return checked("harnessChild", ["git", "write-tree"], root);
 }
 
-test(
-  "a key added to either allow-list fails only-shrink, including a same-size swap",
-  async () => {
-    const { root, options } = sample();
+describe("the allow-list addition baseline", () => {
+  const root = temporaryDirectory("report-gate-addition-");
+  let options: GateOptions;
+  let base: string;
+  beforeAll(async () => {
+    ({ options } = sample(undefined, root));
     const old = key(casesFile, "old row");
-    const base = await baseTree(root, options, { "slow-rows.txt": `${old}\n`, "timeouts.txt": "" });
+    base = await baseTree(root, options, { "slow-rows.txt": `${old}\n`, "timeouts.txt": "" });
+  });
+
+  test("a key added to either allow-list fails only-shrink, including a same-size swap", async () => {
     for (const name of ["slow-rows.txt", "timeouts.txt"])
       writeFileSync(join(options.lists, name), `${only}\n`);
     const verdict = await judgeReport(save(root, "run", result(only)), {
@@ -1219,96 +1261,105 @@ test(
     });
     refuses(verdict, "only-shrink", "slow-rows.txt", "timeouts.txt", only);
     expect(verdict.lines.filter((line) => line.startsWith("::error::"))).toHaveLength(2);
-  },
-  rowLimit("short", "short", "short", "listing")
-);
+  });
+});
 
-test(
-  "a key removed from a list, with the row fixed, passes",
-  async () => {
-    const { root, options } = sample();
-    const base = await baseTree(root, options, {
+describe("the allow-list removal baseline", () => {
+  const root = temporaryDirectory("report-gate-removal-");
+  let options: GateOptions;
+  let base: string;
+  beforeAll(async () => {
+    ({ options } = sample(undefined, root));
+    base = await baseTree(root, options, {
       "slow-rows.txt": `${only}\n`,
       "timeouts.txt": "",
     });
+  });
+
+  test("a key removed from a list, with the row fixed, passes", async () => {
     writeFileSync(join(options.lists, "slow-rows.txt"), "");
     succeeds(await judgeReport(save(root, "run", result(only)), { ...options, base, cwd: root }));
-  },
-  rowLimit("short", "short", "short", "listing")
-);
+  });
+});
 
-test(
-  "a base with no list runs no comparison and says so; a head with no list is refused",
-  async () => {
-    const { root, options } = sample();
+describe("a base with no list", () => {
+  const root = temporaryDirectory("report-gate-no-base-list-");
+  let path: string;
+  let opts: GateOptions;
+  beforeAll(async () => {
+    const { options } = sample(undefined, root);
+    path = save(root, "run", result(only));
     const base = await baseTree(root, options, {});
     writeFileSync(join(options.lists, "slow-rows.txt"), `${only}\n`);
-    const path = save(root, "run", result(only));
-    const opts = { ...options, base, cwd: root };
+    opts = { ...options, base, cwd: root };
+  });
+
+  test("runs no comparison and says so", async () => {
     const verdict = await judgeReport(path, opts);
     succeeds(verdict);
     expect(text(verdict)).toContain("only-shrink check did not run");
+  });
+
+  test("refuses a head with no list", async () => {
     refuses(await judgeReport(path, { ...opts, lists: join(root, "absent") }), "slow-rows.txt");
-  },
-  rowLimit("short", "short", "listing")
-);
+  });
+});
 
-test(
-  "the CLI writes the verdict and errors to the runner summary and exits 2 for usage",
-  async () => {
-    const { root, options } = sample();
-    const path = save(root, "run", result(only, 2000));
-    const summary = join(root, "summary");
-    const main = join(dispatch, "e2e/tools/report-gate.ts");
-    const red = await run(
-      [
-        "bun",
-        main,
-        path,
-        "--source",
-        options.source,
-        "--lists",
-        options.lists,
-        "--record",
-        options.record,
-      ],
-      dispatch,
-      { GITHUB_STEP_SUMMARY: summary }
-    );
-    expect(red.code, red.stderr + red.stdout).toBe(1);
-    expect(red.stdout).toContain(`::error::slow row: ${only}`);
-    expect(readFileSync(summary, "utf8")).toBe(red.stdout);
-    const usage = await run(["bun", main, path, "--not-an-option"]);
-    expect(usage.code, usage.stderr + usage.stdout).toBe(2);
-    expect(usage.stderr).toContain("Usage:");
-  },
-  rowLimit("short", "short")
-);
+test("the CLI writes the verdict and errors to the runner summary and exits 2 for usage", async () => {
+  const { root, options } = sample();
+  const path = save(root, "run", result(only, 2000));
+  const summary = join(root, "summary");
+  const main = join(dispatch, "e2e/tools/report-gate.ts");
+  const red = await run(
+    "fixturePlaywright",
+    [
+      "bun",
+      main,
+      path,
+      "--source",
+      options.source,
+      "--lists",
+      options.lists,
+      "--record",
+      options.record,
+    ],
+    dispatch,
+    { GITHUB_STEP_SUMMARY: summary }
+  );
+  expect(red.code, red.stderr + red.stdout).toBe(1);
+  expect(red.stdout).toContain(`::error::slow row: ${only}`);
+  expect(readFileSync(summary, "utf8")).toBe(red.stdout);
+  const usage = await run("harnessChild", ["bun", main, path, "--not-an-option"]);
+  expect(usage.code, usage.stderr + usage.stdout).toBe(2);
+  expect(usage.stderr).toContain("Usage:");
+});
 
-test(
-  "record over a directory writes every row's slowest passing result, not failed attempts",
-  async () => {
-    const root = makeScratch();
-    const earlier = reports(result(only, 1500), result(key(casesFile, "á"), 21));
-    const later = reports(
-      result(only, 1700, ["job-embedder"]),
-      result(only, 9000, [], "failed"),
-      result(key(casesFile, "Z"), 22),
-      result(key(casesFile, "failed only"), 7000, [], "timedOut")
-    );
-    save(root, "9", earlier);
-    save(root, "10", later);
-    const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", root]);
-    const record = JSON.parse(output);
-    expect(Object.entries(record.rows)).toEqual([
-      [key(casesFile, "Z"), 22],
-      [only, 1700],
-      [key(casesFile, "á"), 21],
-    ]);
-    expect(record.source.runs.map(({ run }: { run: string }) => run)).toEqual(["10", "9"]);
-  },
-  rowLimit("short")
-);
+test("record over a directory writes every row's slowest passing result, not failed attempts", async () => {
+  const root = makeScratch();
+  const earlier = reports(result(only, 1500), result(key(casesFile, "á"), 21));
+  const later = reports(
+    result(only, 1700, ["job-embedder"]),
+    result(only, 9000, [], "failed"),
+    result(key(casesFile, "Z"), 22),
+    result(key(casesFile, "failed only"), 7000, [], "timedOut")
+  );
+  save(root, "9", earlier);
+  save(root, "10", later);
+  const output = await checked("harnessChild", [
+    "bun",
+    "e2e/tools/report-gate.ts",
+    "record",
+    "--from",
+    root,
+  ]);
+  const record = JSON.parse(output);
+  expect(Object.entries(record.rows)).toEqual([
+    [key(casesFile, "Z"), 22],
+    [only, 1700],
+    [key(casesFile, "á"), 21],
+  ]);
+  expect(record.source.runs.map(({ run }: { run: string }) => run)).toEqual(["10", "9"]);
+});
 
 test("record keeps only green runs of main or its merge queue, the newest 20 distinct", async () => {
   const candidate = (run: number, branch = "main", id = run + 100, expired = false) => ({
@@ -1354,21 +1405,23 @@ test("record keeps only green runs of main or its merge queue, the newest 20 dis
   expect(record.rows.get(only)).toBe(124);
 });
 
-test(
-  "the record names each run it read",
-  async () => {
-    const root = makeScratch();
-    save(root, "run-name", result(only));
-    const dir = join(root, "run-name");
-    const output = await checked(["bun", "e2e/tools/report-gate.ts", "record", "--from", dir]);
-    expect(JSON.parse(output)).toEqual({
-      source: {
-        command: expect.stringContaining("bun e2e/tools/report-gate.ts record --from "),
-        read: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
-        runs: [{ run: "run-name", commit: null, branch: null, artifact: null }],
-      },
-      rows: { [only]: 1 },
-    });
-  },
-  rowLimit("short")
-);
+test("the record names each run it read", async () => {
+  const root = makeScratch();
+  save(root, "run-name", result(only));
+  const dir = join(root, "run-name");
+  const output = await checked("harnessChild", [
+    "bun",
+    "e2e/tools/report-gate.ts",
+    "record",
+    "--from",
+    dir,
+  ]);
+  expect(JSON.parse(output)).toEqual({
+    source: {
+      command: expect.stringContaining("bun e2e/tools/report-gate.ts record --from "),
+      read: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+      runs: [{ run: "run-name", commit: null, branch: null, artifact: null }],
+    },
+    rows: { [only]: 1 },
+  });
+});

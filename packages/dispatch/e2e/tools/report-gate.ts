@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
-import { runBounded } from "../__tests__/bounded-subprocess";
+import { type BoundName, runBounded } from "../__tests__/bounded-subprocess";
 import { listing } from "../__tests__/playwright-listing";
 import { jobTags } from "../configurations";
 import { downloadReport, type MainArtifact, mainArtifacts } from "./shard-weights";
@@ -88,6 +88,7 @@ export interface GateOptions {
   base?: string;
   /** The directory the command ran from, for --base, not the tree being listed. */
   cwd?: string;
+  listingBound?: BoundName;
 }
 
 interface Observation {
@@ -328,9 +329,14 @@ const jobEnvironments: Record<JobTag, Record<string, string>[]> = {
   "job-visual": stockEnvironment,
   "job-embedder": [{ DISPATCH_E2E_EMBEDDER: "fake" }],
   "job-multiprocess": [
-    // The job's two-builds run names a B build, which selects the two-builds spec; a listing
-    // reads no build, so any path serves.
-    { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_EMBEDDER: "1", DISPATCH_E2E_WEB_DIST_B: "web/dist" },
+    // The job's two-builds run names a B dist, which selects the two-builds spec. A listing serves
+    // no build, so B names A's dist from packages/envoy (`webDistOf`): with no B binary, the
+    // cross-build spec refuses any other dist at load.
+    {
+      DISPATCH_E2E_PROCESSES: "2",
+      DISPATCH_E2E_EMBEDDER: "1",
+      DISPATCH_E2E_WEB_DIST_B: "../dispatch/web/dist",
+    },
     { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_EMBEDDER: "1" },
     { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_SIGNIN: "oidc" },
   ],
@@ -356,7 +362,8 @@ async function listSource(
   source: string,
   tag: JobTag,
   files?: ReadonlySet<string>,
-  probe = false
+  probe = false,
+  bound: BoundName = "listing"
 ): Promise<JobListing> {
   // Playwright treats a positional file argument as a regular expression on the absolute path.
   const filter = files
@@ -377,7 +384,7 @@ async function listSource(
       const cache = mkdtempSync(join(tmpdir(), "report-gate-listing-"));
       try {
         const environment = { HOME, PATH, TMPDIR, PWTEST_CACHE_DIR: cache, ...env };
-        return (await listing(import.meta.url, config, environment, extra, [], "listing", {
+        return (await listing(import.meta.url, config, environment, extra, [], bound, {
           cache: false,
           cwd,
         })) as Report;
@@ -431,7 +438,8 @@ function callAt(file: ts.SourceFile, line: number, column: number): ts.CallExpre
 /** Find each passing row's call in this tree, never at a position reported by a test run. */
 async function resolveRows(
   rows: ReadonlyMap<string, PassingRow>,
-  source: string
+  source: string,
+  bound: BoundName
 ): Promise<Resolution> {
   source = resolve(source);
   const filesByTag = new Map<JobTag, Set<string>>();
@@ -451,8 +459,8 @@ async function resolveRows(
     await Promise.all(
       [...filesByTag].map(async ([tag, paths]) => {
         const [first, probe] = await Promise.allSettled([
-          listSource(source, tag, tag === "no tag" ? undefined : paths),
-          listSource(source, tag, paths, true),
+          listSource(source, tag, tag === "no tag" ? undefined : paths, false, bound),
+          listSource(source, tag, paths, true, bound),
         ]);
         return [tag, { first, probe }] as const;
       })
@@ -1126,23 +1134,25 @@ if (typeof value === "number" && Number.isFinite(value) && value >= 0) console.l
     const expression = unwrapped(ref.expression);
     if (seen.has(expression)) return;
     seen.add(expression);
+    // Sibling reads run at once, each with its own copy of the expressions above it.
     const read = (expression: ts.Expression) =>
-      this.values({ expression, args: ref.args }, spec, seen);
+      this.values({ expression, args: ref.args }, spec, new Set(seen));
     let values: number[] | undefined;
     if (ts.isConditionalExpression(expression)) {
       const condition = this.fold({ expression: expression.condition, args: ref.args });
       if (condition !== undefined)
         values = await read(condition ? expression.whenTrue : expression.whenFalse);
       else {
-        const yes = await read(expression.whenTrue);
-        const no = await read(expression.whenFalse);
+        const [yes, no] = await Promise.all([
+          read(expression.whenTrue),
+          read(expression.whenFalse),
+        ]);
         if (yes && no) values = [...yes, ...no];
       }
     } else if (ts.isBinaryExpression(expression)) {
       const operator = numericOperator(expression.operatorToken.kind);
       if (operator) {
-        const left = await read(expression.left);
-        const right = await read(expression.right);
+        const [left, right] = await Promise.all([read(expression.left), read(expression.right)]);
         if (left && right) values = left.flatMap((a) => right.map((b) => operator(a, b)));
       }
     } else if (
@@ -1159,8 +1169,7 @@ if (typeof value === "number" && Number.isFinite(value) && value >= 0) console.l
       const math = mathOperator(expression.expression);
       if (math) {
         let combinations: number[][] = [[]];
-        for (const argument of expression.arguments) {
-          const result = await read(argument);
+        for (const result of await Promise.all(expression.arguments.map(read))) {
           if (!result) {
             combinations = [];
             break;
@@ -1260,8 +1269,46 @@ async function timeoutViolations(
       if (probe) probes.set(tag, probe.value);
     }
   }
+  // Undefined: the row is missing from the --timeout=1 listing, so its timeout is not read.
+  const setsOwnTimeout = (row: ResolvedRow): boolean | undefined => {
+    if (staticSetsTimeout(row)) return true;
+    const second = probes.get(listingTag(row.tag))?.get(row.key)?.get(row.listed.test.projectName);
+    if (
+      !second ||
+      second.path !== row.listed.path ||
+      second.line !== row.listed.line ||
+      second.column !== row.listed.column
+    )
+      return undefined;
+    return second.test.timeout !== timeoutProbeMs;
+  };
   let runtime: TimeoutSource | undefined;
   const effectsByCall = new Map<ts.CallExpression, TimeoutEffect[]>();
+  const effectsOf = (row: ResolvedRow): TimeoutEffect[] => {
+    let effects = effectsByCall.get(row.call);
+    if (!effects) {
+      runtime ??= new TimeoutSource(source, [...sourceFiles]);
+      effects = runtime.effects(row);
+      effectsByCall.set(row.call, effects);
+    }
+    return effects;
+  };
+  // Every evaluation starts before any is awaited, so the rows wait for one child bound in all.
+  const pending = new Map<TimeoutEffect, Promise<number[] | undefined>>();
+  for (const [key, observations] of byKey) {
+    if (allow.has(key)) continue;
+    for (const row of observations) {
+      if (passingReportTimeout(row, ownTree) !== undefined) continue;
+      if (setsOwnTimeout(row) === undefined) continue;
+      for (const effect of effectsOf(row)) {
+        if (effect.kind !== "set" || !effect.value || pending.has(effect)) continue;
+        const spec = runtime?.program.getSourceFile(row.listed.path);
+        if (runtime && spec) pending.set(effect, runtime.values(effect.value, spec));
+      }
+    }
+  }
+  const settled = await Promise.allSettled(pending.values());
+  const evaluated = new Map([...pending.keys()].map((effect, index) => [effect, settled[index]]));
   const violations: Violation[] = [];
   for (const [key, observations] of byKey) {
     if (allow.has(key)) continue;
@@ -1277,30 +1324,13 @@ async function timeoutViolations(
       if (reportSetsTimeout(row, reportTimeout) && reportTimeout !== undefined) {
         values = [reportTimeout];
       } else {
-        let setsTimeout = staticSetsTimeout(row);
-        if (!setsTimeout) {
-          const second = probes
-            .get(listingTag(row.tag))
-            ?.get(key)
-            ?.get(row.listed.test.projectName);
-          if (
-            !second ||
-            second.path !== row.listed.path ||
-            second.line !== row.listed.line ||
-            second.column !== row.listed.column
-          ) {
-            unread = "timeout not read: row missing from the --timeout=1 listing";
-            projects.push(row.project);
-            continue;
-          }
-          setsTimeout = second.test.timeout !== timeoutProbeMs;
+        const setsTimeout = setsOwnTimeout(row);
+        if (setsTimeout === undefined) {
+          unread = "timeout not read: row missing from the --timeout=1 listing";
+          projects.push(row.project);
+          continue;
         }
-        let effects = effectsByCall.get(row.call);
-        if (!effects) {
-          runtime ??= new TimeoutSource(source, [...sourceFiles]);
-          effects = runtime.effects(row);
-          effectsByCall.set(row.call, effects);
-        }
+        const effects = effectsOf(row);
         if (!setsTimeout && effects.length === 0) continue;
         if (reportTimeout !== undefined) values = [reportTimeout];
         else {
@@ -1310,9 +1340,11 @@ async function timeoutViolations(
             if (effect.kind === "slow") {
               if (!slow) values = values.map((value) => value * 3);
               slow = true;
-            } else if (effect.kind === "set" && effect.value && runtime) {
-              const spec = runtime.program.getSourceFile(row.listed.path);
-              const read = spec && (await runtime.values(effect.value, spec));
+            } else if (effect.kind === "set" && effect.value) {
+              // A child that passed its bound fails the gate here, where the row needs its value.
+              const evaluation = evaluated.get(effect);
+              if (evaluation?.status === "rejected") throw evaluation.reason;
+              const read = evaluation?.value;
               if (!read?.every((value) => Number.isFinite(value) && value >= 0)) {
                 failure = "timeout not read";
                 break;
@@ -1421,7 +1453,11 @@ export async function judgeReport(path: string, options: GateOptions): Promise<G
     const violations: Violation[] = [];
     const { slow, timeouts } = readLists(options, lines, violations, rows);
     const record = directory ? {} : readSlowest(options.record);
-    const { resolved, missing, files, listings } = await resolveRows(rows, options.source);
+    const { resolved, missing, files, listings } = await resolveRows(
+      rows,
+      options.source,
+      options.listingBound ?? "listing"
+    );
     result.resolved = resolved;
     if (!ownTree) result.passedOver = missing;
     const byKey = groupByKey(resolved);
