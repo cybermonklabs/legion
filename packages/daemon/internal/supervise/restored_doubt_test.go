@@ -36,8 +36,8 @@ const (
 // and the end of the write window a refused write's read opens (testProbe after that read). A row
 // moves the clock past it by boundSlack and no further: the prompt that goes out at the bound arms
 // the wait for its turn (TimerTurn, testRPC), and a clock moved past that wait would take the task
-// back again under another id (noTurn), so the row's reading of the resend would depend on when its
-// acknowledgement reached the machine.
+// back again (noTurn), so the row's reading of the resend would depend on when its acknowledgement
+// reached the machine.
 const (
 	boundSlack = testRPC / 2
 	// pastARestartsBound is past the bound of a machine with no write window: testRPC after the
