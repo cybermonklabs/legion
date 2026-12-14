@@ -142,6 +142,13 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				t.Fatal(err)
 			}
 			r4PreparedObserveRow(out.obs, "transient", name, map[string]any{"payload": decoded})
+			// The payload's last_reconcile_at is the delivery_settings column the notifying trigger
+			// copies (migration 0156); the failing pass, which writes last_error alone
+			// (delivery/store.go RecordReconcileError), leaves it as the clean pass stored it.
+			if payload, _ := decoded.(map[string]any); payload["last_reconcile_at"] != nil {
+				r4PreparedRememberStoredTime(t, out.obs, stack, "table:transient["+name+"].payload.last_reconcile_at",
+					"delivery_settings[singleton].last_reconcile_at", `select last_reconcile_at from delivery_settings where singleton`)
+			}
 		case "last-error-reads":
 			const tag = "R4P17READ:"
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{
@@ -268,7 +275,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			}
 		}
 		r4PreparedCompareWitnessed(t, "copies/"+name, copiesObs(warning), nil, bObs, copiesObs(&head),
-			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
+			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: identifierUniquePermissions(permitted)})
 	}
 
 	switch name {
@@ -465,6 +472,24 @@ func r4PreparedObserveCopySnapshot(t *testing.T, obs *r4Observation, stack *r4Pr
 	r4PreparedRequireHolds(t, "copies/live-snapshot/last_error", r4PreparedFindStrings(raw, "last_error"), lastError)
 	r4PreparedObserveRow(obs, "live_snapshot", "timeline", map[string]any{"frame": value})
 	identifierObserveLiveFrame(t, obs, "table:live_snapshot[timeline].frame", live)
+	// The snapshot's seq and changed_at are the change-log head the hub read
+	// (delivery/changes.go ChangesHead): that delivery_changes row's seq and its at.
+	frame, _ := value.(map[string]any)
+	if seq, ok := frame["seq"].(string); ok && frame["changed_at"] != nil {
+		r4PreparedRememberStoredTime(t, obs, stack, "table:live_snapshot[timeline].frame.changed_at", "delivery_changes[seq=snapshot seq].at",
+			`select at from delivery_changes where seq = $1::bigint`, seq)
+	}
+}
+
+// r4PreparedRememberStoredTime records that obs's value at path copies the stored timestamp query
+// reads, named source, so that the comparison binds it to that column's value on each side.
+func r4PreparedRememberStoredTime(t *testing.T, obs *r4Observation, stack *r4PreparedStack, path, source, query string, args ...any) {
+	t.Helper()
+	var at time.Time
+	if err := stack.Pool.QueryRow(context.Background(), query, args...).Scan(&at); err != nil {
+		t.Fatalf("%s read %s: %v", stack.Role, source, err)
+	}
+	r4PreparedRememberSource(obs, path, r4PreparedSource{Value: at.UTC().Format(time.RFC3339Nano), Source: source, Clock: true})
 }
 
 // r4PreparedHistoryVariant is one historical attempt B's unprotected does-not-advertise diagnostic

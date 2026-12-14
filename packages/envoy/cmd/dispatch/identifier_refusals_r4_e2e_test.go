@@ -517,6 +517,10 @@ type r4NativeEphemeralStack struct {
 	NATSServer    *testnats.Server
 	DirectNATSURL string
 	ListenerProxy *r4NativeFaultProxy
+	// What launch starts the stack's Dispatch process with.
+	env          map[string]string
+	dispatchNATS string
+	without      []string
 }
 
 func (e *r4NativeEphemeralStack) stop(t *testing.T) {
@@ -686,80 +690,97 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		env[k] = v
 	}
 
-	without := append([]string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}, opts.WithoutEnv...)
-	proc := startDispatchProcessWith(t, dbURL, dispatchOptions{
-		Binary:        opts.Input.DispatchBin,
-		NATSURL:       dispatchNATS,
-		SkipProvision: true,
-		SigningKey:    opts.Rig.signingKey,
-		Env:           env,
-		Without:       without,
-	})
-	proc.waitHealthy(t)
-	binarySHA := verifyRunningProcessExecutable(t, "envoy-dispatch-"+opts.Role, proc.Cmd.Process.Pid, opts.Input.DispatchBin)
-	health := verifyDispatchProcessHealth(t, opts.Role, proc, opts.Input.DispatchCommit)
-	alignment := identifierRecordProcessAlignment(t, opts.Role, opts.Input.DispatchCommit, proc)
+	eph := &r4NativeEphemeralStack{
+		Stack: &identifierRoleStack{
+			Role:        opts.Role,
+			Input:       opts.Input,
+			Rig:         opts.Rig,
+			DatabaseURL: dbURL,
+			NATSServer:  natsSrv,
+			NATSURL:     directNATS,
+			Listener:    listener,
+			Probes: &identifierExternalProbes{
+				ListenerProxy:    listenerProxy,
+				ListenerNATS:     listenerNATSProxy,
+				Broker:           opts.Rig.broker,
+				BrokerFront:      opts.Rig.brokerFront,
+				GitHubURL:        ghURL,
+				GitHubRequests:   ghCount,
+				AgentStreamStops: new(atomic.Int64),
+				BlobStore:        blobStore,
+				BlobBucket:       blobBucket,
+				NATSConn:         nc,
+				NATSJetStream:    js,
+			},
+		},
+		NATSServer:    natsSrv,
+		DirectNATSURL: directNATS,
+		ListenerProxy: faultProxy,
+		env:           env,
+		dispatchNATS:  dispatchNATS,
+		without:       append([]string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}, opts.WithoutEnv...),
+	}
+	stack := eph.Stack
+	eph.launch(t)
 
 	pool, err := pgxpool.New(context.Background(), dbURL)
 	if err != nil {
 		t.Fatalf("%s open pgxpool: %v", opts.Role, err)
 	}
 	t.Cleanup(pool.Close)
-
-	backendURL, err := url.Parse(proc.url(""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	frontDoor := startTLSFrontDoor(t, opts.Rig.serving, backendURL)
-	httpClient := newFrontDoorClient(t, opts.Rig.pool, frontDoor, nil)
+	stack.Pool = pool
 	directClient := &http.Client{
 		Transport:     &http.Transport{DisableCompression: true},
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	t.Cleanup(func() { directClient.Transport.(*http.Transport).CloseIdleConnections() })
-
-	stack := &identifierRoleStack{
-		Role:        opts.Role,
-		Input:       opts.Input,
-		Rig:         opts.Rig,
-		DatabaseURL: dbURL,
-		Pool:        pool,
-		NATSServer:  natsSrv,
-		NATSURL:     directNATS,
-		Listener:    listener,
-		Probes: &identifierExternalProbes{
-			ListenerProxy:    listenerProxy,
-			ListenerNATS:     listenerNATSProxy,
-			Broker:           opts.Rig.broker,
-			BrokerFront:      opts.Rig.brokerFront,
-			GitHubURL:        ghURL,
-			GitHubRequests:   ghCount,
-			AgentStreamStops: new(atomic.Int64),
-			BlobStore:        blobStore,
-			BlobBucket:       blobBucket,
-			NATSConn:         nc,
-			NATSJetStream:    js,
-		},
-		Process:        proc,
-		BinarySHA:      binarySHA,
-		Health:         health,
-		ClockAlignment: alignment,
-		FrontDoor:      frontDoor,
-		HTTPClient:     httpClient,
-		DirectHTTP:     directClient,
-	}
+	stack.DirectHTTP = directClient
 	stack.Creds = stack.signInAndMintTokens(t)
 	if !opts.SkipSeedProject {
 		stack.ensureSeedProject(t, idRefProjectKey)
 	}
-
-	eph := &r4NativeEphemeralStack{
-		Stack:         stack,
-		NATSServer:    natsSrv,
-		DirectNATSURL: directNATS,
-		ListenerProxy: faultProxy,
-	}
 	t.Cleanup(func() { eph.stop(t) })
 	return eph
+}
+
+// launch starts the stack's Dispatch process with its settings and binds it to its build, with an
+// alignment record of its own.
+func (e *r4NativeEphemeralStack) launch(t *testing.T) {
+	t.Helper()
+	s := e.Stack
+	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
+		Binary:        s.Input.DispatchBin,
+		NATSURL:       e.dispatchNATS,
+		SkipProvision: true,
+		SigningKey:    s.Rig.signingKey,
+		Env:           e.env,
+		Without:       e.without,
+	})
+	proc.waitHealthy(t)
+	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
+	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
+	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	backendURL, err := url.Parse(proc.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Process = proc
+	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
+	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
+}
+
+// restart stops the stack's Dispatch process, calls beforeLaunch while no process serves its
+// database, and starts the same build again on the same database, NATS and listener.
+func (e *r4NativeEphemeralStack) restart(t *testing.T, beforeLaunch func()) {
+	t.Helper()
+	s := e.Stack
+	select {
+	case <-s.Process.Exited:
+	default:
+		s.Process.Terminate(t)
+		s.Process.WaitExit(t, "restart "+s.Role)
+	}
+	beforeLaunch()
+	e.launch(t)
 }

@@ -5,10 +5,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -86,6 +88,7 @@ type r4NativeGitHubStandIn struct {
 	repo   string
 	perms  map[string]string
 	trace  []r4NativeGitHubExchange
+	identifierStandInLaunches
 }
 
 func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandIn {
@@ -95,11 +98,13 @@ func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandI
 		perms: map[string]string{"contents": "read", "actions": "read", "pull_requests": "read"},
 	}
 	gh.URL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		receipt := identifierReadHarnessClock()
 		requestBody, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read stand-in request: %v", err)
 			return
 		}
+		gh.receive(identifierPassStepKey(r, requestBody), receipt)
 		r.Body = io.NopCloser(bytes.NewReader(requestBody))
 		recording := &r4NativeGitHubResponse{ResponseWriter: w}
 		w = recording
@@ -108,7 +113,7 @@ func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandI
 			defer gh.mu.Unlock()
 			gh.trace = append(gh.trace, r4NativeGitHubExchange{
 				method: r.Method, target: r.URL.RequestURI(), headers: r.Header.Clone(),
-				request: bytes.Clone(requestBody), status: recording.status, body: bytes.Clone(recording.body.Bytes()),
+				request: bytes.Clone(requestBody), status: recording.status, body: bytes.Clone(recording.body.Bytes()), receipt: receipt,
 			})
 		}()
 		gh.calls.Add(1)
@@ -192,6 +197,7 @@ type r4NativeGitHubExchange struct {
 	request        []byte
 	status         int
 	body           []byte
+	receipt        identifierClockReading
 }
 
 type r4NativeGitHubResponse struct {
@@ -227,11 +233,21 @@ func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
 	return slices.Clone(gh.trace)
 }
 
-func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, start, end time.Time, selectCall func(r4NativeGitHubExchange) bool) []r4TableRow {
+// r4NativeGitHubWireRows is a table row of each distinct selected exchange, and the keys of the
+// rows whose every exchange record's pass sent (identifierStandInLaunches), none where record is
+// nil. A row's key pairs it with the other program's: the row's digest with each created window
+// its target asks for left out, since each program's window is its own pass's and the target's
+// binding checks it, and, in the order the stand-in received them, an ordinal for each later row
+// whose digest is the same.
+func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *identifierPassRecord, selectCall func(r4NativeGitHubExchange) bool) ([]r4TableRow, []string) {
 	t.Helper()
-	seen := map[string]bool{}
+	calls := gh.exchanges()
+	slices.SortStableFunc(calls, func(a, b r4NativeGitHubExchange) int { return cmp.Compare(a.receipt.Mono, b.receipt.Mono) })
+	seen := map[string]int{}
+	pairings := map[string]int{}
 	var rows []r4TableRow
-	for _, call := range gh.exchanges() {
+	var sent []bool
+	for _, call := range calls {
 		if !selectCall(call) {
 			continue
 		}
@@ -266,24 +282,106 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, start, end 
 		}
 		stableJSON, _ := json.Marshal(stable)
 		columns := map[string]any{
-			"method": call.method, "target": r4NativeBindGitHubRunScoped(call.target, gh.URL, start, end),
+			"method": call.method, "target": call.target,
 			"header_names": strings.Join(names, ","), "headers": string(stableJSON),
 			"request_sha256": sha256HexString(string(call.request)),
 			"status":         float64(call.status), "response_sha256": sha256HexString(string(call.body)),
 			"json": isJSON, "message_sha256": sha256HexString(decoded.Message),
 		}
+		bySender := record != nil && gh.launchedAt(record.started, call.receipt)
 		raw, _ := json.Marshal(columns)
-		key := sha256HexString(string(raw))
-		if !seen[key] {
-			seen[key] = true
-			rows = append(rows, r4TableRow{Key: key, Columns: columns})
+		digest := sha256HexString(string(raw))
+		if index, ok := seen[digest]; ok {
+			sent[index] = sent[index] && bySender
+			continue
 		}
+		pairing := maps.Clone(columns)
+		target := call.target
+		windows, _ := identifierTargetWindows(target)
+		for index := len(windows) - 1; index >= 0; index-- {
+			target = target[:windows[index].At] + "<created>" + target[windows[index].End:]
+		}
+		pairing["target"] = target
+		raw, _ = json.Marshal(pairing)
+		key := sha256HexString(string(raw))
+		pairings[key]++
+		if n := pairings[key]; n > 1 {
+			key += "#" + strconv.Itoa(n)
+		}
+		seen[digest] = len(rows)
+		rows = append(rows, r4TableRow{Key: key, Columns: columns})
+		sent = append(sent, bySender)
 	}
-	slices.SortFunc(rows, func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
 	if len(rows) == 0 {
 		t.Fatal("no selected native GitHub exchanges were observed")
 	}
-	return rows
+	var passKeys []string
+	for index, row := range rows {
+		if sent[index] {
+			passKeys = append(passKeys, row.Key)
+		}
+	}
+	slices.SortFunc(rows, func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
+	return rows, passKeys
+}
+
+// r4NativeOnePassInterval is the reconcile interval of a native GitHub stack whose case witnesses
+// a pass: the at-start pass runs at once, and the first jittered tick falls up to a day later
+// (duty.RunJittered).
+const r4NativeOnePassInterval = "24h"
+
+// r4NativeReconcilePass restarts eph's Dispatch process so its delivery reconcile runs its at-start
+// pass over the settings the case stored, and answers that pass's record. Every pass the stopped
+// process ran must have found delivery not configured, so it wrote no diagnostic the case reads. A
+// restarted process's at-start pass skips a served lease period without reading GitHub, so the
+// served period is forgotten first.
+func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4NativeGitHubStandIn, role string) *identifierPassRecord {
+	t.Helper()
+	s := eph.Stack
+	var record *identifierPassRecord
+	eph.restart(t, func() {
+		ran := len(s.Process.logLines("dispatch duty: leased pass ran", "lease=delivery-reconcile")) +
+			len(s.Process.logLines("dispatch duty: leased pass cut short by shutdown", "lease=delivery-reconcile"))
+		if idle := len(s.Process.logLines("dispatch delivery: delivery is not configured")); ran != idle {
+			t.Fatalf("%s the process before the witnessed pass ran %d reconcile passes, %d of them with delivery not configured", s.Role, ran, idle)
+		}
+		if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
+			t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
+		}
+		record = identifierReconcilePassStart(t, s, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(role), Backfills: true}, gh)
+	})
+	record.launched(s)
+	return record
+}
+
+// r4NativeShownWorkflowPath is how role's program names a workflow path in a diagnostic: H names a
+// path that holds a lone CR by its placeholder words (delivery/github_runs.go shownWorkflowPath),
+// and W and B name the path itself.
+func r4NativeShownWorkflowPath(role string) func(string) string {
+	return func(path string) string {
+		if role == "H" && r4NativeHoldsLoneCR(path) {
+			return r4NativeLoneCRPathWords
+		}
+		return path
+	}
+}
+
+// r4NativeObservePass records that the diagnostics obs holds in tables, and its github_wire rows
+// whose keys passWire names, were written or asked for by record's pass.
+func r4NativeObservePass(t *testing.T, obs *r4Observation, record *identifierPassRecord, passWire []string, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		identifierObservePass(t, obs, table, record)
+	}
+	for _, key := range passWire {
+		identifierObservePass(t, obs, "github_wire["+key+"]", record)
+	}
+}
+
+// r4NativeStandInText is text with the stand-in's base URL, which differs between programs' stand-ins,
+// named as one.
+func r4NativeStandInText(text string, gh *r4NativeGitHubStandIn) string {
+	return strings.ReplaceAll(text, gh.URL, "http://github-stand-in")
 }
 
 func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
@@ -483,21 +581,6 @@ func r4NativePutDeliverySettings(t *testing.T, s *identifierRoleStack, deployRep
 	return ans
 }
 
-var r4NativeRFC3339RE = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}(?::|%3A)\d{2}(?::|%3A)\d{2}(?:\.\d+)?Z`)
-
-func r4NativeBindGitHubRunScoped(s, baseURL string, start, end time.Time) string {
-	out := strings.ReplaceAll(s, baseURL, "http://github-stand-in")
-	lo := start.UTC().Add(-29 * 24 * time.Hour)
-	hi := end.UTC().Add(time.Minute)
-	return r4NativeRFC3339RE.ReplaceAllStringFunc(out, func(tok string) string {
-		norm := strings.ReplaceAll(tok, "%3A", ":")
-		if parsed, err := time.Parse(time.RFC3339Nano, norm); err == nil && !parsed.Before(lo) && !parsed.After(hi) {
-			return "<ts>"
-		}
-		return tok
-	})
-}
-
 func r4NativeNullableText(value *string) any {
 	if value == nil {
 		return nil
@@ -644,7 +727,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			Rig:             h.Rig,
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
-				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 			},
 		})
 		defer eph.stop(t)
@@ -666,6 +749,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			`UPDATE delivery_settings SET `+col+` = $1, last_error = NULL WHERE singleton`, wfCR); err != nil {
 			t.Fatalf("%s %s seed lone-CR %s: %v", role, mode.name, col, err)
 		}
+		pass := r4NativeReconcilePass(t, eph, gh, role)
 
 		var lastErr string
 		r4NativeWaitUntil(t, 25*time.Second, role+" delivery_settings.last_error populated for "+mode.name, func() bool {
@@ -753,59 +837,60 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("%s %s reconcile log line for %q not written", role, mode.name, step)
 		}
 		end := time.Now()
-		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
-		// Each pass re-renders its window's end, so copies read on different passes agree only once
-		// their run-scoped times are bound.
-		stored := bind(lastErr)
-		if bind(*settingsRead.LastError) != stored || bind(*tlResp.Freshness.LastError) != stored {
+		// One pass wrote every copy, so each is the stored value or its notified cut exactly.
+		if *settingsRead.LastError != lastErr || *tlResp.Freshness.LastError != lastErr {
 			t.Errorf("%s %s: settings or timeline last_error is not the stored value", role, mode.name)
 		}
 		notifiedWant := lastErr
 		if runes := []rune(notifiedWant); len(runes) > 1000 {
 			notifiedWant = string(runes[:1000])
 		}
-		if bind(notified) != bind(notifiedWant) || bind(liveErr) != bind(notifiedWant) {
+		if notified != notifiedWant || liveErr != notifiedWant {
 			t.Errorf("%s %s: notification or live-frame last_error is not the stored value's first 1000 characters", role, mode.name)
 		}
-		if mode.wantCause && bind(healthzCause) != bind(cause) {
+		if mode.wantCause && healthzCause != cause {
 			t.Errorf("%s %s: /healthz delivery_reconcile cause differs from github_read_attempts.cause", role, mode.name)
 		}
+		standIn := func(text string) string { return r4NativeStandInText(text, gh) }
 		copies := []r4TableRow{
-			{Key: "copy=settings_response", Columns: map[string]any{"text": bind(*settingsRead.LastError)}},
-			{Key: "copy=timeline", Columns: map[string]any{"text": bind(*tlResp.Freshness.LastError)}},
-			{Key: "copy=notification", Columns: map[string]any{"text": bind(notified)}},
-			{Key: "copy=live_frame", Columns: map[string]any{"text": bind(liveErr)}},
-			{Key: "copy=reconcile_log", Columns: map[string]any{"text": bind(logErr)}},
+			{Key: "copy=settings_response", Columns: map[string]any{"text": standIn(*settingsRead.LastError)}},
+			{Key: "copy=timeline", Columns: map[string]any{"text": standIn(*tlResp.Freshness.LastError)}},
+			{Key: "copy=notification", Columns: map[string]any{"text": standIn(notified)}},
+			{Key: "copy=live_frame", Columns: map[string]any{"text": standIn(liveErr)}},
+			{Key: "copy=reconcile_log", Columns: map[string]any{"text": standIn(logErr)}},
 		}
 		if mode.wantCause {
 			copies = append(copies,
-				r4TableRow{Key: "copy=cause", Columns: map[string]any{"text": bind(cause)}},
-				r4TableRow{Key: "copy=healthz_cause", Columns: map[string]any{"text": bind(healthzCause)}})
+				r4TableRow{Key: "copy=cause", Columns: map[string]any{"text": standIn(cause)}},
+				r4TableRow{Key: "copy=healthz_cause", Columns: map[string]any{"text": standIn(healthzCause)}})
 		}
 		first := true
-		wire := r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool {
 			selected := first && strings.Contains(call.target, leftTok)
 			first = first && !selected
 			return selected
 		})
+		obs := r4Observation{
+			Role:   role,
+			Window: identifierTimeWindow{Start: start, End: end},
+			Tables: map[string][]r4TableRow{
+				"delivery_settings": {{Key: "singleton", Columns: map[string]any{
+					"deploy_repo": settingsRead.DeployRepo, "deploy_workflow_path": settingsRead.DeployWorkflow,
+					"pr_checks_workflow_path": settingsRead.PRChecksWorkflow, "last_error": standIn(lastErr),
+				}}},
+				"diagnostics":       copies,
+				"github_read_state": {{Key: "read=delivery_reconcile", Columns: map[string]any{"healthz_state": hz.GitHub.DeliveryReconcile.State}}},
+				"github_wire":       wire,
+			},
+		}
+		r4NativeObservePass(t, &obs, pass, passWire, "delivery_settings", "diagnostics")
 		return wfObs{
 			lastErr:      lastErr,
 			cause:        cause,
 			settingsBody: setAns.body,
 			healthzAns:   hzAns,
 			allLogs:      append(setLogs, output...),
-			obs: r4Observation{
-				Role: role,
-				Tables: map[string][]r4TableRow{
-					"delivery_settings": {{Key: "singleton", Columns: map[string]any{
-						"deploy_repo": settingsRead.DeployRepo, "deploy_workflow_path": settingsRead.DeployWorkflow,
-						"pr_checks_workflow_path": settingsRead.PRChecksWorkflow, "last_error": bind(lastErr),
-					}}},
-					"diagnostics":       copies,
-					"github_read_state": {{Key: "read=delivery_reconcile", Columns: map[string]any{"healthz_state": hz.GitHub.DeliveryReconcile.State}}},
-					"github_wire":       wire,
-				},
-			},
+			obs:          obs,
 		}
 	}
 
@@ -870,7 +955,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 					perms = append(perms, r4TablePermission{RuleID: "D14", Location: r4TableLocation("diagnostics", row.Key, "text"), Check: check})
 					r4NativeWorkflowViewControls(t, "r4/github/workflow/"+mode.name+"/"+row.Key, wfCR, repo, windowCap, row.Columns["text"].(string))
 				}
-				r4NativeAssertCompareTriple(t, "r4/github/workflow/"+mode.name, &wObs.obs, bObs.obs, hObs.obs,
+				r4NativeAssertCompareTripleWitnessed(t, "r4/github/workflow/"+mode.name, &wObs.obs, bObs.obs, hObs.obs,
 					r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: perms})
 			}
 
@@ -894,6 +979,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		warnLine string
 		allLogs  []string
 		obs      r4Observation
+		pass     *identifierPassRecord
 	}
 	drive := func(t *testing.T, role string, input identifierRoleInput) bfObs {
 		t.Helper()
@@ -906,7 +992,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			Rig:             h.Rig,
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
-				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 			},
 		})
 		defer eph.stop(t)
@@ -932,6 +1018,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			`UPDATE delivery_settings SET deploy_workflow_path = $1, last_error = NULL WHERE singleton`, wfCR); err != nil {
 			t.Fatalf("%s seed lone-CR deploy_workflow_path for backfill: %v", role, err)
 		}
+		pass := r4NativeReconcilePass(t, eph, gh, role)
 
 		var warnLine string
 		r4NativeWaitUntil(t, 25*time.Second, role+" backfill window warning logged", func() bool {
@@ -972,9 +1059,8 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			t.Errorf("%s backfill window_start is not the recorded progress", role)
 		}
 		end := time.Now()
-		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
 		calls := 0
-		wire := r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool {
 			if strings.Contains(call.target, leftTok) {
 				calls++
 				return calls == 2
@@ -982,26 +1068,25 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			return false
 		})
 		lines := strings.Split(eph.Stack.Process.Output.String(), "\n")
-		return bfObs{
-			warnLine: warnLine,
-			allLogs:  lines,
-			obs: r4Observation{
-				Role: role,
-				Tables: map[string][]r4TableRow{
-					"backfill_log": {{Key: "line=window", Columns: map[string]any{
-						"msg": warn["msg"], "step": warn["step"], "error": bind(warn["error"]),
-						"window_start": bind(warn["window_start"]), "window_end": bind(warn["window_end"]),
-					}}},
-					"delivery_reconcile_progress": {{Key: "step=" + step, Columns: map[string]any{
-						"scope": scope, "exact_matches": float64(exactMatches),
-					}}},
-					"freshness": {{Key: "singleton", Columns: map[string]any{
-						"last_error": r4NativeNullableText(lastErr), "cause": r4NativeNullableText(cause),
-					}}},
-					"github_wire": wire,
-				},
+		obs := r4Observation{
+			Role:   role,
+			Window: identifierTimeWindow{Start: start, End: end},
+			Tables: map[string][]r4TableRow{
+				"backfill_log": {{Key: "line=window", Columns: map[string]any{
+					"msg": warn["msg"], "step": warn["step"], "error": r4NativeStandInText(warn["error"], gh),
+					"window_start": warn["window_start"], "window_end": warn["window_end"],
+				}}},
+				"delivery_reconcile_progress": {{Key: "step=" + step, Columns: map[string]any{
+					"scope": scope, "exact_matches": float64(exactMatches),
+				}}},
+				"freshness": {{Key: "singleton", Columns: map[string]any{
+					"last_error": r4NativeNullableText(lastErr), "cause": r4NativeNullableText(cause),
+				}}},
+				"github_wire": wire,
 			},
 		}
+		r4NativeObservePass(t, &obs, pass, passWire, "backfill_log")
+		return bfObs{warnLine: warnLine, allLogs: lines, obs: obs, pass: pass}
 	}
 
 	var wOut, bOut bfObs
@@ -1016,8 +1101,18 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 	if h.Inputs.Mode == idRefModeComplete {
 		r4NativeWorkflowViewControls(t, "r4/github/workflow/backfill", wfCR, repo, false,
 			bOut.obs.Tables["backfill_log"][0].Columns["error"].(string))
-		r4NativeAssertCompareTriple(t, "r4/github/workflow/backfill", &wOut.obs, bOut.obs, hOut.obs,
-			r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: []r4TablePermission{{
+		// The warning's window bounds are the window the pass stopped at, from the progress row it
+		// left (identifierBackfillBoundBinding).
+		bounds := func(left, right *identifierPassRecord) map[string]identifierTimestampBinding {
+			lp, rp := left.pass(), right.pass()
+			return map[string]identifierTimestampBinding{
+				"table:backfill_log[line=window].window_start": identifierBackfillBoundBinding(lp, rp, "backfill/runs/deploy", false),
+				"table:backfill_log[line=window].window_end":   identifierBackfillBoundBinding(lp, rp, "backfill/runs/deploy", true),
+			}
+		}
+		r4NativeAssertCompareTripleWitnessed(t, "r4/github/workflow/backfill", &wOut.obs, bOut.obs, hOut.obs,
+			r4ComparisonConfig{TableTimestamps: bounds(wOut.pass, bOut.pass)},
+			r4ComparisonConfig{TableTimestamps: bounds(bOut.pass, hOut.pass), TablePermissions: []r4TablePermission{{
 				RuleID: "D14", Location: r4TableLocation("backfill_log", "line=window", "error"),
 				Check: r4NativeWorkflowViewCheck(wfCR, repo, false),
 			}}})
@@ -1298,7 +1393,11 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		},
 	}
 
-	observe := func(t *testing.T, role string, input identifierRoleInput, tc contribCase) (lastErr, cause string, wire []r4TableRow) {
+	type contribObs struct {
+		lastErr, cause string
+		obs            r4Observation
+	}
+	observe := func(t *testing.T, role string, input identifierRoleInput, tc contribCase) contribObs {
 		t.Helper()
 		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
@@ -1308,7 +1407,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			Rig:             h.Rig,
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
-				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 			},
 		})
 		defer eph.stop(t)
@@ -1317,7 +1416,9 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			t.Fatalf("%s %s put delivery settings status=%d", role, tc.name, ans.status)
 		}
 		tc.setup(gh, tc.bodyText)
+		pass := r4NativeReconcilePass(t, eph, gh, role)
 
+		var lastErr string
 		r4NativeWaitUntil(t, 25*time.Second, role+" "+tc.name+" last_error populated", func() bool {
 			var le *string
 			_ = eph.Stack.Pool.QueryRow(context.Background(), `SELECT last_error FROM delivery_settings WHERE singleton`).Scan(&le)
@@ -1333,29 +1434,31 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 				`SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cPtr)
 			return err == nil && cPtr != nil && *cPtr != ""
 		})
-		cause = *cPtr
 		end := time.Now()
-		wire = r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool { return call.status >= http.StatusBadRequest })
-		return r4NativeBindGitHubRunScoped(lastErr, gh.URL, start, end), r4NativeBindGitHubRunScoped(cause, gh.URL, start, end), wire
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool { return call.status >= http.StatusBadRequest })
+		out := contribObs{lastErr: r4NativeStandInText(lastErr, gh), cause: r4NativeStandInText(*cPtr, gh)}
+		out.obs = r4Observation{
+			Role:   role,
+			Window: identifierTimeWindow{Start: start, End: end},
+			Tables: map[string][]r4TableRow{
+				"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": out.lastErr}}},
+				"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": out.cause}}},
+				"github_wire":          wire,
+			},
+		}
+		r4NativeObservePass(t, &out.obs, pass, passWire, "delivery_settings", "github_read_attempts")
+		return out
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var wLastErr, wCause, bLastErr, bCause string
-			var wWire, bWire []r4TableRow
+			var wOut, bOut contribObs
 			if h.Inputs.Mode == idRefModeComplete {
-				wLastErr, wCause, wWire = observe(t, "W", h.Inputs.Warning, tc)
-				bLastErr, bCause, bWire = observe(t, "B", h.Inputs.Base, tc)
+				wOut = observe(t, "W", h.Inputs.Warning, tc)
+				bOut = observe(t, "B", h.Inputs.Base, tc)
 			}
-			hLastErr, hCause, hWire := observe(t, "H", h.Inputs.Head, tc)
-			wObs := r4Observation{
-				Role: "W",
-				Tables: map[string][]r4TableRow{
-					"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": wLastErr}}},
-					"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": wCause}}},
-					"github_wire":          wWire,
-				},
-			}
+			hOut := observe(t, "H", h.Inputs.Head, tc)
+			hLastErr, hCause := hOut.lastErr, hOut.cause
 			if tc.wantSub != "" && !strings.Contains(hLastErr, tc.wantSub) {
 				t.Errorf("H %s: delivery_settings.last_error missing expected substring %q", tc.name, tc.wantSub)
 			}
@@ -1378,23 +1481,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 					t.Errorf("H %s: clean workflow path must keep body text, not LoneCRPathWords", tc.name)
 				}
 				if h.Inputs.Mode == idRefModeComplete {
-					bObs := r4Observation{
-						Role: "B",
-						Tables: map[string][]r4TableRow{
-							"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": bLastErr}}},
-							"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": bCause}}},
-							"github_wire":          bWire,
-						},
-					}
-					hObs := r4Observation{
-						Role: "H",
-						Tables: map[string][]r4TableRow{
-							"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": hLastErr}}},
-							"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
-							"github_wire":          hWire,
-						},
-					}
-					r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs,
+					r4NativeAssertCompareTripleWitnessed(t, "r4/github/response/"+tc.name, &wOut.obs, bOut.obs, hOut.obs,
 						r4ComparisonConfig{},
 						r4ComparisonConfig{
 							Permitted: []r4PermittedTransform{
@@ -1404,23 +1491,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 						})
 				}
 			} else if h.Inputs.Mode == idRefModeComplete {
-				bObs := r4Observation{
-					Role: "B",
-					Tables: map[string][]r4TableRow{
-						"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": bLastErr}}},
-						"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": bCause}}},
-						"github_wire":          bWire,
-					},
-				}
-				hObs := r4Observation{
-					Role: "H",
-					Tables: map[string][]r4TableRow{
-						"delivery_settings":    {{Key: "singleton=true", Columns: map[string]any{"last_error": hLastErr}}},
-						"github_read_attempts": {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": hCause}}},
-						"github_wire":          hWire,
-					},
-				}
-				r4NativeAssertCompareTriple(t, "r4/github/response/"+tc.name, &wObs, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+				r4NativeAssertCompareTripleWitnessed(t, "r4/github/response/"+tc.name, &wOut.obs, bOut.obs, hOut.obs, r4ComparisonConfig{}, r4ComparisonConfig{})
 			}
 		})
 	}
@@ -1618,7 +1689,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			Rig:             h.Rig,
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
-				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "30s",
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 				"DISPATCH_PPROF_PORT":                       "0",
 			},
 		})
@@ -1660,6 +1731,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		if okAns := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); okAns.status != http.StatusOK {
 			t.Fatalf("%s configure clean settings status=%d", role, okAns.status)
 		}
+		pass := r4NativeReconcilePass(t, eph, gh, role)
 		select {
 		case <-held:
 		case <-time.After(40 * time.Second):
@@ -1831,8 +1903,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			return err == nil && cPtr != nil && *cPtr != ""
 		})
 		end := time.Now()
-		bind := func(s string) string { return r4NativeBindGitHubRunScoped(s, gh.URL, start, end) }
-		namedLast, namedCause := bind(lastErr), bind(*cPtr)
+		namedLast, namedCause := r4NativeStandInText(lastErr, gh), r4NativeStandInText(*cPtr, gh)
 		proxyCode, proxyError := r4NativeJSONErrorField(t, proxy.ans.body)
 		underlying := "GET " + gh.URL + installPath + ": status 422: " + suppliedBody
 		laterUnderlying := "GET " + gh.URL + installPath + ": status 422: " + laterBody
@@ -1851,6 +1922,20 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			t.Errorf("%s: counted %d earlier successful DeliveryPermissions lookups, want 1", role, permissions)
 		}
 		shared = shared && lookups == 1
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool {
+			return call.status == http.StatusUnprocessableEntity || call.method == http.MethodGet && call.target == installPath
+		})
+		obs := r4Observation{
+			Role:   role,
+			Window: identifierTimeWindow{Start: start, End: end},
+			Tables: map[string][]r4TableRow{
+				"unlisted":    {unlistedRow("check-source", checkSource), unlistedRow("github-proxy", proxy.ans)},
+				"named":       {{Key: "read=delivery_reconcile", Columns: map[string]any{"last_error": namedLast, "cause": namedCause}}},
+				"github_wire": wire,
+			},
+			Probes: map[string]int64{"pair_lookup_requests": lookups},
+		}
+		r4NativeObservePass(t, &obs, pass, passWire, "named")
 		return bothObs{
 			shared:            shared,
 			lookups:           lookups,
@@ -1858,17 +1943,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			permissionLookups: permissions,
 			namedLast:         namedLast,
 			namedCause:        namedCause,
-			obs: r4Observation{
-				Role: role,
-				Tables: map[string][]r4TableRow{
-					"unlisted": {unlistedRow("check-source", checkSource), unlistedRow("github-proxy", proxy.ans)},
-					"named":    {{Key: "read=delivery_reconcile", Columns: map[string]any{"last_error": namedLast, "cause": namedCause}}},
-					"github_wire": r4NativeGitHubWireRows(t, gh, start, end, func(call r4NativeGitHubExchange) bool {
-						return call.status == http.StatusUnprocessableEntity || call.method == http.MethodGet && call.target == installPath
-					}),
-				},
-				Probes: map[string]int64{"pair_lookup_requests": lookups},
-			},
+			obs:               obs,
 		}
 	}
 	observeShared := func(t *testing.T, role string, input identifierRoleInput, form, body string) bothObs {
@@ -1904,7 +1979,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 					{RuleID: "D15", Location: r4TableLocation("named", "read=delivery_reconcile", "cause"), Kind: r4TransformLoneCRToLF},
 				}
 			}
-			r4NativeAssertCompareTriple(t, "r4/github/named-vs-unlisted-shared-error/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
+			r4NativeAssertCompareTripleWitnessed(t, "r4/github/named-vs-unlisted-shared-error/"+form.name, &wOut.obs, bOut.obs, hOut.obs,
 				r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
 		})
 	}
@@ -1934,7 +2009,6 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 	}
 	observe := func(t *testing.T, role string, input identifierRoleInput, stage, body string) r4Observation {
 		t.Helper()
-		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		var mu sync.Mutex
 		var inRequest bool
@@ -2047,13 +2121,15 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			t.Fatalf("%s decode merge-bot refusal: %v", role, err)
 		}
 		decoded["error"] = strings.ReplaceAll(message, gh.URL, "http://github-stand-in")
+		// The route's window is the day it was asked for, so its created qualifier compares exactly.
+		wire, _ := r4NativeGitHubWireRows(t, gh, nil, routeExchange)
 		return r4Observation{
 			Role: role,
 			Tables: map[string][]r4TableRow{
 				"unlisted": {{Key: "consumer=merge-bot-shadow", Columns: map[string]any{
 					"status": float64(ans.status), "content_type": ans.header.Get("Content-Type"), "body": decoded,
 				}}},
-				"github_wire": r4NativeGitHubWireRows(t, gh, start, time.Now(), routeExchange),
+				"github_wire": wire,
 			},
 			Probes: probes,
 		}
