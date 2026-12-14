@@ -609,12 +609,9 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			}
 			markdown, offsets, renderErr := documentMarkdownValidWithOffsets(retry.valid)
 			if renderErr != nil {
-				// The anchor's own refusal, as applyLiveOperation answers a tree it cannot render
-				// (joinedSchemaError).
-				if outside != nil {
-					return outside
-				}
-				return producedSchemaError(renderErr)
+				// What applyLiveOperation answers for a tree it cannot render (joinedSchemaError):
+				// a schema refusal is this anchor's cause, and any other error is the request's.
+				return joinedSchemaError(renderErr, func() error { return outside })
 			}
 			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
 			_, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{

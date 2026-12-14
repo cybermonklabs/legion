@@ -788,6 +788,72 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 	}
 }
 
+// The write that repairs a document only the renderer refuses judges every pointer of the tree it
+// leaves against no prior tree (applyLiveOperation), so a check whose serves names a missing block
+// refuses that write at any anchor. The advice judges each anchor's trial the same way: it names no
+// anchor, and the identical batch at each is refused for the pointer, the cause it states.
+func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	document := createIssueDocument(t, database, 2, "")
+	if _, err := database.Pool.Exec(ctx, `update artifacts set slug = 'spec', is_primary = true where id = $1`, document); err != nil {
+		t.Fatal(err)
+	}
+	// The check's pointer is written while its requirement stands, and stays once the requirement
+	// goes, since a removal introduces no pointer.
+	seeder := New(testServiceDeps(database))
+	seeder.SetFormGate(formKept)
+	seedServiceText(t, seeder, document, ":::requirement{#r13}\nThe read succeeds.\n:::\n\n"+
+		":::check{#k9 serves=\"dispatch://DOC-2/spec#b-r13\" surface=\"cli\" run=\"go test ./x\" when=\"before_merge\"}\nProves it.\n:::\n\n"+
+		"::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::")
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	if _, err := joinedApplyOps(seeder, document, []model.EditOp{{Op: "delete", Block: "r13"}}, actor, nil); err != nil {
+		t.Fatalf("remove the check's requirement: %v", err)
+	}
+	if err := seeder.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendRenderOnlySchemaViolationForTest(ctx, database, document); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestServiceOnTo(t, database, nil)
+	// A settlement stamps the callout's id, which repairs the document.
+	service.settle = time.Hour
+	prior := liveTree(t, service, document)
+	if blockByID(prior, "k9") == nil || blockByID(prior, "r13") != nil {
+		t.Fatal("the fixture does not hold the check without its requirement")
+	}
+	ops := []model.EditOp{{Op: "insert", After: "block:r1", Markdown: "More context."}}
+	_, err := joinedApplyOps(service, document, ops, actor, nil)
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") {
+		t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation 0", err, err)
+	}
+	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 ||
+		!errors.Is(placement.AheadRefused, pmdoc.ErrBlockPointer) || !errors.Is(placement.OutsideRefused, pmdoc.ErrBlockPointer) {
+		t.Fatalf("the refusal offers %v, want no anchor and the pointer refusal as each anchor's cause: %v", offered, err)
+	}
+	if !liveTree(t, service, document).Equal(prior) {
+		t.Fatal("a refused edit changed the document")
+	}
+	for _, anchor := range []struct{ field, id string }{{field: "before", id: "r1"}, {field: "after", id: "d1"}} {
+		retry := slices.Clone(ops)
+		retry[0].After = ""
+		if anchor.field == "before" {
+			retry[0].Before = "block:" + anchor.id
+		} else {
+			retry[0].After = "block:" + anchor.id
+		}
+		if _, err := joinedApplyOps(service, document, retry, actor, nil); !errors.Is(err, pmdoc.ErrBlockPointer) {
+			t.Fatalf("the identical batch at %s %s = %v, want the pointer refusal the advice states", anchor.field, anchor.id, err)
+		}
+		if !liveTree(t, service, document).Equal(prior) {
+			t.Fatalf("the refused batch at %s %s changed the document", anchor.field, anchor.id)
+		}
+	}
+}
+
 // A trial of an anchor runs the identical batch, and a later operation of it can be refused for
 // its own placement. A trial makes no advice of its own (runBatch), so the refusal names anchors of
 // the refused operation alone: each it names takes the identical batch, and each it does not is
