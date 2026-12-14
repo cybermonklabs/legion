@@ -362,8 +362,7 @@ func TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown(t *testing.T
 // A SIGTERM that comes while the start's bind waits for a lookup the server has not answered stops
 // the listener at once, not when the lookup's own wait ends: the bind is ended by the stop, the
 // listener logs the signal at INFO, with the phase "durable bind", and nothing of the ended attempt
-// (no ERROR, and no "subscribe failed, retrying" after the signal), and the bus's drain takes the
-// bind still in flight.
+// (no ERROR, and no "subscribe failed, retrying" after the signal).
 //
 // The relay holds the bind's lookup of the durable (holdNextBind) and then drops the links, so the
 // client reconnects through the relay and serves as before while that lookup stays unanswered:
@@ -399,9 +398,23 @@ func TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener(t *testi
 	listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM while the start's bind waits for its lookup")
 	output := listener.Output.String()
-	if !strings.Contains(output, `"msg":"received signal, shutting down"`) || !strings.Contains(output, `"phase":"durable bind"`) ||
-		!strings.Contains(output, "envoy-listener shutdown complete") {
-		t.Fatalf("the listener did not log its signal in the durable bind and its shutdown complete:\n%s", output)
+	var signals int
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg   string `json:"msg"`
+			Level string `json:"level"`
+			Phase string `json:"phase"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != "received signal, shutting down" {
+			continue
+		}
+		signals++
+		if record.Level != "INFO" || record.Phase != "durable bind" {
+			t.Fatalf("the signal line has level %q and phase %q, want INFO and durable bind: %s", record.Level, record.Phase, line)
+		}
+	}
+	if signals != 1 || !strings.Contains(output, "envoy-listener shutdown complete") {
+		t.Fatalf("the listener logged %d signal lines or did not complete shutdown:\n%s", signals, output)
 	}
 	if line := firstErrorLine(output); line != "" {
 		t.Fatalf("a SIGTERM during the start's bind logged ERROR: %s", line)

@@ -179,8 +179,8 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 // rebuild that called it tries again. ctx bounds the requests it makes itself, the durable's
 // check, create and correction, and once ctx has ended it starts no bind: a start's bind passes
 // the listener's stop, so a signal ends them rather than their own 10 s. The bind's own lookup of
-// the durable takes no context (nats.go v1.55.0 js.go, subscribe), which is why bindListenerDurable
-// stops waiting for an attempt at the stop.
+// the durable takes no context (nats.go v1.55.0 js.go, subscribe), which is why
+// startListenerSubscriptionWithin stops waiting for an attempt at the stop.
 func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
@@ -203,6 +203,26 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 		nats.Bind(bus.Stream, consumer),
 		nats.ManualAck(),
 	)
+}
+
+// startListenerSubscriptionWithin waits for the bind only while ctx is live. Its own requests
+// take ctx, but nats.go's lookup inside Subscribe does not. A bind still in flight when ctx ends
+// is left to the client's drain; the buffered result lets the attempt finish without a receiver.
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+	attempt := make(chan error, 1)
+	go func() {
+		_, err := startListenerSubscription(ctx, client, consumer, handler)
+		attempt <- err
+	}()
+	var err error
+	select {
+	case err = <-attempt:
+	case <-ctx.Done():
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
 }
 
 // ensureFixedDurable is startListenerSubscription's create in the fixed naming mode: the durable
@@ -355,16 +375,7 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 			return bind, err
 		}
 		bind.attempts++
-		attempt := make(chan error, 1)
-		go func() {
-			_, err := startListenerSubscription(ctx, client, consumer, handler)
-			attempt <- err
-		}()
-		var err error
-		select {
-		case err = <-attempt:
-		case <-ctx.Done():
-		}
+		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
 		bind.waited = clk.Now().Sub(start)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return bind, ctxErr

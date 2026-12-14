@@ -6,6 +6,10 @@ body: |-
     that request's own wait, 10 s, first. The listener still logs `received signal, shutting down`
     at INFO with `"phase":"durable bind"`, and logs the ended attempt neither as an error nor as
     `subscribe failed, retrying`.
+
+    A SIGTERM during a self-health rebuild whose durable bind the server has not answered also
+    ends the monitor without waiting for that bind's request to time out. The shutdown no longer
+    warns `self-health monitor still running at shutdown` for that wait.
 time: 2026-12-14T21:31:26Z
 custom:
     Issue: pr9525
