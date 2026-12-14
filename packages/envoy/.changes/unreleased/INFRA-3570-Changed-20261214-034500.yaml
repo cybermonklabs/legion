@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A Legion daemon of an issue, on its own broker token holding legion-status, writes a step's
+  handoff under the session that holds the step: the handoff write routes take its actor naming
+  that session, which is the record's author, not marked proven. Every other caller whose
+  credential proves a session and names another is still 403 ACTOR_SESSION_MISMATCH.
+time: 2026-12-14T03:45:00Z
+custom:
+  Issue: INFRA-3570
