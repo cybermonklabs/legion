@@ -1,0 +1,131 @@
+package claudebridge
+
+// The bridge's reports of the person's Sends it holds (heldreport.go): a Send whose take it
+// cannot record yet (take_unrecorded, HeldRecordUnsaved), and a Send waiting behind a frame
+// Claude Code has not decided (framesHold, HeldBehindUndecided). A hold ends only once the
+// Send's take is durable: no other answer clears it. Config.Held nil reports nothing.
+
+// heldLine is a person's Send the bridge reports held: the line it reports for, the attempt
+// it names or its message alone (heldAttemptOf), and why.
+type heldLine struct {
+	attempt   HeldAttempt
+	byAttempt bool
+	message   string
+	reason    HeldReason
+}
+
+// heldTarget is how d is reported: by its Dispatch attempt where its line names one, else by its
+// message; a line with no message is no person's Send and is not reported.
+func heldTarget(d delivery) (heldLine, bool) {
+	if d.message == "" || d.uuid == "" {
+		return heldLine{}, false
+	}
+	if a, ok := heldAttemptOf(d.uuid, d.legacy, d.message); ok {
+		return heldLine{attempt: a, byAttempt: true}, true
+	}
+	return heldLine{message: d.message}, true
+}
+
+func (b *bridge) reportHeld(s heldLine, reason HeldReason) {
+	if s.byAttempt {
+		b.cfg.Held.Attempt(s.attempt, reason)
+		return
+	}
+	b.cfg.Held.Message(s.message, reason)
+}
+
+// hold reports d held for reason, and the session's count where it changes.
+func (b *bridge) hold(d delivery, reason HeldReason) {
+	if b.cfg.Held == nil {
+		return
+	}
+	s, ok := heldTarget(d)
+	if !ok {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if held, ok := b.heldSends[key]; ok && held.reason == reason {
+		return
+	}
+	if b.heldSends == nil {
+		b.heldSends = make(map[JournalAttempt]heldLine)
+	}
+	s.reason = reason
+	b.heldSends[key] = s
+	b.reportHeld(s, reason)
+	b.reportSession()
+}
+
+// unhold ends d's hold, d's take being durable.
+func (b *bridge) unhold(d delivery) {
+	if b.cfg.Held == nil {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	s, ok := b.heldSends[key]
+	if !ok {
+		return
+	}
+	delete(b.heldSends, key)
+	b.reportHeld(s, HeldNone)
+	b.reportSession()
+}
+
+// holdBehind holds each person's Send in the queue while a frame Claude Code may still hold keeps
+// it from being written (framesHold).
+func (b *bridge) holdBehind() {
+	if b.cfg.Held == nil || !b.framesHold() {
+		return
+	}
+	for _, d := range b.queue {
+		b.hold(d, HeldBehindUndecided)
+	}
+}
+
+// reportSession reports the session's held count where it changed: with record_unsaved where
+// any Send's take waits for the journal, the graver reason, else behind_undecided.
+func (b *bridge) reportSession() {
+	count, reason := len(b.heldSends), HeldNone
+	for _, s := range b.heldSends {
+		if s.reason == HeldRecordUnsaved || reason == HeldNone {
+			reason = s.reason
+		}
+	}
+	if b.heldReported && count == b.heldCount && reason == b.heldReason {
+		return
+	}
+	b.heldReported, b.heldCount, b.heldReason = true, count, reason
+	b.cfg.Held.Session(count, reason)
+}
+
+// reportRecovered sends, after a restart's decisions, the state of each person's Send the
+// journal holds a durable take of (unhold, its hold any earlier bridge sent), and the
+// session's count.
+func (b *bridge) reportRecovered() {
+	if b.cfg.Held == nil {
+		return
+	}
+	for a, s := range b.attempts {
+		if s.handover == nil || !(s.taken || s.decided) {
+			continue
+		}
+		if target, ok := heldTarget(delivery{id: a.ID, uuid: a.UUID, legacy: s.handover.LegacyUUID, message: s.handover.Message}); ok {
+			b.reportHeld(target, HeldNone)
+		}
+	}
+	b.heldReported = false
+	b.reportSession()
+}
+
+// clearHeld clears the hold of d, whose take a restart decided durably: any earlier bridge of
+// the session may have reported it held.
+func (b *bridge) clearHeld(d delivery) {
+	if b.cfg.Held == nil {
+		return
+	}
+	if target, ok := heldTarget(d); ok {
+		delete(b.heldSends, JournalAttempt{ID: d.id, UUID: d.uuid})
+		b.reportHeld(target, HeldNone)
+		b.reportSession()
+	}
+}

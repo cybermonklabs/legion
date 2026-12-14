@@ -16,7 +16,10 @@ body: >-
   no_proxy), which records each answer in the journal before Claude Code reads
   it. A restarted bridge hands an earlier frame over again only on the capture's
   witness that no model response followed it, and decides nothing while the
-  Claude Code that took it may still run.
+  Claude Code that took it may still run. With Config.Held set, the bridge reports
+  to Dispatch each person's Send it holds (record_unsaved while its take cannot
+  be recorded, behind_undecided while an undecided frame holds it back) and the
+  session's held count, and clears a hold only once the Send's take is durable.
 time: 2026-12-13T23:55:00Z
 custom:
     Issue: claude-bridge-take-evidence

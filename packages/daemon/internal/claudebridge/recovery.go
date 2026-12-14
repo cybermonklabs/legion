@@ -226,6 +226,7 @@ func (b *bridge) recoverJournal() {
 		return
 	}
 	b.recovered = true
+	b.reportRecovered()
 	if len(open) == 0 {
 		b.startQueued()
 		return
@@ -296,6 +297,7 @@ func (b *bridge) recordDecided(s *attemptState, d delivery, records ...JournalRe
 	b.record(&journalOp{records: records,
 		durable: func() {
 			s.decided = true
+			b.clearHeld(d)
 			for _, waiting := range b.takeEach(d.uuid) {
 				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
 				waiting.respond(nil)

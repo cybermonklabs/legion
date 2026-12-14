@@ -314,6 +314,12 @@ type bridge struct {
 	claudeStart string
 	captureID   string
 	captureGate *CaptureGate
+	// heldSends is each person's Send reported held (heldwire.go), by attempt; heldCount and
+	// heldReason are the session's count last reported, where heldReported.
+	heldSends    map[JournalAttempt]heldLine
+	heldReported bool
+	heldCount    int
+	heldReason   HeldReason
 }
 
 // Run starts Claude Code and bridges until it exits, returning its exit status: its code, or 128
@@ -350,6 +356,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
+	if cfg.Held != nil {
+		defer cfg.Held.Close()
+	}
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
 	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})
@@ -825,6 +834,7 @@ func (b *bridge) deliver(d delivery) {
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
 	case b.framesHold():
 		b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided", d.id)
+		b.holdBehind()
 	case !b.sendable():
 		b.log.Printf("Envoy delivery %s waits for the read of the native transcript", d.id)
 	default:
@@ -848,6 +858,7 @@ func (b *bridge) sendable() bool {
 // startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
 // startup is over, and the delivery can be sent (sendable).
 func (b *bridge) startQueued() {
+	b.holdBehind()
 	if b.turn == "" && !b.holdingStartup() && b.sendable() {
 		b.sendQueued()
 	}

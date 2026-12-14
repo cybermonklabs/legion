@@ -1,0 +1,232 @@
+package claudebridge
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// heldCall is one call a fakeHeld took: Attempt, Message, Session or Close, with its arguments.
+type heldCall struct {
+	method  string
+	attempt HeldAttempt
+	message string
+	count   int
+	reason  HeldReason
+}
+
+// fakeHeld is a HeldReporter that keeps every call, in order.
+type fakeHeld struct {
+	mu    sync.Mutex
+	calls []heldCall
+}
+
+func (f *fakeHeld) add(c heldCall) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, c)
+}
+
+func (f *fakeHeld) Attempt(a HeldAttempt, reason HeldReason) {
+	f.add(heldCall{method: "Attempt", attempt: a, reason: reason})
+}
+func (f *fakeHeld) Session(count int, reason HeldReason) {
+	f.add(heldCall{method: "Session", count: count, reason: reason})
+}
+func (f *fakeHeld) Message(message string, reason HeldReason) {
+	f.add(heldCall{method: "Message", message: message, reason: reason})
+}
+func (f *fakeHeld) Close() { f.add(heldCall{method: "Close"}) }
+
+func (f *fakeHeld) taken() []heldCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+// guardedSend is a person's Send as a plugin with attempt row ids writes it (heldAttemptOf): its
+// attempt's UUID and its message's legacy UUID.
+func guardedSend(t *testing.T, id, message string, attempt uint32, content string) (map[string]any, HeldAttempt) {
+	t.Helper()
+	legacy := heldTag(message)
+	low, ok := heldLowBits(legacy[28:])
+	if !ok {
+		t.Fatalf("message tag %q has no low bits", legacy)
+	}
+	uuid := legacy[:28] + fmt.Sprintf("%08x", low^attempt)
+	a, ok := heldAttemptOf(uuid, legacy, message)
+	if !ok || a.Attempt != int(attempt) {
+		t.Fatalf("the test's line names attempt %+v, want %d", a, attempt)
+	}
+	return map[string]any{"id": id, "uuid": uuid, "legacy_uuid": legacy, "message": message, "content": content, "take_receipts": true}, a
+}
+
+func heldCallsString(calls []heldCall) string {
+	var lines []string
+	for _, c := range calls {
+		lines = append(lines, fmt.Sprintf("%+v", c))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// heldRig runs a bridge reporting to held, with its journal's file under the test (files), and
+// prepare, where set, readying the Claude configuration directory before Run starts.
+func heldRig(t *testing.T, held *fakeHeld, files *journalFiles, clock Clock, seed []JournalRecord, prepare func(config string)) *rig {
+	t.Helper()
+	return startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile, cfg.Held = files.open, held
+		if prepare != nil {
+			prepare(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"))
+		}
+		seedJournal(t, *cfg, seed)
+	}, "-p", "--resume", sessionID)
+}
+
+// reported waits for held to have taken want, and answers every call it took.
+func (r *rig) reported(held *fakeHeld, want heldCall) []heldCall {
+	r.t.Helper()
+	r.waitFor(fmt.Sprintf("the held report %+v", want), func() bool { return slices.Contains(held.taken(), want) })
+	return held.taken()
+}
+
+// B, the held state: a person's Send whose take the journal cannot record yet is answered
+// take_unrecorded and reported held, record_unsaved, as an attempt where its line names one and
+// by its message otherwise, and the session counts it; the hold ends only once the take is
+// durable, and the count with it.
+func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) {
+	for _, guarded := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a line naming its attempt", false: "a line naming its message alone"}[guarded], func(t *testing.T) {
+			held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+			files.holdSyncs(t)
+			r := heldRig(t, held, files, clock, nil, nil)
+			journalStarts(t, files)
+			line, attempt := guardedSend(t, "send", "dispatch-send", 1, sendScript)
+			report := heldCall{method: "Attempt", attempt: attempt}
+			if !guarded {
+				delete(line, "legacy_uuid")
+				line["uuid"] = dispatchUUID
+				report = heldCall{method: "Message", message: "dispatch-send"}
+			}
+			inbox := r.dialInbox()
+			inbox.writeLine(line)
+			heldSync(t, files, "the handover's sync").free()
+			take := heldSync(t, files, "the take's sync")
+			files.mu.Lock()
+			files.failSync = errors.New("the take's sync failed")
+			files.hold = false
+			files.mu.Unlock()
+			take.free()
+			inbox.refusedAs("send", codeTakeUnrecorded)
+			hold, holdSession := report, heldCall{method: "Session", count: 1, reason: HeldRecordUnsaved}
+			hold.reason = HeldRecordUnsaved
+			r.reported(held, hold)
+			r.reported(held, holdSession)
+			files.holdSyncs(t)
+			clock.raise(rereadDelay)
+			retry := heldSync(t, files, "the take's retried sync")
+			inbox.noAnswer()
+			if calls := held.taken(); slices.ContainsFunc(calls, func(c heldCall) bool { return c.reason == HeldNone && c.method != "Session" }) {
+				t.Fatalf("the hold ended before the take was durable:\n%s", heldCallsString(calls))
+			}
+			files.mu.Lock()
+			files.hold = false
+			files.mu.Unlock()
+			retry.free()
+			r.reported(held, report)
+			calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			if r.journalHolds(JournalTake, line["uuid"].(string)) == nil {
+				t.Fatalf("the hold ended with no take record:\n%s", heldCallsString(calls))
+			}
+		})
+	}
+}
+
+// B, the held state: a person's Send waiting behind a frame Claude Code may still hold queued is
+// reported held, behind_undecided, until its own take is durable: one that arrives behind it, and
+// one queued for the next step before that frame's step ended.
+func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
+	for _, row := range []struct {
+		name, script string
+		queuedFirst  bool
+	}{
+		{name: "arriving behind it", script: "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"},
+		{name: "queued before its step ended", script: "script queued,gate:arrive,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed", queuedFirst: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, nil, nil)
+			first := r.dialInbox()
+			first.writeLine(marked("first", exactUUID, row.script))
+			line, attempt := guardedSend(t, "send", "dispatch-send", 2, sendScript)
+			send := r.dialInbox()
+			if row.queuedFirst {
+				r.waitFor("the first frame to reach Claude Code", func() bool { return r.writes(exactUUID) == 1 })
+				send.writeLine(line)
+				r.logged("Envoy delivery send waits for the next step")
+				r.release("arrive")
+			} else {
+				r.stepEnds()
+				send.writeLine(line)
+				r.logged("Envoy delivery send waits behind an input Claude Code has not decided")
+			}
+			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
+			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+			r.release("start")
+			r.release("end")
+			if got := send.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("the held Send was answered %+v, want taken", got)
+			}
+			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
+			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+		})
+	}
+}
+
+// After a restart's decisions the bridge clears the held state of each person's Send its journal
+// holds a take of, and of each the restart itself decides taken once that decision is durable,
+// and sends the session's count, so a hold an earlier bridge left is not shown for good. The
+// reporter is closed once Run returns.
+func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
+	line, attempt := guardedSend(t, "send", "dispatch-send", 3, sendScript)
+	uuid, legacy := line["uuid"].(string), line["legacy_uuid"].(string)
+	frame, err := userLine(sendScript, nil, uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handover := JournalRecord{Kind: JournalHandover, ID: "send", UUID: uuid, LegacyUUID: legacy, Message: "dispatch-send", Line: frame, ReceiptRequired: true}
+	for _, row := range []struct {
+		name     string
+		seed     []JournalRecord
+		restored bool
+	}{
+		{name: "a take the journal holds", seed: []JournalRecord{handover, {Kind: JournalTake, ID: "send", UUID: uuid, Evidence: JournalEvidenceEcho}}},
+		{name: "a take the restart decides from the transcript", seed: []JournalRecord{handover}, restored: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var prepare func(config string)
+			if row.restored {
+				prepare = func(config string) {
+					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(uuid))
+				}
+			}
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, row.seed, prepare)
+			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
+			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			if row.restored {
+				if record := r.journalHolds(JournalDecided, uuid); record == nil || record.Outcome != JournalOutcomeTaken {
+					t.Fatalf("the hold was cleared with no durable decision: %+v", record)
+				}
+			}
+			r.end()
+			calls := held.taken()
+			if len(calls) == 0 || calls[len(calls)-1].method != "Close" || slices.IndexFunc(calls, func(c heldCall) bool { return c.method == "Close" }) != len(calls)-1 {
+				t.Fatalf("want the reporter closed once, last:\n%s", heldCallsString(calls))
+			}
+		})
+	}
+}

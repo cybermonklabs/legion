@@ -392,6 +392,7 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 	deferred := false
 	op := &journalOp{records: []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow}}}
 	op.durable = func() {
+		b.unhold(d)
 		if deferred {
 			b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
 			return
@@ -403,6 +404,7 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 		if d.receipts && d.answer != nil {
 			d.refuse(codeTakeUnrecorded, recordUnrecorded("this delivery's take", err)+"; a settled line follows once it can")
 			d.answer, deferred = nil, true
+			b.hold(d, HeldRecordUnsaved)
 		}
 		return true
 	}

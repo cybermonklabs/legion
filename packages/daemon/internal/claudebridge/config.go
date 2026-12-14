@@ -184,6 +184,9 @@ type Config struct {
 	// JournalSink is the launcher's store of the bridge's journal, beside its local file
 	// (journal.go); nil keeps the journal in the local file alone.
 	JournalSink JournalSink
+	// Held reports to Dispatch the person's Sends the bridge holds (heldwire.go); nil reports
+	// nothing. Run closes it once it returns.
+	Held HeldReporter
 
 	// journalFile, where set, is what the journal writes through: a test's file whose syncs it
 	// holds, fails or undoes (journalFile).
