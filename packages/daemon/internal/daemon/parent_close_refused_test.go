@@ -34,6 +34,16 @@ func TestAParentCloseWithAnOpenChildIsRefused(t *testing.T) {
 	if shown, err := r.dispatchStatus(root); err != nil || shown == record.DoneStatus {
 		t.Fatalf("Dispatch shows %s as %q (%v) after the refused close, want it open", root, shown, err)
 	}
+	status, body = childrenTodo(r.d, r.worker(claim.RoleArchitect).grant(), child)
+	if status != http.StatusOK {
+		t.Fatalf("set_child_todo of %s after the refused close = %d %s, want 200", child, status, body)
+	}
+	r.awaitIssue(child, "set_child_todo after the refused close", func(issue api.Issue) error {
+		if issue.Phase != phase.Planning {
+			return fmt.Errorf("%s stands at phase %s, want planning", child, issue.Phase)
+		}
+		return nil
+	})
 	r.awaitIssue(root, "the refused close", func(issue api.Issue) error {
 		if issue.Phase == phase.Done {
 			return fmt.Errorf("%s stands at phase done, want it still in the workflow", root)
