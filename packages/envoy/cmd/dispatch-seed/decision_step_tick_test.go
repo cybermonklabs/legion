@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -65,7 +67,7 @@ func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *test
 
 	var logged logtest.Buffer
 	step := docs.NewDecisionStep(database, "", slog.New(slog.NewTextHandler(&logged, nil)))
-	documents := docs.New(docs.Deps{Store: database})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database})
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)

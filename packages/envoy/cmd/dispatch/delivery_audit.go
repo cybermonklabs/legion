@@ -34,7 +34,7 @@ packages/envoy/internal/dispatch/deliveryaudit/README.md.
 // so its output is the input of the same readers as the psql form's in deliveryaudit/README.md.
 // Exit 0 when the script ran, 1 when DATABASE_URL is missing or the database could not be reached
 // or read (errOut says why, with no password), 2 on a usage error, -h and --help included.
-func deliveryAudit(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
+func deliveryAudit(ctx context.Context, identity processIdentity, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := deliveryAuditFlags("delivery-audit", errOut)
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -65,7 +65,7 @@ func deliveryAudit(ctx context.Context, args []string, databaseURL string, out, 
 		fmt.Fprintln(errOut, "delivery-audit: DATABASE_URL is required")
 		return 1
 	}
-	if err := deliveryaudit.Run(ctx, databaseURL, script, variables, out); err != nil {
+	if err := deliveryaudit.Run(ctx, databaseURL, script, variables, out, identity.storeOptions()...); err != nil {
 		fmt.Fprintf(errOut, "delivery-audit %s: %v\n", mode, err)
 		return 1
 	}

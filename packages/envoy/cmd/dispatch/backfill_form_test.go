@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -50,7 +51,7 @@ func TestABackfillCarriesAnApprovalThroughTheFormGate(t *testing.T) {
 				"DISPATCH_SPEC_ROOTS": "ACME-1",
 				"XDG_CONFIG_HOME":     t.TempDir(),
 			})
-			if code := runSubcommand(context.Background(), []string{"backfill-block-ids"}, env, &stdout, &stderr); code != 0 {
+			if code := runSubcommand(context.Background(), newProcessIdentity(), []string{"backfill-block-ids"}, env, &stdout, &stderr); code != 0 {
 				t.Fatalf("backfill-block-ids: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 			}
 			if versions := backfillVersions(t, database, artifactID); versions != 2 {
@@ -108,7 +109,7 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 		t.Fatalf("create version 1: %v", err)
 	}
 
-	server := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	server := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	backfillJoinedWrite(t, database, server, func(ctx context.Context, _ pgx.Tx) error {
 		_, err := server.SeedText(ctx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"})

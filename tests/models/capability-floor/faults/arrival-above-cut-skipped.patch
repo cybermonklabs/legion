@@ -1,0 +1,11 @@
+# arrival-above-cut-skipped: the raise transaction skips the arrivals above the cut, so a standalone writer that lacks the key and arrived after the cut stays connected past the raise, which violates writersDeclareRaised.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -455,7 +455,6 @@
+       not(resvOpen),
+       not(liveLacking(post)),
+       SLOTS.exists(s => isReady(s) and declares(s, post)),
+-      not(unreconciled(post, rows.filter(row => row.id > cut))),
+       not(openObligation(post)),
+     }
+   }

@@ -11,10 +11,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -114,6 +117,117 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	runtimeParams      map[string]string
+}
+
+// WithRuntimeParams sends each of params as a startup setting of every connection the open makes,
+// written after sessionSettings: Open's shared pool, and so every pool and connection opened from
+// its configuration (Pool.separate, Pool.Config), and the one connection ConnConfig, Connect and
+// CheckVersions configure. A startup setting is the session's default, which `discard all` and
+// `reset all` keep. cmd/dispatch passes its process identity this way, dispatch.instance and
+// dispatch.capabilities, which a connection string may not name (refuseIdentitySettings); a pool
+// that names its connections names them with that instance too (nameConnection). It copies
+// params, so a caller that changes the map later changes no open.
+func WithRuntimeParams(params map[string]string) OpenOption {
+	params = maps.Clone(params)
+	return func(options *openOptions) {
+		options.runtimeParams = params
+	}
+}
+
+// openOptionsOf is what opts set, applied in order.
+func openOptionsOf(opts []OpenOption) openOptions {
+	var options openOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	return options
+}
+
+// applyRuntimeParams writes each of params into config's startup settings, over whatever is there.
+func applyRuntimeParams(config *pgx.ConnConfig, params map[string]string) {
+	for name, value := range params {
+		config.RuntimeParams[name] = value
+	}
+}
+
+// identitySettingPrefix begins the name of every setting of a process's identity
+// (WithRuntimeParams), which only the process itself sends, and instanceSetting is the one that
+// names its instance.
+const (
+	identitySettingPrefix = "dispatch."
+	instanceSetting       = identitySettingPrefix + "instance"
+)
+
+// refuseIdentitySettings refuses config, as pgx parsed databaseURL's connection string and the
+// environment it reads, where a startup setting or the options setting names a setting of
+// identitySettingPrefix, in any case: a process states its identity itself, and neither its
+// connection string nor a secret it holds supplies capability claims. Postgres reads options as
+// switches split at each space a backslash does not escape, and takes a setting's name from the
+// switch's text up to its "=" (`-c name=value`, `-cname=value`, `--name=value`); a word whose text
+// up to its "=" holds the prefix is refused, which is every switch that names such a setting. The
+// refusal names DSNSetting and the setting's name, which holds nothing but a name's characters, or
+// else names none.
+func refuseIdentitySettings(config *pgx.ConnConfig) error {
+	var named []string
+	for name, value := range config.RuntimeParams {
+		if strings.HasPrefix(strings.ToLower(name), identitySettingPrefix) {
+			named = append(named, name)
+		}
+		if name != "options" {
+			continue
+		}
+		for _, word := range optionWords(value) {
+			switchName, _, _ := strings.Cut(word, "=")
+			if strings.Contains(strings.ToLower(switchName), identitySettingPrefix) {
+				named = append(named, switchName)
+			}
+		}
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	slices.Sort(named)
+	which := "a setting whose name begins with " + identitySettingPrefix
+	if name := named[0]; !strings.ContainsFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.$-", r))
+	}) {
+		which = "the setting " + name
+	}
+	return fmt.Errorf("%s cannot be read: it names %s, a setting of the identity a Dispatch process sends itself, which no"+
+		" connection string or secret supplies; remove it", DSNSetting, which)
+}
+
+// optionWords splits a connection's options setting into the words Postgres reads as switches: at
+// each run of white space a backslash does not escape, each backslash taking the next character.
+func optionWords(options string) []string {
+	var words []string
+	var word strings.Builder
+	escaped, inWord := false, false
+	for _, r := range options {
+		switch {
+		case escaped:
+			word.WriteRune(r)
+			escaped = false
+		case r == '\\':
+			escaped, inWord = true, true
+		case unicode.IsSpace(r):
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -148,18 +262,14 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // for a connection a request makes to that request's access-log line (requestTimer), and gives
 // back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
 // pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
-// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
-// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
-// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
-// is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
-// parse answers too), since Dispatch logs it.
+// HealthCheckPeriod when WithMaxConnIdleTime sets them, and the startup settings WithRuntimeParams
+// names. A URL holding an "@" after its user part, where a password holding an "@" or a "/" leaves
+// part of itself, is refused by DSNSetting alone before anything connects (pgdsn.Refusal), as is a
+// URL that names a setting of a process's identity (refuseIdentitySettings), and every failure to
+// parse, open or reach the database is named without the URL's password (pgdsn.ConnectError, which
+// PoolConfig's and ConnConfig's parse answers too), since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	var options openOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&options)
-		}
-	}
+	options := openOptionsOf(opts)
 	sizes := productionPoolSizes
 	if options.hasBudget {
 		var err error
@@ -171,12 +281,13 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.runtimeParams)
 }
 
-// open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+// open is Open with each pool PoolSizes names at sizes, when maxConnIdleTime is positive, idle
+// retirement applied before the shared pool is created, and runtimeParams written into its
+// connections' startup settings (WithRuntimeParams).
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, runtimeParams map[string]string) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -193,6 +304,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	if err != nil {
 		return nil, err
 	}
+	applyRuntimeParams(config.ConnConfig, runtimeParams)
 	config.MaxConns = sizes.Shared
 	if maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = maxConnIdleTime
@@ -214,7 +326,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 // its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
 // among them, and so every pool Pool.separate copies from its configuration and every connection
 // opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
-// the test helpers' pools), and every connection opened from ConnConfig (CheckVersions,
+// the test helpers' pools), and every connection opened from ConnConfig (CheckVersions, Connect,
 // the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
 // the session's default rather than a SET: `discard all` (pgmigrate.ResetSession) and `reset all`
 // keep it, and it replaces whatever the connection string sets for the same name.
@@ -243,11 +355,16 @@ func applySessionSettings(config *pgx.ConnConfig) {
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC
 // (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
-// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL. It
+// refuses a connection string that names a setting of a process's identity
+// (refuseIdentitySettings).
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	if err := refuseIdentitySettings(config.ConnConfig); err != nil {
+		return nil, err
 	}
 	config.AfterConnect = scanTimestampsInUTC
 	applySessionSettings(config.ConnConfig)
@@ -255,14 +372,20 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 }
 
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
-// databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
-// connection that is not opened from a Store's Pool.Config, as CheckVersions' is.
-func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
+// databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does, and
+// then the startup settings opts name (WithRuntimeParams): for a connection that is not opened
+// from a Store's Pool.Config, as CheckVersions' and Connect's are. It refuses a connection string
+// that names a setting of a process's identity (refuseIdentitySettings) before anything connects.
+func ConnConfig(databaseURL string, opts ...OpenOption) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	if err := refuseIdentitySettings(config); err != nil {
+		return nil, err
+	}
 	applySessionSettings(config)
+	applyRuntimeParams(config, openOptionsOf(opts).runtimeParams)
 	return config, nil
 }
 

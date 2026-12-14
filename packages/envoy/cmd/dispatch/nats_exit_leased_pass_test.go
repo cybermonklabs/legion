@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -93,7 +95,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 	defer listener.Close()
 	server := &http.Server{Handler: http.NotFoundHandler()}
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	service := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker()})
 	type stopped struct {
 		deadline time.Time
 		err      error

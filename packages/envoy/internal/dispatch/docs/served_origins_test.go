@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -57,7 +59,8 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 	linked := "The plan is at " + strings.Join(pages, " and ") + " today."
 
 	service := New(Deps{
-		Store: database, Events: events.NewBroker(), Identity: headerIdentity(database),
+		ProcessID: uuid.NewString(),
+		Store:     database, Events: events.NewBroker(), Identity: headerIdentity(database),
 		Origins: text.ServerOrigins(links[0].origin, []string{links[1].origin}, []string{links[2].origin}),
 		// No timer settles a document while a row reads what its reader wrote.
 		Settle: time.Hour,

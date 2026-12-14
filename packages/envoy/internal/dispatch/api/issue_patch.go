@@ -29,7 +29,8 @@ import (
 )
 
 // IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
-// write core, shows under the test hooks. This includes a PATCH, a status change's step
+// write core, shows under the test hooks, followed by a space and the instance its session carries
+// (dispatch.instance) where it carries one. This includes a PATCH, a status change's step
 // (status_change.go) and the parent status fix's write (parent_status_fix.go). The connection's own
 // name returns when the transaction ends.
 const IssuePatchApplicationName = "dispatch-issue-patch"
@@ -450,7 +451,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	defer tx.Rollback(ctx)
 	if s.deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1 || coalesce(' ' || nullif(current_setting('dispatch.instance', true), ''), ''), true)`, IssuePatchApplicationName); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}

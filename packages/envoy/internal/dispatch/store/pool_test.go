@@ -10,10 +10,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -672,4 +674,87 @@ func beginFromOneSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
 
 func beginFromAnotherSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
 	return pool.Begin(ctx)
+}
+
+// Each connection Dispatch names to Postgres carries the instance of a store opened with one
+// (WithRuntimeParams' dispatch.instance), since pg_stat_activity shows a session's
+// application_name and not its custom settings: a pool that names its connections (the rooms, the
+// room appends, the health probe's and the compaction pool) and a connection Connect opens are
+// named `<name> <instance>`, within the 63 bytes Postgres keeps of a name, in printable ASCII, and
+// Postgres shows that whole. A name too long to keep the instance whole is cut before the
+// instance. A store opened without one, in the same test binary, names them `<name>` as before.
+func TestEveryApplicationNameCarriesTheInstance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	instance := uuid.NewString()
+	identity := WithRuntimeParams(map[string]string{"dispatch.instance": instance, "dispatch.capabilities": "restore-events"})
+	admin := adminDatabaseURL(t)
+	url := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+	open := func(opts ...OpenOption) *Store {
+		t.Helper()
+		opened, err := Open(ctx, url, opts...)
+		if err != nil {
+			t.Fatalf("open the database: %v", err)
+		}
+		t.Cleanup(func() {
+			testwait.Returns(t, "every connection of the pool to come back, so the pool closes", opened.Pool.Close)
+		})
+		return opened
+	}
+	named, anonymous := open(identity), open()
+	check := func(what, want string, query querier) {
+		t.Helper()
+		var got string
+		if err := query(ctx, "select application_name from pg_stat_activity where pid = pg_backend_pid()").Scan(&got); err != nil {
+			t.Fatalf("%s: read its application_name: %v", what, err)
+		}
+		if got != want {
+			t.Errorf("%s is named %q in pg_stat_activity, want %q", what, got, want)
+		}
+		if len(got) > 63 || strings.ContainsFunc(got, func(r rune) bool { return r < ' ' || r > '~' }) {
+			t.Errorf("%s is named %q, which is not at most 63 bytes of printable ASCII", what, got)
+		}
+	}
+	for _, pool := range []struct {
+		name string
+		open func(*Pool) (*pgxpool.Pool, error)
+	}{
+		{roomsApplicationName, (*Pool).Rooms},
+		{roomAppendsApplicationName, (*Pool).RoomAppends},
+		{healthApplicationName, (*Pool).healthPool},
+		{compactionApplicationName, (*Pool).Compaction},
+	} {
+		for _, store := range []struct {
+			what     string
+			database *Store
+			want     string
+		}{
+			{"a store opened with an instance", named, pool.name + " " + instance},
+			{"a store opened with none", anonymous, pool.name},
+		} {
+			opened, err := pool.open(store.database.Pool)
+			if err != nil {
+				t.Fatalf("open the %s pool of %s: %v", pool.name, store.what, err)
+			}
+			check("a connection of the "+pool.name+" pool of "+store.what, store.want, opened.QueryRow)
+		}
+	}
+	long := strings.Repeat("x", 40)
+	for _, connected := range []struct {
+		what, name, want string
+		opts             []OpenOption
+	}{
+		{"a connection Connect opens with an instance", "envoy-dispatch test", "envoy-dispatch test " + instance, []OpenOption{identity}},
+		{"a connection Connect opens with none", "envoy-dispatch test", "envoy-dispatch test", nil},
+		{"a connection Connect opens with an instance and a long name", long, long[:63-1-len(instance)] + " " + instance, []OpenOption{identity}},
+	} {
+		conn, err := Connect(ctx, url, connected.name, connected.opts...)
+		if err != nil {
+			t.Fatalf("%s: %v", connected.what, err)
+		}
+		check(connected.what, connected.want, conn.QueryRow)
+		if err := conn.Close(ctx); err != nil {
+			t.Fatalf("close %s: %v", connected.what, err)
+		}
+	}
 }

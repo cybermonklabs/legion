@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -693,7 +695,7 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
@@ -795,7 +797,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
@@ -1075,7 +1077,7 @@ func TestASuggestionsBlocksOverAHeadingsTextStandInItsPlace(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
@@ -1107,7 +1109,7 @@ func TestAcceptingAnEmptySuggestionInATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
@@ -1169,7 +1171,7 @@ func TestAcceptingASuggestionAroundATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
@@ -1199,7 +1201,7 @@ func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})

@@ -44,6 +44,9 @@ go_test(
         "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
+        # The capability-floor model's code path, which validation requires to exist.
+        "//packages/envoy/internal/dispatch/processes:all_files",  # keep
+        "//packages/envoy/internal/dispatch/processes/processestest:all_files",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep

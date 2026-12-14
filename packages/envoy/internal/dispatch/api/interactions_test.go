@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -707,7 +709,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -929,7 +931,7 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1027,7 +1029,7 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	start := documentClock.Now()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1110,7 +1112,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1308,7 +1310,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1350,7 +1352,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1398,7 +1400,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1538,7 +1540,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1752,7 +1754,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	var documentService *docs.Service
 	var gate *firstReplaceGate
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		gate = &firstReplaceGate{
 			API: documentService, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
@@ -1812,7 +1814,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -2316,7 +2318,7 @@ func TestEmptyArtifactEditDoesNotScheduleSettlement(t *testing.T) {
 	t.Parallel()
 	var tracked *scheduleTrackingDocs
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		service := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, service)
 		tracked = &scheduleTrackingDocs{API: service}
 		return tracked

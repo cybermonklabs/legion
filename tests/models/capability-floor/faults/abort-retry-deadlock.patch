@@ -1,0 +1,14 @@
+# abort-retry-deadlock: an invalid marker retries without rolling back, so the attempt keeps registry_lock and the exclusive gate and a writer waits on the gate forever, which violates writersFinish.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -480,8 +480,8 @@
+       capacityLost' = (capacityLost or (outcome == "raised" and not(servingReady(post)))),
+       raisers' = raisers.set(r,
+         if (outcome.in(Set("busy", "invalid")) and rr.attempts > 1) retry else IDLE_RAISER),
+-      registryHolder' = registryHolder,
+-      gateHolder' = gateHolder,
++      registryHolder' = if (outcome == "invalid") r else registryHolder,
++      gateHolder' = if (outcome == "invalid") r else gateHolder,
+       debt' = debt,
+       gateShared' = gateShared,
+       procs' = procs,

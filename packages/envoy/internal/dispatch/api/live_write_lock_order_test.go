@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
@@ -112,6 +113,7 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 		f.persistence = &heldAppendStore{PgVersioned: docs.NewPgVersioned(database)}
 		service := docs.New(docs.Deps{
+			ProcessID:   uuid.NewString(),
 			Store:       database,
 			Persistence: f.persistence,
 			Identity:    headerIdentity(database),

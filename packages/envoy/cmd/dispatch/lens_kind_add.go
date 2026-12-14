@@ -41,7 +41,7 @@ holds no lens_kind or constraint type), naming why and adding nothing; 2 when it
 // tuple, and never a code change or a schema bump. It writes through graphstore.AddLensKind, the
 // function the catalogue's own test calls, and migrates nothing: the schema it writes into is the
 // deployment's own, read from DATABASE_URL as every other database subcommand reads it.
-func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
+func lensKindAdd(ctx context.Context, identity processIdentity, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("lens-kind-add", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() { fmt.Fprint(errOut, lensKindAddUsage) }
@@ -65,7 +65,7 @@ func lensKindAdd(ctx context.Context, args []string, databaseURL string, out, er
 		fmt.Fprintln(errOut, "lens-kind-add: DATABASE_URL is required")
 		return 2
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(errOut, "lens-kind-add: open the database: %v\n", err)
 		return 2

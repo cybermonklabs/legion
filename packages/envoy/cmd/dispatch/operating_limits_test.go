@@ -12,7 +12,7 @@ import (
 func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	if code := runSubcommand(t.Context(), []string{"operating-limits"}, envGetter(nil), &stdout, &stderr); code != 0 {
+	if code := runSubcommand(t.Context(), newProcessIdentity(), []string{"operating-limits"}, envGetter(nil), &stdout, &stderr); code != 0 {
 		t.Fatalf("envoy-dispatch operating-limits: exit %d, stderr %q", code, stderr.String())
 	}
 	var printed struct {
@@ -77,7 +77,7 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 func TestOperatingLimitsRefusesAnArgument(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	code := runSubcommand(t.Context(), []string{"operating-limits", "extra"}, envGetter(nil), &stdout, &stderr)
+	code := runSubcommand(t.Context(), newProcessIdentity(), []string{"operating-limits", "extra"}, envGetter(nil), &stdout, &stderr)
 	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `"extra"`) {
 		t.Errorf("envoy-dispatch operating-limits extra: exit %d, stdout %q, stderr %q; want exit 2 naming the argument", code, stdout.String(), stderr.String())
 	}

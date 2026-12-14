@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
@@ -166,7 +167,8 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	failing := &failingParkedStore{VersionedStore: NewPgVersioned(database)}
 	service := New(Deps{
-		Store: database, Persistence: failing, Events: events.NewBroker(),
+		ProcessID: uuid.NewString(),
+		Store:     database, Persistence: failing, Events: events.NewBroker(),
 		Identity: headerIdentity(database), Settle: time.Hour,
 	})
 	testcleanup.Add(t, func() {

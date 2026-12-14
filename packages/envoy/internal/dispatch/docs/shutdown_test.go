@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -493,7 +494,8 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
 	service := New(Deps{
-		Store: database, Persistence: appends, Events: events.NewBroker(),
+		ProcessID: uuid.NewString(),
+		Store:     database, Persistence: appends, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 		Clock:    serviceClock,

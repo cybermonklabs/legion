@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
@@ -82,7 +83,7 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
@@ -120,7 +121,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
@@ -326,7 +327,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 		},
 	}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	rig.logins = &countedLogins{Identity: person}
 	deps, err := NewDeps(DepsInput{

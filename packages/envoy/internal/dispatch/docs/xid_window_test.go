@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -65,11 +67,12 @@ func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, 
 // hour.
 func xidDeps(database *store.Store) Deps {
 	return Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   time.Hour,
+		ProcessID: uuid.NewString(),
+		Store:     database,
+		Events:    events.NewBroker(),
+		Identity:  headerIdentity(database),
+		Origins:   testOrigins,
+		Settle:    time.Hour,
 	}
 }
 

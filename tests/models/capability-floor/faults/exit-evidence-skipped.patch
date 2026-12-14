@@ -1,0 +1,12 @@
+# exit-evidence-skipped: a lapsed registry row counts as exit evidence, so a running older server outlives the raise, which violates writersDeclareRaised.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -105,7 +105,7 @@
+   def declares(s: str, ks: Set[str]): bool = ks.subseteq(caps(procs.get(s).image))
+ 
+   // Positive exit evidence: the process has stopped. A lapsed registry row is not evidence.
+-  def exited(s: str): bool = not(procs.get(s).phase.in(Set("starting", "running")))
++  def exited(s: str): bool = not(isLive(s))
+ 
+   def liveLacking(ks: Set[str]): bool = SLOTS.exists(s => isLive(s) and not(declares(s, ks)))
+ 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -451,6 +452,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	releaseCh := make(chan struct{})
 	held := &blockingFirstAppendStore{VersionedStore: NewPgVersioned(database), entered: enteredCh, release: releaseCh}
 	service = New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: held,
 		Events:      events.NewBroker(),
@@ -870,6 +872,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	database := storetest.Open(t)
 	watched := &soakStore{VersionedStore: NewPgVersioned(database)}
 	service := New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: watched,
 		Events:      events.NewBroker(),

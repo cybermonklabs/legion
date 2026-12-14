@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -442,6 +443,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
 	service := New(Deps{
+		ProcessID: uuid.NewString(),
 		Store:     database,
 		Events:    events.NewBroker(),
 		Identity:  headerIdentity(database),

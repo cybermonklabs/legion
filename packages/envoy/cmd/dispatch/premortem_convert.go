@@ -79,7 +79,7 @@ take, no DATABASE_URL, a database it could not reach, a write that failed).
 // deployment's own. The document.retired event the retirement appends reaches every server's
 // stream from its commit, as any committed event does (api's event relay), so the command
 // publishes nothing itself.
-func premortemConvert(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
+func premortemConvert(ctx context.Context, identity processIdentity, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("premortem-convert", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() { fmt.Fprint(errOut, premortemConvertUsage) }
@@ -120,7 +120,7 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		fmt.Fprintln(errOut, "premortem-convert: DATABASE_URL is required")
 		return 2
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(errOut, "premortem-convert: open the database: %v\n", err)
 		return 2

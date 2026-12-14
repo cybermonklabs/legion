@@ -31,7 +31,7 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	run := func(args ...string) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, append([]string{"project-owner"}, args...), env, &stdout, &stderr)
+		code := runSubcommand(ctx, newProcessIdentity(), append([]string{"project-owner"}, args...), env, &stdout, &stderr)
 		return code, stdout.String() + stderr.String()
 	}
 	owner := func() string {

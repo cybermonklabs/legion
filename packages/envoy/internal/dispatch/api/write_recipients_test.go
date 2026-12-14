@@ -98,7 +98,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			t.Fatal(err)
 		}
 	}
-	documents := docs.New(docs.Deps{Store: f.db, Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: f.db, Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Error(err)

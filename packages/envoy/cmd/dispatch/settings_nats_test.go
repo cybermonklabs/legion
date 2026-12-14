@@ -86,7 +86,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
 			var stdout logtest.Buffer
 			var stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+			code := runSubcommand(context.Background(), newProcessIdentity(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 				"NATS_URLS":                url,
 				"DATABASE_URL":             database.Pool.Config().ConnString(),
 				"XDG_CONFIG_HOME":          t.TempDir(),

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,7 +50,7 @@ func referenceExcerptHandler(t *testing.T) (http.Handler, *store.Store, *docs.Se
 	var service *docs.Service
 	var counted *readCountingDocs
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: time.Hour})
+		service = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Origins: testOrigins, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		counted = &readCountingDocs{API: service}
 		return counted

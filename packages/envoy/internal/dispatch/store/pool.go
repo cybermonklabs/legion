@@ -1072,10 +1072,12 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 
 // openSeparateLocked is the pool held at field, opened when there is none, sized at size and
 // copied from the shared pool's configuration. Its connections name themselves applicationName in
-// pg_stat_activity, or keep the shared pool's name when it is empty. The copy keeps the shared
-// pool's tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
-// pool (WithMaxConnIdleTime). Its caller holds mu and has checked the pool is not closed for it.
+// pg_stat_activity, with the instance the shared pool's startup settings carry (nameConnection), or
+// keep the shared pool's name when it is empty. The copy keeps the shared pool's tracer, so its
+// connections give back a large statement's arguments on release too (argumentReleaser), its
+// startup settings (WithRuntimeParams), and any MaxConnIdleTime and HealthCheckPeriod configured on
+// the shared pool (WithMaxConnIdleTime). Its caller holds mu and has checked the pool is not closed
+// for it.
 func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
@@ -1091,7 +1093,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 		if config.ConnConfig.RuntimeParams == nil {
 			config.ConnConfig.RuntimeParams = make(map[string]string)
 		}
-		config.ConnConfig.RuntimeParams["application_name"] = applicationName
+		nameConnection(config.ConnConfig, applicationName)
 	}
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {

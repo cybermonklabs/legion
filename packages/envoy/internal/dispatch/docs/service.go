@@ -76,7 +76,10 @@ const DefaultSettle = 2 * time.Second
 // connection caps (cmd/dispatch's DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS); zero
 // is the default, 1,000 each.
 type Deps struct {
-	Store       *store.Store
+	Store *store.Store
+	// ProcessID is the id the service runs under, its process's instance (cmd/dispatch's
+	// processIdentity), made before anything connected. Required: New panics on an empty one.
+	ProcessID   string
 	Persistence VersionedStore
 	Events      *events.Broker
 	Identity    identity.Identity
@@ -1140,8 +1143,12 @@ var shutdownStartedHook func(*Service)
 var shutdownServiceHook func(*Service)
 
 // New constructs the ygo server used by Dispatch's document API and websocket
-// endpoint.
+// endpoint. It panics on an empty Deps.ProcessID: the service runs under its process's instance,
+// made before anything connected, and makes no id of its own.
 func New(deps Deps) *Service {
+	if deps.ProcessID == "" {
+		panic("docs: Deps.ProcessID is required")
+	}
 	settle := deps.Settle
 	if settle <= 0 {
 		settle = DefaultSettle
@@ -1180,7 +1187,7 @@ func New(deps Deps) *Service {
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
-	processID := uuid.NewString()
+	processID := deps.ProcessID
 	persist := deps.Persistence
 	if persist == nil {
 		pg := NewPgVersioned(deps.Store)

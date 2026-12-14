@@ -77,7 +77,7 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // A raise the server leaves unanswered is a timeout, not a refusal, and names no setting: it is
 // sent again until the open's hang guard passes, 36 s, and then ends naming the guard and
 // `raise KV_envoy_webhook_redelivery: the update drew no answer when the wait ended`.
-func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
+func redeliverWebhooks(ctx context.Context, identity processIdentity, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
@@ -109,7 +109,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 			return 2
 		}
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: open database: %v\n", err)
 		return 1

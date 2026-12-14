@@ -24,7 +24,7 @@ func TestLensKindAddWritesOneKindAndRefusesAHeldID(t *testing.T) {
 	run := func(args ...string) (int, string, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, append([]string{"lens-kind-add"}, args...), env, &stdout, &stderr)
+		code := runSubcommand(ctx, newProcessIdentity(), append([]string{"lens-kind-add"}, args...), env, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
 	count := func() (nodes, tuples int) {

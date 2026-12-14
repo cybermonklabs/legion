@@ -230,7 +230,7 @@ func TestServedAndFormerAddressesAreRefusedAtBoot(t *testing.T) {
 				values["DISPATCH_DEV_SIGNIN"] = "1"
 			}
 			var stdout, stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"rebuild-refs"}, envGetter(values), &stdout, &stderr)
+			code := runSubcommand(context.Background(), newProcessIdentity(), []string{"rebuild-refs"}, envGetter(values), &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != 1 || !strings.Contains(output, row.naming) || strings.Contains(output, "reader-name") || strings.Contains(output, "querytext") {
 				t.Errorf("rebuild-refs exited %d: %q, want 1 and the server's refusal %q", code, output, row.naming)
 			}

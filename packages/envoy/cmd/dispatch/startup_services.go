@@ -56,6 +56,7 @@ func (startup *startupState) prepareServices() {
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
+		ProcessID:   startup.identity.Instance,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,

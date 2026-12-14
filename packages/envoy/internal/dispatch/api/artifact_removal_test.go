@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
@@ -768,7 +769,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// The second process: a document service of its own on a second pool, as cmd/dispatch runs
 	// one, hearing the first's announcements over the database alone.
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	holding := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
@@ -850,7 +851,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// after its next LISTEN reads the room's row deleted and closes it.
 	second := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
+	third := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	// The hub's first dial fails and every later one waits on through, so this process hears
 	// nothing until the test lets it dial, as TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect
@@ -944,7 +945,7 @@ func TestADeletesLateCloseLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 	t.Parallel()
 	held := &heldDeleteClose{reached: make(chan struct{}), release: make(chan struct{})}
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		held.Service = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
+		held.Service = docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Identity: headerIdentity(database), Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = held.Service.Shutdown(context.Background()) })
 		return held
 	})

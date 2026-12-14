@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -896,6 +897,7 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 		t.Fatalf("announce the previous release's build as it announces itself: %v", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
+		ID:     uuid.NewString(),
 		Commit: thisBuild, SigningKeys: []string{"graph-edges-test-key"}, SchemaVersion: pmdoc.SchemaVersion(), SchemaCreatable: pmdoc.SchemaCreatable(),
 	})
 	if err != nil {

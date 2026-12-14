@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -119,7 +120,8 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	// No settlement runs unasked, so no room loads behind a case that reads the stored document and
 	// no version is written that a case did not make.
 	documents := docs.New(docs.Deps{
-		Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
+		ProcessID: uuid.NewString(),
+		Store:     database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 	})
 	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")

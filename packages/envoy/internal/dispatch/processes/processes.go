@@ -43,7 +43,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -102,10 +101,17 @@ const pruneLease = "server-processes"
 // names the other process.
 var ErrKeySetMismatch = errors.New("this process's signing key set does not match a live server process's")
 
-// Instance is what a process registers: the build it serves, the keys it signs and verifies with,
-// and what the decisions over the fleet read (migration 20261101030537); and the clock its own
-// timers in the registry run on, which no row holds.
+// Instance is what a process registers: who it is, the build it serves, the keys it signs and
+// verifies with, and what the decisions over the fleet read (migration 20261101030537); and the
+// clock its own timers in the registry run on, which no row holds.
 type Instance struct {
+	// ID is the process's instance id, the row's primary key: the one its composition root made
+	// before it connected (cmd/dispatch's processIdentity), which its document service runs under
+	// and its sessions carry as dispatch.instance. Register refuses an empty one.
+	ID string
+	// Capabilities are the capability keys the process's build declares, sorted, which its
+	// sessions carry as dispatch.capabilities.
+	Capabilities []string
 	// Commit is the legion commit the binary was stamped with, "" for an unstamped build.
 	Commit string
 	// DashboardBuild names the dashboard the process serves (routes.DashboardBuild), "" for none.
@@ -413,6 +419,9 @@ type Registration struct {
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
 func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Registration, error) {
+	if instance.ID == "" {
+		return nil, errors.New("register this server process: it names no instance id (Instance.ID)")
+	}
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
@@ -424,7 +433,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 	if err != nil {
 		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
 	}
-	id := uuid.NewString()
+	id := instance.ID
 	clk := cmp.Or[clock.Clock](instance.Clock, clock.Real())
 	if err := waitForAdmission(ctx, clk, own, id, instance); err != nil {
 		own.Close()

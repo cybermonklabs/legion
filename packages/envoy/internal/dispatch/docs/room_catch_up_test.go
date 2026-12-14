@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -948,7 +949,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	artifactID := createDocument(t, database, "before\n")
 	// invalid makes the document's first load unreadable, which is what a rebuild needs to see
 	// before it replaces the history (rebuild_test.go).
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	heard := listenForDocumentChanges(t, database)
 

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -44,7 +46,7 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, markdown)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	service := New(Deps{ProcessID: uuid.NewString(), Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {

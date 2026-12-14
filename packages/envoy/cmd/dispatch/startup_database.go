@@ -24,13 +24,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// openServerStore opens the server's database (store.Open), applying any test-only pool options
-// boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
-// (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
-// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
-// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	var opts []store.OpenOption
+// openServerStore opens the server's database (store.Open) as identity (processIdentity's
+// storeOptions), applying any test-only pool options boot carries: DISPATCH_TEST_POOL_BUDGET
+// (store.WithPoolBudget), whose scaled pool sizes (store.PoolSizes) it logs so a test can read them,
+// and DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it keeps production's
+// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m. Once
+// the store is open it logs the identity a session of each pool the store holds carries, the shared
+// pool's (logPoolSessionIdentity): the store opens every other pool on demand, from that pool's
+// configuration.
+func openServerStore(ctx context.Context, boot bootConfig, identity processIdentity) (*store.Store, error) {
+	opts := identity.storeOptions()
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
@@ -41,6 +44,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if err != nil {
 		return nil, err
 	}
+	logPoolSessionIdentity(ctx, "shared", database.Pool)
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
@@ -52,7 +56,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := openServerStore(ctx, boot)
+	database, err := openServerStore(ctx, boot, startup.identity)
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)

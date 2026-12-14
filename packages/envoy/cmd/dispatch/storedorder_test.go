@@ -21,7 +21,7 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	run := func(env map[string]string, args ...string) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, append([]string{"stored-order"}, args...), envGetter(env), &stdout, &stderr)
+		code := runSubcommand(ctx, newProcessIdentity(), append([]string{"stored-order"}, args...), envGetter(env), &stdout, &stderr)
 		return code, stdout.String() + stderr.String()
 	}
 	for _, args := range [][]string{{"--since", "yesterday"}, {"--artifact", "not-a-document"}, {"--everything"}, {"extra"}} {

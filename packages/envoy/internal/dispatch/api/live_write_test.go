@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -313,6 +314,7 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 			updates:     make(chan struct{}, 8),
 		}
 		f.docs = docs.New(docs.Deps{
+			ProcessID:   uuid.NewString(),
 			Store:       database,
 			Persistence: f.persistence,
 			Identity:    headerIdentity(database),

@@ -1,0 +1,12 @@
+# writer-fence-omitted: a writer does not hold the shared gate, so a raise commits between its floor read and its commit, which violates raisedKeysQualified.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -246,7 +246,7 @@
+       p.w == "begun",
+       gateHolder == "",
+       procs' = procs.set(s, { ...p, w: "gated", inval: invalidated(p.image, touch), drawn: drawn }),
+-      gateShared' = gateShared.union(Set(s)),
++      gateShared' = gateShared,
+       nextId' = if (p.arrived) nextId else nextId + 1,
+       keepFloor,
+       registryHolder' = registryHolder,

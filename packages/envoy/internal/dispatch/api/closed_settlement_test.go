@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -53,7 +54,7 @@ const closedSettlementSpec = "Context\n\n" +
 func newClosedSettlementHandler(t *testing.T) (http.Handler, *store.Store, *docs.Service, *clocktest.Fake) {
 	t.Helper()
 	settles := clocktest.New(time.Now())
-	handler, database, documentService := closedSettlementHandlerOn(t, docs.Deps{Clock: settles})
+	handler, database, documentService := closedSettlementHandlerOn(t, docs.Deps{ProcessID: uuid.NewString(), Clock: settles})
 	return handler, database, documentService, settles
 }
 
@@ -61,7 +62,7 @@ func newClosedSettlementHandler(t *testing.T) (http.Handler, *store.Store, *docs
 // settle delay is settle, whose identity admits a browser peer's socket (connectBrowserPeer).
 func closedSettlementHandlerSettlingAfter(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
-	return closedSettlementHandlerOn(t, docs.Deps{Settle: settle})
+	return closedSettlementHandlerOn(t, docs.Deps{ProcessID: uuid.NewString(), Settle: settle})
 }
 
 // closedSettlementHandlerOn is the API over a document service built from deps on the test's own

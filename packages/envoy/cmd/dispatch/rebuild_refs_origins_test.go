@@ -79,7 +79,7 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 		}
 		maps.Copy(values, overrides)
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, []string{"rebuild-refs"}, envGetter(values), &stdout, &stderr)
+		code := runSubcommand(ctx, newProcessIdentity(), []string{"rebuild-refs"}, envGetter(values), &stdout, &stderr)
 		return code, stdout.String() + stderr.String()
 	}
 

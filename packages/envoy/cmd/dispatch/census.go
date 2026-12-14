@@ -40,7 +40,7 @@ import (
 // reason is in the report), 2 when the census could not be taken (errOut says why). Each prints
 // counts, sizes, versions, file names, digests, node addresses, session metadata and SQLSTATEs
 // only; no row leaves the database.
-func census(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
+func census(ctx context.Context, identity processIdentity, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("census", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	storeSide := flags.Bool("store", false,
@@ -72,7 +72,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		fmt.Fprintln(errOut, "census: DATABASE_URL is required")
 		return 2
 	}
-	return storeCensus(ctx, databaseURL, *sizing, *verbose, out, errOut)
+	return storeCensus(ctx, identity, databaseURL, *sizing, *verbose, out, errOut)
 }
 
 // storeCensus runs `census --store`: it migrates nothing and writes nothing, reading one
@@ -81,16 +81,16 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 // person's removal (docs.ReturnDeclined), which graphcensus cannot read itself.
 // Beside the store's lines it prints what the decisions step's third phase still owes
 // (graphcensus.DecisionsCensus), which docs reads in a read-only snapshot of its own, since only
-// docs reads a decisions document's sections; it refuses nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, out, errOut io.Writer) int {
-	report, err := graphcensus.StoreCensus(ctx, databaseURL, sizing, docs.ReturnDeclined)
+// docs reads a decisions document's sections; it refuses nothing. Both connections carry identity.
+func storeCensus(ctx context.Context, identity processIdentity, databaseURL string, sizing, verbose bool, out, errOut io.Writer) int {
+	report, err := graphcensus.StoreCensus(ctx, databaseURL, sizing, docs.ReturnDeclined, identity.storeOptions()...)
 	if err != nil {
 		writeCensusFailure(errOut, err)
 		return 2
 	}
 	// kept for one release: decisions-documents-fn
 	if !report.Absent {
-		decisions, err := readDecisionsCensus(ctx, databaseURL)
+		decisions, err := readDecisionsCensus(ctx, identity, databaseURL)
 		if err != nil {
 			writeCensusFailure(errOut, err)
 			return 2
@@ -111,16 +111,17 @@ func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, 
 // versions is `envoy-dispatch versions`: what schema_migrations, on the database DATABASE_URL
 // names, records of each version against the migrations this binary embeds, and what this
 // binary's next boot would do with each row (store.CheckVersions), written to out. It reads in a
-// read-only transaction and migrates nothing, so a deployment runs it, as a one-off task of the
-// image it means to roll out, before it rolls the service. Exit 0 when every recorded version has
-// a file of this image and the next boot refuses none, 1 when one has no file, a row would be
-// refused or the table records nothing, 2 when the check could not be taken (errOut says why).
-func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
+// read-only transaction, on a connection that carries identity, and migrates nothing, so a
+// deployment runs it, as a one-off task of the image it means to roll out, before it rolls the
+// service. Exit 0 when every recorded version has a file of this image and the next boot refuses
+// none, 1 when one has no file, a row would be refused or the table records nothing, 2 when the
+// check could not be taken (errOut says why).
+func versions(ctx context.Context, identity processIdentity, databaseURL string, out, errOut io.Writer) int {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(errOut, "versions: DATABASE_URL is required")
 		return 2
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := store.CheckVersions(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(errOut, "versions: %v\n", err)
 		return 2
@@ -133,11 +134,16 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 }
 
 // readDecisionsCensus reads what the decisions step's third phase still owes
-// (docs.ReadDecisionsCensus) in a read-only snapshot on a connection of its own.
+// (docs.ReadDecisionsCensus) in a read-only snapshot on a connection of its own, configured as
+// store.ConnConfig configures one, so it carries identity.
 //
 // kept for one release: decisions-documents-fn
-func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.DecisionsCensus, error) {
-	conn, err := pgx.Connect(ctx, databaseURL)
+func readDecisionsCensus(ctx context.Context, identity processIdentity, databaseURL string) (graphcensus.DecisionsCensus, error) {
+	config, err := store.ConnConfig(databaseURL, identity.storeOptions()...)
+	if err != nil {
+		return graphcensus.DecisionsCensus{}, fmt.Errorf("configure the decisions census's connection: %w", err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("connect for the decisions census: %w", err)
 	}

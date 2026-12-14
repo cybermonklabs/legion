@@ -1,0 +1,12 @@
+# no-key-independence: raising one key raises the other without its own qualification, which violates raisedKeysQualified.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -476,7 +476,7 @@
+     val retry = { phase: "cutting", key: rr.key, cut: 0, valid: false, attempts: rr.attempts - 1 }
+     all {
+       rr.phase == "locking",
+-      raised' = if (outcome == "raised") raised.union(Set(rr.key)) else raised,
++      raised' = if (outcome == "raised") KEYS else raised,
+       capacityLost' = (capacityLost or (outcome == "raised" and not(servingReady(post)))),
+       raisers' = raisers.set(r,
+         if (outcome.in(Set("busy", "invalid")) and rr.attempts > 1) retry else IDLE_RAISER),

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -61,7 +62,7 @@ func quickRegistry(t *testing.T) {
 // the real clock where clk is nil.
 func instanceHolding(t *testing.T, commit, setting string, clk clock.Clock) Instance {
 	t.Helper()
-	return Instance{Commit: commit, DashboardBuild: "build-" + commit, SigningKeys: fingerprints(t, setting), Clock: clk}
+	return Instance{ID: uuid.NewString(), Commit: commit, DashboardBuild: "build-" + commit, SigningKeys: fingerprints(t, setting), Clock: clk}
 }
 
 // register registers a process holding setting and deregisters it when the test ends, unless the
@@ -253,6 +254,7 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration, err := Register(context.Background(), database.Pool, Instance{
+		ID:     uuid.NewString(),
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K0"),
 		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true,
 	})
@@ -285,6 +287,7 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	registration, err := Register(ctx, database.Pool, Instance{
+		ID:     uuid.NewString(),
 		Commit: "c1", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
 	})
 	if err != nil {
@@ -353,6 +356,7 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 	database := storetest.Open(t)
 	ctx := context.Background()
 	registration, err := Register(ctx, database.Pool, Instance{
+		ID:     uuid.NewString(),
 		Commit: "this-build", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
 	})
 	if err != nil {
@@ -721,7 +725,7 @@ func TestRegistersWaitEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err := Register(ctx, database.Pool, Instance{Commit: "c2", SigningKeys: fingerprints(t, "K0")})
+	_, err := Register(ctx, database.Pool, Instance{ID: uuid.NewString(), Commit: "c2", SigningKeys: fingerprints(t, "K0")})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Register beside a refusing peer, its context ended, returned %v; want the context's error", err)
 	}
@@ -1104,7 +1108,7 @@ func TestARegistrationOfThisBuildMarksNoEarlierBuild(t *testing.T) {
 	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
-	registration, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")})
+	registration, err := Register(context.Background(), database.Pool, Instance{ID: uuid.NewString(), Commit: "c1", SigningKeys: fingerprints(t, "K0")})
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -1301,6 +1305,7 @@ func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	registration, err := Register(t.Context(), database.Pool, Instance{
+		ID:     uuid.NewString(),
 		Commit: "print", SigningKeys: []string{"shared-test-key"}, MergeableReadSince: since,
 		Clock: clocktest.Held(),
 	})

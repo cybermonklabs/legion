@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,7 +64,7 @@ func TestRegistersWaitEndsWithItsContextDuringAStatementsWrite(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}()
-	_, err = Register(ctx, store.NewPool(carrier), Instance{Commit: "c2", SigningKeys: fingerprints(t, "K0")})
+	_, err = Register(ctx, store.NewPool(carrier), Instance{ID: uuid.NewString(), Commit: "c2", SigningKeys: fingerprints(t, "K0")})
 	if !hold.held.Load() {
 		t.Fatalf("the registry lock statement's write was never held (Register returned %v): the row forced nothing", err)
 	}

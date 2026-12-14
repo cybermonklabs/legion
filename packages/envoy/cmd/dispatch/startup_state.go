@@ -40,6 +40,10 @@ import (
 )
 
 type startupState struct {
+	// identity is this process's instance and capabilities (processIdentity), made before anything
+	// connected: every open of the database carries it, the registry admits it and the document
+	// service runs under it.
+	identity    processIdentity
 	env         settingValues
 	boot        bootConfig
 	envoyConfig *config.EnvoyConfig

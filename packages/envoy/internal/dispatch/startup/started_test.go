@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -144,6 +146,7 @@ func register(t *testing.T, database *store.Store, commit string) *processes.Reg
 		t.Fatal(err)
 	}
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
+		ID:     uuid.NewString(),
 		Commit: commit, SigningKeys: keys.Fingerprints(),
 	})
 	if err != nil {

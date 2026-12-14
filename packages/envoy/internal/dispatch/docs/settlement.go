@@ -277,12 +277,13 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	}
 	defer tx.Rollback(ctx)
 	// Where the test hooks are on, the transaction names itself in pg_stat_activity for as long as
-	// it runs (set_config's is_local: the pooled connection's own name, none, comes back when it
-	// ends), so a test reading the database's sessions can tell a settlement from the other
-	// document writes that wait on the same owner lock with the same statement: the block-index
-	// pass, an edit, a rebuild. Production sends no such statement.
+	// it runs (set_config's is_local: the pooled connection's own name comes back when it ends), so a
+	// test reading the database's sessions can tell a settlement from the other document writes
+	// that wait on the same owner lock with the same statement: the block-index pass, an edit, a
+	// rebuild. The name keeps the instance its session carries (dispatch.instance), read in SQL from
+	// the session itself. Production sends no such statement.
 	if s.hooks != nil {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1 || coalesce(' ' || nullif(current_setting('dispatch.instance', true), ''), ''), true)`, SettlementApplicationName); err != nil {
 			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 		}
 	}

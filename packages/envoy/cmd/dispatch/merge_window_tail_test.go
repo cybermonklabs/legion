@@ -25,7 +25,7 @@ import (
 // what it wrote to stdout and stderr.
 func runTail(env map[string]string, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
-	code := runSubcommand(context.Background(), append([]string{"merge-window-tail"}, args...), envGetter(env), &stdout, &stderr)
+	code := runSubcommand(context.Background(), newProcessIdentity(), append([]string{"merge-window-tail"}, args...), envGetter(env), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 

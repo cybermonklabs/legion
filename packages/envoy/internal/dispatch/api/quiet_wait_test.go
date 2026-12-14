@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -235,7 +236,8 @@ func quietWaitRoomUpdate(t *testing.T) {
 	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		appends.PgVersioned = docs.NewPgVersioned(database)
 		documentService = docs.New(docs.Deps{
-			Store: database, Persistence: appends, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing,
+			ProcessID: uuid.NewString(),
+			Store:     database, Persistence: appends, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing,
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService

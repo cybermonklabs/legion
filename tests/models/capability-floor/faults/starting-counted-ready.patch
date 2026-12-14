@@ -1,0 +1,12 @@
+# starting-counted-ready: an admitted process that is not yet serving-ready counts as capacity, which violates raisesHadServingCapacity.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -454,7 +454,7 @@
+     and {
+       not(resvOpen),
+       not(liveLacking(post)),
+-      SLOTS.exists(s => isReady(s) and declares(s, post)),
++      SLOTS.exists(s => isLive(s) and declares(s, post)),
+       not(unreconciled(post, rows.filter(row => row.id > cut))),
+       not(openObligation(post)),
+     }

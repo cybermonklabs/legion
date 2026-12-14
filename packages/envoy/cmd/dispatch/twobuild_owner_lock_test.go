@@ -165,8 +165,10 @@ const (
 
 // previousWriters and currentWriters are the application_names a write of each build shows:
 // its connections' startup name or, inside an issue write's transaction under the test hooks,
-// api.IssuePatchApplicationName. Both builds' writes share that transaction-local name, so
-// raceAcrossBuilds tells them apart by send order and by excluding the first write's pid.
+// api.IssuePatchApplicationName, which this tree's build follows with a space and its instance
+// (queuedBackend and pauseLabelWrites read the name before any space). Both builds' writes share
+// that transaction-local name, so raceAcrossBuilds tells them apart by send order and by excluding
+// the first write's pid.
 var (
 	previousWriters = []string{previousApplication, api.IssuePatchApplicationName}
 	currentWriters  = []string{currentApplication, api.IssuePatchApplicationName}
@@ -207,9 +209,10 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	return b.b
 }
 
-// queuedBackend waits up to within for a backend whose application_name is one of applications,
-// whose PID is not in except and whose current statement matches statement, to queue behind a
-// lock holder holds (storetest.QueuedBehind), and answers its process id and statement.
+// queuedBackend waits up to within for a backend whose application_name, up to any space before an
+// instance, is one of applications, whose PID is not in except and whose current statement matches
+// statement, to queue behind a lock holder holds (storetest.QueuedBehind), and answers its process
+// id and statement.
 func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -217,7 +220,7 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 	for {
 		rows, err := database.Pool.Query(ctx, `
 			select pid, query from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and `+lockwaittest.Waiting, applications)
+			where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and `+lockwaittest.Waiting, applications)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -459,12 +462,12 @@ func gateWaiter(t *testing.T, database *store.Store, blocker uint32) (uint32, st
 	return pid, query
 }
 
-// pauseLabelWrites holds each write of an issue's labels by a backend whose application_name is
-// one of applications as that statement opens, before it reaches a row, until the transaction it
-// returns ends: a trigger has each UPDATE naming issues.labels on such a backend take a shared
-// hold on a key the returned transaction holds. The trigger reads current_setting('application_name'),
-// so a transaction-local name counts. Writers with other application names, including the test's,
-// pass through.
+// pauseLabelWrites holds each write of an issue's labels by a backend whose application_name, up to
+// any space before an instance, is one of applications as that statement opens, before it reaches
+// a row, until the transaction it returns ends: a trigger has each UPDATE naming issues.labels on
+// such a backend take a shared hold on a key the returned transaction holds. The trigger reads
+// current_setting('application_name'), so a transaction-local name counts. Writers with other
+// application names, including the test's, pass through.
 func pauseLabelWrites(t *testing.T, database *store.Store, applications []string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -477,7 +480,7 @@ func pauseLabelWrites(t *testing.T, database *store.Store, applications []string
 		end;
 		$$`,
 		fmt.Sprintf(`create trigger dispatch_test_hold_labels before update of labels on issues for each statement
-			when (current_setting('application_name') in (%s)) execute function dispatch_test_hold_labels('%d')`, store.QuoteLiterals(applications), holdLabels),
+			when (split_part(current_setting('application_name'), ' ', 1) in (%s)) execute function dispatch_test_hold_labels('%d')`, store.QuoteLiterals(applications), holdLabels),
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("hold the label writes of %v: %v", applications, err)

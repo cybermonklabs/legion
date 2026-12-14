@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,7 +50,7 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 			// The other envoy-dispatch task: its own pool, its own room sync, so it is a
 			// room-sync member of this database and every flush is asked of it.
 			second := storetest.SecondProcess(t, database)
-			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
+			other := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: second, Identity: headerIdentity(second), Settle: time.Hour})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 			runDocumentRoomSync(t, second, other)
 

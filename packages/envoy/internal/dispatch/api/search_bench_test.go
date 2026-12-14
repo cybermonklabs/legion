@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,7 +83,8 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
+		ProcessID: uuid.NewString(),
+		Store:     database, Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -175,6 +176,7 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 		t.Fatalf("seed project CORE: %v", err)
 	}
 	service := New(Deps{
+		ProcessID: uuid.NewString(),
 		Store:     database,
 		Events:    events.NewBroker(),
 		Origins:   testOrigins,

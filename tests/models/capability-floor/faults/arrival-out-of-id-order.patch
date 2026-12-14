@@ -1,0 +1,12 @@
+# arrival-out-of-id-order: the cut does not take the writer gate, so an arrival drawn before the cut and committed after a higher id falls at or below the cut unreconciled, which violates writersDeclareRaised.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -413,7 +413,7 @@
+   // arrivals at or below the cut, and Qualify.
+   action cut(r: str, k: str, attempts: int): bool = {
+     val post = raised.union(Set(k))
+-    val busy = gateBusy
++    val busy = false
+     val retry = { phase: "cutting", key: k, cut: 0, valid: false, attempts: attempts - 1 }
+     raisers' = raisers.set(r,
+       if (busy) { if (attempts > 1) retry else IDLE_RAISER }

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -952,7 +954,7 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 			// The second envoy-dispatch process: its own pool and room sync, so it is a room-sync
 			// member of this database and every flush is asked of it.
 			second := storetest.SecondProcess(t, database)
-			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
+			other := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: second, Identity: headerIdentity(second), Settle: time.Hour})
 			testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
 			otherFlushes, recordFlushes := runDocumentRoomSyncWithFlushSpy(t, second, other)
 			// Require both processes to be visible as room-sync members in pg_stat_activity before

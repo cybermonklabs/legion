@@ -29,7 +29,7 @@ import (
 // list empty included; 1 when the plan lists nothing (no effective cap, GitHub or the queue not read,
 // an entry's state not recorded, or the recorded order not GitHub's), when a setting it reads is
 // refused, or when the database cannot be read; 2 on a usage error.
-func mergeWindowTail(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
+func mergeWindowTail(ctx context.Context, identity processIdentity, args []string, env settingValues, out, errOut io.Writer) int {
 	if len(args) != 1 {
 		fmt.Fprintln(errOut, "merge-window-tail: name one repository, as owner/name: envoy-dispatch merge-window-tail <owner/name>")
 		return 2
@@ -58,7 +58,7 @@ func mergeWindowTail(ctx context.Context, args []string, env settingValues, out,
 		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
 		return 1
 	}
-	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch merge-window-tail")
+	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch merge-window-tail", identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(errOut, "merge-window-tail: %v\n", pgdsn.ConnectError(store.DSNSetting, databaseURL, err))
 		return 1

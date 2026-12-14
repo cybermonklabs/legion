@@ -201,7 +201,8 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	dispatchDB := storetest.Open(t)
 	// No contract test writes a document, so the service's settlements wait on a fake no test moves.
 	documentService := docs.New(docs.Deps{
-		Store: dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
+		ProcessID: uuid.NewString(),
+		Store:     dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {

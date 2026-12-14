@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -152,9 +153,10 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	}
 	testcleanup.Add(t, counted.Close)
 	service := New(Deps{
-		Store:  &store.Store{Pool: store.NewPool(counted)},
-		Events: events.NewBroker(),
-		Settle: time.Hour,
+		ProcessID: uuid.NewString(),
+		Store:     &store.Store{Pool: store.NewPool(counted)},
+		Events:    events.NewBroker(),
+		Settle:    time.Hour,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {

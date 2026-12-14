@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	gws "github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -11,7 +10,11 @@ import (
 	"time"
 	"weak"
 
+	"github.com/google/uuid"
+	gws "github.com/gorilla/websocket"
+
 	"github.com/reearth/ygo/persistence"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -57,6 +60,7 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	}}
 	store.armed.Store(true)
 	service = New(Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: store,
 		Events:      events.NewBroker(),

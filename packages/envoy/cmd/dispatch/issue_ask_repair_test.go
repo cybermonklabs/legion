@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -74,7 +75,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	issueKey := "TEST-1"
 	closer := model.Actor{Kind: "user", ID: "alice"}
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
@@ -137,7 +138,7 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the private enum value: %v", err)
 	}
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Events: broker, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	deps := api.Deps{Store: database, Docs: documents, Events: broker}
 	if _, err := api.RepairIssueAsks(ctx, deps, nil); !errors.Is(err, docs.ErrDocNewerContent) || !strings.Contains(err.Error(), address) {

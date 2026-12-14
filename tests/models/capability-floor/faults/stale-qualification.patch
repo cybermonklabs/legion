@@ -1,0 +1,12 @@
+# stale-qualification: VerifyUnderLock accepts any qualification, so a write between Qualify and the lock survives the raise, which violates raisedKeysQualified.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -467,7 +467,7 @@
+     val rr = raisers.get(r)
+     val post = raised.union(Set(rr.key))
+     val locksBusy = registryHolder != "" or gateBusy
+-    val markerValid = rr.valid
++    val markerValid = true
+     val outcome =
+       if (locksBusy) "busy"
+       else if (not(markerValid)) "invalid"

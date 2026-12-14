@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -365,7 +366,7 @@ func (f failingBlockPath) BlockPath(context.Context, string, string) (model.Bloc
 func readingServer(t *testing.T, database *store.Store, persist docs.VersionedStore, wrap func(docs.API) docs.API) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Persistence: persist, Events: broker})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: database, Persistence: persist, Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	var service docs.API = documents
 	if wrap != nil {

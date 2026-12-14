@@ -303,16 +303,18 @@ func (r *StoreReport) Refused() bool {
 // declined is the restore's test of which returns it declines (ReturnDeclined), which the
 // dangling-citation counter reads its returning set through: nil where the caller has none, and
 // then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
-func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
-	return storeCensus(ctx, databaseURL, sizing, declined, nil)
+//
+// opts configure its connection (store.Connect), the process identity a command passes among them.
+func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, opts ...store.OpenOption) (*StoreReport, error) {
+	return storeCensus(ctx, databaseURL, sizing, declined, nil, opts...)
 }
 
 // storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
 // anything after it is, on the census's own context, and whose error ends the census. Only a
 // test passes one: it is how a test commits a write between two of the census's reads and asks
 // whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
-	conn, err := store.Connect(ctx, databaseURL, applicationName)
+func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error, opts ...store.OpenOption) (*StoreReport, error) {
+	conn, err := store.Connect(ctx, databaseURL, applicationName, opts...)
 	if err != nil {
 		return nil, err
 	}

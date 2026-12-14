@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -293,6 +295,7 @@ const (
 func register(t *testing.T, c *consumer, commit string) func() {
 	t.Helper()
 	registration, err := processes.Register(t.Context(), c.database.Pool, processes.Instance{
+		ID:     uuid.NewString(),
 		Commit: commit, SigningKeys: []string{"legionfacts-roll-test-key"},
 	})
 	if err != nil {

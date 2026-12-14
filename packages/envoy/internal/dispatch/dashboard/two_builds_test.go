@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -40,7 +42,7 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 	broker := events.NewBroker()
 	// BuildAppContext requires a document service, which the test shuts down once the router's
 	// background work has ended; nothing here reads a document.
-	documents := docs.New(docs.Deps{Events: broker, Identity: caller})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Events: broker, Identity: caller})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)

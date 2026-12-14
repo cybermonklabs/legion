@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -744,6 +746,7 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 func registerProcess(t *testing.T, database *store.Store, commit string) func() {
 	t.Helper()
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
+		ID:              uuid.NewString(),
 		Commit:          commit,
 		SigningKeys:     signingKeyFingerprints(t),
 		SchemaVersion:   pmdoc.SchemaVersion(),

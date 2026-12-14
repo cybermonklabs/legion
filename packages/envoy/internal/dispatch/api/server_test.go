@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -113,7 +114,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 		input.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
-	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
+	documents := docs.New(docs.Deps{ProcessID: uuid.NewString(), Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -563,7 +564,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
-		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
+		ProcessID: uuid.NewString(),
+		Store:     database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
@@ -1168,6 +1170,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
+		ProcessID:   uuid.NewString(),
 		Store:       database,
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
@@ -2517,7 +2520,8 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		ProcessID: uuid.NewString(),
+		Store:     database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{

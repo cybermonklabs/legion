@@ -717,7 +717,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for value, want := range map[string]store.PoolSizes{strconv.Itoa(least): scaled, "": database.Pool.Sizes()} {
 			opened, err := openServerStore(context.Background(), resolveWith(t, map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": value, "DATABASE_URL": databaseURL,
-			}))
+			}), newProcessIdentity())
 			if err != nil {
 				t.Fatalf("DISPATCH_TEST_POOL_BUDGET=%q: open the database: %v", value, err)
 			}
@@ -762,7 +762,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		omitted, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL,
-		}))
+		}), newProcessIdentity())
 		if err != nil {
 			t.Fatalf("openServerStore without DISPATCH_TEST_POOL_IDLE: %v", err)
 		}
@@ -783,7 +783,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		idleOnly, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_IDLE": "15s", "DATABASE_URL": databaseURL,
-		}))
+		}), newProcessIdentity())
 		if err != nil {
 			t.Fatalf("openServerStore with DISPATCH_TEST_POOL_IDLE=15s: %v", err)
 		}
@@ -813,7 +813,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(least),
 			"DISPATCH_TEST_POOL_IDLE":   shortIdle.String(),
 			"DATABASE_URL":              databaseURL,
-		}))
+		}), newProcessIdentity())
 		if err != nil {
 			t.Fatalf("openServerStore with budget and idle: %v", err)
 		}

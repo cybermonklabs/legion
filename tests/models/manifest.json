@@ -249,6 +249,104 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "capability-floor",
+      "kind": "quint",
+      "protocol": "This model covers Dispatch's capability floor: admission, qualified per-key raises under registry_lock and the shared writer gate, the commit-safe arrival cut, exit obligations, serving readiness and deployment reservations.",
+      "owner": "LINUX-3833",
+      "dir": "tests/models/capability-floor",
+      "code": ["packages/envoy/internal/dispatch/processes"],
+      "quint": { "main": "capability_floor.qnt", "module": "capability_floor", "tests": [] },
+      "properties": [
+        { "name": "raisedKeysQualified", "kind": "hold" },
+        { "name": "writersDeclareRaised", "kind": "hold" },
+        { "name": "deploymentsDeclareRaised", "kind": "hold" },
+        { "name": "raisesHadServingCapacity", "kind": "hold" },
+        { "name": "writersFinish", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "raisesEnd", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "reservationsClose", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "servingResumes", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "bothKeysRaised", "kind": "witness" },
+        { "name": "independentRaise", "kind": "witness" },
+        { "name": "orphanedReservation", "kind": "witness" },
+        { "name": "originalServesAfterFailedTarget", "kind": "witness", "stage": "exhaustive" },
+        { "name": "raiseMeetsReservation", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "no-key-independence",
+          "patch": "tests/models/capability-floor/faults/no-key-independence.patch",
+          "violates": "raisedKeysQualified"
+        },
+        {
+          "name": "writer-fence-omitted",
+          "patch": "tests/models/capability-floor/faults/writer-fence-omitted.patch",
+          "violates": "raisedKeysQualified"
+        },
+        {
+          "name": "stale-qualification",
+          "patch": "tests/models/capability-floor/faults/stale-qualification.patch",
+          "violates": "raisedKeysQualified"
+        },
+        {
+          "name": "exit-evidence-skipped",
+          "patch": "tests/models/capability-floor/faults/exit-evidence-skipped.patch",
+          "violates": "writersDeclareRaised"
+        },
+        {
+          "name": "reservation-expires-when-caller-stops",
+          "patch": "tests/models/capability-floor/faults/reservation-expires-when-caller-stops.patch",
+          "violates": "deploymentsDeclareRaised"
+        },
+        {
+          "name": "abort-retry-deadlock",
+          "patch": "tests/models/capability-floor/faults/abort-retry-deadlock.patch",
+          "violates": "writersFinish"
+        },
+        {
+          "name": "starting-counted-ready",
+          "patch": "tests/models/capability-floor/faults/starting-counted-ready.patch",
+          "violates": "raisesHadServingCapacity"
+        },
+        {
+          "name": "vacuous-zero-live-raise",
+          "patch": "tests/models/capability-floor/faults/vacuous-zero-live-raise.patch",
+          "violates": "raisesHadServingCapacity"
+        },
+        {
+          "name": "raise-during-reserved-work",
+          "patch": "tests/models/capability-floor/faults/raise-during-reserved-work.patch",
+          "violates": "deploymentsDeclareRaised"
+        },
+        {
+          "name": "arrival-above-cut-skipped",
+          "patch": "tests/models/capability-floor/faults/arrival-above-cut-skipped.patch",
+          "violates": "writersDeclareRaised"
+        },
+        {
+          "name": "arrival-out-of-id-order",
+          "patch": "tests/models/capability-floor/faults/arrival-out-of-id-order.patch",
+          "violates": "writersDeclareRaised"
+        },
+        {
+          "name": "reserve-on-stale-floor",
+          "patch": "tests/models/capability-floor/faults/reserve-on-stale-floor.patch",
+          "violates": "deploymentsDeclareRaised"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 12 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        },
+        "deep": {
+          "simulate": { "module": "capability_floor_deep", "samples": 200000, "steps": 30 },
+          "exhaustive": { "module": "capability_floor_deep", "workers": 4, "heap": "8G" }
+        }
+      },
+      "inputs": []
     }
   ]
 }

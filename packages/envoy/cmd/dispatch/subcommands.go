@@ -31,100 +31,101 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// subcommand is an argument envoy-dispatch takes in place of serving. run gets the arguments
-// after the name and what the settings table read.
+// subcommand is an argument envoy-dispatch takes in place of serving. run gets the process's
+// identity (processIdentity), which every connection it opens carries, the arguments after the name
+// and what the settings table read.
 type subcommand struct {
 	name string
-	run  func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	run  func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int
 }
 
 // subcommands are every argument envoy-dispatch takes in place of serving: runSubcommand both
 // dispatches on this table and names it, in this order, when it refuses an argument.
 var subcommands = []subcommand{
-	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{"backfill-block-ids", func(ctx context.Context, identity processIdentity, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
 			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
 			return 1
 		}
-		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
+		return backfillBlockIDs(ctx, identity, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
 	}},
-	{"backfill-anchor-blocks", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{"backfill-anchor-blocks", func(ctx context.Context, identity processIdentity, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
 			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
 			return 1
 		}
-		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
+		return backfillAnchorBlocks(ctx, identity, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
 	}},
-	{"backfill-graph-store", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
-	}},
-	// kept for one release: decisions-step
-	{"restore-answered-asks", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return runDecisionsStep(ctx, "restore-answered-asks", false, args, env, stdout, stderr)
+	{"backfill-graph-store", func(ctx context.Context, identity processIdentity, _ []string, env settingValues, stdout, _ io.Writer) int {
+		return backfillGraphStore(ctx, identity, env.get("DATABASE_URL"), stdout)
 	}},
 	// kept for one release: decisions-step
-	{"convert-decisions", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return runDecisionsStep(ctx, "convert-decisions", true, args, env, stdout, stderr)
+	{"restore-answered-asks", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return runDecisionsStep(ctx, identity, "restore-answered-asks", false, args, env, stdout, stderr)
 	}},
-	{"rebuild-refs", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	// kept for one release: decisions-step
+	{"convert-decisions", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return runDecisionsStep(ctx, identity, "convert-decisions", true, args, env, stdout, stderr)
+	}},
+	{"rebuild-refs", func(ctx context.Context, identity processIdentity, _ []string, env settingValues, stdout, _ io.Writer) int {
 		serverURL := loadServerURL(env)
 		origins, err := rebuildRefsOrigins(env, serverURL)
 		if err != nil {
 			fmt.Fprintf(stdout, "rebuild-refs: %v\n", err)
 			return 1
 		}
-		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
+		return rebuildRefs(ctx, identity, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
-	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return redeliverWebhooks(ctx, args, env, stdout)
+	{"redeliver-webhooks", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, _ io.Writer) int {
+		return redeliverWebhooks(ctx, identity, args, env, stdout)
 	}},
-	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	{"census", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return census(ctx, identity, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"versions", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
-		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
+	{"versions", func(ctx context.Context, identity processIdentity, _ []string, env settingValues, stdout, stderr io.Writer) int {
+		return versions(ctx, identity, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
+	{"backfill-files", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, _ io.Writer) int {
+		return backfillFiles(ctx, identity, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
 	}},
-	{"lens-kind-add", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	{"lens-kind-add", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return lensKindAdd(ctx, identity, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	{"premortem-convert", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return premortemConvert(ctx, identity, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
+	{"keyword-versions-restore", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, _ io.Writer) int {
+		return keywordVersionsRestore(ctx, identity, args, env.get("DATABASE_URL"), stdout)
 	}},
-	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
+	{"stored-order", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, _ io.Writer) int {
+		return storedOrder(ctx, identity, args, env.get("DATABASE_URL"), stdout)
 	}},
-	{"delivery-audit", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	{"delivery-audit", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return deliveryAudit(ctx, identity, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	{"project-owner", func(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return giveProject(ctx, identity, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"merge-window-tail", mergeWindowTail},
-	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
+	{"settings", func(_ context.Context, _ processIdentity, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
 			return 1
 		}
 		return 0
 	}},
-	{"routes", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{"routes", func(_ context.Context, _ processIdentity, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeRouteIndex(args, stdout, stderr)
 	}},
-	{"mounted-paths", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{"mounted-paths", func(_ context.Context, _ processIdentity, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeMountedPaths(args, stdout, stderr)
 	}},
-	{"operating-limits", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{"operating-limits", func(_ context.Context, _ processIdentity, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOperatingLimits(args, stdout, stderr)
 	}},
-	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{"openapi", func(_ context.Context, _ processIdentity, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
 }
@@ -141,15 +142,15 @@ func writeRegistry[T any](name, key string, args []string, rows func() []T, stdo
 	return 0
 }
 
-// runSubcommand runs the subcommand args name and returns its exit code. A name it does not know
-// is refused with exit 2 rather than falling through to the server: the server migrates the
-// database at boot, so an unknown subcommand, such as one a deployment asks of an image that
-// predates it, must get a refusal, never a boot that applies migrations.
-func runSubcommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+// runSubcommand runs the subcommand args name as identity and returns its exit code. A name it
+// does not know is refused with exit 2 rather than falling through to the server: the server
+// migrates the database at boot, so an unknown subcommand, such as one a deployment asks of an
+// image that predates it, must get a refusal, never a boot that applies migrations.
+func runSubcommand(ctx context.Context, identity processIdentity, args []string, env settingValues, stdout, stderr io.Writer) int {
 	names := make([]string, len(subcommands))
 	for i, sub := range subcommands {
 		if sub.name == args[0] {
-			return sub.run(ctx, args[1:], env, stdout, stderr)
+			return sub.run(ctx, identity, args[1:], env, stdout, stderr)
 		}
 		names[i] = sub.name
 	}
@@ -312,8 +313,8 @@ func committedOpenAPIPath(relative string) (string, error) {
 // label. The caller closes the returned store's pool. The install opens one of the pool's
 // transactions, so its context is marked for the pool's nested-acquire guard
 // (store.WithTransactionTracking), as every entry point of the pool's transactions marks its own.
-func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
-	database, ok := openMigratedWithoutBlockSchema(ctx, label, databaseURL, out)
+func openMigrated(ctx context.Context, identity processIdentity, label, databaseURL string, out io.Writer) (*store.Store, bool) {
+	database, ok := openMigratedWithoutBlockSchema(ctx, identity, label, databaseURL, out)
 	if !ok {
 		return nil, false
 	}
@@ -330,13 +331,14 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 // their database here: the one moves file bytes and the other writes keyword versions' vectors,
 // and neither parses a document, so the store's types are nothing they read, and a store whose
 // types this build cannot install is no reason for them to refuse. It reports each failure on out
-// under the subcommand's label. The caller closes the returned store's pool.
-func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
+// under the subcommand's label. The caller closes the returned store's pool. Every session of the
+// store carries identity (processIdentity's storeOptions).
+func openMigratedWithoutBlockSchema(ctx context.Context, identity processIdentity, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -353,15 +355,16 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 // binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
 // in a read-only transaction), it refuses on out under the subcommand's label, since applying
 // them is a write; otherwise it opens the store and installs its block schema, as openMigrated
-// does after its migration run. The caller closes the returned store's pool.
+// does after its migration run. The caller closes the returned store's pool. The check's connection
+// and every session of the store carry identity.
 //
 // kept for one release: decisions-step
-func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
+func openUnmigrated(ctx context.Context, identity processIdentity, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := store.CheckVersions(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false
@@ -375,7 +378,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 			label, owed, label)
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -393,16 +396,17 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 // names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
 // runs, of a document a server left owing one, so carries a person's approval as the server's
 // settlement would, and carries none over a text that breaks the form. A value of specRoots that
-// is no list of issue keys is reported on out under label, and the service is shut down.
+// is no list of issue keys is reported on out under label, and the service is shut down. The
+// service runs under the process's instance (docs.Deps.ProcessID), as the server's does.
 //
 // dryRun builds the service with its compaction queue shut (docs.Deps.NoCompactionQueue): no load
 // or commit through it schedules a compaction, which would commit on a transaction of its own that
 // a dry run's rollback does not reach.
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
+func gatedDocumentService(database *store.Store, identity processIdentity, specRoots string, origins text.Origins,
 	// kept for one release: decisions-step
 	dryRun bool,
 	label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
+	service := docs.New(docs.Deps{Store: database, ProcessID: identity.Instance, Events: events.NewBroker(), Origins: origins,
 		// kept for one release: decisions-step
 		NoCompactionQueue: dryRun})
 	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
@@ -416,13 +420,13 @@ func gatedDocumentService(database *store.Store, specRoots string, origins text.
 // backfillBlockIDs runs `envoy-dispatch backfill-block-ids`: it prints one line for each document
 // it read (writeBlockIDBackfillReport), and where it read none, one line saying so (`documents=0`),
 // so a run that owed nothing reads apart from one that printed nothing.
-func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, out)
+func backfillBlockIDs(ctx context.Context, identity processIdentity, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
+	database, ok := openMigrated(ctx, identity, "backfill-block-ids", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins,
+	service, ok := gatedDocumentService(database, identity, specRoots, origins,
 		// kept for one release: decisions-step
 		false,
 		"backfill-block-ids", out)
@@ -463,8 +467,8 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 // one, and `census --store` reads a difference on every backfilled block until that
 // reconciliation has drained the mark, since the reconciliation is the one writer of
 // document_blocks.parent_block_id.
-func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
+func backfillGraphStore(ctx context.Context, identity processIdentity, databaseURL string, out io.Writer) int {
+	database, ok := openMigrated(ctx, identity, "backfill-graph-store", databaseURL, out)
 	if !ok {
 		return 1
 	}
@@ -517,7 +521,7 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 // 0 otherwise.
 //
 // kept for one release: decisions-step
-func runDecisionsStep(ctx context.Context, name string, convert bool, args []string, env settingValues, stdout, stderr io.Writer) int {
+func runDecisionsStep(ctx context.Context, identity processIdentity, name string, convert bool, args []string, env settingValues, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	project := flags.String("project", "", "the key of the project whose issues the step runs over (required)")
@@ -538,7 +542,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 	if *dryRun {
 		open = openUnmigrated
 	}
-	database, ok := open(ctx, name, env.get("DATABASE_URL"), stdout)
+	database, ok := open(ctx, identity, name, env.get("DATABASE_URL"), stdout)
 	if !ok {
 		return 1
 	}
@@ -553,7 +557,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		fmt.Fprintf(stderr, "%s: the database holds no project %q; --project takes a project's key as the projects table holds it\n", name, key)
 		return 2
 	}
-	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins,
+	documents, ok := gatedDocumentService(database, identity, specRootsSetting(env), origins,
 		// kept for one release: decisions-step
 		*dryRun,
 		name, stdout)
@@ -626,13 +630,13 @@ func writeDecisionIssue(w io.Writer, name string, issue docs.DecisionIssue, dryR
 		issue.Retired, issue.SpecVersion, issue.DecisionsVersion, issue.OtherVersions, approval, strings.Join(superseded, ";"), dryRun)
 }
 
-func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-anchor-blocks", databaseURL, out)
+func backfillAnchorBlocks(ctx context.Context, identity processIdentity, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
+	database, ok := openMigrated(ctx, identity, "backfill-anchor-blocks", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins,
+	service, ok := gatedDocumentService(database, identity, specRoots, origins,
 		// kept for one release: decisions-step
 		false,
 		"backfill-anchor-blocks", out)
@@ -672,7 +676,7 @@ func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, or
 // file only from its row.
 // It reads and writes file versions alone, never a document's, so it installs no block schema
 // (openMigratedWithoutBlockSchema).
-func backfillFiles(ctx context.Context, args []string, databaseURL, bucket string, openStore func(ctx context.Context, setting string) (files.Store, error), out io.Writer) int {
+func backfillFiles(ctx context.Context, identity processIdentity, args []string, databaseURL, bucket string, openStore func(ctx context.Context, setting string) (files.Store, error), out io.Writer) int {
 	flags := flag.NewFlagSet("backfill-files", flag.ContinueOnError)
 	flags.SetOutput(out)
 	verifyOnly := flags.Bool("verify-only", false, "read back every file already moved and check it against its row's hash, moving nothing")
@@ -692,7 +696,7 @@ func backfillFiles(ctx context.Context, args []string, databaseURL, bucket strin
 		fmt.Fprintln(out, "backfill-files: DISPATCH_FILE_STORE_BUCKET is required")
 		return 1
 	}
-	database, ok := openMigratedWithoutBlockSchema(ctx, "backfill-files", databaseURL, out)
+	database, ok := openMigratedWithoutBlockSchema(ctx, identity, "backfill-files", databaseURL, out)
 	if !ok {
 		return 1
 	}
@@ -790,7 +794,7 @@ It opens and migrates the database DATABASE_URL names, and can be run again at a
 // exits 1 too, since what it prints is the run's whole report.
 // It writes keyword versions alone, never a document, so it installs no block schema
 // (openMigratedWithoutBlockSchema).
-func keywordVersionsRestore(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+func keywordVersionsRestore(ctx context.Context, identity processIdentity, args []string, databaseURL string, out io.Writer) int {
 	flags := flag.NewFlagSet("keyword-versions-restore", flag.ContinueOnError)
 	flags.SetOutput(out)
 	var usageErr error
@@ -807,7 +811,7 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 		}
 		return 2
 	}
-	database, ok := openMigratedWithoutBlockSchema(ctx, "keyword-versions-restore", databaseURL, out)
+	database, ok := openMigratedWithoutBlockSchema(ctx, identity, "keyword-versions-restore", databaseURL, out)
 	if !ok {
 		return 1
 	}
@@ -877,7 +881,7 @@ func rebuildRefsOrigins(env settingValues, serverURL string) (text.Origins, erro
 // dashboard URL of one of origins (rebuildRefsOrigins) as a reference. It refuses an empty server
 // URL: text.Extract recognises same-origin dashboard URLs only against the origins it is given, so
 // an empty value would delete every URL-form mention.
-func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins text.Origins, out io.Writer) int {
+func rebuildRefs(ctx context.Context, identity processIdentity, databaseURL, serverURL string, origins text.Origins, out io.Writer) int {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, "rebuild-refs: DATABASE_URL is required")
 		return 1
@@ -886,7 +890,7 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 		fmt.Fprintln(out, "rebuild-refs: Set DISPATCH_SERVER_URL, or set dispatch.serverUrl in envoy.json. A rebuild without the server URL would delete references written as dashboard URLs.")
 		return 1
 	}
-	database, ok := openMigrated(ctx, "rebuild-refs", databaseURL, out)
+	database, ok := openMigrated(ctx, identity, "rebuild-refs", databaseURL, out)
 	if !ok {
 		return 1
 	}

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +32,8 @@ func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (htt
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
-			Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
+			ProcessID: uuid.NewString(),
+			Store:     database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
@@ -1073,7 +1076,8 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
-			Store: database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
+			ProcessID: uuid.NewString(),
+			Store:     database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService

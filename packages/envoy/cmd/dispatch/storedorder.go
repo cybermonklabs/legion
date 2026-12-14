@@ -40,7 +40,7 @@ func (a *artifactFlags) Set(value string) error {
 // clean: one --artifact names fails the run, and a run over every document fails when it checked
 // none, so exit 0 always means the check looked. Exit 0 when every document replays, 1 on any
 // mismatch, refused document, failure to check or unchecked named document, 2 on a usage error.
-func storedOrder(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+func storedOrder(ctx context.Context, identity processIdentity, args []string, databaseURL string, out io.Writer) int {
 	flags := flag.NewFlagSet("stored-order", flag.ContinueOnError)
 	flags.SetOutput(out)
 	var artifacts artifactFlags
@@ -66,7 +66,7 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		fmt.Fprintln(out, "stored-order: DATABASE_URL is required")
 		return 1
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, identity.storeOptions()...)
 	if err != nil {
 		fmt.Fprintf(out, "stored-order: open database: %v\n", err)
 		return 1

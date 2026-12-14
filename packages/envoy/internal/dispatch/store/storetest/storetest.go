@@ -125,10 +125,15 @@ const openKey = "this tree's runner (storetest.Open)"
 // of the server's template, which TestMain resolved (Run). It skips t when
 // DISPATCH_TEST_DATABASE_URL is unset. Where the clone finds the template gone, which a sweep can
 // drop once this process's template connection, and with it its hold, was lost, it resolves the
-// template again, once, and clones it (clone).
-func Open(t testing.TB) *store.Store {
+// template again, once, and clones it (clone). opts configure the store (WithCapabilities); with
+// none, its sessions carry no process identity.
+func Open(t testing.TB, opts ...Option) *store.Store {
 	t.Helper()
-	return openTemplate(t, openKey, makeOpen, resolveOpen)
+	var settings openSettings
+	for _, opt := range opts {
+		opt(&settings)
+	}
+	return openTemplate(t, openKey, makeOpen, resolveOpen, settings.storeOptions(t)...)
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
@@ -448,14 +453,14 @@ func serverFromEnv() (raw string, set bool, err error) {
 // clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
 // drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
 // store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
-// (withTestDeadline).
+// (withTestDeadline). The store is opened with storeOptions (Open's WithCapabilities).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
 // and clones what it answers (createFrom says when that comes true). A clone already running
 // when a drop starts finishes first: drop database waits for the lock the clone's create database
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
-func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
+func clone(t testing.TB, template string, again func() (string, error), storeOptions ...store.OpenOption) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
@@ -465,7 +470,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url)
+	database, err := store.Open(context.Background(), url, storeOptions...)
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
@@ -771,9 +776,9 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
 // database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
 // failing t where it could not be made, and returns a store on a new database cloned from it,
-// dropped after t ends. again, Open's alone, answers the template once more under the same end
-// where the clone finds it gone (clone).
-func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error)) *store.Store {
+// dropped after t ends, opened with storeOptions (clone). again, Open's alone, answers the template
+// once more under the same end where the clone finds it gone (clone).
+func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error), storeOptions ...store.OpenOption) *store.Store {
 	t.Helper()
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
@@ -785,7 +790,7 @@ func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bou
 	if again != nil {
 		resolveAgain = func() (string, error) { return again(end, bounded) }
 	}
-	return clone(t, name, resolveAgain)
+	return clone(t, name, resolveAgain, storeOptions...)
 }
 
 // makeFrom answers the template of key, made where no caller has made it yet (makeTemplate): a new
