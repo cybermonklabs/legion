@@ -78,8 +78,7 @@ fi
 initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
 exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server \
 	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error \
-	-c pg_textsearch.compress_segments=off`
+	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error`
 
 // The PgBouncer entries of the pooled run (startLeftServers), each to the server as its superuser,
 // postgres, so that a client of a pool may leave every entry and send SET SESSION AUTHORIZATION:
@@ -523,7 +522,7 @@ func (m controlClient) written(ctx context.Context, path string) (time.Time, boo
 	err := beforeOpenings(ctx, m.c, true, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -539,7 +538,7 @@ func (m controlClient) findByID(ctx context.Context, id string) (string, bool, e
 		return tx.QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 			utf8.RuneCountInString(suffix), suffix).Scan(&path)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	return path, err == nil, err
@@ -569,7 +568,7 @@ func (m controlClient) read(ctx context.Context, path string) ([]byte, bool, err
 		}
 		return rows.Err()
 	})
-	if isUndefinedTable(err) || (err == nil && !ok) {
+	if tableMissing(err) || (err == nil && !ok) {
 		return nil, false, nil
 	}
 	return buffer.Bytes(), err == nil, err
