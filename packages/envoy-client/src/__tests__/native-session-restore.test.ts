@@ -51,10 +51,11 @@ import type { NativeSession } from "../native/session";
 // The native session's restores and returns, with no role and no send, on the three-server
 // cluster with a host whose durable record is a file outside NATS and its restores: a rolled-back,
 // lost or restored position re-reads what the host handled and the host's record answers it
-// already-applied; the host's outages and crashes lose no message; the record keeps an entry
-// 72 hours plus the clock margin from its handling, not its store; a replay moves no position. A
-// read's accounted writes follow the copies it hands over, so a row that asserts a copy's own
-// write reads it from a watch of the position key (`watchPosition`). Run it alone:
+// already-applied, and a copy the record does not hold is applied, whatever its source sequence
+// next to the one the position holds; the host's outages and crashes lose no message; the record
+// keeps an entry 72 hours plus the clock margin from its handling, not its store; a replay moves
+// no position. A read's accounted writes follow the copies it hands over, so a row that asserts a
+// copy's own write reads it from a watch of the position key (`watchPosition`). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-restore.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -79,6 +80,9 @@ const RESTORED_SECOND: NativeSessionUser = {
   sid: RESTORED.sid,
   ctx: tokenAnswerContextId(SECOND_TOKEN, RESTORED.sid),
 };
+/** The identity a restored source stream names: another than SOURCE_STREAM, whose sequences it
+ *  numbers again from its snapshot. */
+const RESTORED_SOURCE = "t".repeat(32);
 
 const HOUR_MS = 60 * 60 * 1000;
 const CLOCK_MARGIN_MS = 5 * 60 * 1000;
@@ -153,62 +157,80 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     return new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
   }
 
-  test("a position rolled back below copies the host handled re-reads them, each answered already-applied and advanced as repeat, with no second effect", async () => {
+  test("a position rolled back below copies the host handled re-reads them, each answered already-applied and advanced as repeat, with no second effect, though their source sequences are below the one the position holds", async () => {
     const host = hostStandIn({ directory: hostDirectory() });
-    const copies: StoredCopy[] = [];
-    for (const label of ["one", "two", "three"])
-      copies.push(await storeCopy(cluster, harness, ROLLBACK, { label }));
+    const one = await storeCopy(cluster, harness, ROLLBACK, { label: "one", sourceSeq: 1n });
+    const two = await storeCopy(cluster, harness, ROLLBACK, { label: "two", sourceSeq: 2n });
+    const three = await storeCopy(cluster, harness, ROLLBACK, { label: "three", sourceSeq: 3n });
     const first = await begin(ROLLBACK, host);
-    const handled = await positionAt(ROLLBACK, copies[2]?.seq ?? 0);
+    const handled = await positionAt(ROLLBACK, three.seq);
     await first.session.close();
-    // The position bucket comes back older than what the host handled.
+    expect(handled).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 3 });
+    // The position bucket comes back older than what the host handled, with the source it held.
     await (await bucket()).put(
       envoyNativePositionKey(ROLLBACK.sid, ROLLBACK.ctx),
-      encodeEnvoyNativePosition({
-        ...handled,
-        mailbox_seq: copies[0]?.seq ?? 0,
-        read_seq: copies[0]?.seq ?? 0,
-      })
+      encodeEnvoyNativePosition({ ...handled, mailbox_seq: one.seq, read_seq: one.seq })
     );
-    // The read's accounted writes follow the repeats: the row reads the repeat's own write.
+    // The read's accounted writes follow the repeats: the row reads each repeat's own write.
     const watch = await watchPosition(harness, ROLLBACK);
     try {
       await begin(ROLLBACK, host);
-      const after = await until("the repeats written", () =>
-        watch.writes.find(
-          (write) => write.mailbox_seq === copies[2]?.seq && write.outcome === "repeat"
-        )
+      const last = await until("the last re-read copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === three.seq)
       );
-      expect(after.repeats).toBeGreaterThanOrEqual(2);
-      expect(shown(host, ROLLBACK.sid)).toEqual(copies.map((copy) => copy.digest));
+      expect(last.outcome).toBe("repeat");
+      expect(last.repeats).toBeGreaterThanOrEqual(2);
+      expect(watch.writes.find((write) => write.mailbox_seq === two.seq)?.outcome).toBe("repeat");
     } finally {
       watch.stop();
     }
+    expect(shown(host, ROLLBACK.sid)).toEqual([one.digest, two.digest, three.digest]);
+    // The copy at the rolled-back position is behind it, and is not read again.
+    expect(answered(host, ROLLBACK.sid, one.digest)).toEqual(["applied"]);
+    for (const copy of [two, three]) {
+      expect(answered(host, ROLLBACK.sid, copy.digest)).toEqual(["applied", "already-applied"]);
+    }
   });
 
-  test("a lost position re-reads the mailbox from its first copy, and the host's record answers already-applied for each", async () => {
+  test("a lost position re-reads the mailbox from its first copy: the host's record answers already-applied for each copy it handled, and a retained copy it never handled, from a source sequence below theirs, is applied", async () => {
     const host = hostStandIn({ directory: hostDirectory() });
     const copies: StoredCopy[] = [];
-    for (const label of ["one", "two"])
-      copies.push(await storeCopy(cluster, harness, LOST, { label }));
+    for (const [label, sourceSeq] of [
+      ["one", 2n],
+      ["two", 3n],
+    ] as const) {
+      copies.push(await storeCopy(cluster, harness, LOST, { label, sourceSeq }));
+    }
     const first = await begin(LOST, host);
     await positionAt(LOST, copies[1]?.seq ?? 0);
     await first.session.close();
     await (await bucket()).delete(envoyNativePositionKey(LOST.sid, LOST.ctx));
+    const retained = await storeCopy(cluster, harness, LOST, { label: "retained", sourceSeq: 1n });
     const watch = await watchPosition(harness, LOST);
     try {
       await begin(LOST, host);
-      await until("the repeats written", () =>
-        watch.writes.find(
-          (write) => write.outcome === "repeat" && write.mailbox_seq === copies[1]?.seq
-        )
+      const position = await until("the retained copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === retained.seq)
       );
-      expect(shown(host, LOST.sid)).toEqual(copies.map((copy) => copy.digest));
-      for (const copy of copies)
-        expect(answered(host, LOST.sid, copy.digest)).toEqual(["applied", "already-applied"]);
+      // The context had handled a source above the retained copy's when it reached it.
+      expect(position).toMatchObject({
+        outcome: "handled",
+        source_stream_id: SOURCE_STREAM,
+        source_seq: 3,
+      });
+      for (const copy of copies) {
+        expect(watch.writes.find((write) => write.mailbox_seq === copy.seq)?.outcome).toBe(
+          "repeat"
+        );
+      }
     } finally {
       watch.stop();
     }
+    expect(shown(host, LOST.sid)).toEqual([...copies, retained].map((copy) => copy.digest));
+    for (const copy of copies) {
+      expect(answered(host, LOST.sid, copy.digest)).toEqual(["applied", "already-applied"]);
+    }
+    expect(answered(host, LOST.sid, retained.digest)).toEqual(["applied"]);
   });
 
   test("distinct publications of one event are each delivered", async () => {
@@ -456,11 +478,15 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
   });
 
   // Last: it replaces the stream every row above stores in.
-  test("a restore that loses a handled copy brings its retry at a reused sequence of the new stream; restored, retried and new copies all pass the host's record, and a second context of the session gets the same answers", async () => {
+  test("a restore that loses a handled copy brings its retry at a reused sequence of the new stream, and the retry and a new copy from a restored source stream at source sequences below the one the position holds; restored, retried and new copies all pass the host's record, and a second context of the session gets the same answers", async () => {
     const host = hostStandIn({ directory: hostDirectory() });
     const kept = randomId128();
     const retried = randomId128();
-    await storeCopy(cluster, harness, RESTORED, { label: "kept", publicationId: kept });
+    await storeCopy(cluster, harness, RESTORED, {
+      label: "kept",
+      publicationId: kept,
+      sourceSeq: 10n,
+    });
     // Mail of another context after the snapshot, so the lost copy sits above the sequences the
     // restored stream reuses, whatever ran before this row.
     for (const label of ["after snapshot 1", "after snapshot 2"]) {
@@ -469,22 +495,33 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     const p = await storeCopy(cluster, harness, RESTORED, {
       label: "retried",
       publicationId: retried,
+      sourceSeq: 20n,
     });
     const first = await begin(RESTORED, host);
-    await positionAt(RESTORED, p.seq);
+    const handled = await positionAt(RESTORED, p.seq);
     await first.session.close();
+    expect(handled).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 20 });
     // The restore: a new stream identity, the snapshot's copies again, and the retry of the
-    // publication the snapshot lost, at a sequence the old stream used.
+    // publication the snapshot lost, at a sequence the old stream used. The source stream was
+    // restored from a snapshot through 10 as well: its new identity numbers the retry and the new
+    // copy from 11 again, below the 20 the position holds.
     const replaced = await cluster.replaceMailboxes();
     const restored = await storeCopy(cluster, harness, RESTORED, {
       label: "kept",
       publicationId: kept,
+      sourceSeq: 10n,
     });
     const retry = await storeCopy(cluster, harness, RESTORED, {
       label: "retried",
       publicationId: retried,
+      sourceStreamId: RESTORED_SOURCE,
+      sourceSeq: 11n,
     });
-    const fresh = await storeCopy(cluster, harness, RESTORED, { label: "new" });
+    const fresh = await storeCopy(cluster, harness, RESTORED, {
+      label: "new",
+      sourceStreamId: RESTORED_SOURCE,
+      sourceSeq: 12n,
+    });
     expect(retry.seq).toBeLessThan(p.seq);
     const watch = await watchPosition(harness, RESTORED);
     try {
@@ -494,17 +531,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
           (write) => write.mailbox_stream_id === replaced && write.mailbox_seq === fresh.seq
         )
       );
-      expect(position).toMatchObject({ outcome: "handled", source_stream_id: SOURCE_STREAM });
+      expect(position).toMatchObject({
+        outcome: "handled",
+        source_stream_id: RESTORED_SOURCE,
+        source_seq: 12,
+      });
       expect(position.repeats).toBeGreaterThanOrEqual(2);
     } finally {
       watch.stop();
     }
     expect(shown(host, RESTORED.sid)).toEqual([restored.digest, retry.digest, fresh.digest]);
+    expect(answered(host, RESTORED.sid, restored.digest)).toEqual(["applied", "already-applied"]);
     expect(answered(host, RESTORED.sid, retry.digest)).toEqual(["applied", "already-applied"]);
     // A second context of the session: its copy of the same publication is the same message.
     const again = await storeCopy(cluster, harness, RESTORED_SECOND, {
       label: "retried",
       publicationId: retried,
+      sourceStreamId: RESTORED_SOURCE,
+      sourceSeq: 11n,
     });
     await begin(RESTORED_SECOND, host, { token: SECOND_TOKEN });
     await positionAt(RESTORED_SECOND, again.seq);

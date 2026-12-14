@@ -1171,24 +1171,30 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(catchup.requestsOf("register", UNKNOWN)).toHaveLength(2);
   });
 
-  test("a registration answered transfer_pending twice is sent again after each interval with no gap and no delivery, then admitted and its mail delivered", async () => {
+  test("a registration answered transfer_pending twice is sent again after each interval of the injected clock with no gap and no delivery, then admitted and its mail delivered", async () => {
     const copy = await storeCopy(cluster, harness, PENDING, { label: "pending" });
-    const retryAfterMs = 5_000;
-    catchup.refuse("register", { code: "transfer_pending", retry_after_ms: retryAfterMs }, 2);
+    // No period of the session is this long, so a wait of it on the clock is the retry's.
+    const retryAfterMs = 7_000;
+    catchup.refuse("register", { refused: "transfer_pending", retry_after_ms: retryAfterMs }, 2);
     const { clock, host } = await begin(PENDING);
-    await until(
-      "the first registration",
-      () => catchup.requestsOf("register", PENDING).length === 1
-    );
-    clock.advance(retryAfterMs - 1);
-    expect(catchup.requestsOf("register", PENDING)).toHaveLength(1);
-    clock.advance(1);
-    await until(
-      "the second registration",
-      () => catchup.requestsOf("register", PENDING).length === 2
-    );
-    expect(host.events()).toEqual([]);
-    clock.advance(retryAfterMs);
+    for (const sent of [1, 2]) {
+      await until(`registration ${sent}'s retry armed on the injected clock`, () =>
+        clock.pending().some((timer) => timer.ms === retryAfterMs)
+      );
+      expect(clock.pending()).toContainEqual({
+        dueAt: clock.now() + retryAfterMs,
+        ms: retryAfterMs,
+      });
+      expect(catchup.requestsOf("register", PENDING)).toHaveLength(sent);
+      expect(host.events()).toEqual([]);
+      clock.advance(retryAfterMs - 1);
+      expect(catchup.requestsOf("register", PENDING)).toHaveLength(sent);
+      clock.advance(1);
+      await until(
+        `registration ${sent + 1}`,
+        () => catchup.requestsOf("register", PENDING).length === sent + 1
+      );
+    }
     await until("the copy delivered", () => shown(host, PENDING.sid).length === 1);
     expect(shown(host, PENDING.sid)).toEqual([copy.digest]);
     const registrations = catchup.requestsOf("register", PENDING);

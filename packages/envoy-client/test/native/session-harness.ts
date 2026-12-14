@@ -161,6 +161,8 @@ export interface StoredCopy {
   readonly previous: number;
   readonly digest: string;
   readonly envelope: Uint8Array;
+  /** The headers it was stored with, from which a service builds its frames. */
+  readonly headers: NativeHeaders;
 }
 
 export interface CopyOptions {
@@ -173,6 +175,9 @@ export interface CopyOptions {
   readonly publicationId?: string;
   /** A retry's nonce, so the same publication is stored again under a new message id. */
   readonly nonce?: string;
+  /** The copy's source stream identity: SOURCE_STREAM unless given, as a restored source stream
+   *  gives another. */
+  readonly sourceStreamId?: string;
   readonly sourceSeq?: bigint;
   /** The copy's body: `copyEnvelope` of its origin subject and label unless given. */
   readonly envelope?: Uint8Array;
@@ -188,7 +193,7 @@ export async function copyHeaders(
   const publicationId = msgIdPublicationId(options.publicationId ?? randomId128());
   const headers = buildFanoutCopyHeader({
     sourceSubject: originSubject,
-    sourceStreamId: SOURCE_STREAM,
+    sourceStreamId: options.sourceStreamId ?? SOURCE_STREAM,
     sourceSeq: options.sourceSeq ?? 1n,
     sessionContexts: [user.ctx],
     contextCap: 2,
@@ -242,7 +247,7 @@ export async function storeCopy(
   const { headers, digest } = await copyHeaders(cluster, user, options);
   const ack = await publishFanout(harness, mailbox, envelope, headers);
   if (ack.duplicate) throw new Error(`copy ${options.label} was answered as a duplicate`);
-  return { seq: ack.seq, previous: last?.seq ?? 0, digest, envelope };
+  return { seq: ack.seq, previous: last?.seq ?? 0, digest, envelope, headers };
 }
 
 /** The position record of `user`'s context as the store account reads it now, and its

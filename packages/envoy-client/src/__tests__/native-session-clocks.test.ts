@@ -158,9 +158,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     expect(envoyPresenceKey(MISSING.sid, "")).toBe(`${MISSING.sid}._`);
   });
 
-  test("a catch-up answer counts as lost only once R has passed, and the next attempt goes from the durable cursor under a new id; an unavailable read is sent again after its interval, from the durable cursor under a new id", async () => {
+  test("a catch-up answer counts as lost only once R has passed, and the next attempt goes from the durable cursor under a new id; an unavailable read is sent again after the interval it names on the injected clock, from the durable cursor under a new id", async () => {
     const answerWaitMs = nativePeriods().catchupAnswerWaitMs;
     const periods = nativePeriods({ heartbeatMs: 2 * answerWaitMs, presenceMs: 2 * answerWaitMs });
+    // Neither the session's own unavailable interval nor any other of its periods, so the read is
+    // sent again after the interval the refusal names, and a wait of it on the clock is the retry's.
+    const retryAfterMs = 1_500;
     const copy = await storeCopy(cluster, harness, ANSWER, { label: "read" });
     catchup.dropAnswer("catchup");
     const { clock, host, controls } = await begin(ANSWER, { periods });
@@ -173,13 +176,17 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     clock.advance(answerWaitMs - 1);
     await fence(harness, ANSWER.sid, controls);
     expect(catchup.requestsOf("catchup", ANSWER)).toHaveLength(1);
-    catchup.refuse("catchup", { code: "unavailable", retry_after_ms: 1_000 });
+    catchup.refuse("catchup", { code: "unavailable", retry_after_ms: retryAfterMs });
     clock.advance(1);
     await until("the next attempt", () => catchup.requestsOf("catchup", ANSWER).length === 2);
     const [lost, next] = catchup.requestsOf("catchup", ANSWER).map((record) => record.request);
     expect(next?.request_id).not.toBe(lost?.request_id);
     expect(next).toMatchObject({ mailbox_seq: copy.seq });
-    clock.advance(999);
+    await until("the retry armed on the injected clock", () =>
+      clock.pending().some((timer) => timer.ms === retryAfterMs)
+    );
+    expect(clock.pending()).toContainEqual({ dueAt: clock.now() + retryAfterMs, ms: retryAfterMs });
+    clock.advance(retryAfterMs - 1);
     await fence(harness, ANSWER.sid, controls);
     expect(catchup.requestsOf("catchup", ANSWER)).toHaveLength(2);
     clock.advance(1);
