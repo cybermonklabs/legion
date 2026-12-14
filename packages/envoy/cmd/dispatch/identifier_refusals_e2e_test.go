@@ -2145,11 +2145,20 @@ func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCre
 
 func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest) (httpAnswer, identifierTimeWindow, []string) {
 	t.Helper()
-	ans, _, win, lines := s.sendBuiltWithTE(t, req)
+	ans, _, win, lines, _ := s.sendBuiltWitnessed(t, req)
 	return ans, win, lines
 }
 
 func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string) {
+	t.Helper()
+	ans, te, win, lines, _ := s.sendBuiltWitnessed(t, req)
+	return ans, te, win, lines
+}
+
+// sendBuiltWitnessed is sendBuiltWithTE with the witness of each mapped clock value the answer can
+// carry (identifierMappedClockPaths): the producer's clock read just before the request is written
+// and just after its whole answer is read, so the access-log wait widens no witness.
+func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string, map[string]identifierClockValue) {
 	t.Helper()
 	identifierInventoryPhase(t, "request")
 	for _, tok := range req.SideTokens {
@@ -2176,7 +2185,9 @@ func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltR
 	}
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
+	bracket := s.beginClockBracket(t, req.Method, req.Path)
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
+	clocks := bracket.end(t)
 	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
 	if req.UserAgent != "" {
 		deadline := time.Now().Add(5 * time.Second)
@@ -2197,7 +2208,7 @@ func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltR
 	if err != nil {
 		t.Fatalf("%s parse request logs: %v", s.Role, err)
 	}
-	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
+	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines, clocks
 }
 
 func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow) *identifierObservedAnswer {
@@ -2216,7 +2227,7 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 	if getReq.UserAgent != "" {
 		getReq.UserAgent += "-paired-get"
 	}
-	getAns, getTE, getWin, _ := s.sendBuiltWithTE(t, getReq)
+	getAns, getTE, getWin, _, getClocks := s.sendBuiltWitnessed(t, getReq)
 	afterGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
 	assertReadSnapshotUnchanged(t, label+" (paired GET)", beforeGET, afterGET)
 
@@ -2231,6 +2242,7 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 		Body:             getAns.body,
 		Window:           getWin,
 		BuildCommit:      s.Health.Commit,
+		Clocks:           getClocks,
 	}
 	headObs := identifierObservedAnswer{
 		Method:                 http.MethodHead,
@@ -2784,12 +2796,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							target.quiesce(t, "W before "+id+"/"+form)
 							before = captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 						}
-						ans, win, logLines := target.sendBuilt(t, req)
+						ans, _, win, logLines, wClocks := target.sendBuiltWitnessed(t, req)
 						logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 						if err != nil {
 							t.Fatalf("parse W logs: %v", err)
 						}
-						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps}
+						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks}
 						wObs.RequestEffects = req.inventoryEffects
 						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
 							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
@@ -3010,7 +3022,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
-									ansBase, baseWindow, baseLogsRaw := targetBase.sendBuilt(t, baseReq)
+									ansBase, _, baseWindow, baseLogsRaw, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									var basePairedGET *identifierObservedAnswer
 									if strings.EqualFold(baseReq.Method, http.MethodHead) {
 										basePairedGET = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow)
@@ -3041,13 +3053,13 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									} else {
 										assertWarningLogCount(t, "B", id, form, baseLogs, baseReq)
 									}
-									h.recordRefusalBuildWToB(t, id, form, req, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}, targetBase, baseReq.inventoryEffects)
+									h.recordRefusalBuildWToB(t, id, form, req, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}, targetBase, baseReq.inventoryEffects)
 								}
 
 							case formClassCompat:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
-								ansHead, winHead, logLines := targetHead.sendBuilt(t, req)
+								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ansHead.status != spec.Compat.Status {
 									t.Errorf("%s %s (%s, compat): status=%d, want %d", req.Method, req.Path, form, ansHead.status, spec.Compat.Status)
@@ -3081,7 +3093,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
-									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
+									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
 									if ansBase.status != spec.Compat.Status {
 										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
@@ -3097,10 +3109,10 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										}
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}
 									cmpRes := compareIdentifierAnswers(
 										baseObs,
-										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps},
+										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks},
 										identifierComparisonConfig{
 											Mode:           compareBToH,
 											IDBinder:       binder,
@@ -3117,7 +3129,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 
 							case formClassOrdinary, formClassLineEndings:
-								ansHead, winHead, headLogsRaw := targetHead.sendBuilt(t, req)
+								ansHead, _, winHead, headLogsRaw, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								if spec.Class == formClassOrdinary && ansHead.status != spec.HeadStatus {
 									t.Fatalf("%s (%s) on %s: status=%d, want %d", id, form, targetHead.Role, ansHead.status, spec.HeadStatus)
 								}
@@ -3129,7 +3141,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 
 								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead)
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps}
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks}
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
@@ -3137,7 +3149,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
-									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
+									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
 									if spec.Class == formClassOrdinary && ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s (%s): status=%d, want %d", id, form, ansBase.status, spec.WarningStatus)
@@ -3154,7 +3166,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										}
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}
 									cmpRes := compareIdentifierAnswers(
 										baseObs,
 										headObs,

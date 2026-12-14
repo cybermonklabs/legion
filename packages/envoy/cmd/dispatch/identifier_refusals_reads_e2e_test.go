@@ -207,6 +207,11 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	}
 	path = actRowAppendQueryParam(path, "session", session)
 	req := identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
+	if entry.Method == http.MethodHead {
+		// A HEAD reads its own as_of and sends none of it: only that value's encoded width reaches
+		// the HEAD, through its Content-Length.
+		req.HeadVolatileTimestamps = sortedMapKeys(identifierMappedClockPaths(http.MethodGet, path), nil)
+	}
 	return req
 }
 
@@ -280,8 +285,8 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	dirty.UserAgent = "actrow-read-cr-" + entry.ID + "-" + form
 	stack.quiesce(t, stack.Role+" before read "+entry.ID)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
-	cleanAnswer, cleanWindow, cleanClocks, _ := actRowSendWitnessed(t, stack, clean)
-	dirtyAnswer, dirtyWindow, dirtyClocks, logs := actRowSendWitnessed(t, stack, dirty)
+	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
+	dirtyAnswer, _, dirtyWindow, logs, dirtyClocks := stack.sendBuiltWitnessed(t, dirty)
 	after := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	assertEffectSnapshotEqual(t, entry.ID+" read", before, after)
 	if cleanAnswer.status != want || dirtyAnswer.status != want {
@@ -310,8 +315,8 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		HeadVolatileTimestamps: dirty.HeadVolatileTimestamps, Clocks: dirtyClocks,
 	}
 	if entry.Method == http.MethodHead {
-		cleanObs.PairedGET = actRowWitnessedPairedGET(t, stack, stack.Role+" "+entry.ID+" ("+form+" clean)", clean, cleanAnswer, cleanWindow)
-		dirtyObs.PairedGET = actRowWitnessedPairedGET(t, stack, stack.Role+" "+entry.ID+" ("+form+" cr)", dirty, dirtyAnswer, dirtyWindow)
+		cleanObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" clean)", clean, cleanAnswer, cleanWindow)
+		dirtyObs.PairedGET = stack.sendPairedGET(t, stack.Role+" "+entry.ID+" ("+form+" cr)", dirty, dirtyAnswer, dirtyWindow)
 	}
 	capture := actRowReadCapture{
 		entry:    entry,
@@ -328,21 +333,6 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		t.Errorf("%s %s (%s): CR read differs from clean baseline: %s", stack.Role, entry.ID, form, strings.Join(cmp.Differences, "; "))
 	}
 	return capture
-}
-
-func actRowSendWitnessed(t *testing.T, stack *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierTimeWindow, map[string]identifierClockValue, []string) {
-	t.Helper()
-	bracket := stack.beginClockBracket(t, req.Method, req.Path)
-	ans, win, logs := stack.sendBuilt(t, req)
-	return ans, win, bracket.end(t), logs
-}
-
-func actRowWitnessedPairedGET(t *testing.T, stack *identifierRoleStack, label string, head identifierBuiltRequest, ans httpAnswer, win identifierTimeWindow) *identifierObservedAnswer {
-	t.Helper()
-	bracket := stack.beginClockBracket(t, http.MethodGet, head.Path)
-	get := stack.sendPairedGET(t, label, head, ans, win)
-	get.Clocks = bracket.end(t)
-	return get
 }
 
 func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
