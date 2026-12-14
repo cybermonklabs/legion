@@ -41,6 +41,9 @@ func tables() []table {
 		{name: "sends", cases: sends, plants: "a resend opens a new invocation", fault: resendInNewInvocation},
 		{name: "turns", cases: turns, plants: "restart is applied as a tick", fault: restartIgnored},
 		{name: "requeues", cases: requeues, plants: "a down never cuts the turn it ends", fault: downNeverCuts},
+		{name: "withdrawals", cases: withdrawals, plants: "every moot effect is dropped", fault: dropMoots},
+		{name: "obligations", cases: obligations, plants: "every open effect is emitted twice", fault: openTwice},
+		{name: "work points", cases: workPoints, plants: "a work point is applied as a tick", fault: workPointIgnored},
 	}
 }
 

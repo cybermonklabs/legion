@@ -52,10 +52,43 @@ func (st *stepping) takePending(id core.EffectID) bool {
 	return false
 }
 
+// cancel ends the core's want of effect id. One its executor has not begun leaves Pending, and the
+// caller undoes it now; a begun one is marked, and its result is applied when it comes. It says
+// whether the effect settled here.
+func (st *stepping) cancel(id core.EffectID) bool {
+	for i, p := range st.s.Pending {
+		if p.ID != id {
+			continue
+		}
+		if p.Begun {
+			st.s.Pending[i].Cancel = true
+			return false
+		}
+		st.s.Pending = without(st.s.Pending, i)
+		return true
+	}
+	return true
+}
+
+func (st *stepping) begin(id core.EffectID) {
+	for i, p := range st.s.Pending {
+		if p.ID == id {
+			st.s.Pending[i].Begun = true
+			return
+		}
+	}
+}
+
 func (st *stepping) apply(e Event) {
 	switch e.Kind {
 	case EventTaskReady:
 		st.taskReady(e.TaskReady)
+	case EventTaskWithdrawn:
+		st.taskWithdrawn(e.Withdrawn)
+	case EventBegin:
+		st.begin(e.Effect)
+	case EventWorkPoint:
+		st.workPoint(e.WorkPoint)
 	case EventConnected:
 		st.connected(e.Connected)
 	case EventTurnStarted:
@@ -138,6 +171,7 @@ func (st *stepping) expire() {
 		case expireDoubt:
 			u.Doubt, u.Phase = false, TaskQueued
 		}
+		st.dropWithdrawn(ti)
 	}
 }
 
@@ -218,7 +252,8 @@ func (st *stepping) send(si int) bool {
 		return false
 	}
 	u := &st.s.Tasks[ui]
-	if u.Inv.ID == 0 {
+	if u.Inv.ID == 0 || u.Inv.Launch != sess.Launch {
+		closeInvocation(u)
 		u.Inv = Invocation{ID: u.Sends + 1, LastSend: u.Sends, Launch: sess.Launch}
 	}
 	switch {
@@ -415,17 +450,70 @@ func (st *stepping) owe(o Owed) {
 	st.s.Owed = slices.Insert(st.s.Owed, i, o)
 }
 
-// closeCarried closes, with outcome, each deliver obligation the task carries, in Owed's order.
-func (st *stepping) closeCarried(task, outcome string) {
+// endOwed ends each obligation match takes, in Owed's order, with the effect end makes of it.
+func (st *stepping) endOwed(match func(Owed) bool, end func(Owed) Effect) {
 	var kept []Owed
 	for _, o := range st.s.Owed {
-		if o.Kind != KindDeliver || o.Carrier != task {
+		if !match(o) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: o.Kind, Subject: o.Subject, Episode: o.Episode, Outcome: outcome}})
+		st.emit(end(o))
 	}
 	st.s.Owed = kept
+}
+
+func closing(outcome string) func(Owed) Effect {
+	return func(o Owed) Effect {
+		return Effect{Kind: EffectClose, Close: core.Close{Kind: o.Kind, Subject: o.Subject, Episode: o.Episode, Outcome: outcome}}
+	}
+}
+
+func mooting(by string) func(Owed) Effect {
+	return func(o Owed) Effect {
+		return Effect{Kind: EffectMoot, Moot: core.Moot{Kind: o.Kind, Subject: o.Subject, Episode: o.Episode, By: by}}
+	}
+}
+
+func carriedBy(task string) func(Owed) bool {
+	return func(o Owed) bool { return o.Kind == KindDeliver && o.Carrier == task }
+}
+
+// closeCarried closes, with outcome, each deliver obligation the task carries.
+func (st *stepping) closeCarried(task, outcome string) {
+	st.endOwed(carriedBy(task), closing(outcome))
+}
+
+// mootCarried moots, by the cause by names, each deliver obligation the task carries.
+func (st *stepping) mootCarried(task, by string) {
+	st.endOwed(carriedBy(task), mooting(by))
+}
+
+// mootAgent moots, by the cause by names, each deliver obligation a task of agent carries.
+func (st *stepping) mootAgent(agent, by string) {
+	st.endOwed(func(o Owed) bool {
+		ti, ok := st.taskIndex(o.Carrier)
+		return o.Kind == KindDeliver && ok && st.s.Tasks[ti].Agent == agent
+	}, mooting(by))
+}
+
+// workPoint applies the work point of an open obligation: a deliver obligation's carrier that was
+// accepted and never started is sent again in the same invocation, and a notice waiting out a
+// failed publish goes at once. It ends no obligation.
+func (st *stepping) workPoint(ev WorkPoint) {
+	oi := st.owedIndex(ev.Kind, ev.Subject)
+	if oi < 0 || st.s.Owed[oi].Episode != ev.Episode {
+		return
+	}
+	if ev.Kind == KindDeliver {
+		ti, ok := st.taskIndex(st.s.Owed[oi].Carrier)
+		if !ok {
+			return
+		}
+		if u := &st.s.Tasks[ti]; (u.Phase == TaskAccepted || u.Phase == TaskRunning) && !u.Started {
+			u.Phase, u.Doubt = TaskQueued, false
+		}
+	}
 }
 
 // obsAfter says whether stream observation a comes after b.

@@ -13,6 +13,33 @@ func (st *stepping) taskReady(ev TaskReady) {
 		return
 	}
 	si := st.ensureSession(ev.Agent)
+	waiting := st.s.Sessions[si].Facts.Waiting
+	if (ev.Entry > 0 && !ev.Resend && ev.Entry <= st.given(si, ev.Role)) || (ev.NewsOnly && st.holdsNonNews(ev.Agent)) ||
+		(ev.Resend && waiting) {
+		return
+	}
+	if waiting {
+		st.emit(Effect{Kind: EffectWaitEnded, WaitEnded: WaitEnded{Agent: ev.Agent, Cause: "task", Task: ev.Task}})
+	}
+	carried := false
+	for ti := 0; ti < len(st.s.Tasks); {
+		u := st.s.Tasks[ti]
+		if u.Agent != ev.Agent || u.Phase != TaskQueued ||
+			!(u.NewsOnly || (u.Run == ev.Run && u.Role == ev.Role && u.Entry > 0 && u.Entry < ev.Entry)) {
+			ti++
+			continue
+		}
+		if u.Effect != 0 {
+			st.cancel(u.Effect)
+		}
+		for i, o := range st.s.Owed {
+			if o.Kind == KindDeliver && o.Carrier == u.ID {
+				st.s.Owed[i].Carrier = ev.Task
+				carried = true
+			}
+		}
+		st.removeTask(ti)
+	}
 	st.s.LastSeq++
 	st.addTask(Task{ID: ev.Task, Agent: ev.Agent, Seq: st.s.LastSeq, Run: ev.Run, Role: ev.Role, Entry: ev.Entry,
 		NewsOnly: ev.NewsOnly, Wait: ev.Wait, Assignment: ev.Assignment, Phase: TaskQueued})
@@ -20,8 +47,29 @@ func (st *stepping) taskReady(ev TaskReady) {
 		e := st.entry(si, ev.Role)
 		e.Given = max(e.Given, ev.Entry)
 	}
-	ti, _ := st.taskIndex(ev.Task)
-	st.openDeliver(ti)
+	if !carried {
+		ti, _ := st.taskIndex(ev.Task)
+		st.openDeliver(ti)
+	}
+}
+
+// given is the highest entry of role the session's agent was given, 0 for none.
+func (st *stepping) given(si int, role string) int64 {
+	for _, e := range st.s.Sessions[si].Entries {
+		if e.Role == role {
+			return e.Given
+		}
+	}
+	return 0
+}
+
+func (st *stepping) holdsNonNews(agent string) bool {
+	for _, u := range st.s.Tasks {
+		if u.Agent == agent && !u.NewsOnly {
+			return true
+		}
+	}
+	return false
 }
 
 // entry is the session's record of the entries of role, added where there is none.
@@ -34,6 +82,35 @@ func (st *stepping) entry(si int, role string) *RoleEntry {
 	return &st.s.Sessions[si].Entries[i]
 }
 
+func (st *stepping) taskWithdrawn(ev Withdrawn) {
+	ti, ok := st.taskIndex(ev.ID)
+	if !ok {
+		return
+	}
+	u := &st.s.Tasks[ti]
+	u.Withdrawn = ev.Why
+	st.mootCarried(u.ID, ev.Why)
+	switch u.Phase {
+	case TaskQueued:
+		st.removeTask(ti)
+	case TaskRendering, TaskPreparing, TaskPrompting:
+		if st.cancel(u.Effect) {
+			u.Effect, u.Phase = 0, TaskQueued
+			st.removeTask(ti)
+		}
+	}
+}
+
+// dropWithdrawn removes the task at ti when it is back in the queue and withdrawn: nothing sends it
+// again. It says whether it removed it.
+func (st *stepping) dropWithdrawn(ti int) bool {
+	if u := st.s.Tasks[ti]; u.Phase != TaskQueued || u.Withdrawn == "" {
+		return false
+	}
+	st.removeTask(ti)
+	return true
+}
+
 func (st *stepping) rendered(ev Rendered) {
 	if !st.takePending(ev.Effect) {
 		return
@@ -44,8 +121,15 @@ func (st *stepping) rendered(ev Rendered) {
 	}
 	u := &st.s.Tasks[ti]
 	u.Effect = 0
-	u.Inv.Rendered, u.Inv.Digest = true, ev.Digest
 	u.Phase = TaskQueued
+	if ev.Nothing {
+		u.Withdrawn = "nothing left to say"
+		st.mootCarried(u.ID, u.Withdrawn)
+		st.removeTask(ti)
+		return
+	}
+	u.Inv.Rendered, u.Inv.Digest = true, ev.Digest
+	st.dropWithdrawn(ti)
 }
 
 func (st *stepping) prepared(ev Prepared) {
@@ -72,6 +156,7 @@ func (st *stepping) prepared(ev Prepared) {
 	case PrepareRefused:
 		u.SendAt = st.s.Now + st.l.ProbeInterval
 	}
+	st.dropWithdrawn(ti)
 }
 
 func (st *stepping) promptAnswer(ev PromptAnswer) {
@@ -113,6 +198,7 @@ func (st *stepping) promptAnswer(ev PromptAnswer) {
 			st.s.Sessions[si].Activity = ActivityUnknown
 		}
 	}
+	st.dropWithdrawn(ti)
 }
 
 // busy records the agent's answer that it is in a turn of its own: a turn task started is not the
@@ -217,7 +303,9 @@ func (st *stepping) promptResult(ev PromptResult) {
 			st.emit(Effect{Kind: EffectFail, Fail: Fail{Agent: u.Agent, Launch: ev.Launch, Cause: "provider_error"}})
 		}
 	}
-	st.requeued(ti)
+	if !st.dropWithdrawn(ti) {
+		st.requeued(ti)
+	}
 }
 
 func (st *stepping) lateRefusal(ev LateRefusal) {
@@ -241,7 +329,9 @@ func (st *stepping) lateRefusal(ev LateRefusal) {
 		}
 		st.chargePrompt(u.Agent)
 	}
-	st.requeued(ti)
+	if !st.dropWithdrawn(ti) {
+		st.requeued(ti)
+	}
 }
 
 func (st *stepping) turnOutcome(ev TurnOutcome) {
@@ -329,7 +419,7 @@ func (st *stepping) down(ev Down) {
 		sess := &st.s.Sessions[si]
 		sess.Up, sess.Activity, sess.TurnBy = false, ActivityUnknown, ""
 	}
-	for ti := range st.s.Tasks {
+	for ti := 0; ti < len(st.s.Tasks); ti++ {
 		u := &st.s.Tasks[ti]
 		if u.Agent != ev.Agent || u.Phase == TaskQueued {
 			continue
@@ -340,18 +430,35 @@ func (st *stepping) down(ev Down) {
 		}
 		closeInvocation(u)
 		u.Phase, u.Doubt, u.Effect = TaskQueued, false, 0
-		st.requeued(ti)
+		if st.dropWithdrawn(ti) {
+			ti--
+		} else {
+			st.requeued(ti)
+		}
 	}
 	if ev.Cause != "" {
 		st.s.Sessions[si].EndToTell, st.s.Sessions[si].EndOOM = ev.Cause, ev.OOM
 	}
 }
 
+// facts stores what the sessions core told of an agent. A block ends the agent's deliver waits, and
+// the unblock owes again each task still waiting, in new episodes.
 func (st *stepping) facts(ev AgentFacts) {
 	si := st.ensureSession(ev.Agent)
+	was := st.s.Sessions[si].Facts.Blocked
 	f := ev.Facts
 	f.Owners = slices.Clone(f.Owners)
 	st.s.Sessions[si].Facts, st.s.Sessions[si].Known = f, true
+	switch {
+	case was == "" && f.Blocked != "":
+		st.mootAgent(ev.Agent, f.Blocked)
+	case was != "" && f.Blocked == "":
+		for ti, u := range st.s.Tasks {
+			if u.Agent == ev.Agent && u.Withdrawn == "" && u.Phase != TaskRunning && !st.carries(u.ID) {
+				st.openDeliver(ti)
+			}
+		}
+	}
 }
 
 // relaunchRecord gives a worker whose last session ended holding nothing the record's task that

@@ -1,6 +1,3 @@
-// Package sessions is the pure step of the daemon's agent sessions: which agents run, their starts,
-// stops and relaunches, their pods and the operations on them (a backlog's park, a pod's
-// replacement), and declared waits.
 package sessions
 
 import "github.com/sjawhar/legion/daemon/internal/core"
@@ -175,6 +172,7 @@ type Facts struct {
 	Owner      string
 	Owners     []string
 	Waiting    bool
+	Role       string
 }
 
 type Agent struct {

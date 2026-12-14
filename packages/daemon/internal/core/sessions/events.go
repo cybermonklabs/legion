@@ -42,6 +42,7 @@ const (
 	EventProgress        EventKind = "progress"
 	EventWork            EventKind = "work"
 	EventTick            EventKind = "tick"
+	EventWorkPoint       EventKind = "work_point"
 	EventRestart         EventKind = "restart"
 )
 
@@ -79,6 +80,7 @@ type Event struct {
 	Replace         ReplaceAsked
 	Fail            Fail
 	Work            Work
+	WorkPoint       WorkPoint
 }
 
 type Desired struct {
@@ -320,6 +322,14 @@ type Fail struct {
 	Cause  string
 }
 
+// WorkPoint is the work point of the obligation (Kind, Subject, Episode) this core opened, which the
+// composed step sends before it tells any owner of it.
+type WorkPoint struct {
+	Kind    string
+	Subject string
+	Episode int64
+}
+
 func NewDesired(at core.Time, d Desired) Event {
 	return Event{Kind: EventDesired, At: at, Desired: d}
 }
@@ -458,6 +468,10 @@ func NewProgress(at core.Time, agent string) Event {
 
 func NewWork(at core.Time, agent string, w Work) Event {
 	return Event{Kind: EventWork, At: at, Agent: agent, Work: w}
+}
+
+func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
+	return Event{Kind: EventWorkPoint, At: at, WorkPoint: WorkPoint{Kind: kind, Subject: subject, Episode: episode}}
 }
 
 func NewTick(at core.Time) Event {
