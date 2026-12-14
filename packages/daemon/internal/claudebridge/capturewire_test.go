@@ -340,3 +340,87 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 		})
 	}
 }
+
+// Each UserPromptSubmit hook a settings source of Claude Code's names is one Legion does not own,
+// since Legion's own come from its plugins' hooks.json: user, project and local settings, and the
+// --settings argument as a file or as JSON. A source that cannot be read or parsed counts as one
+// that names a hook, and a source that names only other events' hooks, or none in its list,
+// names none.
+func TestAUserPromptSubmitHookOfAnySettingsSourceIsForeign(t *testing.T) {
+	const hook = `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"exit 0"}]}]}}`
+	write := func(t *testing.T, path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		prepare func(t *testing.T, config, project string) []string
+		why     string
+	}{
+		{name: "no settings"},
+		{name: "user settings", why: "settings.json names a UserPromptSubmit hook",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(config, "settings.json"), hook)
+				return nil
+			}},
+		{name: "local project settings", why: "settings.local.json names a UserPromptSubmit hook",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(project, ".claude", "settings.local.json"), hook)
+				return nil
+			}},
+		{name: "a --settings file", why: "flag-settings.json names a UserPromptSubmit hook",
+			prepare: func(t *testing.T, config, project string) []string {
+				path := filepath.Join(config, "flag-settings.json")
+				write(t, path, hook)
+				return []string{"--settings", path}
+			}},
+		{name: "--settings JSON", why: "--settings names a UserPromptSubmit hook",
+			prepare: func(t *testing.T, config, project string) []string { return []string{"--settings=" + hook} }},
+		{name: "only a Stop hook",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(project, ".claude", "settings.json"), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exit 0"}]}]}}`)
+				return nil
+			}},
+		{name: "an empty UserPromptSubmit list",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(config, "settings.json"), `{"hooks":{"UserPromptSubmit":[{"hooks":[]}]}}`)
+				return nil
+			}},
+		{name: "a settings file that cannot be read", why: "cannot be read",
+			prepare: func(t *testing.T, config, project string) []string {
+				// A directory where the file goes fails every read of it.
+				if err := os.MkdirAll(filepath.Join(config, "settings.json"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			}},
+		{name: "settings that cannot be parsed", why: "cannot be parsed",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(config, "settings.json"), `{"hooks":`)
+				return nil
+			}},
+		{name: "UserPromptSubmit hooks that cannot be parsed", why: "UserPromptSubmit hooks cannot be parsed",
+			prepare: func(t *testing.T, config, project string) []string {
+				write(t, filepath.Join(project, ".claude", "settings.json"), `{"hooks":{"UserPromptSubmit":{"hooks":"exit 0"}}}`)
+				return nil
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			project, config := t.TempDir(), t.TempDir()
+			t.Chdir(project)
+			cfg := Config{Env: []string{"CLAUDE_CONFIG_DIR=" + config}, Argv: []string{"claude"}}
+			if row.prepare != nil {
+				cfg.Argv = append(cfg.Argv, row.prepare(t, config, project)...)
+			}
+			got := cfg.foreignPromptHook()
+			if row.why == "" && got != "" || !strings.Contains(got, row.why) {
+				t.Fatalf("foreignPromptHook = %q, want %q", got, row.why)
+			}
+		})
+	}
+}

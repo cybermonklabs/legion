@@ -1086,21 +1086,24 @@ func journalResponse(request uint64, toolUse bool) JournalRecord {
 	return JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: request, Bytes: len(data), Data: data, ToolUse: toolUse, MessageID: "msg_probe_1"}
 }
 
-func TestJournalResponseSinceCountsOnlyResponsesAfterTheHandover(t *testing.T) {
+func TestJournalResponseSinceCountsOnlyItsCapturesResponsesAfterTheHandover(t *testing.T) {
 	t.Parallel()
 	after := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
 	journalAppend(t, after, journalFrame("handed"), journalResponse(1, true))
-	if forwarded, toolUse := after.ResponseSince(after.Records()[0].Seq); !forwarded || !toolUse {
+	if forwarded, toolUse := after.ResponseSince("capture", after.Records()[0].Seq); !forwarded || !toolUse {
 		t.Fatalf("a tool-use response after the handover: forwarded=%t toolUse=%t, want both", forwarded, toolUse)
+	}
+	if forwarded, toolUse := after.ResponseSince("another", after.Records()[0].Seq); forwarded || toolUse {
+		t.Fatalf("another capture's response after the handover: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
 	}
 	before := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
 	journalAppend(t, before, journalResponse(1, true), journalFrame("handed"))
 	handover := before.Records()[1].Seq
-	if forwarded, toolUse := before.ResponseSince(handover); forwarded || toolUse {
+	if forwarded, toolUse := before.ResponseSince("capture", handover); forwarded || toolUse {
 		t.Fatalf("a response only before the handover: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
 	}
 	journalAppend(t, before, journalResponse(2, false))
-	if forwarded, toolUse := before.ResponseSince(handover); !forwarded || toolUse {
+	if forwarded, toolUse := before.ResponseSince("capture", handover); !forwarded || toolUse {
 		t.Fatalf("a plain response after the handover beside a tool use before it: forwarded=%t toolUse=%t, want forwarded alone", forwarded, toolUse)
 	}
 }
@@ -1118,7 +1121,7 @@ func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
 	if err := j.Append(journalResponse(1, true)); !errors.Is(err, ErrJournalUnconfirmed) {
 		t.Fatalf("a response with the store down = %v", err)
 	}
-	if forwarded, toolUse := j.ResponseSince(handover); forwarded || toolUse {
+	if forwarded, toolUse := j.ResponseSince("capture", handover); forwarded || toolUse {
 		t.Fatalf("an unconfirmed response counted: forwarded=%t toolUse=%t", forwarded, toolUse)
 	}
 	sink.mu.Lock()
@@ -1127,7 +1130,7 @@ func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
 	if err := j.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if forwarded, toolUse := j.ResponseSince(handover); !forwarded || !toolUse {
+	if forwarded, toolUse := j.ResponseSince("capture", handover); !forwarded || !toolUse {
 		t.Fatalf("the confirmed response did not count: forwarded=%t toolUse=%t", forwarded, toolUse)
 	}
 }
@@ -1176,7 +1179,7 @@ func TestJournalRewriteKeepsResponsesAfterAnUnsettledHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	j = journalOpen(t, opts)
-	if forwarded, toolUse := j.ResponseSince(unsettled); !forwarded || !toolUse {
+	if forwarded, toolUse := j.ResponseSince("capture", unsettled); !forwarded || !toolUse {
 		t.Fatalf("after the rewrite and a restart: forwarded=%t toolUse=%t, want both", forwarded, toolUse)
 	}
 	decided := journalRow(JournalDecided, "unsettled")
@@ -1275,7 +1278,7 @@ func TestJournalCaptureStartIsThePositiveWitness(t *testing.T) {
 	if j.CaptureStarted("capture", handover) {
 		t.Fatal("a capture start after the handover, or of another capture, counted as its witness")
 	}
-	if forwarded, _ := j.ResponseSince(handover); forwarded {
+	if forwarded, _ := j.ResponseSince("capture", handover); forwarded {
 		t.Fatal("a response was counted where none was appended")
 	}
 	covered := journalFrame("covered")
@@ -1285,7 +1288,7 @@ func TestJournalCaptureStartIsThePositiveWitness(t *testing.T) {
 	if !j.CaptureStarted("capture", coveredSeq) {
 		t.Fatal("the durable capture start before the handover was not found")
 	}
-	if forwarded, toolUse := j.ResponseSince(coveredSeq); forwarded || toolUse {
+	if forwarded, toolUse := j.ResponseSince("capture", coveredSeq); forwarded || toolUse {
 		t.Fatalf("with the capture started and no response after the handover: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
 	}
 	sink.mu.Lock()

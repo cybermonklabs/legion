@@ -187,6 +187,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The coverage is the bridge's capture, a loopback proxy that Claude Code's model calls go through (`ANTHROPIC_BASE_URL`) and that records each answer in the journal before Claude Code reads it.
   The bridge opens the journal and starts the capture before it starts Claude Code; where either fails, Claude Code calls its model directly, no hand-over names a capture, and no restart replays one.
   The capture also stays off where a provider switch, a gateway login or a settings source Claude Code applies to its environment could send a model call past `ANTHROPIC_BASE_URL`, since it witnesses nothing it cannot see.
+  A take the journal holds does not bar replay where nothing of the delivery's turn survives, in the restored transcript, the session's subagent files or the journal, and the hand-over's capture witnessed no response after it (`internal/claudebridge/recovery.go`, `replayBar`).
+  The restart records the replay before the frame goes out, so a frame reaches Claude Code again once at most, and a `UserPromptSubmit` hook that a settings source names bars it, since its second run may repeat an effect.
   `internal/ompsessions` implements the journal's durable store beside its local file, and `cmd/legion` connects them because the launcher and the bridge run in separate processes.
   The launcher restores the stored journal before starting the child; store compaction preserves the unsettled records and the sequence high-water mark.
 

@@ -195,7 +195,7 @@ func (rig *captureRig) checkWrite(stamp int64) {
 	if stdin == 0 || stamp < stdin {
 		return
 	}
-	if forwarded, _ := rig.journal.ResponseSince(seq); !forwarded {
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, seq); !forwarded {
 		found := fmt.Sprintf("the write stamped %d ended after hand-over seq %d's stdin write (stamp %d) while the journal held no response record after it", stamp, seq, stdin)
 		rig.uncovered.CompareAndSwap(nil, &found)
 	}
@@ -1074,7 +1074,7 @@ func (x *captureCrossing) requireCovered(t *testing.T, h captureHanded) {
 	t.Helper()
 	x.rig.requireNoUncoveredWrite(t)
 	if wrote := x.writes.lastWrite(); wrote > h.stdin {
-		if forwarded, _ := x.rig.journal.ResponseSince(h.seq); !forwarded {
+		if forwarded, _ := x.rig.journal.ResponseSince(x.rig.id, h.seq); !forwarded {
 			t.Fatalf("a byte was written to Claude Code after the hand-over's stdin write (stamp %d after %d), and the journal holds no response after the hand-over's seq %d", wrote, h.stdin, h.seq)
 		}
 	}
@@ -1092,7 +1092,7 @@ func TestCaptureWritesNothingAfterAHandoverThatNoLaterRecordCovers(t *testing.T)
 		x.steps <- captureEnd
 		close(x.steps)
 		x.body.wait(t)
-		if forwarded, _ := x.rig.journal.ResponseSince(h.seq); !forwarded {
+		if forwarded, _ := x.rig.journal.ResponseSince(x.rig.id, h.seq); !forwarded {
 			t.Fatalf("the message's end was written after the hand-over, and the journal holds no response after its seq %d", h.seq)
 		}
 	})
@@ -1124,7 +1124,7 @@ func TestCaptureWritesNothingAfterAHandoverThatNoLaterRecordCovers(t *testing.T)
 		if wrote := x.writes.lastWrite(); wrote > stdin {
 			t.Fatalf("a byte was written after the hand-over though the write is held (stamp %d after %d)", wrote, stdin)
 		}
-		if forwarded, _ := x.rig.journal.ResponseSince(seq); !forwarded {
+		if forwarded, _ := x.rig.journal.ResponseSince(x.rig.id, seq); !forwarded {
 			t.Fatal("a durable release after the hand-over whose write is held does not count as a release")
 		}
 		x.writes.release()
@@ -1145,7 +1145,7 @@ func TestCaptureWritesNothingAfterAHandoverThatNoLaterRecordCovers(t *testing.T)
 		if got := captureCall(x.client, req); got.err != nil || got.body != captureCountTokens {
 			t.Fatalf("the side call got %q (%v), want %q", got.body, got.err, captureCountTokens)
 		}
-		if forwarded, _ := x.rig.journal.ResponseSince(seq); !forwarded {
+		if forwarded, _ := x.rig.journal.ResponseSince(x.rig.id, seq); !forwarded {
 			t.Fatal("a side call answered after the hand-over left no response after it in the journal")
 		}
 		x.requireCovered(t, captureHanded{seq: seq, stdin: stdin})
@@ -1188,7 +1188,7 @@ func TestCaptureRecordsAReleaseAfterAHandoverThatCameWhileTheStoreHeldItsBatch(t
 	if wrote := writes.lastWrite(); wrote < stdin {
 		t.Fatalf("the held block was written before the hand-over's stdin write (stamp %d before %d), which the gate should have kept it from", wrote, stdin)
 	}
-	if forwarded, _ := rig.journal.ResponseSince(seq); !forwarded {
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, seq); !forwarded {
 		t.Fatalf("the held block was written after the hand-over, and the journal holds no response after the hand-over's seq %d", seq)
 	}
 	steps <- captureEnd
@@ -1260,7 +1260,7 @@ func TestCaptureRacingHandoversNeverLeaveALaterWriteUncovered(t *testing.T) {
 			continue
 		}
 		raced++
-		if forwarded, _ := rig.journal.ResponseSince(h.seq); !forwarded {
+		if forwarded, _ := rig.journal.ResponseSince(rig.id, h.seq); !forwarded {
 			t.Fatalf("bytes were written to Claude Code after hand-over seq %d's stdin write, and the journal holds no response after it", h.seq)
 		}
 	}

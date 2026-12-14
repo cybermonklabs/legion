@@ -149,7 +149,8 @@ const (
 	// JournalOutcomeTaken settles its delivery. JournalOutcomeNotTaken does too, recorded only
 	// once a refusal reached its requester (a direct answer, or a refused line whose ack is
 	// durable) or the third refusal gave it up. A refusal with no such recorded answer settles
-	// nothing. JournalOutcomeWritten, a replay, does not settle it.
+	// nothing. JournalOutcomeWritten is a restart's replay, made durable before the frame is handed
+	// over again; it settles nothing, and bars a later restart from handing the frame over again.
 	JournalOutcomeTaken    = "taken"
 	JournalOutcomeWritten  = "written"
 	JournalOutcomeNotTaken = "not_taken"
@@ -263,14 +264,16 @@ func checkJournalRecord(r JournalRecord) error {
 	return fmt.Errorf("unknown journal record kind %q", r.Kind)
 }
 
-// ResponseSince reports whether a durable response record follows seq, and whether one of them
-// carried a tool use. Its false proves no response was forwarded only where CaptureStarted holds
-// for that handover's capture; otherwise what was forwarded is unknown.
-func (j *Journal) ResponseSince(seq uint64) (forwarded, toolUse bool) {
+// ResponseSince reports whether a durable response record of capture captureID follows seq, and
+// whether one of them carried a tool use. Its false proves no response was forwarded only where
+// CaptureStarted holds for that handover's capture; otherwise what was forwarded is unknown. A
+// response of another capture went to another Claude Code process, and says nothing of what
+// reached the one the handover's capture served.
+func (j *Journal) ResponseSince(captureID string, seq uint64) (forwarded, toolUse bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, entry := range j.entries[:j.durable] {
-		if r := entry.record; r.Kind == JournalResponse && r.Seq > seq {
+		if r := entry.record; r.Kind == JournalResponse && r.CaptureID == captureID && r.Seq > seq {
 			forwarded, toolUse = true, toolUse || r.ToolUse
 		}
 	}
