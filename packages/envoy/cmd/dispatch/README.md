@@ -8349,7 +8349,7 @@ Every input marked required below must be non-empty in process-proof mode:
 | `SWITCH_HARNESS_LISTENER_TOKEN_FILE` | Yes | A projected JWT for that listener's `ENVOY_OIDC_AUDIENCE`, with the Dispatch subject named by `ENVOY_DISPATCH_PRINCIPAL`. |
 | `SWITCH_HARNESS_READY_FILE` | Yes | An atomic JSON ready-address output, separate from logs and credentials. |
 | `SWITCH_HARNESS_HOST` | No | Bind host for the harness listeners, `127.0.0.1` when unset; a run may supply its reachable IP without changing the default ports or ready line. |
-| `SWITCH_HARNESS_DIR` | No | Run-owned fixture directory. The local issuer key, owned NATS store and harness-owned service token files live here. |
+| `SWITCH_HARNESS_DIR` | No | Run-owned fixture directory for the local issuer key, owned NATS store and harness-owned service token files. |
 | `SWITCH_HARNESS_DISPATCH_FD` | No | Inherited listening socket for Dispatch, instead of binding `SWITCH_HARNESS_DISPATCH_PORT`. |
 | `SWITCH_HARNESS_MINTER_FD` | No | Inherited listening socket for the minter, instead of binding `SWITCH_HARNESS_MINTER_PORT`. |
 | `SWITCH_HARNESS_ISSUER_FD` | No | Inherited local issuer socket in default mode only; process-proof mode uses the external issuer instead. |
@@ -8465,10 +8465,10 @@ The bucket dependency controls are mounted only in process-proof mode:
 
 | Method and path | Request and effect |
 | --- | --- |
-| `POST /harness/bucket/{writes\|deletes}/hold` | Required JSON `{}` matches every key; `{"key":"PRIV"}` matches that key only. Holds the actual matching dependency call until release. |
+| `POST /harness/bucket/{writes\|deletes}/hold` | Required JSON `{}` matches every key and `{"key":"PRIV"}` matches only that key; holds the actual matching dependency call until release. |
 | `POST /harness/bucket/{writes\|deletes}/fail` | The same JSON selector; fails matching dependency calls without replacing any authorization or state answer. |
-| `POST /harness/bucket/{writes\|deletes}/wait` | No body. Waits until an armed hold or failure observes an actual matching dependency invocation, not until a bucket state holds. |
-| `POST /harness/bucket/{writes\|deletes}/release` | No body. Idempotently clears the fault and lets held real dependency calls proceed. |
+| `POST /harness/bucket/{writes\|deletes}/wait` | No body; waits until an armed hold or failure observes an actual matching dependency invocation, not until a bucket state holds. |
+| `POST /harness/bucket/{writes\|deletes}/release` | No body; idempotently clears the fault and lets held real dependency calls proceed. |
 | `POST /harness/bucket/projects/{key}` | Writes the exact canonical `privatebucket.Project` JSON bytes to the existing bucket through the direct NATS connection, bypassing only the hold/fail proxy; permits a driver to present a stale generation without changing Dispatch state. |
 
 The first four answer `200 {"operation":"writes|deletes","control":"hold|fail|wait|release"}`, with the selected operation and control.
