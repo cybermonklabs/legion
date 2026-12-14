@@ -617,11 +617,13 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 
 // A completion applied with GitHub's read failing is held in implementing (above), and a pull
 // request recorded after it moves the issue on it only at the commit it reports: the head its
-// handoff record names, which the next step's task names. A pull request that opens at another
-// head moves nothing. The implementer's next completion at the held commit is then refused
-// HANDOFF_NO_PULL_REQUEST, naming both heads, and records nothing; its completion at the pull
-// request's head moves the issue to its task's next step (testing, in the default steps this
-// issue walks). A pull request that opens at the held commit moves the issue, as before.
+// report names, which the next step's task names. A pull request that opens at another head moves
+// nothing. The implementer's completion at the held commit sent again is the same completion (its
+// key names the commit and the entry), answered HANDOFF_ALREADY_RECORDED with nothing changed; its
+// completion at the pull request's head moves the issue to its task's next step (testing, in the
+// default steps this issue walks). A pull request that opens at the held commit moves the issue,
+// as before. The refusal of a first completion at another head than the open pull request's,
+// HANDOFF_NO_PULL_REQUEST, is handoff_base_test.go's.
 func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -666,19 +668,14 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 				delete(g.fail, "pulls")
 				g.pullHead = pushedSHA
 			})
-			message := refused(t, complete(headSHA, 2), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-			if want := "the open pull request #42 on acme/widgets legion/LEGION-208 is at head " + pushedSHA + ", not at this completion's commit " + headSHA + "; nothing was recorded. " +
-				"If " + pushedSHA + " holds " + headSHA + ", stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), write the handoff record with `head` set to " + pushedSHA + ", and complete again. " +
-				"If " + headSHA + " is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m 'LEGION-208: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there."; message != want {
-				t.Fatalf("refusal = %q, want %q", message, want)
-			}
+			refused(t, complete(headSHA, 1), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 			if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || row.HandoffVersion != 1 {
-				t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v, want implementing with version 1 at %s still the completion held", at, row, headSHA)
+				t.Fatalf("after the repeat LEGION-208 is in %s with implementer row %+v, want implementing with version 1 at %s still the completion held", at, row, headSHA)
 			}
 
-			completion(t, complete(pushedSHA, 3))
-			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || row.HandoffVersion != 3 || pr == nil || pr.HeadSHA != pushedSHA {
-				t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s, version 3, on #42 at %s",
+			completion(t, complete(pushedSHA, 2))
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || row.HandoffVersion != 2 || pr == nil || pr.HeadSHA != pushedSHA {
+				t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s, the second record the daemon wrote (version 2), on #42 at %s",
 					pushedSHA, at, row, pr, pushedSHA, pushedSHA)
 			}
 		})
