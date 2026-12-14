@@ -52,7 +52,7 @@ The previous daemon's `PlanDocument` also reads that version from the current se
 The CLI prints the task block exactly as the current version handler rendered it and lists `child plan_task`.
 The previous daemon client's decoded attributes equal the handler's answer and the current client's read, including `issue` and `steps`.
 The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
-The handler fixture producer separately exercises manifests 16, 17 and 18 with real document services.
+The handler fixture producer separately exercises manifests 16, 17 and 19 with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
 It records these for both reader and capture runs.

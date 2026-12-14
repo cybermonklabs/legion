@@ -742,9 +742,10 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 // that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
 // environment and no log.
 //
-// A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: plan_role, the one element it
-// stages. It moves to the next staged element at the version that makes it creatable. The hook on
+// A subprocess runs the shipped manifest alone, so this test writes plan_role, an element the
+// shipped manifest stages now that stands in a document by itself; plan_task's issue is staged
+// too, and api's TestAnUnrelatedSchemaRaiseKeepsIssueStaged writes it. It moves to the next staged
+// element at the version that makes it creatable. The hook on
 // a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
 // creates the decision block, plan_task's merges and check's ci_repo, so each process, with the
 // setting or without it, takes a document that puts a decision, a plan that puts merges, and a
