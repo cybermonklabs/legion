@@ -103,6 +103,14 @@ func TestTheTurnStartsAnIssueWhoseBlockerMergedItsWork(t *testing.T) {
 			if read := storedMerge(t, pool, foreignBlocker); read == nil || !read.Known || len(read.PullRequests) != len(tc.pulls) {
 				t.Fatalf("the stored merge of %s = %+v, want Dispatch's read of its %d pull requests", foreignBlocker, read, len(tc.pulls))
 			}
+			var accepted int
+			if err := pool.QueryRow(context.Background(), `select count(*) from blocker_acceptances where dependent = 'CAPTURE-50' and blocker = $1 and generation = 1`,
+				foreignBlocker).Scan(&accepted); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.started]; accepted != want {
+				t.Fatalf("CAPTURE-50 holds %d acceptances of %s's merge, want %d: the pass that starts it past the merge accepts it", accepted, foreignBlocker, want)
+			}
 		})
 	}
 }

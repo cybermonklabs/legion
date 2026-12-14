@@ -3773,6 +3773,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err
 	}
+	// Each issue that started or resumed on this pass, or runs, accepts the merge of each blocker
+	// it stands past by that merge, so no later pull request or reopen of the blocker takes its slot.
+	final, err := a.finalJudgement(ctx, tx)
+	if err != nil {
+		return admitted, released, err
+	}
+	if err := blockers.AcceptMerges(ctx, tx, a.store, final.rows, final.issues, record.OwnSlots(final.issues, final.slots), final.judgedFacts); err != nil {
+		return admitted, released, err
+	}
 	// A step leaving gates.design needs nothing here. A root left at admitted by a step that has
 	// gone is an issue whose first phase the waiting line offers a slot to on this very pass
 	// (record.Waiting, LineFirstPhase), because the line reads the gate's whole step list on

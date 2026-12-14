@@ -3,12 +3,9 @@ package blockers
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -59,36 +56,16 @@ func NewMirror(store record.Store, project string) *Mirror {
 
 // Apply writes the row of a Dispatch issue fact, of every child a release of children adopts, as
 // that release's own read showed it, and of every row the periodic turn's re-read observed, each
-// merge that turn read, after the started issues accept the merges the stored reads show
-// (acceptStarted), the claim of a claim event, and does nothing for every other kind of fact — a
-// tick that observed nothing, which is almost every turn, included.
+// merge that turn read, the claim of a claim event, and does nothing for every other kind of fact
+// — a tick that observed nothing, which is almost every turn, included.
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
-		if err := m.acceptStarted(ctx, tx, []string{fact.Key}); err != nil {
-			return intake.Result{}, err
-		}
 		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, Status: fact.Status, Blockers: fact.Blockers,
 			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank}
 		reading := readingOf(observed)
 		reading.Applied = true
 		if err := m.put(ctx, tx, reading); err != nil {
-			return intake.Result{}, err
-		}
-	case intake.PullRequestOpened:
-		// A pull request on no issue's branch is one an issue links; the record names its issue.
-		issue, onBranch := claim.BranchIssue(fact.Branch)
-		if !onBranch {
-			recorded, err := m.store.PullRequestByNumber(ctx, tx, fact.Repo, fact.Number)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			if recorded == nil {
-				break
-			}
-			issue = recorded.Issue
-		}
-		if err := m.acceptStarted(ctx, tx, []string{issue}); err != nil {
 			return intake.Result{}, err
 		}
 	case intake.DispatchClaim:
@@ -123,25 +100,10 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)
 			}
 		}
-		if len(fact.Merges) == 0 {
-			break
-		}
-		read := make([]string, len(fact.Merges))
-		for i, merge := range fact.Merges {
-			read[i] = merge.Issue
-		}
-		if err := m.acceptStarted(ctx, tx, read); err != nil {
-			return intake.Result{}, err
-		}
 		for _, merge := range fact.Merges {
 			if err := m.store.PutBlockerMerge(ctx, tx, merge); err != nil {
 				return intake.Result{}, err
 			}
-		}
-		// A read that shows the work merged is accepted too: a blocker that merged and closed
-		// between two turns has no earlier read for the first acceptance to take.
-		if err := m.acceptStarted(ctx, tx, read); err != nil {
-			return intake.Result{}, err
 		}
 	}
 	return intake.Result{}, nil
@@ -155,70 +117,6 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 // show the claim leaves the claim as it stands.
 func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchReading) error {
 	return m.store.PutDispatchIssue(ctx, tx, reading)
-}
-
-// acceptStarted records, for every issue of the project the daemon has started (startedIssues),
-// each of its blockers among blockers whose merge the store shows now (workMerged) and whose merge
-// no start of the issue's generation has accepted yet (record.Store.AcceptBlockers). It runs
-// before the fact that may undo that merge is written: the turn's reads of blockers the daemon
-// does not record, and, for one it records, a Dispatch event of it (a reopen from done, a link
-// taken) or a pull request opened on its branch. A started issue then keeps its slot whatever that
-// fact shows, while each issue that has not started judges it afresh. A blocker whose merge the
-// store does not show costs one read and accepts nothing.
-func (m *Mirror) acceptStarted(ctx context.Context, tx pgx.Tx, blockers []string) error {
-	held, err := Load(ctx, tx, m.store, m.project, blockers)
-	if err != nil {
-		return err
-	}
-	merged := make(map[string]bool, len(blockers))
-	for _, blocker := range blockers {
-		if row, ok := held[blocker]; ok && workMerged(row.Merge) {
-			merged[blocker] = true
-		}
-	}
-	if len(merged) == 0 {
-		return nil
-	}
-	issues, err := m.store.LiveIssues(ctx, tx, m.project)
-	if err != nil {
-		return fmt.Errorf("list the issues of %s that may accept a merge: %w", m.project, err)
-	}
-	slots, err := m.store.Slots(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("list the admission slots: %w", err)
-	}
-	owedRows, err := m.store.OwedStarts(ctx, tx, m.project)
-	if err != nil {
-		return err
-	}
-	owed := make(map[string]record.OwedStart, len(owedRows))
-	for _, row := range owedRows {
-		owed[row.Issue] = row
-	}
-	started := startedIssues(issues, record.OwnSlots(issues, slots), record.LineFacts{Owed: owed})
-	if len(started) == 0 {
-		return nil
-	}
-	rows, err := Load(ctx, tx, m.store, m.project, slices.Sorted(maps.Keys(started)))
-	if err != nil {
-		return err
-	}
-	for _, issue := range issues {
-		if _, begun := started[issue.Key]; !begun {
-			continue
-		}
-		var accepted []string
-		for _, blocker := range rows[issue.Key].Blockers {
-			generation, already := rows[issue.Key].Accepted[blocker]
-			if merged[blocker] && (!already || generation != issue.Generation) {
-				accepted = append(accepted, blocker)
-			}
-		}
-		if err := m.store.AcceptBlockers(ctx, tx, issue.Key, issue.Generation, accepted); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // readingOf is observed as a reading of Dispatch at its sequence: it carries all five values

@@ -134,12 +134,38 @@ func TestAStartedIssueKeepsItsSlotAfterItsBlockerRegresses(t *testing.T) {
 	}
 }
 
-// The mirror writes each merge the turn read, and before it writes one it records, for every issue
-// the daemon has started, each blocker whose merge the stored read shows: the read it writes may
-// show a new pull request or a reopen, and that must take no slot from a started issue. An issue
-// that has not started is judged afresh by the new read, and what the mirror wrote is what a
-// reader that starts with no memory of its own reads back.
-func TestTheMirrorAcceptsAStartedIssuesBlockerBeforeTheTurnsReadRegressesIt(t *testing.T) {
+// acceptAsAdmissionDoes is the step admission's pass ends with: it judges the line over the
+// project's records and accepts each merge a started issue stands past (AcceptMerges).
+func acceptAsAdmissionDoes(t *testing.T, tx pgx.Tx, records record.Store, now time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	issues, err := records.LiveIssues(ctx, tx, testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slots, err := records.Slots(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := record.OwnSlots(issues, slots)
+	rows, facts, _, _, err := JudgeLine(ctx, tx, records, testProject, issues, own, facts, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AcceptMerges(ctx, tx, records, rows, issues, own, facts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A started issue accepts its blocker's merge as admission judges it, so a later turn's read that
+// shows a new pull request of the blocker takes no slot from it, while an issue that has not
+// started judges the new read afresh. What the mirror wrote is what a reader that starts with no
+// memory of its own reads back.
+func TestAStartedIssueKeepsItsSlotAfterTheTurnsReadRegressesItsBlocker(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	records := record.NewStore()
@@ -169,6 +195,7 @@ func TestTheMirrorAcceptsAStartedIssuesBlockerBeforeTheTurnsReadRegressesIt(t *t
 		}); err != nil {
 			t.Fatalf("apply the turn that read the merge: %v", err)
 		}
+		acceptAsAdmissionDoes(t, tx, records, now)
 		regressed := merged
 		regressed.ReadAt = now.Add(time.Hour)
 		regressed.PullRequests = append(slices.Clone(merged.PullRequests),
@@ -362,13 +389,12 @@ func TestAMergeThatEndsAWaitLeavesTheRankDecisionBehind(t *testing.T) {
 // A blocker the daemon records is judged from its own pull_requests rows, which GitHub's events
 // keep, with no read: its merge into the issue's default branch ends the wait, an open pull request
 // beside it holds the wait, and the mirror's reopen of the blocker from done after the merge holds
-// it again. The turn reads no merge of such a blocker, and a started issue accepts its merge before
-// a pull request opened on its branch can undo it.
+// it again. The turn reads no merge of such a blocker, and a started issue that accepted the merge
+// as admission judged it keeps its slot when a pull request opens on the blocker's branch.
 func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	records := record.NewStore()
-	mirror := NewMirror(records, testProject)
 	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
 	const waiting, started, blocker = "LEGION-1", "LEGION-2", "LEGION-9"
 	pull := func(number int, state record.PullRequestState) record.PullRequest {
@@ -402,9 +428,7 @@ func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 		if keys, _, merges, err := WaitedOn(ctx, tx, records, testProject, nil, now); err != nil || len(merges) != 0 || slices.Contains(keys, blocker) {
 			t.Fatalf("the turn reads keys %v and merges %+v (%v), want no read of a blocker the daemon records", keys, merges, err)
 		}
-		if _, err := mirror.Apply(ctx, tx, intake.PullRequestOpened{Repo: "acme/widgets", Number: 8, Branch: "legion/" + blocker, HeadSHA: "head8", Base: "main"}); err != nil {
-			t.Fatal(err)
-		}
+		acceptAsAdmissionDoes(t, tx, records, now)
 		if err := records.PutPullRequest(ctx, tx, pull(8, record.PullRequestOpen)); err != nil {
 			t.Fatal(err)
 		}
@@ -442,15 +466,14 @@ func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 	})
 }
 
-// A pull request a recorded blocker links, on a branch that names no issue, reopened after the
-// blocker's merge takes no slot from an issue that started while the blocker had merged: the mirror
-// finds the blocker from the record of that pull request and accepts its merge for the started
-// issue before the reopen is recorded, while an issue that has not started waits again.
+// A pull request a recorded blocker links, on another issue's branch, reopened after the blocker's
+// merge takes no slot from an issue that started while the blocker had merged: the issue accepted
+// the merge as admission judged it, whatever path then records the reopen, while an issue that has
+// not started waits again.
 func TestALinkedPullRequestReopenedTakesNoSlotFromAStartedIssue(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	records := record.NewStore()
-	mirror := NewMirror(records, testProject)
 	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
 	const waiting, started, blocker = "LEGION-1", "LEGION-2", "LEGION-9"
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -463,7 +486,7 @@ func TestALinkedPullRequestReopenedTakesNoSlotFromAStartedIssue(t *testing.T) {
 			Phase: phase.Merging, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}); err != nil {
 			t.Fatal(err)
 		}
-		linked := record.PullRequest{Issue: blocker, Repo: "acme/widgets", Number: 9, Branch: "work", Base: "main", State: record.PullRequestClosed, HeadSHA: "head9"}
+		linked := record.PullRequest{Issue: blocker, Repo: "acme/widgets", Number: 9, Branch: "legion/LEGION-3", Base: "main", State: record.PullRequestClosed, HeadSHA: "head9"}
 		for _, pr := range []record.PullRequest{
 			{Issue: blocker, Repo: "acme/widgets", Number: 7, Branch: "legion/" + blocker, Base: "main", State: record.PullRequestMerged, HeadSHA: "head7", MergedAt: mergedAt},
 			linked,
@@ -472,9 +495,7 @@ func TestALinkedPullRequestReopenedTakesNoSlotFromAStartedIssue(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := mirror.Apply(ctx, tx, intake.PullRequestOpened{Repo: "acme/widgets", Number: 9, Branch: "work", HeadSHA: "head9", Base: "main", Reopened: true}); err != nil {
-			t.Fatal(err)
-		}
+		acceptAsAdmissionDoes(t, tx, records, now)
 		linked.State = record.PullRequestOpen
 		if err := records.PutPullRequest(ctx, tx, linked); err != nil {
 			t.Fatal(err)
@@ -578,6 +599,7 @@ func TestADoneBlockerOfAStartedIssueIsReadForItsMerge(t *testing.T) {
 		if _, err := mirror.Apply(ctx, tx, intake.ControllerTick{Merges: []record.BlockerMerge{read}}); err != nil {
 			t.Fatal(err)
 		}
+		acceptAsAdmissionDoes(t, tx, records, now)
 		if got := mergeReadsOf(t, tx, records, now); len(got) != 0 {
 			t.Fatalf("after the read the turn reads the merges of %v, want none: the started issue accepted it", got)
 		}
@@ -611,6 +633,7 @@ func TestADoneBlockerThatNeverMergedIsReadOnceAndItsReopenTakesTheSlot(t *testin
 		if _, err := mirror.Apply(ctx, tx, intake.ControllerTick{Merges: []record.BlockerMerge{read}}); err != nil {
 			t.Fatal(err)
 		}
+		acceptAsAdmissionDoes(t, tx, records, now)
 		if got := mergeReadsOf(t, tx, records, now); len(got) != 0 {
 			t.Fatalf("after one read the turn reads the merges of %v, want none: the read covers the blocker as it stands", got)
 		}
