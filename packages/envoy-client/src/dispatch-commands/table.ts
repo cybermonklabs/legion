@@ -3,6 +3,7 @@ import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
+import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -30,6 +31,7 @@ import {
 } from "./conversation";
 import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
+import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
 import {
   artifactCommand,
   artifactDryRun,
@@ -175,6 +177,8 @@ function readingOnSession(
 export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issue: acting(issueCommand),
   dispatch_issue_update: acting(issueUpdateCommand),
+  dispatch_issue_blocker_add: acting(issueBlockerAddCommand),
+  dispatch_issue_blocker_remove: acting(issueBlockerRemoveCommand),
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
@@ -226,6 +230,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
     documentFields: ["content"],
     documentPathField: "path",
   },
+  dispatch_artifact_delete: acting(artifactDeleteCommand),
+  dispatch_artifact_restore: acting(artifactRestoreCommand),
   dispatch_artifact_rename: acting(artifactRenameCommand),
   dispatch_handoff_write: acting(handoffWriteCommand),
   dispatch_handoff_read: acting(handoffReadCommand),

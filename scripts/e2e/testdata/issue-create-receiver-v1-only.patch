@@ -9,21 +9,17 @@
 +		s.writeAuthenticationError(w, r, err)
 +		return
 +	}
-+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, strings.TrimSpace(input.Project)); err != nil {
 +		s.writeHandlerError(w, r, err)
 +		return
 +	}
  	s.createIssueFrom(w, r, input)
  }
  
-@@ -97,10 +106,6 @@
- 		s.writeAuthenticationError(w, r, err)
- 		return
- 	}
--	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
+@@ -103,6 +112,2 @@
+ 	input.Project = strings.TrimSpace(input.Project)
+-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
 -		s.writeHandlerError(w, r, err)
 -		return
 -	}
  	actor := caller.actor
- 	blockers, err := normalizeIssueBlockers(input.BlockedBy)
- 	if err != nil {

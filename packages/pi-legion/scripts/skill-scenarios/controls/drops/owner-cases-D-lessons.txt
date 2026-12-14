@@ -1,1 +1,1 @@
-- **Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans`) before you choose the steps. Write in the task's text what this plan follows or changes from them.
+- **Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans --project <PROJECT>`) before you choose the steps. Write in the task's text what this plan follows or changes from them.
