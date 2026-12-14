@@ -51,6 +51,7 @@ go_test(
     name = "mdengine_test",
     srcs = [
         "byte_order_mark_test.go",
+        "cage_test.go",
         "engine_nocgo_test.go",
         "engine_test.go",
         "engine_write_limits_test.go",
