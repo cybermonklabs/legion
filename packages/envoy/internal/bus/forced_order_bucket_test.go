@@ -139,6 +139,6 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	for _, hold := range held {
 		t.Logf("held %s", hold.Reached(t))
 	}
-	got := delivered(t, seqs, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, start, id) })
+	got := delivered(t, seqs, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, start, id) })
 	requireDelivered(t, got, seqs, "the first registration's consumer")
 }

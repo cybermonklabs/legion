@@ -131,6 +131,7 @@ go_test(
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
         "forced_order_mode_test.go",
+        "forced_order_pull_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
         "giveup_census_test.go",
