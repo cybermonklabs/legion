@@ -70,8 +70,9 @@ func editEvent(seq int64, by, status string) json.RawMessage {
 
 // childEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves
 // it, at seq: by the daemon's own session where by is "daemon", another session where it is
-// "session", and a person otherwise. It leaves the child at status, names changed as the field
-// changed (none where empty), and carries writeID where it is set.
+// "session", the person b-person where it is "b-person", and the person a-person otherwise. It
+// leaves the child at status, names changed as the field changed (none where empty), and carries
+// writeID where it is set.
 func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	switch by {
@@ -79,6 +80,8 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeChild)}
 	case "session":
 		actor = map[string]string{"kind": "session", "id": "ses_worker"}
+	case "b-person":
+		actor = map[string]string{"kind": "user", "id": "b-person"}
 	}
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
 	if changed != "" {
@@ -600,6 +603,115 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 			}
 			if pending == nil || pending.Read.Requester != record.RequesterPerson || pending.Read.Person != tc.person {
 				t.Fatalf("the merge read of %s after the listing's todo = %+v, want a person's request naming %q", writeChild, pending, tc.person)
+			}
+		})
+	}
+}
+
+// A person's backlog that the boot listing shows on a closed child whose merge the record cannot
+// prove confirms that the work never merged (workflow's closedHistoryMove), as the backlog's own
+// event would: the listing names the person whose status change the issue's event log shows
+// (listedWrite). A session's backlog names nobody and confirms nothing.
+func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, by  string
+		confirmed bool
+	}{
+		{name: "a person's backlog", by: "person", confirmed: true},
+		{name: "a session's backlog", by: "session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, _ := writeBoard(t, noIdentity, "", "backlog", 2, []json.RawMessage{writeEvent(2, tc.by, "backlog", "")}, nil)
+			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
+
+			if err := w.reconcile(context.Background()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			if got := client.logReads[writeChild]; got != 1 {
+				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+			}
+			var confirmed bool
+			if err := w.pool.QueryRow(context.Background(), `select never_merged_confirmed from issues where key = $1`, writeChild).Scan(&confirmed); err != nil {
+				t.Fatalf("read whether %s holds a confirmation that its work never merged: %v", writeChild, err)
+			}
+			if confirmed != tc.confirmed {
+				t.Fatalf("%s after the listing's backlog holds a never-merged confirmation %t, want %t", writeChild, confirmed, tc.confirmed)
+			}
+		})
+	}
+}
+
+// A person's done that the boot listing shows ends the request that person's own todo left waiting
+// for the closed child's merge read, as the done's own event would: the listing names the person
+// whose status change the issue's event log shows (listedWrite), and only the asker's own done ends
+// a person's request with no pull request (workflow's doneOnClosed). Another person's done leaves
+// it open. The asker's icebox and then done, the act a close's message tells the asker to take
+// (workflow's requestLeftOpen), ends it too, though the record holds done when the done is listed.
+func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, by, withdrawn string
+		icebox              bool
+	}{
+		{name: "the asker's done", by: "person", withdrawn: record.DefectClosedByPerson},
+		{name: "another person's done", by: "b-person"},
+		{name: "the asker's icebox, then done", by: "person", withdrawn: record.DefectClosedByPerson, icebox: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, "person", "todo", "")}, nil)
+			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
+			if err := w.reconcile(context.Background()); err != nil {
+				t.Fatalf("reconcile the listing's todo: %v", err)
+			}
+			var pending *record.PendingMergeRead
+			if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				pending, err = w.records.PendingMergeRead(ctx, tx, writeChild)
+				return err
+			}); err != nil {
+				t.Fatalf("read the merge read of %s: %v", writeChild, err)
+			}
+			if pending == nil || pending.Read.Requester != record.RequesterPerson {
+				t.Fatalf("the merge read of %s after the listing's todo = %+v, want a person's request waiting for it", writeChild, pending)
+			}
+
+			listings, seq := 2, int64(3)
+			if tc.icebox {
+				client.listed[1].Status, client.listed[1].LastSeq = "icebox", seq
+				client.logs[writeChild] = []json.RawMessage{writeEvent(seq, "person", "icebox", "")}
+				if err := w.reconcile(context.Background()); err != nil {
+					t.Fatalf("reconcile the listing's icebox: %v", err)
+				}
+				listings, seq = 3, seq+1
+			}
+			client.listed[1].Status, client.listed[1].LastSeq = record.DoneStatus, seq
+			client.logs[writeChild] = []json.RawMessage{writeEvent(seq, tc.by, record.DoneStatus, "")}
+			if err := w.reconcile(context.Background()); err != nil {
+				t.Fatalf("reconcile the listing's done: %v", err)
+			}
+
+			if got := client.logReads[writeChild]; got != listings {
+				t.Fatalf("the event log of %s was read %d times, want once for each of its %d listings", writeChild, got, listings)
+			}
+			rows, err := w.pool.Query(context.Background(), `select person, withdraw_reason from defects where issue = $1 and kind = 'request' order by id`, writeChild)
+			if err != nil {
+				t.Fatalf("read the requests of %s: %v", writeChild, err)
+			}
+			type request struct{ person, withdrawn string }
+			requests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (request, error) {
+				var r request
+				return r, row.Scan(&r.person, &r.withdrawn)
+			})
+			if err != nil {
+				t.Fatalf("read the requests of %s: %v", writeChild, err)
+			}
+			if len(requests) != 1 || requests[0].withdrawn != tc.withdrawn {
+				t.Fatalf("the requests of %s after the listing's done = %+v, want one, withdrawn %q", writeChild, requests, tc.withdrawn)
+			}
+			if requests[0].person != "a-person" {
+				t.Fatalf("the request of %s after the listing's done names %q, want a-person, whose todo it was", writeChild, requests[0].person)
 			}
 		})
 	}
