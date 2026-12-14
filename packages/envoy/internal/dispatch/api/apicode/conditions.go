@@ -306,6 +306,9 @@ var (
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
 	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
+	// DeployRepositoryHidden is a deploy of a repository the caller cannot see, which the deploys
+	// policy refuses as a row the caller does not see before GitHub is asked about it.
+	DeployRepositoryHidden = Condition{"deploy of a repository the caller cannot see"}
 	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
