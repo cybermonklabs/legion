@@ -454,8 +454,6 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer)
 		if ctx.Err() != nil {
 			return filled{}, nil
 		}
-		// The count only says how far the pass has to go, so the pass goes on without it, and its
-		// lines leave out what the count would have told.
 		pace.logger.Warn("dispatch: display tree fill could not count the rows left", "version", version, "error", err)
 		progress.left = -1
 	}
@@ -650,7 +648,6 @@ func nextBatch(ctx context.Context, fill *store.Pool, at cursor) (texts []texttr
 		if read == limit {
 			break
 		}
-		// The kind ran out: the next batch, or the rest of this one, starts the next kind.
 		if index++; index == len(treeSources) {
 			next.done = true
 			break
