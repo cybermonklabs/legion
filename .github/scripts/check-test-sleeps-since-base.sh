@@ -36,6 +36,7 @@ envoy_packages=(
   internal/id
   internal/kvwatch
   internal/legionclaim
+  internal/listenertest
   internal/logging
   internal/metrics
   internal/nettimeout
@@ -68,6 +69,7 @@ envoy_packages=(
   natsversion/cmd/natsfloor
   oplimit
   programfile
+  testnatsstream
   tlsalert
   tlsalert/tlsalerttest
   topology
