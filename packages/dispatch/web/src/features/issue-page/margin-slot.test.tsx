@@ -113,8 +113,8 @@ test("a cached opening paints rows, history and parts separately after ack", asy
       act(() => hold.setOpen("CORE-1", true, "reader", true));
       const pressDraws = openDraws;
       expect(stages).toEqual([[false, false, false]]);
-      // Rows wait for the ack frame and a task, history for the rows' frame and a task, and
-      // parts for the history's frame and a task.
+      // History's commit uses the next frame's callbacks so that frame paints it before queued
+      // query notifications can redraw its consumers.
       for (const expected of [
         [true, false, false],
         [true, true, false],
@@ -126,6 +126,10 @@ test("a cached opening paints rows, history and parts separately after ack", asy
         await frames.run();
         expect(stages).toHaveLength(before);
         await tick(0);
+        if (expected[1] && !expected[2]) {
+          expect(stages).toHaveLength(before);
+          await frames.run();
+        }
         expect(stages.at(-1)).toEqual([...expected]);
         expect(stages).toHaveLength(before + 1);
         expect(openDraws).toBe(pressDraws);
@@ -182,6 +186,9 @@ test.each(["all settle", "first answer bound", "no answer bound"] as const)(
             await act(async () => jest.advanceTimersByTime(1));
           }
         }
+        expect(hold.held().opening?.history, "history committed outside its frame").toBe(false);
+        expect(frames.asked()).toHaveLength(1);
+        await frames.run();
         expect(hold.held().opening?.history).toBe(true);
         expect(hold.held().opening?.drawn).toBe(2);
         await act(async () => {
@@ -272,6 +279,10 @@ test.each(["rows", "history"] as const)(
         ).toBe(1);
         await frames.run();
         await tick(0);
+        if (lastSection === "history") {
+          expect(hold.held().opening?.history).toBe(false);
+          await frames.run();
+        }
         expect(hold.held().opening?.rows).toBe(true);
         expect(hold.held().opening?.history).toBe(true);
         expect(hold.held().opening?.drawn).toBe(2);
@@ -289,7 +300,7 @@ test.each(["rows", "history"] as const)(
 );
 
 test.each(["resolves", "rejects"] as const)(
-  "a required read holds its section past both bounds until it %s, then commits at once",
+  "a required read holds its section past both bounds until it %s, then commits in a frame",
   async (how) => {
     await onFakeClock(async () => {
       const hold = new DetailsHold();
@@ -319,7 +330,11 @@ test.each(["resolves", "rejects"] as const)(
         expect(hold.held().opening?.drawn).toBe(1);
         if (how === "resolves") await act(async () => required.resolve());
         else await act(async () => required.reject(new Error("read failed")));
-        expect(hold.held().opening?.history, "history waited past its required read").toBe(true);
+        expect(hold.held().opening?.history).toBe(false);
+        await frames.run();
+        expect(hold.held().opening?.history, "history waited past its required read's frame").toBe(
+          true
+        );
         expect(hold.held().opening?.drawn).toBe(2);
         await frames.run();
         await tick(0);
@@ -356,7 +371,9 @@ test("a required read that answers first leaves the rest of its section 40 ms", 
       await tick(38, 1);
       expect(hold.held().opening?.history, "history went before its 40 ms").toBe(false);
       await act(async () => jest.advanceTimersByTime(1));
-      expect(hold.held().opening?.history, "history waited past its 40 ms").toBe(true);
+      expect(hold.held().opening?.history).toBe(false);
+      await frames.run();
+      expect(hold.held().opening?.history, "history waited past its bound's frame").toBe(true);
       expect(hold.held().opening?.drawn).toBe(2);
     } finally {
       hold.setOpen("CORE-1", false);
@@ -452,7 +469,10 @@ test("rows draw at their first answered read, and each later rows read draws the
   });
 });
 
-test("the second section waits for the first one's frame, then commits in a user-blocking task", async () => {
+// The second section waits for the frame that paints the first, and then for the next frame, in
+// whose own callbacks it commits: that frame paints it at once, before the tasks already queued
+// - TanStack's notifications among them - run.
+test("the second section waits for the first one's frame, then commits inside the next frame's callbacks", async () => {
   await onFakeClock(async () => {
     const hold = new DetailsHold();
     const frames = framesByHand();
@@ -478,6 +498,11 @@ test("the second section waits for the first one's frame, then commits in a user
       expect(tasks.posted.map(({ priority }) => priority)).toEqual(["user-blocking"]);
       expect(hold.held().opening?.history, "history committed inside the rows' frame").toBe(false);
       await act(async () => tasks.posted[0]?.run());
+      expect(hold.held().opening?.history, "history committed in a task, before a frame").toBe(
+        false
+      );
+      expect(frames.asked(), "the release asked for no frame to commit in").toHaveLength(1);
+      await frames.run();
       expect(hold.held().opening?.history).toBe(true);
       expect(hold.held().opening?.drawn).toBe(2);
     } finally {

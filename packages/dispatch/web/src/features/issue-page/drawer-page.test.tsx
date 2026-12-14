@@ -168,7 +168,7 @@ test("an open or a close of Details draws neither the shell's frame, nor the pag
   }
 });
 
-test("a cached press commits rows, history and parts in separate post-paint tasks", async () => {
+test("a cached press commits rows and parts in post-paint tasks, and history inside the frame after the rows' frame", async () => {
   await onFakeClock(async () => {
     const hold = new DetailsHold();
     const frames = framesByHand();
@@ -199,16 +199,20 @@ test("a cached press commits rows, history and parts in separate post-paint task
         expect(drawn, `stage ${stage} committed inside its frame`).toEqual(before);
         const beforeTask = setTimer.mock.calls.length;
         await tick(0);
-        expect(drawn, `stage ${stage} did not commit in a task of its own`).toEqual([
-          ...before,
-          stage,
-        ]);
-        // Rows and history each queue the next stage's frame wait, with one fallback timer in
-        // case no frame comes.
+        if (stage === 2) {
+          // The second section commits inside the next frame's own callbacks, so that frame
+          // paints it.
+          expect(drawn, "history committed in a task, before a frame").toEqual(before);
+          expect(frames.asked(), "history asked for no frame to commit in").toHaveLength(1);
+          await frames.run();
+        }
+        expect(drawn, `stage ${stage} did not commit`).toEqual([...before, stage]);
+        // Rows queue the history's frame wait, history its own frame's and then the parts', each
+        // with one fallback timer in case no frame comes.
         expect(
           setTimer.mock.calls.length - beforeTask,
-          `stage ${stage} queued other than its next stage's one wait`
-        ).toBe(stage < DETAILS_STAGES.length ? 1 : 0);
+          `stage ${stage} queued other than its next stage's waits`
+        ).toBe(stage === 1 ? 1 : stage === 2 ? 2 : 0);
       }
       expect(frames.asked(), "the completed opening asked for another frame").toEqual([]);
     } finally {

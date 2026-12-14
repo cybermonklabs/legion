@@ -4705,8 +4705,8 @@ test("a press queues history reads but reveals entries only after ack; an addres
     expect(getIssueEvents, "the queued task did not start the log").toHaveBeenCalledTimes(1);
     expectHistoryWaiting();
     // A frame asked for after the ack's reads what stands inside the ack frame, and a timer it
-    // queues behind the ack's own task reads what stands after the rows commit in that task: the
-    // history commits in a task of its own after the rows' frame.
+    // queues behind the ack's own task reads what stands after the rows commit in that task:
+    // after the rows' frame, history waits for the next frame's own callbacks.
     const busy: { frame?: string | null; rowsTask?: string | null } = {};
     window.requestAnimationFrame(() => {
       busy.frame = history().getAttribute("aria-busy");
@@ -4727,6 +4727,8 @@ test("a press queues history reads but reveals entries only after ack; an addres
     );
     await frames.run();
     await waitInAct(0);
+    expect(history().getAttribute("aria-busy"), "the history drew outside its frame").toBe("true");
+    await frames.run();
     expect(
       history().getAttribute("aria-busy"),
       "the answered reads did not reveal history in its own post-ack stage"

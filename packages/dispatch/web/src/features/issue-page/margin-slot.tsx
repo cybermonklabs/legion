@@ -13,7 +13,12 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { afterComponents, afterFrameAhead, FRAME_WAIT_MS } from "../../components/after-components";
+import {
+  afterComponents,
+  afterFrameAhead,
+  FRAME_WAIT_MS,
+  inNextFrame,
+} from "../../components/after-components";
 import { useFollowing } from "./slots/following";
 
 /**
@@ -154,10 +159,11 @@ export interface MarginDrawerPage {
  * 120 ms without one. The actively fetching history log is required and holds its group past
  * both bounds; a paused log is not registered. The group commits as that read settles where a
  * bound has ended or nothing else is out, and otherwise allows the rest 40 ms where no earlier
- * answer started the 80. Rows and history commit in separate tasks: the second waits for the
- * frame that paints the first, then goes ahead of the tasks already queued (`afterFrameAhead`).
- * Parts wait for the second section's frame. An address, key or landing draws every stage
- * immediately, including when it takes over a press's unfinished opening.
+ * answer started the 80. The second section waits for the first section's frame and its
+ * user-blocking release task (`afterFrameAhead`). History after rows commits in the next frame's
+ * callbacks (`inNextFrame`), before queued query notifications can delay its paint. Parts wait
+ * for the second section's frame. An address, key or landing draws every stage immediately,
+ * including when it takes over a press's unfinished opening.
  */
 export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
 
@@ -222,11 +228,12 @@ interface DetailsHeld {
  * nor the new page's root and its slots. Whether it is open is held for the issue it was opened
  * on: the shell makes one hold for its life, so every load opens it shut, and leaving the issue
  * forgets it (`follow`), so coming back to the issue - by a link or by Back - finds it shut, as a
- * load does. A press's sections draw independently after the acknowledgment frame: rows and
- * history each in a task of its own, the second after the first one's frame
- * (`afterFrameAhead`), and the parts after the second section's frame (`afterComponents`). A
- * shut, navigation, or non-press opening that takes over an unfinished press cancels its read
- * task, acknowledgment wait, bounds and next stage.
+ * load does. A press's sections draw independently after the acknowledgment frame. The second
+ * waits for the first one's frame and its user-blocking release task (`afterFrameAhead`).
+ * History after rows commits in the next frame's callbacks (`inNextFrame`), and parts follow
+ * the second section's frame (`afterComponents`). A shut, navigation, or non-press opening that
+ * takes over an unfinished press cancels its read task, acknowledgment wait, bounds and next
+ * stage.
  */
 export class DetailsHold {
   #held: DetailsHeld = {};
@@ -475,10 +482,10 @@ export class DetailsHold {
     this.#openingReads = undefined;
   }
 
-  /** Each section commits in a task of its own, including when both answers arrived before the
-   *  ack paint; the second waits for the first one's frame, and the parts until the second
-   *  section has painted. */
-  #drawReady(batch: DetailsOpeningReads): void {
+  /** History after rows commits inside a frame's callbacks, so queued query notifications
+   *  cannot redraw its consumers before it paints. Rows still commit in their own answer's
+   *  task, and the parts wait until both sections have painted. */
+  #drawReady(batch: DetailsOpeningReads, inFrame = false): void {
     const from = this.#held.opening;
     if (this.#openingReads !== batch || !batch.ackPainted || batch.painting || !from) return;
     const section =
@@ -488,6 +495,16 @@ export class DetailsHold {
           ? "history"
           : undefined;
     if (section === undefined && (!from.rows || !from.history)) return;
+    if (section === "history" && from.rows && !inFrame) {
+      batch.painting = true;
+      this.#stopStage = inNextFrame(() => {
+        if (this.#openingReads !== batch) return;
+        this.#stopStage = undefined;
+        batch.painting = false;
+        this.#drawReady(batch, true);
+      });
+      return;
+    }
     const opening: DetailsOpening = {
       ...from,
       ...(section === undefined ? {} : { [section]: true }),

@@ -23,6 +23,8 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - Query keys are literal arrays, reused for the same data; only `eventRefreshTargets` (`api/event-refresh.ts`) maps events to refreshes.
 
+- `features/issue-page/margin-slot.tsx` owns Details' staged opening. When History follows the rows, it commits inside the next animation frame so queued query notifications cannot delay its paint. The margin's pinned-event observer subscribes only on its Pinned tab; Details can fill the shared query without redrawing another margin tab.
+
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES`, `architecture` among them.
 
 - `components/focus-place.ts`: a component's own hand-off of a control a press takes out of it (`useFocusPlace`), armed by the reader's press at the component's root (`armOnPress`); `components/row-marker.ts` says what it treats as a row.

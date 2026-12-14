@@ -1610,7 +1610,7 @@ test("a returning reader's first History commit waits for the unread boundary af
         await tick(0);
         await frames.run();
         await tick(0);
-        // The rows' frame and its task, after which History commits as soon as it may.
+        // After the rows' frame and its task, History commits in the next frame's callbacks.
         await frames.run();
         await tick(0);
         await act(async () => log.resolve([claimEvent(3, at(600))]));
@@ -1618,6 +1618,8 @@ test("a returning reader's first History commit waits for the unread boundary af
         expect(screen.getByTestId("issue-history")).toHaveAttribute("aria-busy", "true");
         await act(async () => boundary.resolve([claimEvent(6, at(120))]));
         await tick(0);
+        expect(firstPage, "History committed outside its frame").toBeUndefined();
+        await frames.run();
         expect(firstPage).toEqual([
           `thread:${newer}`,
           CONTROL_LABELS.history_unread,
@@ -1668,6 +1670,9 @@ test("a paused offline History log lets the remaining sections draw and resumes 
         expect(queryClient.getQueryState(historyLogKey(issue.key))?.fetchStatus).toBe("paused");
         await frames.run();
         await tick(121, 1);
+        await frames.run();
+        await tick(0);
+        await frames.run();
         await frames.run();
         await tick(0);
         expect(whole, "a paused log held the drawer's remaining sections indefinitely").toBe(true);
@@ -6203,9 +6208,10 @@ test("Add reads no control in the commit that draws a press's rows, nor as a his
         visibility,
         "the commit that drew the press's rows read the controls Add reaches"
       ).not.toHaveBeenCalled();
-      // The history commits in a task after the rows' frame.
+      // After the rows' frame and its task, history commits in the next frame's callbacks.
       await frames.run();
       await tick(0);
+      await frames.run();
       expect(visibility, "the history commit read the controls Add reaches").not.toHaveBeenCalled();
       await frames.run();
       await tick(0);

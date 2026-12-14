@@ -62,9 +62,10 @@ test("Add holds mutation rescans until the final stage paints, then catches up",
       expect(visibility).not.toHaveBeenCalled();
       await act(async () => control.setAttribute("aria-disabled", "true"));
       expect(view.queryByRole("button", { name: CONTROL_LABELS.add })).not.toBeNull();
-      for (const _ of DETAILS_STAGES) {
+      for (const stage of DETAILS_STAGES) {
         await frames.run();
         await tick(0);
+        if (stage === "history") await frames.run();
       }
       expect(view.queryByRole("button", { name: CONTROL_LABELS.add })).not.toBeNull();
       expect(visibility).not.toHaveBeenCalled();

@@ -216,6 +216,7 @@ test("a pinned event whose read answers before the history's draws its words in 
       await act(async () => log.resolve([]));
       await frames.run();
       await tick(0);
+      await frames.run();
       expect(hold.held().opening?.history).toBe(true);
       expect(view.getByText(/Issue created/)).toBeVisible();
     } finally {
