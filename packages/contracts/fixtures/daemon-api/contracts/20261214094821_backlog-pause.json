@@ -1,0 +1,25 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "backlog",
+        "backlog.pausedAt",
+        "backlog.saveFailure",
+        "backlog.savedAt"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.backlog",
+        "issues.*.backlog.pausedAt",
+        "issues.*.backlog.saveFailure",
+        "issues.*.backlog.savedAt"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

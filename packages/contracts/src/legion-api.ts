@@ -1099,6 +1099,19 @@ const legionClaimLeft = z.object({
   at: timestamp.optional(),
 });
 
+/** `api.BacklogView` — an issue's pause by a move to backlog. `pausedAt` is the move. `savedAt`
+ * is when every working copy's unpushed work was on origin, on the branch
+ * `legion-saved/<KEY>/<working copy>`, its agents stopped and its pod and slot given back; absent
+ * while the save has still to succeed, during which the issue keeps its slot. `saveFailure` is why
+ * the last save failed, absent before any failed and once one succeeded. The daemon always writes
+ * `pausedAt`; the reader takes every member as optional, since no plugin code reads them
+ * (LEGION_ANSWER_READS). */
+const legionBacklog = z.object({
+  pausedAt: timestamp.optional(),
+  savedAt: timestamp.optional(),
+  saveFailure: z.string().optional(),
+});
+
 /** `api.NoReaderNoticeView` — the record of one notice of a pod that no path could read (the
  * workspace-release-confirmation entry): its outbox row; whether that row, or a copy the notice
  * executor queued again, is still queued, with its attempts, its last error and its next attempt;
@@ -1293,6 +1306,11 @@ const legionIssue = z.object({
    * this an absent reason means either no reason or a tree that lingers, and a reader cannot
    * tell which. */
   lingerUntil: timestamp.optional(),
+  /** `api.Issue.Backlog`: the pause a person's or the project controller's move to backlog made
+   * of the issue (`legionBacklog`), absent where none stands. A daemon before entry 20261214094821
+   * (backlog-pause) writes none, and a caller whose contract is below that entry is served every
+   * issue without it (the daemon's `withoutBacklog`), which is why a reader takes it as optional. */
+  backlog: legionBacklog.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
    * member of a tree. A root under an unreleased child of a live tree waits for no slot while
