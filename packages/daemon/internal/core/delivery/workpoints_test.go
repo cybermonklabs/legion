@@ -1,5 +1,7 @@
 package delivery
 
+import "github.com/sjawhar/legion/daemon/internal/core"
+
 func workPointIgnored(step stepper) stepper {
 	return func(l Limits, s State, e Event) (State, []Effect) {
 		if e.Kind == EventWorkPoint {
@@ -22,7 +24,7 @@ func workPoints() []sequence {
 		n := noticeTo(noticeA, agentA)
 		n.Route, n.Attempts, n.RetryAt = agentA, 1, 31_000
 		s.Notices = []Notice{n}
-		s.Owed = []Owed{{Kind: KindNotice, Subject: noticeA, Episode: 1}}
+		s.Owed = []Owed{{Kind: KindNotice, Subject: core.DeliveryNoticeSubject(agentA, noticeA), Episode: 1}}
 	})
 	publishedAtPoint := with(retrying, func(s *State) {
 		s.Now, s.LastEffect, s.Alarm = 2000, 5, 0
@@ -36,7 +38,8 @@ func workPoints() []sequence {
 			control: "a notice's work point leaves its retry wait standing",
 			start:   retrying,
 			steps: []step{
-				{NewWorkPoint(2000, KindNotice, noticeA, 1), publishedAtPoint, []Effect{publish(4, noticeA, 2, agentA, 1), alarm(5, 0)}},
+				{NewWorkPoint(2000, KindNotice, core.DeliveryNoticeSubject(agentA, noticeA), 1), publishedAtPoint,
+					[]Effect{publish(4, noticeA, 2, agentA, 1), alarm(5, 0)}},
 			},
 		},
 		{
