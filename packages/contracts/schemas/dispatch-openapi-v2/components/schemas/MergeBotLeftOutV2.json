@@ -26,6 +26,7 @@
         "draft",
         "issue_results_not_passed",
         "issue_acceptance_not_passed",
+        "design_gate_not_open",
         "beyond_size",
         "waits_for_layer",
         "stacked_waits_for_retarget",

@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/githubrate"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -481,8 +479,9 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
-// pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
-// read fails is left out of the map, which Build reads as results not read, and logged.
+// pull request's are read. In stage and land mode they hold the issue's design gate, so a held
+// head stays out of the group rather than ending each staging it enters not_ready (readIssue).
+// One whose read fails is left out of the map, which Build reads as results not read, and logged.
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated, orders map[int]PersonOrderPlacement) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
@@ -498,11 +497,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if !held || !Ready(repo, pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		if !pr.Rank.HasIssue {
-			results[pr.Number] = IssueResults{Read: true}
-			continue
-		}
-		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef])
+		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

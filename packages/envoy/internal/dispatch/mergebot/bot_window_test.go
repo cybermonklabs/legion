@@ -48,7 +48,8 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.CI.Failed(w.head, "pr-title", "private-names")
 	h.Settle(1, w.head)
 	h.Reconcile()
-	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
+	// This fixture has no Legion daemon to publish design gates; staging_gate_test.go reads them.
+	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, GateAbsentAllow: true, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
 		Results: func(_ context.Context, issue, head, _, _ string) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()

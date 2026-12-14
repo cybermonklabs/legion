@@ -23,11 +23,14 @@ const PrivateNamesCheck = "private-names"
 // Failing names each before_merge check whose pass does not stand at this head, by its block id.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
+// DesignGateNotOpen is the stage- and land-mode design gate read before those results
+// (Bot.readIssue): set, it leaves the results unread.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
+	DesignGateNotOpen  bool
 }
 
 // Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
@@ -79,6 +82,7 @@ type Readiness struct {
 //     Counting either as a required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults).
+//   - In stage and land mode, its issue's design gate reads open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults). Every
 //     applicable acceptance:owner step passed at this head or one whose suffix is proved to
 //     contain only clean base merges (LeftOutIssueAcceptanceNotPassed otherwise).
@@ -136,6 +140,9 @@ func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admiss
 		if !slices.Contains(pr.SuccessfulChecks, name) {
 			return notPassed(name)
 		}
+	}
+	if results.DesignGateNotOpen {
+		return Readiness{Reason: LeftOutDesignGateNotOpen}
 	}
 	if !results.Read {
 		return notRead(LeftOutFactIssueResults)
