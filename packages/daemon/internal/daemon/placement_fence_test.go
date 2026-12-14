@@ -177,7 +177,7 @@ func completeTransitionProbes(r *transitionRig) {
 	defer r.api.mu.Unlock()
 	r.api.probePending = false
 	r.api.finishProbes = true
-	r.api.probeOutput = bootprobe.OKLine("/opt/omp/bin/omp", api.DaemonAPIVersion(), bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.SessionIDFlagTaken) + "\n"
+	r.api.probeOutput = bootprobe.OKLine("/opt/omp/bin/omp", api.DaemonAPIVersion(), bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n"
 }
 func testDeferredProbeDrain(t *testing.T, returning, early bool) {
 	state := dispatch.PrivacyPublic

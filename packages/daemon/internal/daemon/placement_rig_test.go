@@ -328,8 +328,8 @@ func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...f
 	opts.PlacementLock = &sync.RWMutex{}
 	opts.PrivateSessionDSNClass = r.cfg.Runtime.Kubernetes.PrivateSessionDSNClass
 	opts.GitHubRefreshInterval = time.Hour
-	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, nil)
+	opts.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := opts.RoleApps.Of(ctx, issue, role)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
