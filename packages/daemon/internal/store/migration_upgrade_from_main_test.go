@@ -262,7 +262,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
 // validates those rows too. Each pending row is kept, but for the two seeds of the design gate,
-// which 20261214072222_approval_transition deletes since no reader of this release decodes them.
+// which 20261214120618_approval_transition deletes since no reader of this release decodes them.
 // The negative controls are each of the eight kinds taken out of any of the eight lists, where the
 // Migrate below then fails on that pending row.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {

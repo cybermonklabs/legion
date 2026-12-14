@@ -29,7 +29,7 @@ const catchUpGatesVersion = 20261106143638
 // had registered no gate reads as the unregistered step its architect has still to register, and a
 // notice that is no catch-up is untouched. This release reads no `gates` (record.CatchUpTree), so
 // the rewrite is read as the JSON it wrote, at this migration's version; the rest of the chain
-// takes the list off (20261214072222_approval_transition), and each row then decodes.
+// takes the list off (20261214120618_approval_transition), and each row then decodes.
 func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

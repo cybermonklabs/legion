@@ -42,7 +42,7 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
 // shape the release before reads; the roll-forward keys the rows again. After st.Migrate applies
 // every migration, the test runs only the approval transition's way back, then the tree run's, then
-// this migration's. The first restores the openings that 20261214072222 drops and that the other two
+// this migration's. The first restores the openings that 20261214120618 drops and that the other two
 // drop again; the second restores the three-argument design_news_current that this block's
 // functions call. All other migration versions remain recorded, including the lower-stamped claim
 // backstop and idle decline migrations; this is not the guide's full release rollback.
@@ -236,7 +236,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 // agent "", since no agent holds admitted, and gives the tester a record equal to it, which the
 // standing credit clears, with the mark the upgrade draws for the credit after writing the rows, so
 // the clear ranks above the row. The control, the migration with no mark drawn for the pending
-// deliveries, ties the clear with the row at 0 and fails here. 20261214072222_approval_transition
+// deliveries, ties the clear with the row at 0 and fails here. 20261214120618_approval_transition
 // drops the openings, so the records are read at this migration's version.
 func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(t *testing.T) {
 	t.Parallel()

@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const approvalTransitionVersion = 20261214072222
+const approvalTransitionVersion = 20261214120618
 
 const approvalTransitionRelease = "the release that makes approval one transition before implementation"
 
-// 20261214072222 turns the design gate into the record of each design document's approval. On a
+// 20261214120618 turns the design gate into the record of each design document's approval. On a
 // database of the release before, LEGION-900 waits at awaiting_person on version 3 of its spec, which
 // a person approved at version 2, and also holds a `decisions` row; LEGION-901 waits on a person's
 // ask, holds a spec row a hand-over carried and a criteria row nobody approved, and keeps an older

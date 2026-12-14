@@ -9,7 +9,7 @@ import (
 // 20261110235320's partial index holds one design-gates publish row per issue, which is what let
 // the enqueue of the release that wrote the kind replace the pending row's payload rather than queue
 // beside it. It holds this kind's rows alone, so another issue's publish and another kind's second
-// row of the same issue are both untouched by it. 20261214072222_approval_transition drops the kind
+// row of the same issue are both untouched by it. 20261214120618_approval_transition drops the kind
 // and its index, so the test stops at this migration.
 func TestTheOutboxHoldsOneDesignGatesPublishOfAnIssueWith20261110235320(t *testing.T) {
 	t.Parallel()

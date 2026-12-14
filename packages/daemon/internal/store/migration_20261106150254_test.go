@@ -15,7 +15,7 @@ const readmittedApprovalStepVersion = 20261106150254
 // this release resolves `gates.design: root-issues` to the one step spec, so the column's default
 // reads every stored pair as that step's. The check admits the three step names and nothing else,
 // and an insert that names no step still lands, which is what an earlier release's write does.
-// 20261214072222_approval_transition drops readmitted_approvals, so the test stops at this
+// 20261214120618_approval_transition drops readmitted_approvals, so the test stops at this
 // migration.
 func TestTheStoredKeptApprovalBecomesTheSpecStepsWith20261106150254(t *testing.T) {
 	t.Parallel()

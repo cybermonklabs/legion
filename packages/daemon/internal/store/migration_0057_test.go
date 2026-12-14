@@ -67,7 +67,7 @@ func TestTheMigrationBackfillDeclaresNothingOld(t *testing.T) {
 	}
 
 	// Every column of the wait is the phase's: a root in another phase holds none of them, and one
-	// in awaiting_person waits on an ask (20261214072222_approval_transition took the gate's wait).
+	// in awaiting_person waits on an ask (20261214120618_approval_transition took the gate's wait).
 	for _, refused := range []struct{ why, statement string }{
 		{"a wait outside the phase", `update issues set awaiting_ask = 'ask-q' where key = 'LEGION-208'`},
 		{"a phase with no wait", `update issues set phase = 'awaiting_person' where key = 'LEGION-208'`},

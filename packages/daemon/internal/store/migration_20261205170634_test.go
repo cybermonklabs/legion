@@ -39,7 +39,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	}
 	// Later migrations add columns to claims (20261205212853: claims.launch_failure_times and
 	// claims.readmissions) and drop columns of pending_task_deliveries
-	// (20261214072222_approval_transition: news_mark and carried_mark), and a rollback runs their ways
+	// (20261214120618_approval_transition: news_mark and carried_mark), and a rollback runs their ways
 	// back first, newest first, so this way back alone removes only its own two columns: the columns
 	// after it are the migrated ones less those two, and every column of the earlier schema the
 	// migrated one keeps stands.

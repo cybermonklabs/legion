@@ -1,4 +1,4 @@
--- 20261214072222_approval_transition.up.sql — approval is one transition before implementation, and
+-- 20261214120618_approval_transition.up.sql — approval is one transition before implementation, and
 -- the design gate goes.
 --
 -- design_gates becomes design_approvals, a cache of Dispatch's approval of each design document of
@@ -178,7 +178,7 @@
 --       and cleared.seq = told.opening_seq and told.opening_owed) clear on true
 --   order by pair.issue, pair.audience, pair.agent
 -- $$;
--- delete from schema_version where version = 20261214072222;
+-- delete from schema_version where version = 20261214120618;
 -- commit;
 delete from outbox where kind in ('gate_seed', 'pending_basis_seed', 'reparent_seed', 'design_gates_publish');
 delete from outbox where kind in ('notice', 'controller_notice')

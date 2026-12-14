@@ -106,7 +106,7 @@ func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testi
 		}
 	}
 
-	// 20261214072222_approval_transition deletes the marks of the slow-before-gate arm, so the
+	// 20261214120618_approval_transition deletes the marks of the slow-before-gate arm, so the
 	// marks this fill writes are read at its own version.
 	migrateThrough(t, store, architectUpgradeVersion)
 

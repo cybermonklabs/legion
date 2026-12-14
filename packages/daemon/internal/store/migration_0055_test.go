@@ -10,7 +10,7 @@ import (
 // was told of. A gate the older daemon left migrates with neither recorded; afterwards each column
 // refuses a version or a sequence of zero, and no check ties a mark to its version, so the older
 // daemon, which writes approved_version alone, can still clear an approval on a gate that has a
-// mark. 20261214072222_approval_transition drops the told record, so the test stops at 0055.
+// mark. 20261214120618_approval_transition drops the told record, so the test stops at 0055.
 func TestTheGatesReviewMarksArriveWith0055(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

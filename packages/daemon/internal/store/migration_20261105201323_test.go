@@ -24,7 +24,7 @@ const designGateStepVersion = 20261105201323
 //
 // The negative control is the rollback hazard the migration's header states: a daemon of an
 // earlier release names `on conflict (issue)`, which no unique index answers once the key is
-// (issue, step), so its writes are refused. 20261214072222_approval_transition renames the table and
+// (issue, step), so its writes are refused. 20261214120618_approval_transition renames the table and
 // drops latest_version, so the test stops at this migration.
 func TestTheStoredDesignGateBecomesTheSpecStepsRowWith20261105201323(t *testing.T) {
 	t.Parallel()

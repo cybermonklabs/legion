@@ -1770,7 +1770,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 
 // A catch-up is published with the root's approval of each required design document under
 // `approvals` in its `catch_up` object, each with its `step`, `artifact` and `approved`, the keys
-// its architect reads and the migration's way back removes (20261214072222_approval_transition).
+// its architect reads and the migration's way back removes (20261214120618_approval_transition).
 // The published notice is read back as raw JSON, by the keys spelled here, and not decoded through
 // CatchUpApproval's own tags, which would follow a renamed tag and still pass.
 func TestACatchUpPublishesItsApprovalsUnderTheirKeys(t *testing.T) {
