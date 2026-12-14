@@ -526,6 +526,9 @@ type server struct {
 	staleEntry StaleEntrySender
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
+	// reviewSubmissions is one lock for each review submission's key (submitReview): a set of its
+	// own, apart from issueLocks, since one daemon process is the only poster of a project's reviews.
+	reviewSubmissions issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -753,6 +756,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
+		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},

@@ -133,7 +133,7 @@ var reviewerApproves = reviveMove{
 	apply: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
 		applyFacts(t, pool, engine)("approved-"+key, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	},
 }
 

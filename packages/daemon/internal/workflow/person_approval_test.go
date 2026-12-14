@@ -47,9 +47,9 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 	}{
 		{name: "the reviewer completes", then: reviewerCompletesAt(headOne), want: phase.Accepting},
 		{name: "the reviewer requests changes", then: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested",
-			CommitID: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Implementing},
+			CommitID: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Implementing},
 		{name: "the reviewer approves", then: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Accepting},
+			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Accepting},
 		{name: "the pull request merges, then the reviewer completes",
 			waiting: []intake.Fact{intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}},
 			then:    reviewerCompletesAt(headOne), want: phase.Accepting},
@@ -106,7 +106,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 			apply("the new head", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
 			apply("a person's approval of the new head", personApprovalAt(headTwo, submitted))
 			apply("the reviewer's approval of the head it read", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved",
-				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: submitted.Add(time.Minute)})
+				CommitID: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)})
 			apply("the reviewer's completion", reviewerCompletesAt(tc.commit))
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the reviewer completed at %q the issue is in %s, want reviewing: the reviewer never read %s", tc.commit, got, headTwo)
@@ -116,7 +116,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 				t.Fatalf("review-stuck notices %+v, want one naming the person's approval of %s and %q", told, headTwo, tc.told)
 			}
 			apply("the reviewer's approval of the new head", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 3, State: "approved",
-				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo), SubmittedAt: submitted.Add(2 * time.Minute)})
+				CommitID: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: submitted.Add(2 * time.Minute)})
 			apply("GitHub's clean read of the new head", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 			if got := issuePhase(t, pool); got != phase.Accepting {

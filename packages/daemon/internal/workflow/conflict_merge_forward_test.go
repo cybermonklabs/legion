@@ -136,7 +136,7 @@ func approvesAsTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, id 
 	t.Helper()
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: "approved",
-		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: reviewBody("ship it", head), SubmittedAt: submitted})
+		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(head), SubmittedAt: submitted})
 }
 
 // mergeForwardMessages is every merge-forward message the outbox holds, in the order written, each
@@ -608,7 +608,7 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		}
 		starts := superviseRowsOf(t, pool, "LEGION-208", "start")
 		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 2 || !starts[0].RoundNamed ||
-			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")+noEntryPart) {
+			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")) {
 			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row", starts)
 		}
 	})
@@ -645,7 +645,7 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 					" Step 1 (implementer) reported: implement version 1.", handoffPartOf(t, root.Key, "implement", 1),
 					" Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
 				strings.Count(starts[0].Task, " Pull request:") != 1 ||
-				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")+noEntryPart) {
+				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")) {
 				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming Task a, Step 2 of 2 reviewer, Steps,"+
 					" then step 1's implement version 1 report, exactly one pull-request line naming sjawhar/legion#42, the resume and its round", starts, tc.entry)
 			}

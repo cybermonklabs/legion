@@ -34,7 +34,7 @@ func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 	owed := record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 3, Entry: 2, ReviewedHead: "head-a"}
 	rows := []record.PhaseRow{owed, {Issue: roundKey, Role: claim.RoleReviewer, StepTask: "b", StepPlace: 3, Entry: 3,
 		EntryTask: "Review b.", ReviewedHead: "head-b"}}
-	round := reviewround.Sentences("head-a", 0)
+	round := reviewround.RoundSentence("head-a")
 	send := func(t *testing.T, issue record.Issue, stored *record.StoredPlan) record.SuperviseRequest {
 		t.Helper()
 		records := taskRecordsAt(t, issue, stored, rows)

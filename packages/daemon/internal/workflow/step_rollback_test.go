@@ -177,7 +177,7 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	// the run open and opens nothing.
 	apply := applyFacts(t, pool, engine)
 	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: reviewBody("the review", headOne)})
+		Body: "the review", Submitted: reviewerSubmitted(headOne)})
 	if got := issueAt(t, pool, "LEGION-208"); got != phase.Accepting {
 		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)
 	}

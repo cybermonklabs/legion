@@ -629,7 +629,7 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				apply := applyFacts(t, pool, engine)
 				review := func() {
 					apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp,
-						Body: reviewBody("the review", headOne)})
+						Body: "the review", Submitted: reviewerSubmitted(headOne)})
 				}
 				complete := func() {
 					if result := apply("reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
