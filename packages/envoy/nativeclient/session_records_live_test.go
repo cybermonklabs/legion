@@ -389,26 +389,33 @@ func (r *liveRig) startHandled(servers []string, configure func(*nativeclient.Se
 	return s, v, beatAt
 }
 
-// endRegistration ends the context's registration in force at the real service: a retirement
-// record stored after it for retired, as fan-out's absence retirement stores one, whose sequence it
-// returns, and for unknown the context subject purged of every record (purgeRecords), returning 0.
+// endRegistration ends the context's registration in force at the real service: for retired a
+// retirement committed on its head, as the service commits one (catchuptest.Writer.ContextRecord),
+// whose record's position it returns, and for unknown its head key deleted (forgetHead), returning
+// 0.
 func (r *liveRig) endRegistration(code listenerwire.CatchupRefusalCode) uint64 {
 	r.t.Helper()
 	if code == listenerwire.CatchupRefusalRetired {
 		return r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 			SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, Change: id.New(),
-			Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject}, RegistrationSeq: &r.registration,
-			MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 		})
 	}
-	r.purgeRecords(r.ctx)
+	r.forgetHead(r.ctx)
 	return 0
 }
 
-// purgeRecords purges the session's context ctx's subject of ENVOY_NOTIFICATIONS of every record,
-// as their expiry leaves it, so the real service holds no record of the context in force and
-// answers it unknown.
-func (r *liveRig) purgeRecords(ctx string) {
+// forgetHead deletes the head key of the session's context ctx as collection deletes it
+// (forgetChangeKey), so the real service holds no head of the context and answers it unknown. A
+// purge of the head subject's records would not: the service decides from the head key.
+func (r *liveRig) forgetHead(ctx string) {
+	r.t.Helper()
+	forgetChangeKey(r.t, r, catchuptest.HeadKey(r.t, liveSession, ctx))
+}
+
+// purgeRecords purges the records of the session's context ctx's head subject of
+// ENVOY_NOTIFICATIONS that opts select, every one of them with none. The head key stays, so the
+// real service still decides from it.
+func (r *liveRig) purgeRecords(ctx string, opts ...jetstream.StreamPurgeOpt) {
 	r.t.Helper()
 	subject, err := native.ContextSubject(liveSession, ctx)
 	if err != nil {
@@ -418,7 +425,7 @@ func (r *liveRig) purgeRecords(ctx string) {
 	if err != nil {
 		r.t.Fatalf("open %s: %v", bus.Stream, err)
 	}
-	if err := stream.Purge(testwait.Context(r.t), jetstream.WithPurgeSubject(subject)); err != nil {
+	if err := stream.Purge(testwait.Context(r.t), append([]jetstream.StreamPurgeOpt{jetstream.WithPurgeSubject(subject)}, opts...)...); err != nil {
 		r.t.Fatalf("purge the records of %s: %v", subject, err)
 	}
 }
@@ -717,15 +724,14 @@ func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosi
 // mailbox_seq, source_stream_id and source_seq", with the mutants "writes no position before the
 // first copy" and "resets mailbox_seq on a registration again". The session handles copies 1 and
 // 2, so its position is copy 2's, with copy 2's source pair. Then the real service holds the
-// context's registration retired, by a retirement record stored after it, as fan-out's absence
-// retirement stores one, or holds no record of it, its records purged as their expiry leaves the
-// subject, and answers the heartbeat's tail check retired or unknown. The session shows the host
-// that gap and registers the context again, and its first position write under the new
-// registration, the next after copy 2's, is outcome registered, the new registration_seq, read_seq
-// 0, and copy 2's mailbox_seq and source pair. Catches: a session that writes nothing at a
-// registration again, so its record names a registration that ended, and one that resets
-// mailbox_seq or the source pair, which loses the context's progress through its own mailbox and
-// its sources.
+// context's registration retired, by a retirement committed on its head, or holds no head of it,
+// its head key deleted as collection deletes it (endRegistration), and answers the heartbeat's tail
+// check retired or unknown. The session shows the host that gap and registers the context again,
+// and its first position write under the new registration, the next after copy 2's, is outcome
+// registered, the new registration_seq, read_seq 0, and copy 2's mailbox_seq and source pair.
+// Catches: a session that writes nothing at a registration again, so its record names a
+// registration that ended, and one that resets mailbox_seq or the source pair, which loses the
+// context's progress through its own mailbox and its sources.
 func TestLibsVMergedViewARegistrationAgainKeepsMailboxSeqAndTheSourcePair(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {

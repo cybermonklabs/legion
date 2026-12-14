@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -587,7 +588,12 @@ func TestLibsVRestoreMoveARolledBackOrLostPositionPassesHandledCopiesAsRepeats(t
 	})
 	t.Run("missing", func(t *testing.T) {
 		t.Parallel()
-		r := newLiveRig(t, true)
+		// The service answers the restarted session's registration from the registration in force,
+		// whose saved pair it places under the mailbox identity now only where ENVOY_MAILBOXES was
+		// created more than S before the pair. The rig creates the stream about a second before the
+		// pair, so under the default S of five minutes it answers unavailable for ever. The service,
+		// the servers and the test share one clock, so S is 0.
+		r := newLiveRig(t, true, catchup.ClockSkewSetting+"=0s")
 		r.position()
 		host := r.durableHost()
 		ps := []publication{newPublication(1), newPublication(2)}
@@ -933,39 +939,15 @@ func TestLibsVRestoreMoveACrashAtAnyStepOfHandlingLosesNoMessage(t *testing.T) {
 	}
 }
 
-// lastRecord is the record context ctx's subject of ENVOY_NOTIFICATIONS holds last, read at the
-// stream's leader, and its sequence.
-func (r *liveRig) lastRecord(ctx string) (listenerwire.CatchupContextRecord, uint64) {
-	r.t.Helper()
-	subject, err := native.ContextSubject(liveSession, ctx)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	stream, err := r.operator.Stream(testwait.Context(r.t), bus.Stream)
-	if err != nil {
-		r.t.Fatalf("open %s: %v", bus.Stream, err)
-	}
-	msg, err := stream.GetLastMsgForSubject(testwait.Context(r.t), subject)
-	if err != nil {
-		r.t.Fatalf("read the last record of %s: %v", subject, err)
-	}
-	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-	if err != nil {
-		r.t.Fatalf("the record at %d of %s: %v", msg.Sequence, subject, err)
-	}
-	return record, msg.Sequence
-}
-
 // libs-v-restore-move-go, "return" (libs-v-restore-move: "retired/unknown return with follows/one
 // gap"), with the mutant "dropped follows". The context's registration, made with one follow, is
-// retired by the real service (a retirement record stored after it, as fan-out's absence
-// retirement stores one) or unknown to it (its records purged, as their expiry leaves the
-// subject), and the session's host holds two follows. The session shows the host one gap,
-// context_retired or context_unknown, then the copy stored meanwhile, and nothing more; it sends
-// one registration, carrying the host's follows, and the real service stores the new registration
-// in force with them, the one the session reads under. Catches: a session that registers again
-// with no follows or the old ones, which leaves the context following nothing it held, and one that
-// shows the return as no gap or as more than one.
+// retired by the real service (a retirement committed on its head) or unknown to it (its head key
+// deleted, as collection deletes it), and the session's host holds two follows. The session shows
+// the host one gap, context_retired or context_unknown, then the copy stored meanwhile, and
+// nothing more; it sends one registration, carrying the host's follows, and the real service
+// commits the new registration in force with them, the one the session reads under. Catches: a
+// session that registers again with no follows or the old ones, which leaves the context following
+// nothing it held, and one that shows the return as no gap or as more than one.
 func TestLibsVRestoreMoveARetiredOrUnknownReturnRegistersWithTheFollowsAndShowsOneGap(t *testing.T) {
 	t.Parallel()
 	follows := []string{liveSendSubject, contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment")}
@@ -1005,9 +987,9 @@ func TestLibsVRestoreMoveARetiredOrUnknownReturnRegistersWithTheFollowsAndShowsO
 			if !slices.Equal(request.Topics, follows) {
 				t.Fatalf("the registration again carries the follows %q, want the host's %q", request.Topics, follows)
 			}
-			record, at := r.lastRecord(r.ctx)
-			if record.Kind != listenerwire.CatchupContextRegistration || at != v.RegistrationSeq || !slices.Equal(record.Topics, slices.Sorted(slices.Values(follows))) {
-				t.Fatalf("the service holds the record %+v at %d, want the registration the session reads under, %d, following %q", record, at, v.RegistrationSeq, follows)
+			head := r.headInForce(r.ctx)
+			if head.Change.Kind != listenerwire.CatchupChangeRegistration || head.Registration.Seq == nil || *head.Registration.Seq != v.RegistrationSeq || !slices.Equal(head.Follows, headFollows(t, follows...)) {
+				t.Fatalf("the service holds the head %+v, want the registration the session reads under, %d, following %q", head, v.RegistrationSeq, follows)
 			}
 		})
 	}

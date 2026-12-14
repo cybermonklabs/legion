@@ -6,7 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -18,12 +19,12 @@ import (
 
 // The refusal-word cases of libs-v-protocol-go and the session's Follow and Unfollow, on the real
 // catch-up service of the live rig: the service stores and answers each follow, unfollow,
-// registration, retirement and tail check. A context's record in force is ended as the service
-// reads it: a retirement record stored after it answers retired, and a subject purged of every
-// record, as a record's expiry leaves it, answers unknown. The proxy holds a request back on its
-// way to the service, or the service's answer on its way back, where a case needs it in flight; the
-// wire tap reads what the session sent. A head marked lost, which the service on this branch does
-// not read, is session_changes_standin_live_test.go's.
+// registration, retirement and tail check. A context's registration in force is ended as the
+// service reads its head (endRegistration): a retirement committed on the head answers retired,
+// and a head key deleted, as collection deletes it, answers unknown. The proxy holds a request back
+// on its way to the service, or the service's answer on its way back, where a case needs it in
+// flight; the wire tap reads what the session sent. A head marked lost is
+// session_changes_standin_live_test.go's.
 
 // liveFollowTopic is a topic the session may follow and does not follow at its start.
 var liveFollowTopic = contracts.DispatchIssueTopicPrefix + "INFRA-1"
@@ -44,23 +45,29 @@ func (r *liveRig) topicDone(what string, done <-chan error) error {
 	return err
 }
 
-// recordInForce is the newest record of context ctx's subject of ENVOY_NOTIFICATIONS, read at the
-// stream's leader, and its sequence.
-func (r *liveRig) recordInForce(ctx string) (listenerwire.CatchupContextRecord, uint64) {
+// headInForce is the head in force of the session's context ctx at the service: the value its head
+// key holds, read at the leader of envoy_context_records.
+func (r *liveRig) headInForce(ctx string) listenerwire.CatchupContextHead {
 	r.t.Helper()
-	subject, err := native.ContextSubject(liveSession, ctx)
-	if err != nil {
-		r.t.Fatal(err)
+	head := r.writer.Head(liveSession, ctx)
+	if head.Value == nil {
+		r.t.Fatalf("the head key of context %s holds %+v, no head", ctx, head)
 	}
-	msg, err := (&bus.Client{Conn: r.operator.Conn()}).LastBySubject(testwait.Context(r.t), bus.Stream, subject)
-	if err != nil {
-		r.t.Fatalf("read the newest record of %s: %v", subject, err)
+	return *head.Value
+}
+
+// headFollows is topics as a head holds them in its follows: each topic's digest, sorted, each once.
+func headFollows(t *testing.T, topics ...string) []string {
+	t.Helper()
+	digests := make([]string, 0, len(topics))
+	for _, topic := range topics {
+		digest, err := native.TopicDigest(topic)
+		if err != nil {
+			t.Fatalf("the digest of %s: %v", topic, err)
+		}
+		digests = append(digests, digest)
 	}
-	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-	if err != nil {
-		r.t.Fatalf("the newest record of %s: %v", subject, err)
-	}
-	return record, msg.Sequence
+	return slices.Compact(slices.Sorted(slices.Values(digests)))
 }
 
 // contextGaps is each context_retired or context_unknown gap the host was shown, in order.
@@ -217,7 +224,7 @@ func (r *liveRig) connected(proxy *testnats.Proxy, tap *wireTap) *nativeclient.S
 }
 
 // libs-v-protocol-go, the session's Follow and Unfollow on the real service: each returns once the
-// service has committed it, the service's record in force then holds the context's follows as the
+// service has committed it, the service's head in force then holds the context's follows as the
 // session's view shows them, and every attempt the session sent is the service's canonical request.
 // Catches: a change sent on another verb or body, which the service refuses or never takes, and a
 // session whose follows differ from the service's.
@@ -230,17 +237,17 @@ func TestLibsVProtocolFollowAndUnfollowCommitAtTheService(t *testing.T) {
 	if err := r.topicDone("the follow", topicCall(func() error { return s.Follow(testwait.Context(t), r.ctx, []string{liveFollowTopic}) })); err != nil {
 		t.Fatalf("Follow: %v", err)
 	}
-	record, _ := r.recordInForce(r.ctx)
-	if record.Kind != listenerwire.CatchupContextFollow || !slices.Equal(record.Topics, sorted(liveFollowTopic, liveSendSubject)) {
-		t.Fatalf("after the follow the service holds %+v", record)
+	head := r.headInForce(r.ctx)
+	if head.Change.Kind != listenerwire.CatchupChangeFollow || !slices.Equal(head.Follows, headFollows(t, liveFollowTopic, liveSendSubject)) {
+		t.Fatalf("after the follow the service holds %+v", head)
 	}
 	if err := r.topicDone("the unfollow", topicCall(func() error { return s.Unfollow(testwait.Context(t), r.ctx, []string{liveSendSubject}) })); err != nil {
 		t.Fatalf("Unfollow: %v", err)
 	}
-	record, _ = r.recordInForce(r.ctx)
+	head = r.headInForce(r.ctx)
 	v := r.view(s, "the view", func(nativeclient.ContextView) bool { return true })
-	if record.Kind != listenerwire.CatchupContextUnfollow || !slices.Equal(record.Topics, []string{liveFollowTopic}) || !slices.Equal(v.Topics, []string{liveFollowTopic}) {
-		t.Fatalf("after the unfollow the service holds %+v and the view shows follows %q", record, v.Topics)
+	if head.Change.Kind != listenerwire.CatchupChangeUnfollow || !slices.Equal(head.Follows, headFollows(t, liveFollowTopic)) || !slices.Equal(v.Topics, []string{liveFollowTopic}) {
+		t.Fatalf("after the unfollow the service holds %+v and the view shows follows %q", head, v.Topics)
 	}
 	follows := sentAs[listenerwire.CatchupFollowRequest](t, tap, serviceSubject(t, listenerwire.CatchupVerbFollow, r.ctx))
 	unfollows := sentAs[listenerwire.CatchupUnfollowRequest](t, tap, serviceSubject(t, listenerwire.CatchupVerbUnfollow, r.ctx))
@@ -249,14 +256,14 @@ func TestLibsVProtocolFollowAndUnfollowCommitAtTheService(t *testing.T) {
 	}
 }
 
-// libs-v-protocol-go, the refusal words: the context's record in force at the service is ended,
-// retired by a retirement record or unknown by the purge of every record, and a Follow is refused
-// with that word. The session checks the tail, which answers the same; registers the context again
-// with the follows it held before the change; reports one gap, context_retired from the retirement
-// record's position or context_unknown; and sends the follow again under its change id, which the
-// service commits. Catches: a library that takes either word as a final error (Follow fails), one
-// that registers before the tail check, one that registers with the pending follow, and one that
-// reports the gap twice.
+// libs-v-protocol-go, the refusal words: the context's registration in force at the service is
+// ended, retired by a retirement committed on its head or unknown by its head key's deletion
+// (endRegistration), and a Follow is refused with that word. The session checks the tail, which
+// answers the same; registers the context again with the follows it held before the change;
+// reports one gap, context_retired from the retirement's position or context_unknown; and sends
+// the follow again under its change id, which the service commits. Catches: a library that takes
+// either word as a final error (Follow fails), one that registers before the tail check, one that
+// registers with the pending follow, and one that reports the gap twice.
 func TestLibsVProtocolARefusedFollowRegistersAgainReportsOneGapAndIsApplied(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
@@ -284,8 +291,8 @@ func TestLibsVProtocolARefusedFollowRegistersAgainReportsOneGapAndIsApplied(t *t
 			if gaps := r.contextGaps(); len(gaps) != 1 || gaps[0].Kind != want.Kind || gaps[0].RetirementSeq != want.RetirementSeq {
 				t.Fatalf("the host was shown context gaps %+v, want one %+v", gaps, want)
 			}
-			if record, _ := r.recordInForce(r.ctx); record.Kind != listenerwire.CatchupContextFollow || !slices.Equal(record.Topics, sorted(liveFollowTopic, liveSendSubject)) {
-				t.Fatalf("the service holds %+v, want the follow applied on the registration again", record)
+			if head := r.headInForce(r.ctx); head.Change.Kind != listenerwire.CatchupChangeFollow || !slices.Equal(head.Follows, headFollows(t, liveFollowTopic, liveSendSubject)) {
+				t.Fatalf("the service holds %+v, want the follow applied on the registration again", head)
 			}
 		})
 	}
@@ -323,21 +330,22 @@ func TestLibsVProtocolARegistrationElsewhereBeforeTheTailCheckRetriesWithNoGap(t
 			if gaps := r.contextGaps(); len(gaps) != 0 {
 				t.Fatalf("the host was shown context gaps %+v, want none", gaps)
 			}
-			if record, _ := r.recordInForce(r.ctx); record.Kind != listenerwire.CatchupContextFollow || !slices.Contains(record.Topics, liveFollowTopic) {
-				t.Fatalf("the service holds %+v, want the follow applied on the other instance's registration", record)
+			if head := r.headInForce(r.ctx); head.Change.Kind != listenerwire.CatchupChangeFollow || !slices.Contains(head.Follows, headFollows(t, liveFollowTopic)[0]) {
+				t.Fatalf("the service holds %+v, want the follow applied on the other instance's registration", head)
 			}
 		})
 	}
 }
 
 // libs-v-protocol-go, a retry of a change whose record aged out: the service commits a Follow whose
-// answer the proxy loses, then every record of the context leaves the stream; another registration
-// is then in force, or a retirement. The session's retry after R carries the same change id and is
-// decided on the state in force: against the registration the service applies it as the host's
-// intent now, with no gap; against the retirement it is refused retired and takes the tail check,
-// the registration again with one context_retired gap and the resend, which the service commits.
-// Catches: a retry under a new change id, and a library that takes the aged-out retry's retired
-// refusal as final.
+// answer the proxy loses; another registration then comes into force, or a retirement, and every
+// record of the context's head subject before it leaves the stream, as the stream's limits take
+// the oldest first, the follow's record among them. The session's retry after R carries the same
+// change id and is decided on the state in force: against the registration the service applies it
+// as the host's intent now, with no gap; against the retirement it is refused retired and takes the
+// tail check, the registration again with one context_retired gap and the resend, which the
+// service commits. Catches: a retry under a new change id, and a library that takes the aged-out
+// retry's retired refusal as final.
 func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 	t.Parallel()
 	for _, inForce := range []string{"registered", "retired"} {
@@ -360,16 +368,17 @@ func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 			lost := proxy.WithholdServerMessage("", request.Change)
 			first.Release()
 			r.heldBack("the follow's commit answer held back", lost)
-			if record, _ := r.recordInForce(r.ctx); record.Kind != listenerwire.CatchupContextFollow || record.Change != request.Change {
-				t.Fatalf("the service holds %+v, want the follow's record", record)
+			if head := r.headInForce(r.ctx); head.Change.Kind != listenerwire.CatchupChangeFollow || head.Change.ID != request.Change {
+				t.Fatalf("the service holds %+v, want the follow's head", head)
 			}
-			r.purgeRecords(r.ctx)
-			var retirement uint64
+			var later, retirement uint64
 			if inForce == "registered" {
-				r.recordRegistration(r.ctx, liveToken)
+				later = r.recordRegistration(r.ctx, liveToken)
 			} else {
 				retirement = r.endRegistration(listenerwire.CatchupRefusalRetired)
+				later = retirement
 			}
+			r.purgeRecords(r.ctx, jetstream.WithPurgeSequence(later))
 			retry := proxy.Withhold(follow, "")
 			r.clock.Advance(sessionPeriods.CatchupAnswer)
 			r.heldBack("the follow's retry held back", retry)
@@ -383,8 +392,8 @@ func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 				least = 3
 			}
 			sameChange(t, "follow", followAttempts(sentAs[listenerwire.CatchupFollowRequest](t, tap, follow)), least)
-			if record, _ := r.recordInForce(r.ctx); record.Kind != listenerwire.CatchupContextFollow || record.Change != request.Change || !slices.Equal(record.Topics, sorted(liveFollowTopic, liveSendSubject)) {
-				t.Fatalf("the service holds %+v, want the follow applied again as the host's intent now", record)
+			if head := r.headInForce(r.ctx); head.Change.Kind != listenerwire.CatchupChangeFollow || head.Change.ID != request.Change || !slices.Equal(head.Follows, headFollows(t, liveFollowTopic, liveSendSubject)) {
+				t.Fatalf("the service holds %+v, want the follow applied again as the host's intent now", head)
 			}
 			gaps := r.contextGaps()
 			if inForce == "registered" {
@@ -402,13 +411,13 @@ func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 }
 
 // libs-v-protocol-go, a running session's retirement of the old context of a scope change, refused
-// unknown: the proxy holds back the old context's retirement until every record of it has left the
-// stream. The old context checks its tail on its own connection, registers again with its follows,
-// reports one context_unknown gap, and sends the same retirement again, which the service stores, and
-// the session holds the old context no more. An ending session given the same refusal reports it
-// and registers nothing. Catches: a running session that takes the refusal as final, which leaves
-// the old context registered for ever, one that registers before the tail check, and an end that
-// recovers.
+// unknown: the proxy holds back the old context's retirement until the service holds no head of
+// it, its head key deleted as collection deletes it. The old context checks its tail on its own
+// connection, registers again with its follows, reports one context_unknown gap, and sends the same
+// retirement again, which the service commits, and the session holds the old context no more. An
+// ending session given the same refusal reports it and registers nothing. Catches: a running
+// session that takes the refusal as final, which leaves the old context registered for ever, one
+// that registers before the tail check, and an end that recovers.
 func TestLibsVProtocolARunningRetirementRefusedUnknownRecoversButTheEndDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, ending := range []bool{false, true} {
@@ -431,7 +440,7 @@ func TestLibsVProtocolARunningRetirementRefusedUnknownRecoversButTheEndDoesNot(t
 			if ending {
 				reports = endOf(t, s)
 			}
-			r.purgeRecords(r.ctx)
+			r.forgetHead(r.ctx)
 			held.Release()
 			register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
 			if ending {
@@ -460,8 +469,8 @@ func TestLibsVProtocolARunningRetirementRefusedUnknownRecoversButTheEndDoesNot(t
 			if gaps := r.contextGaps(); len(gaps) != 1 || gaps[0].Kind != nativeclient.GapContextUnknown {
 				t.Fatalf("the host was shown context gaps %+v, want one context_unknown", gaps)
 			}
-			if record, _ := r.recordInForce(r.ctx); record.Kind != listenerwire.CatchupContextRetirement || record.Change != tries.changes[0] {
-				t.Fatalf("the service holds %+v for the old context, want its retirement of change %s", record, tries.changes[0])
+			if head := r.headInForce(r.ctx); head.Change.Kind != listenerwire.CatchupChangeRetirement || head.Change.ID != tries.changes[0] {
+				t.Fatalf("the service holds %+v for the old context, want its retirement of change %s", head, tries.changes[0])
 			}
 			if v := r.views(s)[moved]; !v.Registered {
 				t.Fatalf("the new context stands as %+v, want it registered", v)

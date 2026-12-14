@@ -184,7 +184,7 @@ func (r *liveRig) recordRegistration(ctx string, token native.TokenAnswer) uint6
 }
 
 // unrecordedPosition writes the context's position as position does, under a registration
-// sequence no record of the test holds and with no record in force, so the service answers the
+// sequence no record of the test holds and with no head of the context, so the service answers the
 // context unknown and a session registers it again.
 func (r *liveRig) unrecordedPosition() uint64 {
 	r.t.Helper()
@@ -954,15 +954,15 @@ func unreadableRetirement(id string) []byte {
 }
 
 // libs-v-send-dial, the end's recoveries stop: the session's one context, registered at its start,
-// is answered retired (its retirement record stored, as fan-out's absence retirement stores one)
-// or unknown (no record in force) by the service, to a tail check the proxy holds back until the
-// session's end has sent the context's retirement, which the proxy holds too. The session takes
-// the answer (its view no longer registered), sends no registration during or after its end, and
-// closes once the retirement goes on; a running session of the context given the same answer
-// registers it again, the one registration of it the proxy saw. The third subtest ends a session
-// of three contexts with a reconnect recovery pending (endWithAPendingReconnect). Catches: an end
-// that keeps the re-registration after a retired or unknown tail answer, and one that lets a
-// pending reconnect recovery register.
+// is answered retired (a retirement committed on its head) or unknown (no head of it) by the
+// service, to a tail check the proxy holds back until the session's end has sent the context's
+// retirement, which the proxy holds too. The session takes the answer (its view no longer
+// registered), sends no registration during or after its end, and closes once the retirement goes
+// on; a running session of the context given the same answer registers it again, the one
+// registration of it the proxy saw. The third subtest ends a session of three contexts with a
+// reconnect recovery pending (endWithAPendingReconnect). Catches: an end that keeps the
+// re-registration after a retired or unknown tail answer, and one that lets a pending reconnect
+// recovery register.
 func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswers(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
@@ -1023,14 +1023,14 @@ func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswer
 // they reach the steady proxy, and c reaches cut. While the session runs, cut drops c's
 // connection, and c's reconnect sends its owed registration again. Cut drops it once more before
 // the end, so c's reconnect, owing that registration, is pending when the end starts. The end's
-// retirement of b completes, refused unknown since b's records are purged, while a's stays held
-// back; a's and b's tail checks, held back since they connected, are answered retired and unknown
-// during the end; and c's reconnect carries its retirement, refused unknown. Once a's retirement
-// goes on, the end reports each context's answer once, b's before a's, and closes, with no
-// registration of any of the three sent from the end's start on. Catches: an end that lets the
+// retirement of b completes, refused unknown since b's head key is deleted (forgetHead), while a's
+// stays held back; a's and b's tail checks, held back since they connected, are answered retired
+// and unknown during the end; and c's reconnect carries its retirement, refused unknown. Once a's
+// retirement goes on, the end reports each context's answer once, b's before a's, and closes, with
+// no registration of any of the three sent from the end's start on. Catches: an end that lets the
 // pending reconnect recovery register. a and b, which their moves stop, register again in no
-// running session either, so an end that keeps the re-registration after a retired or unknown
-// tail answer fails the subtests of one context, not this one.
+// running session either, so an end that keeps the re-registration after a retired or unknown tail
+// answer fails the subtests of one context, not this one.
 func endWithAPendingReconnect(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -1078,7 +1078,7 @@ func endWithAPendingReconnect(t *testing.T) {
 	views("c's connection lost again", func(v map[string]nativeclient.ContextView) bool { return !v[c].Subscribed })
 	cut.Restore()
 	r.endRegistration(listenerwire.CatchupRefusalRetired)
-	r.purgeRecords(b)
+	r.forgetHead(b)
 	steady.TakeSubjects(t)
 	cut.TakeSubjects(t)
 
