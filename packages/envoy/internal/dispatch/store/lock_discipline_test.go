@@ -267,13 +267,13 @@ type keyRunner struct {
 // and the holder arms timers of its own on that clock while it holds the key - the lock watch's
 // tick, 200 ms off for a migration's statements at production's Timeout, which is the key's third
 // pause, and 80 ms off for the runner's first lock, and the bound on the restore of a failed
-// concurrent build's settings, 1 s, which is KeyPollMaxPause (a build that succeeded restores with
-// no bound). A move past a tick only has the watch read pg_locks; a move past the bound ends the
-// restore's context while its statements run, and the boot fails on it: moved so whatever held the
-// key, each of 20 races of TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock on the pod failed
-// in a restore ("restore session settings: timeout: context deadline exceeded", or the same of
-// session_authorization or role). A runner that takes the key between the reading of pg_locks and
-// the move has armed no more than its watch's first tick by then: the restore's bound is armed
+// concurrent build's settings, 1 s, which is KeyPollMaxPause (a migration that succeeded restores
+// with no bound). A move past a tick only has the watch read pg_locks; a move past the bound ends
+// the restore's context while its statements run, and the boot fails on it: moved so whatever held
+// the key, each of 20 races of TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock on the pod
+// failed in a restore ("restore session settings: timeout: context deadline exceeded", or the same
+// of session_authorization or role). A runner that takes the key between the reading of pg_locks
+// and the move has armed no more than its watch's first tick by then: the restore's bound is armed
 // only once a build is over.
 // The one bound is testwait's give-up, whose failure names the runners that have not returned and
 // what was armed on the fake at the last reading.

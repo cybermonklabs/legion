@@ -140,16 +140,16 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // a connection option or a database default set. Each setting it sets is read first and given its
 // value back on return, so a caller that pinned the session before it (PinSession) has the pinned
 // values on return too, lock_timeout at l's Timeout among them, whatever code the statement ran set.
-// After a statement that succeeded, with a zero Deadline, that restore runs on the context the
-// statement ran on and arms no timer, as the caller's version record after it does: a slow restore
-// delays the boot instead of failing a migration that applied. After an error, or with a nonzero
-// Deadline, it runs on ctx without its cancellation, under diagnosisCleanupTimeout on l's Clock or
-// by l's Deadline. The same lock watch observes waits of the leftover's drop and of the statement,
-// reading every watchInterval of l's IndexBuildTimeout. A timed-out wait of either comes back as a
-// *LockTimeoutError naming that bound; after the attempt releases its locks, RetryLockTimeouts
-// diagnoses the holders and tries again within the run's budget. A wait that timed out after
-// IndexBuildLockTimeout has spent more than LockTimeoutRetryBudget, so the next start runs the
-// migration again. signIn has Exec's meaning.
+// After a statement that succeeded, with a zero Deadline, that restore runs on ctx and arms no
+// timer, as the caller's version record after it does: a slow restore delays the boot instead of
+// failing a migration that applied. After an error, with a nonzero Deadline, or after a build that
+// outlives ctx (ExecNonTransactionalOutlivingCancel), it runs on ctx without its cancellation,
+// under diagnosisCleanupTimeout on l's Clock or by l's Deadline. The same lock watch observes waits
+// of the leftover's drop and of the statement, reading every watchInterval of l's
+// IndexBuildTimeout. A timed-out wait of either comes back as a *LockTimeoutError naming that bound;
+// after the attempt releases its locks, RetryLockTimeouts diagnoses the holders and tries again
+// within the run's budget. A wait that timed out after IndexBuildLockTimeout has spent more than
+// LockTimeoutRetryBudget, so the next start runs the migration again. signIn has Exec's meaning.
 // A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built or dropped.
@@ -174,7 +174,8 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 // ended once those steps are done, it sends no statement and returns ctx's error, so a stop before
 // the build starts nothing for a caller to leave running. sent is called just before the statement
 // is sent, so it tells the caller the moment from which ctx's end no longer ends the call: a build
-// that then succeeds gives the session's settings back past ctx's end too.
+// that then succeeds gives the session's settings back past ctx's end too, within
+// diagnosisCleanupTimeout on l's Clock, since no version record waits for that restore.
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, sent)
 }
@@ -213,14 +214,11 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
 	defer func() {
-		// After success the restore runs where the statement ran, with no timer: on ctx, or on ctx
-		// without its cancellation for a build that outlives it (sent), so a build that outlived
-		// ctx gives its settings back instead of answering ctx's end over a valid index.
+		// After a migration that succeeded the restore runs on ctx with no timer, as the version
+		// record after it does. Every other restore, after an error, under a Deadline, or after a
+		// build that outlived ctx (sent), runs without ctx's cancellation under its cleanup bound.
 		cleanup := ctx
-		if sent != nil {
-			cleanup = context.WithoutCancel(ctx)
-		}
-		if err != nil || !l.Deadline.IsZero() {
+		if err != nil || !l.Deadline.IsZero() || sent != nil {
 			var cancel context.CancelFunc
 			cleanup, cancel = l.Deadline.WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 			defer cancel()

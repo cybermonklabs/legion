@@ -255,8 +255,9 @@ type Locking struct {
 	// diagnosis's reads, bounded by LockTimeout. Each is armed on Clock as
 	// clock.Deadline.WithTimeout arms it: the zero value, production's, keeps each its own
 	// duration; a moment, such as the one at which a test's waits give up, ends each there; and
-	// no end arms none of them. Under the zero value, a restore after a statement that succeeded
-	// has no bound at all (ExecNonTransactional). No other bound of the runner reads it.
+	// no end arms none of them. Under the zero value, the restore after a migration statement that
+	// succeeded has no bound at all (ExecNonTransactional, not a build that outlives its context).
+	// No other bound of the runner reads it.
 	Deadline clock.Deadline
 	// Clock is what the runner's timers run on, and what the time the budget spends is read on;
 	// nil is clock.Real().

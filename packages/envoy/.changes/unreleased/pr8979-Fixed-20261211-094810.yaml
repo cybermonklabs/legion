@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
-  A Dispatch start that applies a concurrent index build or drop no longer fails when giving the
-  session's settings back takes longer than one second. Once the statement succeeds, the settings
-  go back on the context the statement ran on, with no timer of their own, and the migration's
-  version is recorded after them; a stop signal during that restore still stops the start. After
-  a failed statement the restore keeps its one-second bound.
+  A Dispatch or secrets broker (`cipherd`) start that applies a concurrent index build or drop no
+  longer fails when giving the session's settings back takes longer than one second. Once the
+  migration's statement succeeds, the settings go back on the start's context, with no timer of
+  their own, and the migration's version is recorded after them; a stop signal during that restore
+  still stops the start. After a failed statement, and after a search index build, the restore
+  keeps its one-second bound.
 time: 2026-12-11T09:48:10Z
 custom:
   Issue: pr8979

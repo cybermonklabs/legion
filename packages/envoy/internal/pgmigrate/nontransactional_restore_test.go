@@ -176,9 +176,11 @@ func (s *holdAtStatementRestore) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _
 }
 
 // heldStatementRestore starts one real migration on a clean database and returns only once
-// bytes of its role restore are trapped. Cleanup stops the transport and joins the caller before
-// closing pgx, including when a behavioral assertion fails with the restore still in flight.
-func heldStatementRestore(t *testing.T, ctx context.Context, locking Locking, success bool) (*restoreForwarder, context.Context, <-chan error) {
+// bytes of its role restore are trapped. With sent, it runs the migration as a build that outlives
+// ctx (ExecNonTransactionalOutlivingCancel), calling sent just before the statement is sent.
+// Cleanup stops the transport and joins the caller before closing pgx, including when a behavioral
+// assertion fails with the restore still in flight.
+func heldStatementRestore(t *testing.T, ctx context.Context, locking Locking, success bool, sent func()) (*restoreForwarder, context.Context, <-chan error) {
 	t.Helper()
 	dsn := testpg.URL(t)
 	forwarder, stop := startRestoreForwarder(t, dsn)
@@ -206,6 +208,10 @@ func heldStatementRestore(t *testing.T, ctx context.Context, locking Locking, su
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
+		if sent != nil {
+			done <- locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+			return
+		}
 		done <- locking.ExecNonTransactional(ctx, conn, migration, nil)
 	}()
 	t.Cleanup(func() {
@@ -257,7 +263,7 @@ func TestExecNonTransactionalBoundsTheRestoreAfterAFailedStatement(t *testing.T)
 	ctx, cancelCaller := context.WithCancel(context.Background())
 	t.Cleanup(cancelCaller)
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	_, restore, done := heldStatementRestore(t, ctx, Locking{Clock: fake}, false)
+	_, restore, done := heldStatementRestore(t, ctx, Locking{Clock: fake}, false, nil)
 	cancelCaller()
 	requireRestorePending(t, restore, done)
 	// Independent of diagnosisCleanupTimeout: changing the production duration must fail here.
@@ -296,7 +302,7 @@ func TestExecNonTransactionalKeepsExplicitDeadlineOnRestore(t *testing.T) {
 			if row.finite {
 				deadline = clock.DeadlineAt(fake.Now().Add(bound), true)
 			}
-			forwarder, restore, done := heldStatementRestore(t, ctx, Locking{Clock: fake, Deadline: deadline}, row.success)
+			forwarder, restore, done := heldStatementRestore(t, ctx, Locking{Clock: fake, Deadline: deadline}, row.success, nil)
 			cancelCaller()
 			requireRestorePending(t, restore, done)
 			if row.finite {
@@ -338,9 +344,9 @@ func TestExecNonTransactionalKeepsExplicitDeadlineOnRestore(t *testing.T) {
 
 // A build whose ctx ends once its statement is sent (ExecNonTransactionalOutlivingCancel, as
 // Dispatch's search index build at a shutdown) builds its index and gives the session's settings
-// back, answering nil: its restore runs on the statement's context, which ctx's end does not reach.
-// A restore on ctx would answer ctx's end over a valid index, and store.Store would log every such
-// build as one that built its index and then failed.
+// back, answering nil: its restore runs on ctx without its cancellation. A restore on ctx would
+// answer ctx's end over a valid index, and store.Store would log every such build as one that
+// built its index and then failed.
 func TestExecNonTransactionalOutlivingCancelRestoresAfterItsContextEnds(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
@@ -367,4 +373,29 @@ func TestExecNonTransactionalOutlivingCancelRestoresAfterItsContextEnds(t *testi
 	if lockTimeout != "123ms" {
 		t.Fatalf("lock_timeout after the build = %q, want the session's own 123ms given back", lockTimeout)
 	}
+}
+
+// That restore keeps its detached one-second bound on l's Clock (diagnosisCleanupTimeout): a
+// build that outlived ctx is no migration whose version waits for the restore, so a restore that
+// never answers ends there, and the build answers the restore's deadline.
+func TestExecNonTransactionalOutlivingCancelBoundsItsRestore(t *testing.T) {
+	t.Parallel()
+	ctx, endCtx := context.WithCancel(context.Background())
+	t.Cleanup(endCtx)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	_, restore, done := heldStatementRestore(t, ctx, Locking{Clock: fake}, true, endCtx)
+	if ctx.Err() == nil {
+		t.Fatal("ctx did not end at the statement's send: the test proves nothing")
+	}
+	requireRestorePending(t, restore, done)
+	// Independent of diagnosisCleanupTimeout: changing the production duration must fail here.
+	const bound = time.Second
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(fake.Now().Add(bound)) {
+		t.Fatalf("the outlived build's restore armed %v at %v, want only its detached +1s deadline", armed, fake.Now())
+	}
+	fake.Advance(bound / 2)
+	requireRestorePending(t, restore, done)
+	fake.Advance(bound / 2)
+	err := testwait.Receive(t, "the outlived build's restore to end at +1s", done)
+	requireRestoreDeadline(t, err)
 }

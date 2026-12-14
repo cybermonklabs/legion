@@ -385,10 +385,15 @@ type pendingRestore struct {
 // createdIndex reads the index name of a concurrent build's statement.
 var createdIndex = regexp.MustCompile(`(?im)^create index concurrently if not exists ([a-z_][a-z_0-9]*)\s`)
 
+// pendingRestoreName is the concurrent index build the restore test removes and Dispatch builds
+// again, named rather than found as the newest build, so a later migration does not change which
+// build the test reads: events_created_at, a plain index of events, which every schema keeps.
+const pendingRestoreName = "20261120004317_events_created_at.up.sql"
+
 // pendingRestoreMigration clones Open's template and closes the clone's pool, so Dispatch boots a
 // zero-Deadline store of its own on it with no deadline of the setup store's. On a connection of
-// its own it then drops the newest embedded concurrent build's index and deletes that version's
-// row, and reads both gone.
+// its own it then drops pendingRestoreName's index and deletes that version's row, and reads both
+// gone.
 func pendingRestoreMigration(t *testing.T) pendingRestore {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -397,18 +402,18 @@ func pendingRestoreMigration(t *testing.T) pendingRestore {
 		t.Fatal(err)
 	}
 	var pending pendingRestore
-	for i := len(migrations) - 1; i >= 0; i-- {
-		migration := migrations[i]
-		if !migration.NonTransactional {
+	for _, migration := range migrations {
+		if migration.Name != pendingRestoreName {
 			continue
 		}
-		if match := createdIndex.FindStringSubmatch(migration.SQL); match != nil {
-			pending.migration, pending.index = migration, match[1]
-			break
+		match := createdIndex.FindStringSubmatch(migration.SQL)
+		if !migration.NonTransactional || match == nil {
+			t.Fatalf("embedded migration %s is no concurrent index build", pendingRestoreName)
 		}
+		pending.migration, pending.index = migration, match[1]
 	}
 	if pending.index == "" {
-		t.Fatal("no embedded migration is a concurrent index build")
+		t.Fatalf("no embedded migration is named %s", pendingRestoreName)
 	}
 	database := storetest.Open(t)
 	pending.dsn = database.Pool.Config().ConnString()
@@ -467,9 +472,10 @@ const heldPastCleanupTimeout = 1500 * time.Millisecond
 // sigterm_cancels_in_flight_restore sends SIGTERM with the restore held: startup's signal context
 // cancels it, the boot fails naming the restore's cancellation, and no version is recorded.
 func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which
+	// the old one-second restore bound would end the boot, and load from parallel tests could let
+	// that exit land past the window.
 	t.Run("success_records_after_release", func(t *testing.T) {
-		t.Parallel()
 		pending := pendingRestoreMigration(t)
 		gate, process := startRestoreBoot(t, pending)
 		gate.waitHeld(t, process)
@@ -505,7 +511,6 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 		t.Logf("held past %s: index %s valid, version %d unrecorded; after release recorded (%q, %s) on connection %d, which built and restored", heldPastCleanupTimeout, pending.index, pending.migration.Version, name, checksum, build)
 	})
 	t.Run("sigterm_cancels_in_flight_restore", func(t *testing.T) {
-		t.Parallel()
 		pending := pendingRestoreMigration(t)
 		gate, process := startRestoreBoot(t, pending)
 		gate.waitHeld(t, process)
