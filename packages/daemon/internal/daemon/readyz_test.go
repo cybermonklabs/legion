@@ -32,12 +32,14 @@ import (
 // the application name (daemonDSN), the test's own transaction holds an access exclusive lock on
 // `claims` — a table the state projection reads (source.State's EveryClaimOfProjectTx) — and a
 // GET /legion/v1/state sent from a goroutine waits for that lock inside the transaction the route
-// holds that connection with. The test reads pg_locks on its own pool to see the daemon's one
-// backend's lock request queued before it asks, and again after, and checks that the state request
-// is still unanswered, so the connection was busy for the whole of the readiness read
+// holds that connection with. That request waits under replyContext, which sets it no span of its
+// own, so an answer before the readiness read is the daemon's and never the client giving up. The
+// test reads pg_locks on its own pool to see the daemon's one backend's lock request queued before
+// it asks, and again after, and checks that the state request is still unanswered, so the
+// connection was busy for the whole of the readiness read
 // (lockwaittest.Waiting, whose package comment says why not from the wait event). A route that
 // touched the pool would wait there with everything else, and each readiness read carries a
-// context of its own that ends ten seconds after the read is sent (readyz), so such a regression
+// context of its own that ends readyzBound after the read is sent (readyz), so such a regression
 // fails this test rather than hanging the package.
 //
 // On this change's base the same read answers 404 with the catch-all body that names no route
@@ -62,13 +64,7 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	}
 	d := startDaemon(t, cfg, o)
 
-	held, cancelHeld := context.WithTimeout(context.Background(), testwait.Bounded(t, 30*time.Second, time.Second))
-	defer cancelHeld()
-	select {
-	case <-serving:
-	case <-held.Done():
-		t.Fatalf("the daemon answered /healthz but never reached the seam before its latch: %v", held.Err())
-	}
+	testwait.Receive(t, "the daemon to reach the seam before its latch", serving)
 	if status, body := readyz(t, d); status != http.StatusServiceUnavailable || !strings.Contains(string(body), "the daemon to serve") {
 		t.Fatalf("GET /readyz while the daemon has not latched = %d %s, want 503 naming the serving it waits for", status, body)
 	}
@@ -76,16 +72,18 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	// The daemon's one connection is made busy and held there, before the latch is released: the
 	// lock is taken first, then the state request, which the lock stops inside the route's own
 	// transaction.
-	tx, err := pool.BeginTx(held, pgx.TxOptions{})
+	replies, cancelReplies := replyContext(t)
+	defer cancelReplies()
+	tx, err := pool.BeginTx(replies, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the locking transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(held, "lock table claims in access exclusive mode"); err != nil {
+	if _, err := tx.Exec(replies, "lock table claims in access exclusive mode"); err != nil {
 		t.Fatalf("lock the claims table against the daemon: %v", err)
 	}
 	state := make(chan int, 1)
-	go func() { state <- getStatus(held, d, "/legion/v1/state") }()
+	go func() { state <- getStatus(replies, d, "/legion/v1/state") }()
 	testwait.Eventually(t, "the daemon's one connection to wait on the test's lock", func() bool {
 		return daemonBackends(t, pool, application, lockwaittest.Waiting) == 1
 	})
@@ -93,7 +91,7 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	close(release)
 	var status int
 	var body []byte
-	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), 20*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Bounded(t, readyzBound, time.Second), 20*time.Millisecond, func() bool {
 		status, body = readyz(t, d)
 		return status == http.StatusOK
 	}) {
@@ -110,16 +108,11 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 
 	// The lock goes, and the request that held the connection finishes: nothing of this test is
 	// left waiting on the daemon when it stops.
-	if err := tx.Commit(held); err != nil {
+	if err := tx.Commit(replies); err != nil {
 		t.Fatalf("commit the locking transaction: %v", err)
 	}
-	select {
-	case answered := <-state:
-		if answered != http.StatusOK {
-			t.Fatalf("GET the state once the lock was released = %d, want 200", answered)
-		}
-	case <-held.Done():
-		t.Fatalf("the state request never answered after the lock was released: %v", held.Err())
+	if answered := testwait.Receive(t, "the state request's answer once the lock was released", state); answered != http.StatusOK {
+		t.Fatalf("GET the state once the lock was released = %d, want 200", answered)
 	}
 }
 
@@ -140,13 +133,18 @@ func getStatus(ctx context.Context, d *daemon, path string) int {
 	return response.StatusCode
 }
 
-// readyz is one GET /readyz, its status and its body, under a context of its own: it ends ten
-// seconds after the read is sent, the test's own bound on the latch's 200 (its Holds), and is
-// cancelled once the body is read. Each read takes a fresh one, so no earlier wait of the test
+// readyzBound is how long the test waits for /readyz to answer 200 once the latch is released, and
+// how long one read of it may take. The route reads only the latch, so a correct daemon answers at
+// once; a route that read the pool would wait on the test's lock until the test ends, and the bound
+// fails it by name instead.
+const readyzBound = 10 * time.Second
+
+// readyz is one GET /readyz, its status and its body, under a context of its own that ends
+// readyzBound after the read is sent. Each read takes a fresh one, so no earlier wait of the test
 // spends it, and a read the route holds on the daemon's pool fails the test by its error.
 func readyz(t *testing.T, d *daemon) (int, []byte) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, readyzBound, time.Second))
 	defer cancel()
 	return d.requestUnder(ctx, http.MethodGet, "/readyz", nil, false)
 }
