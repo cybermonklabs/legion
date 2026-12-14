@@ -613,13 +613,15 @@ go_tagged_inner(
 
 # The previous release: every test the twobuild tag adds, this tree beside the newest
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), with the
-# first-rollout build for the one row that reads it.
+# first-rollout build for the one row that reads it and the keyed-write rollback build
+# (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
         "DISPATCH_PREVIOUS_BUILD": "previous",
+        "DISPATCH_RETRY_ROLLBACK_BUILD": "retry-rollback",
     },
     deadline = 1800,
     inner = ":dispatch_twobuild_inner",

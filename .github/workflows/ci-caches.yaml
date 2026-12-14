@@ -592,17 +592,15 @@ jobs:
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
-    # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
-    # 48539021097). Three misses at most per run: about 320 s by those times, which no run measured.
     timeout-minutes: 30
     outputs:
-      # The key of each build's entry, which dispatch-builds-superseded keeps.
+      # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
+      retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
     steps:
-      # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
+      # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -621,9 +619,37 @@ jobs:
       - name: Resolve the earlier Dispatch builds
         id: builds
         run: |
-          for build in previous first-rollout base; do
+          for build in previous first-rollout base retry-rollback; do
             echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
           done
+
+      # The keyed-write rollback build uses the previous-build family and path, because a cache
+      # entry's version includes its path, so its key is the one ci.yaml's test-x86_64 legs restore.
+      # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
+      - id: dispatch-retry-rollback
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.retry-rollback }}
+          lookup-only: true
+
+      - name: Build the keyed-write rollback build
+        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        env:
+          RETRY_ROLLBACK_COMMIT: ${{ steps.builds.outputs.retry-rollback }}
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-previous"
+
+      - if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
+
+      - name: Move the rollback build aside
+        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
 
       - id: dispatch-previous
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -719,6 +745,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
+          ROLLBACK_KEEP: ${{ needs.dispatch-builds.outputs.retry-rollback }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build

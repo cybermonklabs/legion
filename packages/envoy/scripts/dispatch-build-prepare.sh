@@ -15,6 +15,7 @@
 #   first-rollout  FIRST_ROLLOUT_COMMIT of dispatch-build-pins.txt; FIRST_ROLLOUT_TAG of that file
 #                  must name the same commit, since the tag can move and the commit is the pin.
 #   base           BASE_COMMIT of dispatch-build-pins.txt.
+#   retry-rollback RETRY_ROLLBACK_COMMIT of dispatch-build-pins.txt, the keyed-write rollback build.
 #   same           HEAD, this tree's own build.
 #
 # resolve prints the full sha, with every refusal build-dispatch-build.sh --resolve makes (in the
@@ -44,7 +45,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, base or same\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, base, retry-rollback or same\n' "$0" >&2
   exit 2
 }
 
@@ -99,6 +100,7 @@ resolve() {
     printf '%s\n' "$commit"
     ;;
   base) "$build_script" --commit "$(commit_pin BASE_COMMIT)" --resolve ;;
+  retry-rollback) "$build_script" --commit "$(commit_pin RETRY_ROLLBACK_COMMIT)" --resolve ;;
   same) "$build_script" --commit HEAD --resolve ;;
   *) usage ;;
   esac
@@ -153,7 +155,7 @@ resolve)
   ;;
 prepare)
   (($# == 2)) || usage
-  case "$1" in previous | first-rollout | base | same) ;; *) usage ;; esac
+  case "$1" in previous | first-rollout | base | retry-rollback | same) ;; *) usage ;; esac
   prepare "$1" "$2"
   ;;
 builder)

@@ -16,3 +16,8 @@ FIRST_ROLLOUT_TAG=legion-envoy-v30.20.2
 # BASE_COMMIT: the base release TestNoReadReachesTheDecisionsDocument (document_gone_test.go, tag
 # basebuild) reads at $TMPDIR/base-dispatch.
 BASE_COMMIT=62110c253b58ea2c852b60b85a7cd371f4951eac
+# RETRY_ROLLBACK_COMMIT: the keyed-write rollback build, which
+# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback (packages/envoy/cmd/dispatch/twobuild_cli_test.go,
+# tag twobuild) reads from DISPATCH_RETRY_ROLLBACK_BUILD: a newer previous release cannot exercise
+# the deployed rollback reader. retryRollbackCommit in that file holds the same commit.
+RETRY_ROLLBACK_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d
