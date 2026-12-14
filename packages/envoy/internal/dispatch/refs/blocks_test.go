@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -1265,5 +1266,115 @@ func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 	want := []node{{"a", 0, 10}, {atBound, 78, 79}, {"b", 80, 90}}
 	if !slices.Equal(nodes, want) || long != 2 || longest != 3200 {
 		t.Fatalf("uniqueBlocks = %#v, %d long, longest %d; want %#v, 2 long, longest 3200", nodes, long, longest, want)
+	}
+}
+
+func TestARespelledQuotedListKeepsItsChangedVersionAcrossUnindexedHistory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, refKey := createReferenceArtifact(t, tx, "WIND-1", "WIND", "quoted-gap-md")
+	spell := bulletSpeller(t)
+	before := spell("> {o} a\n> \n>\n> {o} b\n>\n> Para.\n\nClosing paragraph.\n")
+	cuts := []struct{ nodeType, text string }{
+		{"blockquote", spell("> {o} a\n> \n>\n> {o} b\n>\n> Para.")},
+		{"bullet_list", spell("{o} a\n> \n>\n> {o} b")},
+		{"paragraph", "a"}, {"paragraph", "b"}, {"paragraph", "Para."}, {"paragraph", "Closing paragraph."},
+	}
+	tree, stored := indexOtherRendererVersionOne(t, tx, artifact, before, cuts)
+	list := stored[1].ID
+	citation := Target{Kind: "block", ID: refKey + "#" + list}
+	citing := createReferenceComment(t, tx, "WIND-1")
+	insertReference(t, tx, "comment", citing, citation.Kind, citation.ID)
+	canonical, _ := renderedBlocks(t, tree)
+	insertRenderedVersion(t, tx, artifact, 2, canonical, pmdoc.RendererVersion, versionOneAt.Add(time.Hour))
+	tree.Children[1].Children[0].Text = "Closing paragraph, reworded."
+	markdown, blocks := renderedBlocks(t, tree)
+	plan := planVersion(t, tx, artifact, 3, pmdoc.RendererVersion, versionOneAt.Add(2*time.Hour), markdown, blocks)
+	if err := plan.KeepRespelled(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if counts := plan.ReadingCounts(); counts != (ReadingCounts{Same: 2, Different: 1}) {
+		t.Errorf("the quoted-list gap counts %+v, want two same readings and the changed closing paragraph", counts)
+	}
+	cited, err := plan.Cited(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(cited, citation) {
+		t.Errorf("the quoted list's citation moved: %+v", cited)
+	}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		plan.Queue(batch)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	position := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.ID == list })
+	if position < 0 {
+		t.Fatalf("version 3 lost the quoted list's native identity %s", list)
+	}
+	block := blocks[position]
+	body := markdown[block.From:block.To]
+	version, at, sum, texts := indexedChange(t, tx, artifact, list, 3)
+	if version != 1 || !at.Equal(versionOneAt) || sum != BlockTextSum(body) || len(texts) != 0 {
+		t.Errorf("the quoted list stands at version %d (%s), sum %s, texts %q; want version 1 (%s), its current sum and no new text",
+			version, at, sum, texts, versionOneAt)
+	}
+	var newTexts int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from document_block_texts where artifact_id = $1 and block_id = $2 and version > 1
+	`, artifact, list).Scan(&newTexts); err != nil {
+		t.Fatal(err)
+	}
+	if newTexts != 0 {
+		t.Errorf("the quoted list has %d new changed-text records, want none", newTexts)
+	}
+}
+
+func TestARestoredBlockWithAnOlderRendererStampTakesTheNewVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, refKey := createReferenceArtifact(t, tx, "WIND-1", "WIND", "legacy-restored-gap-md")
+	spell := bulletSpeller(t)
+	before := spell("{o} a\n{o} b\n\nClosing paragraph.\n")
+	cuts := []struct{ nodeType, text string }{
+		{"bullet_list", spell("{o} a\n{o} b")}, {"paragraph", "a"}, {"paragraph", "b"}, {"paragraph", "Closing paragraph."},
+	}
+	tree, stored := indexOtherRendererVersionOne(t, tx, artifact, before, cuts)
+	list := stored[0].ID
+	citation := Target{Kind: "block", ID: refKey + "#" + list}
+	citing := createReferenceComment(t, tx, "WIND-1")
+	insertReference(t, tx, "comment", citing, citation.Kind, citation.ID)
+	itemB := tree.Children[0].Children[1].Children[0].Children[0]
+	itemB.Text = "c"
+	changed, _ := renderedBlocks(t, tree)
+	insertRenderedVersion(t, tx, artifact, 2, changed, pmdoc.RendererVersion, versionOneAt.Add(time.Hour))
+	itemB.Text = "b"
+	markdown, blocks := renderedBlocks(t, tree)
+	at := versionOneAt.Add(2 * time.Hour)
+	plan := planVersion(t, tx, artifact, 3, pmdoc.RendererVersion, at, markdown, blocks)
+	if err := plan.KeepRespelled(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	cited, err := plan.Cited(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cited, citation) {
+		t.Errorf("the restored list's citation did not move: %+v", cited)
+	}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		plan.Queue(batch)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := markdown[blocks[0].From:blocks[0].To]
+	if version, changedAt, sum, texts := indexedChange(t, tx, artifact, list, 3); version != 3 || !changedAt.Equal(at) ||
+		sum != BlockTextSum(body) || !slices.Equal(texts, []string{body}) {
+		t.Errorf("the restored list stands at version %d (%s), sum %s, texts %q; want version 3 (%s), its sum and changed text",
+			version, changedAt, sum, texts, at)
 	}
 }

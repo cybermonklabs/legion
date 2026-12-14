@@ -40,6 +40,68 @@ func deferredList(items int) string {
 	return body.String()
 }
 
+func TestAnUnrenderedSupportedWriteLeavesAnInterveningVersionUnindexed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	document := writeDocumentThroughTheRequestPath(t, service, database, "quoted-history",
+		"> - alpha\n> - bravo\n>\n> Para.\n\nClosing paragraph.\n")
+	settle(t, database, document)
+	if indexed := blockIndexAt(t, database, document); indexed == nil || *indexed != 1 {
+		t.Fatalf("the initial supported write indexed version %v, want 1", indexed)
+	}
+	list := containerBlocks(t, database, document).only(t, "bullet_list")
+	canonical := storedVersionMarkdown(t, database, document, 1)
+	uploadDocumentVersion(t, database, service, document, canonical)
+	if indexed := blockIndexAt(t, database, document); indexed != nil {
+		t.Fatalf("the identical upload indexed version %d, want its index owed", *indexed)
+	}
+	if owed := owedVersionOfDocument(t, database, document); owed != 2 {
+		t.Fatalf("the identical upload owes version %d, want 2", owed)
+	}
+	var indexedTwo bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists(select 1 from document_indexed_versions where artifact_id = $1 and version = 2)
+	`, document).Scan(&indexedTwo); err != nil {
+		t.Fatal(err)
+	}
+	if indexedTwo {
+		t.Fatal("the identical supported upload recorded version 2 as indexed")
+	}
+	uploadDocumentVersion(t, database, service, document, strings.Replace(canonical,
+		"Closing paragraph.", "Closing paragraph, reworded.", 1))
+	if indexed := blockIndexAt(t, database, document); indexed == nil || *indexed != 3 {
+		t.Fatalf("the unrelated supported write indexed version %v, want 3", indexed)
+	}
+	if got := containerBlocks(t, database, document).only(t, "bullet_list"); got != list {
+		t.Fatalf("the supported writes changed the quoted list's identity from %s to %s", list, got)
+	}
+	var changed, texts int
+	var sameTime bool
+	if err := database.Pool.QueryRow(ctx, `
+		select b.changed_version, b.changed_at = v.created_at,
+		       (select count(*) from document_block_texts t
+		        where t.artifact_id = b.artifact_id and t.block_id = b.block_id and t.version > 1)
+		from document_blocks b
+		join artifact_versions v on v.artifact_id = b.artifact_id and v.number = 1
+		where b.artifact_id = $1 and b.block_id = $2
+	`, document, list).Scan(&changed, &sameTime, &texts); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 1 || !sameTime || texts != 0 {
+		t.Errorf("the supported history leaves the quoted list at version %d, original time %t, new texts %d; want 1, true, 0",
+			changed, sameTime, texts)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		select exists(select 1 from document_indexed_versions where artifact_id = $1 and version = 2)
+	`, document).Scan(&indexedTwo); err != nil {
+		t.Fatal(err)
+	}
+	if indexedTwo {
+		t.Error("the next supported write replayed the missing block index instead of leaving version 2 unindexed")
+	}
+}
+
 // writeDocumentThroughTheRequestPath writes one document the way a request writes it (api's
 // storeArtifact): the document's node and then its row, dated with one time
 // (graphstore.StatementTime), the text seeded in the writer's transaction, the version row, the
