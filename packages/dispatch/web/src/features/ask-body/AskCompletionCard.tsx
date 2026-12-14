@@ -41,8 +41,7 @@ import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskHeader, RECORD_DOT, useNotchRoom } from "./AskHeader";
-import { AskOptionList } from "./AskOptionList";
-import { AskRecordRow } from "./AskOptionRow";
+import { AskOptionList, answeredOptionRows, askOptionRows } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
@@ -135,10 +134,9 @@ export function AskEditHistory({
                   })}
                 </div>
                 <AskOptionList
-                  options={edit.previous.options ?? []}
+                  rows={askOptionRows(edit.previous.options ?? [])}
                   palette={palette}
                   renderText={renderText}
-                  selected={[]}
                   source={textSourceOf("ask", ask.id, ask.issue_key)}
                 />
                 <p className="mt-1">
@@ -315,21 +313,6 @@ function AnsweredAsk({
   );
   const { answer } = ask;
   const chosen = answer?.selected ?? [];
-  // Current positions locate chosen rows and keep their descriptions; the answer supplies labels.
-  const remaining = chosen.map((label, index) => ({
-    key: `answer:${index}`,
-    option: { label, label_tree: answer?.selected_trees?.[index] },
-    selected: true,
-  }));
-  const rows = (ask.options ?? []).map((option, index) => {
-    const snapshot = remaining.find((row) => row.option.label === option.label);
-    if (snapshot !== undefined) {
-      remaining.splice(remaining.indexOf(snapshot), 1);
-      return { ...snapshot, option: { ...option, ...snapshot.option } };
-    }
-    return { key: `option:${index}`, option, selected: false };
-  });
-  rows.push(...remaining);
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
@@ -402,20 +385,12 @@ function AnsweredAsk({
             palette={palette}
             renderText={renderText}
           />
-          {rows.length === 0 ? null : (
-            <ul aria-label={ASK_RECORD_WORDS.options} className="mt-2 space-y-1">
-              {rows.map((row) => (
-                <AskRecordRow
-                  key={row.key}
-                  option={row.option}
-                  palette={palette}
-                  renderText={renderText}
-                  selected={row.selected}
-                  source={textSourceOf("ask", ask.id, ask.issue_key)}
-                />
-              ))}
-            </ul>
-          )}
+          <AskOptionList
+            palette={palette}
+            renderText={renderText}
+            rows={answeredOptionRows(ask.options ?? [], answer)}
+            source={textSourceOf("ask", ask.id, ask.issue_key)}
+          />
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
               <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>
@@ -542,10 +517,9 @@ function ResolvedAsk({
             </p>
           ) : null}
           <AskOptionList
-            options={ask.options ?? []}
+            rows={askOptionRows(ask.options ?? [])}
             palette={palette}
             renderText={renderText}
-            selected={[]}
             source={textSourceOf("ask", ask.id, ask.issue_key)}
           />
           <AskEditHistory

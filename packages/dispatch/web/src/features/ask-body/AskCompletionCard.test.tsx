@@ -160,11 +160,35 @@ test("chosen labels without snapshots keep the ask consumer's rich rendering and
 });
 
 test.each([
-  ["Ship", ["✓ShipRelease after review", "Hold", "Later"], ["Later", "Hold", "✓ShipRelease after review"]],
-  ["Hold", ["ShipRelease after review", "✓Hold", "Later"], ["Later", "✓Hold", "ShipRelease after review"]],
+  [
+    "Ship",
+    ["✓ShipRelease after review", "Hold", "Later"],
+    ["Later", "Hold", "✓ShipRelease after review"],
+  ],
+  [
+    "Hold",
+    ["ShipRelease after review", "✓Hold", "Later"],
+    ["Later", "✓Hold", "ShipRelease after review"],
+  ],
 ] as const)(
   "ordinary option rows keep their current order when %s is chosen",
   async (label, before, after) => {
+    const ship = {
+      description: "Release after review",
+      description_tree: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Release after " },
+              { type: "text", text: "review", marks: [{ type: "strong" }] },
+            ],
+          },
+        ],
+      },
+      label: "Ship",
+    };
     const ask: AskWithTrees = {
       ...openAsk({ author: ASKER }),
       answer: {
@@ -179,7 +203,7 @@ test.each([
         text: null,
         user: "alice",
       },
-      options: [{ label: "Ship", description: "Release after review" }, { label: "Hold" }, { label: "Later" }],
+      options: [ship, { label: "Hold" }, { label: "Later" }],
       state: "answered",
     };
     const { rerender, view } = renderCard(
@@ -194,16 +218,17 @@ test.each([
             .map((row) => row.textContent)
         ).toEqual(before)
       );
+      expect(
+        within(view.getByRole("list", { name: "Options" })).getByText("review", {
+          selector: "strong",
+        })
+      ).toBeTruthy();
       rerender(
         <AskCompletionCard
           artifactSlug={undefined}
           ask={{
             ...ask,
-            options: [
-              { label: "Later" },
-              { label: "Hold" },
-              { label: "Ship", description: "Release after review" },
-            ],
+            options: [{ label: "Later" }, { label: "Hold" }, ship],
           }}
           edits={[]}
         />

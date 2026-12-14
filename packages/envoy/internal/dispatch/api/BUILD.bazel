@@ -42,6 +42,7 @@ go_library(
         "body_drain.go",
         "broadcasts.go",
         "broker_token.go",
+        "chosen_label_sources.go",
         "ci_reconcile_passes.go",
         "cli_metadata.go",
         "comment_actions.go",

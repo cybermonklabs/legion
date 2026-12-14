@@ -637,7 +637,17 @@ func askBlockOf(tree *pmdoc.Node, blockID string) (askBlock, error) {
 // reading it is what gives it a way back; every other refusal the collector gives stands, since
 // no ask edit repairs a block the parse cannot read for another reason.
 func askBlockToEdit(tree *pmdoc.Node, blockID string) (block askBlock, emptyQuestion bool, err error) {
-	block, unreadable, err := collectedAskBlock(tree, blockID)
+	blocks, invalid, err := collectAskBlocksForSettlement(tree)
+	if err != nil {
+		return askBlock{}, false, err
+	}
+	return editableAskBlock(blocks, invalid, blockID)
+}
+
+// editableAskBlock is askBlockToEdit's reading of blockID among the blocks one collection of a
+// document found, so a caller that reads several blocks collects them once.
+func editableAskBlock(blocks []askBlock, invalid []invalidAskBlock, blockID string) (askBlock, bool, error) {
+	block, unreadable, err := findAskBlock(blocks, invalid, blockID)
 	if err != nil || unreadable == nil {
 		return block, false, err
 	}
@@ -653,6 +663,10 @@ func collectedAskBlock(tree *pmdoc.Node, blockID string) (askBlock, *invalidAskB
 	if err != nil {
 		return askBlock{}, nil, err
 	}
+	return findAskBlock(blocks, invalid, blockID)
+}
+
+func findAskBlock(blocks []askBlock, invalid []invalidAskBlock, blockID string) (askBlock, *invalidAskBlock, error) {
 	for index, candidate := range invalid {
 		if candidate.id == blockID {
 			return askBlock{}, &invalid[index], nil

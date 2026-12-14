@@ -213,10 +213,10 @@ func (s *server) liveEventTrees(ctx context.Context) *displayTreeReader {
 }
 
 // builtDisplayTrees is the reader of an answer whose texts are read where they stand: a write's
-// own response, which carries the text the request has just written and stores the tree of, a
-// live frame, which is no request, and the cuts and pieces of a stored text a read answers (an
-// edge's excerpt, an Inbox row's subject, a candidate's first line, a handoff's fields), which no
-// writer stores. It reads no row and stores none - for a write, the write beside it does both -
+// own response, which carries the text the request has just written and stores the tree of, and
+// the cuts and pieces of a stored text a read answers (an edge's excerpt, an Inbox row's subject,
+// a candidate's first line, a handoff's fields), which no writer stores. It reads no row and
+// stores none - for a write, the write beside it does both -
 // and is the same reader otherwise, so one shaping serves a read and a write alike: a write of a
 // body answers the body mode's tree the write stores, a write of any other text the latest mode's.
 func builtDisplayTrees(trees bool) *displayTreeReader {
@@ -604,12 +604,19 @@ func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Even
 }
 
 // eventDisplayTexts collects the payload texts the derivable cache can store without reading
-// authoritative sources during publication.
+// authoritative sources during publication: a chosen label as its own text, the tree an answer
+// with no stored rendering reads.
 func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []texttrees.ModeText {
 	for _, event := range events {
 		eventPayloadTexts(event, func(_, text string, mode pmdoc.DisplayMode) {
 			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
-		}, nil)
+		}, func(_ string, answer model.AskAnswer, paths []string) {
+			for index, path := range paths {
+				if path != "" && answer.Selected[index] != "" {
+					texts = append(texts, texttrees.ModeText{Mode: pmdoc.DisplayLatest, Text: answer.Selected[index]})
+				}
+			}
+		})
 	}
 	return texts
 }

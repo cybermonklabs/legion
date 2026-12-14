@@ -31,7 +31,8 @@ type AskAnswerWithTree struct {
 	TextTree DisplayTree `json:"text_tree,omitempty"`
 	// SelectedTrees is the ProseMirror tree each label of Selected is shown as, at that label's
 	// own index, present only for a caller that sent `Dispatch-Trees: 1` and only where Selected
-	// holds a label. Native labels use the immutable rendering captured with that answer.
+	// holds a label. Each label is read from the rendering its answer stored, or from its own
+	// text for an answer that stored none.
 	SelectedTrees []DisplayTree `json:"selected_trees,omitempty"`
 }
 

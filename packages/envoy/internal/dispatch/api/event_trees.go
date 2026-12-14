@@ -47,13 +47,10 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 		eventPayloadTexts(events[index], func(path, text string, mode pmdoc.DisplayMode) {
 			reader.into(mode, func(tree json.RawMessage) { assign(path, tree) }, text)
 		}, func(askID string, answer model.AskAnswer, paths []string) {
-			reader.chosen = append(reader.chosen, chosenLabelRead{
-				askID: askID, answer: answer,
-				into: func(index int, tree json.RawMessage) {
-					if paths[index] != "" {
-						assign(paths[index], tree)
-					}
-				},
+			reader.chosenLabels(pmdoc.DisplayLatest, askID, answer, func(index int, tree json.RawMessage) {
+				if paths[index] != "" {
+					assign(paths[index], tree)
+				}
 			})
 		})
 	}
@@ -98,7 +95,9 @@ func eventDisplayTrees(event model.Event, reader *displayTreeReader) (map[string
 // generically, as a map of raw members - was the warm read's largest cost. An event of a type
 // that can hold no stored text is not read at all. A field the payload does not hold, or holds as
 // null or as anything but a string, is read as the empty string, which is no text: it is never
-// visited.
+// visited. chosen takes each answer whose labels the payload carries in place of visit, with the
+// path of each selected slot's tree: an option's label for the current answer, empty where no
+// option of the payload carries it, and the slot itself for the answer a change replaced.
 func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmdoc.DisplayMode), chosen func(string, model.AskAnswer, []string)) {
 	ask := strings.HasPrefix(event.Type, "ask.")
 	if !ask && !eventTypeHoldsBody(event.Type) {
@@ -166,7 +165,7 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 	var payload askEventTexts
 	_ = json.Unmarshal(raw, &payload)
 	var paths []string
-	if chosen != nil && payload.Answer != nil && len(payload.Answer.Selected) > 0 {
+	if payload.Answer != nil && len(payload.Answer.Selected) > 0 {
 		paths = make([]string, len(payload.Answer.Selected))
 		for index, label := range payload.Answer.Selected {
 			for optionIndex, option := range payload.Options {
@@ -193,11 +192,7 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 		if previous.Text != nil {
 			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
 		}
-		if chosen == nil {
-			for index, label := range previous.Selected {
-				visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
-			}
-		} else if len(previous.Selected) > 0 {
+		if len(previous.Selected) > 0 {
 			paths := make([]string, len(previous.Selected))
 			for index := range paths {
 				paths[index] = eventPayloadPrefix + ".previous_answer.selected." + strconv.Itoa(index)

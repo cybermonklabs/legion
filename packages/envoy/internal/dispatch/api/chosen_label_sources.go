@@ -3,32 +3,40 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// chosenLabelSource is one selected slot of a row of ask_chosen_label_sources: the label it chose,
+// the renderer-written Markdown its answer showed, and whether that Markdown reads math. The
+// column's JSON names are this type's own, so no type of another package sets the stored bytes. A
+// slot with no math member is no snapshot a reader can use.
 type chosenLabelSource struct {
-	Label     string                `json:"label"`
-	Rendering docs.AskTextRendering `json:"rendering"`
+	Label    string `json:"label"`
+	Markdown string `json:"markdown"`
+	Math     *bool  `json:"math"`
 }
 
+// chosenLabelRead is one answer whose chosen labels a read shows: assign takes the tree of each
+// selected slot, read in mode.
 type chosenLabelRead struct {
 	askID  string
 	answer model.AskAnswer
-	trees  []displaymodel.DisplayTree
-	into   func(index int, tree json.RawMessage)
+	mode   pmdoc.DisplayMode
+	assign func(index int, tree json.RawMessage)
 }
 
+// nativeOptionRead is a block ask's options, whose trees come from its document's own option
+// lines (resolveNativeOptions).
 type nativeOptionRead struct {
 	artifactID, blockID string
 	options             []askOptionRead
@@ -44,40 +52,43 @@ func chosenKey(askID string, answer model.AskAnswer) chosenAnswerKey {
 	return chosenAnswerKey{askID: askID, at: answer.At.UTC(), user: model.CanonicalLogin(answer.User)}
 }
 
+// queueChosenLabelSources stores, in the answer's own transaction, the rendering of each label the
+// answer chose: a block ask's from the first option of its document that carries the label, any
+// other ask's from the label's own text.
 func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledger, ask model.Ask) error {
 	if ask.Answer == nil || len(ask.Answer.Selected) == 0 {
 		return nil
 	}
+	native := ask.BlockArtifactID != nil && ask.BlockID != nil
 	var options []docs.AskOptionRendering
-	var err error
-	if ask.BlockArtifactID != nil && ask.BlockID != nil {
-		options, err = s.deps.Docs.AskOptionRenderings(ctx, *ask.BlockArtifactID, *ask.BlockID)
+	if native {
+		renderings, err := s.deps.Docs.AskOptionRenderings(ctx, *ask.BlockArtifactID, []string{*ask.BlockID})
 		if err != nil {
 			return err
+		}
+		var held bool
+		if options, held = renderings[*ask.BlockID]; !held {
+			return fmt.Errorf("%w: ask block %q", pmdoc.ErrTargetNotFound, *ask.BlockID)
 		}
 	}
 	sources := make([]chosenLabelSource, len(ask.Answer.Selected))
 	for index, label := range ask.Answer.Selected {
 		source := chosenLabelSource{Label: label}
-		if ask.BlockArtifactID != nil && ask.BlockID != nil {
-			found := false
-			for _, option := range options {
-				if option.Option.Label == label {
-					source.Rendering, found = option.Label, true
-					break
-				}
-			}
-			if !found {
+		var math bool
+		if native {
+			at := slices.IndexFunc(options, func(option docs.AskOptionRendering) bool { return option.Option.Label == label })
+			if at < 0 {
 				return errorf(apicode.InvalidAnswer, "the document's ask holds no option labelled %q", label)
 			}
+			source.Markdown, math = options[at].Label.Markdown, options[at].Label.Read.ReadsMath()
 		} else {
-			tree := pmdoc.ReadForDisplay(label, pmdoc.DisplayLatest)
-			markdown, math, err := pmdoc.RenderWritingMath(tree)
+			markdown, writes, err := pmdoc.RenderWritingMath(pmdoc.ReadForDisplay(label, pmdoc.DisplayLatest))
 			if err != nil {
 				return err
 			}
-			source.Rendering = docs.AskTextRendering{Markdown: strings.TrimRight(markdown, "\n"), Read: pmdoc.RenderingRead{Rendered: true, Math: math}}
+			source.Markdown, math = strings.TrimRight(markdown, "\n"), writes
 		}
+		source.Math = &math
 		sources[index] = source
 	}
 	encoded, err := json.Marshal(sources)
@@ -92,12 +103,18 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 	})
 }
 
-func (r *displayTreeReader) chosenLabels(askID string, answer model.AskAnswer, trees []displaymodel.DisplayTree) {
-	if r != nil {
-		r.chosen = append(r.chosen, chosenLabelRead{askID: askID, answer: answer, trees: trees})
+// chosenLabels registers assign to be given the tree of each label answer chose, read in mode:
+// from the rendering the answer stored where it stored one, else from the label's own text
+// (resolveLabelSources).
+func (r *displayTreeReader) chosenLabels(mode pmdoc.DisplayMode, askID string, answer model.AskAnswer, assign func(int, json.RawMessage)) {
+	if r != nil && len(answer.Selected) > 0 {
+		r.chosen = append(r.chosen, chosenLabelRead{askID: askID, answer: answer, mode: mode, assign: assign})
 	}
 }
 
+// resolveLabelSources registers the tree of every chosen label and every native option this read
+// shows. A stored rendering that does not match its answer's slots fails the read rather than
+// changing what the answer showed.
 func (r *displayTreeReader) resolveLabelSources() error {
 	sources, err := r.readChosenSources()
 	if err != nil {
@@ -105,77 +122,76 @@ func (r *displayTreeReader) resolveLabelSources() error {
 	}
 	for _, read := range r.chosen {
 		labels, present := sources[chosenKey(read.askID, read.answer)]
-		if present {
-			if len(labels) != len(read.answer.Selected) {
-				return fmt.Errorf("chosen label sources do not match the answer's selected slots")
-			}
-			for index, label := range read.answer.Selected {
-				source := labels[index]
-				if source.Label != label || !source.Rendering.Read.Rendered {
-					return fmt.Errorf("chosen label source does not match its answer's selected slot %d", index)
-				}
-			}
+		if present && !slices.EqualFunc(labels, read.answer.Selected, func(source chosenLabelSource, label string) bool {
+			return source.Label == label && source.Math != nil
+		}) {
+			return fmt.Errorf("the chosen label sources of ask %s do not match its answer's selected slots", read.askID)
 		}
-		r.registerChosenSources(read, labels)
+		for index, label := range read.answer.Selected {
+			markdown, grammar := label, pmdoc.DisplayGrammarNow()
+			if present {
+				markdown, grammar = labels[index].Markdown, pmdoc.DisplayRenderingGrammar(*labels[index].Math)
+			}
+			r.intoGrammar(read.mode, func(tree json.RawMessage) { read.assign(index, tree) }, markdown, grammar)
+		}
 	}
-	if r.sources == nil {
-		for _, read := range r.nativeOptions {
-			r.retainedOptionTrees(read.options)
-		}
+	return r.resolveNativeOptions()
+}
+
+// resolveNativeOptions registers the trees of each block ask's options from its document's option
+// lines, reading each document once for all of its asks: at a cut, the version the cut shows. An
+// ask keeps the trees of its row's own labels where its document no longer holds its block - a
+// retracted ask keeps its block pointer - and where the document's options are not the row's,
+// since the row follows the document only when settlement writes it. A reader with no sources
+// reads every option from its row.
+func (r *displayTreeReader) resolveNativeOptions() error {
+	if len(r.nativeOptions) == 0 {
 		return nil
 	}
-	for _, read := range r.nativeOptions {
-		var options []docs.AskOptionRendering
-		var err error
-		if _, atCut := asof.CutFrom(r.ctx); atCut {
-			var markdown string
-			var stamp *int
-			markdown, _, stamp, _, err = r.sources.versionAtTheCut(r.ctx, read.artifactID, false)
-			if err == nil {
-				options, err = docs.AskBlockOptionRenderings(markdown, read.blockID, stamp)
-			}
-		} else {
-			options, err = r.sources.deps.Docs.AskOptionRenderings(r.ctx, read.artifactID, read.blockID)
+	renderings := map[string]map[string][]docs.AskOptionRendering{}
+	if r.sources != nil {
+		blocks := map[string][]string{}
+		for _, read := range r.nativeOptions {
+			blocks[read.artifactID] = append(blocks[read.artifactID], read.blockID)
 		}
-		if errors.Is(err, pmdoc.ErrTargetNotFound) {
-			// A retracted ask keeps its block pointer after its block leaves the document.
-			r.retainedOptionTrees(read.options)
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("read native option labels: %w", err)
-		}
-		matching := len(options) == len(read.options)
-		if matching {
-			for index, native := range options {
-				option := read.options[index]
-				if native.Option.Label != option.Label || native.Option.Description != option.Description {
-					matching = false
-					break
+		_, atCut := asof.CutFrom(r.ctx)
+		for artifactID, blockIDs := range blocks {
+			var byBlock map[string][]docs.AskOptionRendering
+			var err error
+			if atCut {
+				var markdown string
+				var stamp *int
+				if markdown, _, stamp, _, err = r.sources.versionAtTheCut(r.ctx, artifactID, false); err == nil {
+					byBlock, err = docs.AskBlockOptionRenderings(markdown, blockIDs, stamp)
 				}
+			} else {
+				byBlock, err = r.sources.deps.Docs.AskOptionRenderings(r.ctx, artifactID, blockIDs)
 			}
+			if err != nil {
+				return fmt.Errorf("read native option labels: %w", err)
+			}
+			renderings[artifactID] = byBlock
 		}
-		if !matching {
-			// The row follows the document only when settlement writes it.
-			r.retainedOptionTrees(read.options)
+	}
+	for _, read := range r.nativeOptions {
+		options, held := renderings[read.artifactID][read.blockID]
+		if !held || !slices.EqualFunc(options, read.options, func(native docs.AskOptionRendering, option askOptionRead) bool {
+			return native.Option.Label == option.Label && native.Option.Description == option.Description
+		}) {
+			for index := range read.options {
+				option := &read.options[index]
+				r.text(&option.LabelTree, option.Label)
+				r.text(&option.DescriptionTree, option.Description)
+			}
 			continue
 		}
 		for index := range read.options {
 			option := &read.options[index]
-			native := options[index]
-			r.rendering(&option.LabelTree, native.Label.Markdown, native.Label.Read.ReadsMath())
-			r.rendering(&option.DescriptionTree, native.Description.Markdown, native.Description.Read.ReadsMath())
+			r.rendering(&option.LabelTree, options[index].Label.Markdown, options[index].Label.Read.ReadsMath())
+			r.rendering(&option.DescriptionTree, options[index].Description.Markdown, options[index].Description.Read.ReadsMath())
 		}
 	}
 	return nil
-}
-
-func (r *displayTreeReader) retainedOptionTrees(options []askOptionRead) {
-	for index := range options {
-		option := &options[index]
-		r.text(&option.LabelTree, option.Label)
-		r.text(&option.DescriptionTree, option.Description)
-	}
 }
 
 func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLabelSource, error) {
@@ -215,22 +231,4 @@ func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLab
 		return nil, fmt.Errorf("read chosen label sources: %w", err)
 	}
 	return sources, nil
-}
-
-func (r *displayTreeReader) registerChosenSources(read chosenLabelRead, sources []chosenLabelSource) {
-	for index, label := range read.answer.Selected {
-		var source *chosenLabelSource
-		if index < len(sources) && sources[index].Label == label {
-			source = &sources[index]
-		}
-		markdown, grammar := label, pmdoc.DisplayGrammarNow()
-		if source != nil {
-			markdown, grammar = source.Rendering.Markdown, pmdoc.DisplayRenderingGrammar(source.Rendering.Read.ReadsMath())
-		}
-		if read.into != nil {
-			r.intoGrammar(pmdoc.DisplayLatest, func(tree json.RawMessage) { read.into(index, tree) }, markdown, grammar)
-		} else {
-			r.textInGrammar(r.mode, &read.trees[index], markdown, grammar)
-		}
-	}
 }

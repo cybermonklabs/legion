@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -488,7 +489,7 @@ func TestChosenLabelEventsKeepNativeCurrentAndPreviousAnswerSources(t *testing.T
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into ask_chosen_label_sources (ask_id, answered_at, answered_by, sources)
-		select ask_id, answered_at, 'bob', jsonb_set(sources, '{0,rendering,markdown}', '"Wrong answerer"')
+		select ask_id, answered_at, 'bob', jsonb_set(sources, '{0,markdown}', '"Wrong answerer"')
 		from ask_chosen_label_sources where ask_id = $1 and answered_at = $2 and answered_by = 'alice'`,
 		askID, second.At); err != nil {
 		t.Fatalf("seed another answerer's source at the same time: %v", err)
@@ -516,6 +517,11 @@ func TestChosenLabelEventsKeepNativeCurrentAndPreviousAnswerSources(t *testing.T
 		if payload.ID != askID || payload.Answer == nil || !payload.Answer.At.Equal(second.At) || !payload.PreviousAnswer.At.Equal(first.At) {
 			t.Fatalf("the event has the wrong answer identities: %+v", payload)
 		}
+		// The answer can land before or after settlement writes the reordered options to the row.
+		chosen := slices.IndexFunc(payload.Options, func(option model.AskOption) bool { return option.Label == "Pay x" })
+		if chosen < 0 {
+			t.Fatalf("the event's options hold no chosen label: %+v", payload.Options)
+		}
 		for _, live := range []bool{false, true} {
 			trees := event.Trees
 			if live {
@@ -535,7 +541,7 @@ func TestChosenLabelEventsKeepNativeCurrentAndPreviousAnswerSources(t *testing.T
 				trees = decoded.Trees
 			}
 			for _, want := range []struct{ path, link, mark string }{
-				{"payload.options.1.label", "https://price.test/second", `"emphasis"`},
+				{"payload.options." + strconv.Itoa(chosen) + ".label", "https://price.test/second", `"emphasis"`},
 				{"payload.previous_answer.selected.0", "https://price.test/first", `"strong"`},
 			} {
 				tree := trees[want.path]
@@ -602,7 +608,7 @@ func TestChosenLabelSourceFailuresRefuseSourceBackedReads(t *testing.T) {
 		{"decode", `update ask_chosen_label_sources set sources = '[42]'::jsonb`},
 		{"misaligned", `update ask_chosen_label_sources set sources = '[]'::jsonb`},
 		{"mislabelled", `update ask_chosen_label_sources set sources = jsonb_set(sources, '{0,label}', '"Wait"')`},
-		{"unbound", `update ask_chosen_label_sources set sources = '[{"label":"Pay","rendering":{"markdown":"Pay"}}]'::jsonb`},
+		{"unbound", `update ask_chosen_label_sources set sources = '[{"label":"Pay","markdown":"Pay"}]'::jsonb`},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			t.Parallel()
@@ -654,7 +660,7 @@ type failingNativeLabelDocs struct {
 	docs.API
 }
 
-func (f failingNativeLabelDocs) AskOptionRenderings(context.Context, string, string) ([]docs.AskOptionRendering, error) {
+func (f failingNativeLabelDocs) AskOptionRenderings(context.Context, string, []string) (map[string][]docs.AskOptionRendering, error) {
 	return nil, fmt.Errorf("extract native labels: %w", pmdoc.ErrPanic)
 }
 
@@ -696,7 +702,7 @@ func TestARemovedBlockAsksOptionsReadTheirRetainedLabels(t *testing.T) {
 	read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
 	for index, label := range []string{"REST", "gRPC"} {
 		tree, held := valueAt(t, read, "ask.options."+strconv.Itoa(index)+".label_tree")
-		if !held || !bytes.Equal(tree, pmdoc.DisplayJSON(label, pmdoc.DisplayLatest)) {
+		if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(label, pmdoc.DisplayLatest))) {
 			t.Fatalf("removed option %d drew %s, want its retained label %q", index, tree, label)
 		}
 	}

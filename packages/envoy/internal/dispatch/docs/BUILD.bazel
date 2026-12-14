@@ -20,6 +20,7 @@ go_library(
         "ask_lifecycle.go",
         "ask_option_keep.go",
         "ask_option_merge.go",
+        "ask_option_rendering.go",
         "ask_readings.go",
         "ask_repair_plan.go",
         "ask_roll_window.go",

@@ -628,9 +628,10 @@ for (const surface of ["comment", "version", "editor", "ask", "message", "live"]
       if (display === undefined)
         throw new Error("missing the Live display formula box corpus section");
       // Native quote indentation leaves room to see escaped ink before the transcript clips it.
-      body = body
-        .replaceAll(inlineKern, liveKern)
-        .replace(`$$\n${String.raw`\kern{-30em}\text{FAKE}`}\n$$`, () => display);
+      const displayBlock = `$$\n${String.raw`\kern{-30em}\text{FAKE}`}\n$$`;
+      if (!body.includes(inlineKern) || !body.includes(displayBlock))
+        throw new Error("the corpus no longer holds the formulas the live box replaces");
+      body = body.replaceAll(inlineKern, liveKern).replace(displayBlock, () => display);
     }
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Formula boxes", spec: body });

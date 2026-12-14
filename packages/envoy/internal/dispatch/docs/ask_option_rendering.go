@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -9,9 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+// AskTextRendering is renderer-written text with the grammar it reads in.
 type AskTextRendering struct {
-	Markdown string              `json:"markdown"`
-	Read     pmdoc.RenderingRead `json:"read"`
+	Markdown string
+	Read     pmdoc.RenderingRead
 }
 
 type AskOptionRendering struct {
@@ -20,60 +22,69 @@ type AskOptionRendering struct {
 	Description AskTextRendering
 }
 
-func AskBlockOptionRenderings(markdown, blockID string, stamp *int) ([]AskOptionRendering, error) {
+// AskBlockOptionRenderings reads the native options of each named ask block of a stored version,
+// keyed by block id. A block the version does not hold has no entry.
+func AskBlockOptionRenderings(markdown string, blockIDs []string, stamp *int) (map[string][]AskOptionRendering, error) {
 	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
 		return nil, fmt.Errorf("parse the document: %w", err)
 	}
-	return askOptionRenderings(tree, blockID)
+	return askOptionRenderings(tree, blockIDs)
 }
 
-func (s *Service) AskOptionRenderings(ctx context.Context, artifactID, blockID string) ([]AskOptionRendering, error) {
+// AskOptionRenderings is AskBlockOptionRenderings over the document's current reading, read once
+// for every block. A reading keeps its tree only where the document holds an ask.
+func (s *Service) AskOptionRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string][]AskOptionRendering, error) {
 	read, tree, err := s.readDocumentForAsks(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
 	if tree == nil && read != nil {
 		tree = read.tree
-		if tree == nil {
-			tree, err = pmdoc.ParseRendered(read.markdown, read.math)
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
-	if tree == nil {
-		return nil, fmt.Errorf("%w: the document %s holds no ask block %s", pmdoc.ErrTargetNotFound, artifactID, blockID)
-	}
-	return askOptionRenderings(tree, blockID)
+	return askOptionRenderings(tree, blockIDs)
 }
 
-func askOptionRenderings(tree *pmdoc.Node, blockID string) ([]AskOptionRendering, error) {
-	block, _, err := askBlockToEdit(tree, blockID)
+func askOptionRenderings(tree *pmdoc.Node, blockIDs []string) (map[string][]AskOptionRendering, error) {
+	renderings := make(map[string][]AskOptionRendering, len(blockIDs))
+	if tree == nil {
+		return renderings, nil
+	}
+	blocks, invalid, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
 		return nil, err
 	}
-	var options []AskOptionRendering
-	for _, list := range askBlockLists(block.node) {
-		for _, item := range list.Children {
-			line := item.Children[0]
-			raw := pmdoc.TextContent(line)
-			split := splitOptionText(raw)
-			option := AskOptionRendering{Option: split.option}
-			option.Label, err = optionRangeRendering(line, rawTextOffset(raw, split.labelFrom), rawTextOffset(raw, split.labelTo))
-			if err != nil {
-				return nil, err
-			}
-			if split.option.Description != "" {
-				option.Description, err = optionRangeRendering(line, rawTextOffset(raw, split.descriptionFrom), rawTextOffset(raw, split.descriptionTo))
+	for _, blockID := range blockIDs {
+		block, _, err := editableAskBlock(blocks, invalid, blockID)
+		if errors.Is(err, pmdoc.ErrTargetNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var options []AskOptionRendering
+		for _, list := range askBlockLists(block.node) {
+			for _, item := range list.Children {
+				line := item.Children[0]
+				raw := pmdoc.TextContent(line)
+				split := splitOptionText(raw)
+				option := AskOptionRendering{Option: split.option}
+				option.Label, err = optionRangeRendering(line, rawTextOffset(raw, split.labelFrom), rawTextOffset(raw, split.labelTo))
 				if err != nil {
 					return nil, err
 				}
+				if split.option.Description != "" {
+					option.Description, err = optionRangeRendering(line, rawTextOffset(raw, split.descriptionFrom), rawTextOffset(raw, split.descriptionTo))
+					if err != nil {
+						return nil, err
+					}
+				}
+				options = append(options, option)
 			}
-			options = append(options, option)
 		}
+		renderings[blockID] = options
 	}
-	return options, nil
+	return renderings, nil
 }
 
 func optionRangeRendering(line *pmdoc.Node, from, to int) (AskTextRendering, error) {

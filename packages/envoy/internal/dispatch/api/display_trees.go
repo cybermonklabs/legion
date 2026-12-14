@@ -205,7 +205,13 @@ type shapedAsk struct {
 	Resolution   *askResolutionRead              `json:"resolution,omitempty"`
 }
 
-// Native options cannot share cache keys with their flat row projections.
+// shape rebuilds the shadowing fields from the ask they stand in front of, and registers each of
+// its texts with the request's reader. The texts are texttrees.VisitAskTexts, the one walk this
+// read, the event path and the background fill of the trees all make, and treeField says where
+// each of them lands here: a text the walk gains that this shape has no field for is registered
+// nowhere, which is what the agreement test refuses (ask_texts_test.go). The labels the answer
+// chose are registered beside the walk (registerChosenLabels), since each is an option's label
+// the walk already names, and so are a block ask's options (resolveNativeOptions).
 func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Options = askOptionReads(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
@@ -223,7 +229,8 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 }
 
 // treeField is the field of this read that carries the tree of text, and nil for a text this
-// read shows nowhere.
+// read shows nowhere or whose tree comes from elsewhere: a block ask's option, whose tree its
+// document's option line gives (resolveNativeOptions) rather than its row's flat label.
 func (a *shapedAsk) treeField(text texttrees.AskText) *displaymodel.DisplayTree {
 	switch text.Field {
 	case texttrees.AskQuestionText:
@@ -295,6 +302,9 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
+// newShapedAsk is one ask shaped for a response of its own: a write's answer, which reads the
+// chosen-label renderings and native option lines the write has committed. A read of several
+// asks shapes them through shapedAsks, over the request's own reader.
 func (s *server) newShapedAsk(ctx context.Context, ask model.Ask, trees bool) (shapedAsk, error) {
 	read := shapedAsk{Ask: ask}
 	reader := s.readDisplayTrees(ctx, trees)
@@ -963,10 +973,13 @@ func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree 
 	return &displaymodel.AskAnswerWithTree{AskAnswer: *answer}
 }
 
+// registerChosenLabels gives answer the tree of each label it chose (displayTreeReader.chosenLabels).
 func registerChosenLabels(reader *displayTreeReader, askID string, answer *displaymodel.AskAnswerWithTree) {
 	if reader == nil || answer == nil || len(answer.Selected) == 0 {
 		return
 	}
 	answer.SelectedTrees = make([]displaymodel.DisplayTree, len(answer.Selected))
-	reader.chosenLabels(askID, answer.AskAnswer, answer.SelectedTrees)
+	reader.chosenLabels(reader.mode, askID, answer.AskAnswer, func(index int, tree json.RawMessage) {
+		answer.SelectedTrees[index] = displaymodel.DisplayTree(tree)
+	})
 }
