@@ -2869,15 +2869,17 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: nine waits run under the one context it
+	// stopHTTPGrace bounds the first part of the stop: eight waits run under the one context it
 	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
-	// HTTP server's shutdown, the consumer deletes still in flight, the census's commit and
-	// acknowledgement of a batch it counted (censusStore.drain), the session-consumer drain, the
+	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain, the
 	// wait for a self-health rebuild still running (loops.monitorDone), the wait for each KV
 	// bucket pass still running (loops.kvLoopsDone) and the wait for role handovers
 	// (roleKeepGuards.await). The last three are the ones that most plausibly spend it on a loaded
-	// node, so whoever sizes this number reads them too.
+	// node, so whoever sizes this number reads them too. The census's wait for its record
+	// (censusStore.drain), between the consumer deletes and the session-consumer drain, is not
+	// bounded by it: it takes milliseconds where nothing fails, and stopListener names how else it
+	// ends.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -2940,8 +2942,10 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		parts.stopWakes()
 	}
 	// The census sends no fetch from here on. A fetch in flight takes no context and returns
-	// within a third of the durable's PinnedTTL and a second, so nothing below waits for it: it
-	// holds nothing the census counted, and the batch it returns is left for the next holder.
+	// within a third of the durable's PinnedTTL and a second: it holds nothing the census counted,
+	// the batch it returns is left for the next holder, and nothing below waits for it unless the
+	// census owes the record of a batch whose commit could not be made, which it makes once that
+	// fetch has returned (censusStore.drain).
 	parts.census.stopCounting()
 	parts.handovers.end()
 
@@ -2978,11 +2982,16 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	// consumer for the sweep, and one started after the drain below would reach a closed
 	// connection.
 	parts.delivery.awaitDeletes(shutdownCtx)
-	// A batch the census counted before the stop is committed and acknowledged before the
-	// connections that carry its acknowledgements and its commit drain, so the listener that takes
-	// the count next counts none of it. It waits within what is left of the HTTP stop's budget;
-	// past it the stop goes on, and that batch counts again through the next holder.
-	parts.census.drain(shutdownCtx)
+	// The census records what it owes before the connections that carry its acknowledgements and
+	// its commits drain: a batch it counted before the stop is committed and acknowledged, and the
+	// messages of a batch whose commit could not be made are recorded, so the listener that takes
+	// the count next counts none of them. The wait is not bounded by the HTTP stop's budget. It
+	// ends once that record lands; once the census no longer holds the count, by the pin rule it
+	// already keeps, as after a pause longer than the pin or a move of the census consumer's
+	// leader, where the next holder counts those messages again; or when the platform kills the
+	// process. The steps after it share what is left of the budget, which it spends only where a
+	// commit keeps failing.
+	parts.census.drain()
 	// The session-consumer connection carries the consumer calls registrations make, which the HTTP
 	// server has stopped serving, the relays' acks and the census's, which its drain lets reach the
 	// server, within what is left of the HTTP stop's budget.

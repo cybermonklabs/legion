@@ -360,9 +360,12 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// The socket is a pending producer of census records from its admission, before its upgrade,
 	// until it has written its records or ended with none; the deferred leave runs once read has
-	// returned, after end's closed record.
+	// returned, after end's closed record, and the test build then says so (socketLeft).
 	s.records.join()
-	defer s.records.leave()
+	defer func() {
+		s.records.leave()
+		s.records.socketLeft(socket.pairing)
+	}()
 	defer s.release(socket)
 	conn, err := s.upgrader.Upgrade(s.records.upgradeWriter(w), r, nil)
 	if err != nil {
