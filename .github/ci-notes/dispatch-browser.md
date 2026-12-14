@@ -1195,14 +1195,15 @@ slower one, the 220.5 s run. The added time is the row's own loads: six warm-up 
 counted pairs, each page sent to a blank page once read, which is the measurement the row needs,
 so shard 2's bound rises rather than the row shrinking.
 
-The bounds are provisional until GitHub measures the split at the pushed source.
+The bounds are provisional until a census of `main`'s two chromium-alone legs, as the census above reads the unsharded leg, replaces the derivation below.
 The same-Job calibration above scales to GitHub by the unsharded leg's longest run there, the 333 s of job 151060783510 of run 49107222212 in the census above, over the faster of the calibration's two main runs, the 243.6 s of run 20261213T150300Z: 333 / 243.6 = 1.367.
 Taking the longest leg rather than the median, and the faster main run rather than the slower, each makes the ratio larger.
 Shard 1's maximum, 170.3 s in run 20261213T150300Z, gives 170.3 x 1.367 = 232.8 s; plus 15 per cent is 267.7 s, rounded up to 5 minutes.
 Shard 2's maximum without the timing row, the 220.5 s of run 20261213T150300Z less that run's 20.0 s of the row, gives (220.5 - 20.0) x 1.367 = 274.1 s, and the row's longest after its change, over the legs of runs 49115966595 and 49119511399, adds 63.0 s: 337.1 s; plus 15 per cent is 387.7 s, rounded up to 7 minutes.
 Both exceed the rule's two-minute floor.
-GitHub's own reading of each leg at this branch, in run 49194146618 at 380084a2 with `lane:dispatch_browser`: chromium-alone-shard-1's browser step took 192 s (job 151342916254) and chromium-alone-shard-2's took 242 s (job 151342916273), 220.8 s and 278.3 s with 15 per cent, inside 5 and 7 minutes.
-Each is one run, under the derivation's 232.8 s and 337.1 s, so the bounds stay the derivation's.
+GitHub's readings of each leg in this pull request's runs, with `lane:dispatch_browser`: in run 49194146618 at 380084a2, chromium-alone-shard-1's browser step took 192 s (job 151342916254) and chromium-alone-shard-2's took 242 s (job 151342916273); in run 49203920327 at d71e22c7, 206 s (job 151380360438) and 276 s (job 151380360245).
+With 15 per cent the larger readings are 236.9 s and 317.4 s, inside 5 and 7 minutes.
+Each reading is one run under the derivation's 232.8 s and 337.1 s, so the bounds stay the derivation's.
 Both targets retain `long`, 900 s, above their step bounds, so a hung browser step fails by name before Bazel's timeout.
 The other legs keep 141 x 1.15 = 162 s -> 3 min and `moderate`, 300 s.
 
@@ -1350,7 +1351,7 @@ this step wrote into the checkout would leave it dirty afterwards. The blob repo
 goes beside the list reporter's output, so a green run reports what it ran too.
 
 The two chromium-alone steps have provisional bounds of 5 and 7 minutes, derived from their measured walls, the same-Job calibration scaled to the unsharded leg's longest run on GitHub and, for shard 2, the Dismissed timing row's longest run after its change, in [the alone job's budget](#alone-budget).
-GitHub must measure both legs at the pushed source before those estimates become GitHub measurements.
+A census of `main`'s two legs replaces that derivation.
 The other legs retain their 3-minute bounds from the measured maximum of 141 s.
 
 ## Alone blobs

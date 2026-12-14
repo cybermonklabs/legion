@@ -54,7 +54,7 @@ import { blockControl, documentEditor, expectMark, openSpec, placeCaret } from "
 import { frameAndTask } from "./focus";
 import { settledValue } from "./settled";
 import { median } from "./shard-split";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** The paragraph the other reader edits in the comparison row, above every mark. */
@@ -525,11 +525,19 @@ async function heldPicture(page: Page, issueKey: string, slug: string) {
  *  /api/v1/issues/<key>/asks`, `ownerAsksQueryOptions`), held until `release` and then handed on
  *  `QUIET_FRAMES + 1` frames later: after the page's reports went quiet, so the cards draw while
  *  the row settles the editor's box. A request the page makes after `release` goes on at once.
- *  `requested` counts the reads held. */
+ *  `requested` counts the reads held. `drawn` waits until the page has what the release set off:
+ *  each held read answered, the answer card of each of `decisions`, and each card's own read of
+ *  its ask (`GET /api/v1/asks/<id>`). */
 async function heldAsks(page: Page, issueKey: string) {
   const { promise, resolve } = Promise.withResolvers<void>();
   let requested = 0;
+  let answered = 0;
   let released = false;
+  const askReads = new Set<string>();
+  page.on("response", (response) => {
+    const { pathname } = new URL(response.url());
+    if (released && /^\/api\/v1\/asks\/[^/]+$/.test(pathname)) askReads.add(pathname);
+  });
   await page.route(
     (url) => url.pathname === `/api/v1/issues/${issueKey}/asks`,
     async (route) => {
@@ -547,6 +555,8 @@ async function heldAsks(page: Page, issueKey: string) {
         }
       }, QUIET_FRAMES + 1);
       await route.continue();
+      await route.request().response();
+      answered += 1;
     }
   );
   return {
@@ -555,6 +565,20 @@ async function heldAsks(page: Page, issueKey: string) {
       resolve();
     },
     requested: () => requested,
+    drawn: async (decisions: readonly Locator[]) => {
+      await expect
+        .poll(() => answered, { message: "every held read of the asks was answered" })
+        .toBe(requested);
+      for (const decision of decisions) {
+        await expect(
+          decision.locator("[data-ask-card]"),
+          "the decision's answer card"
+        ).toBeVisible();
+      }
+      await expect
+        .poll(() => askReads.size, { message: "each card read its ask" })
+        .toBeGreaterThanOrEqual(decisions.length);
+    },
   };
 }
 
@@ -707,6 +731,10 @@ for (const { label, viewport } of WIDTHS) {
         }) => {
           test.setTimeout(240_000);
           await page.addInitScript(checkReports);
+          // The editor's handle, for the caret steps' report of a click that entered no decision.
+          await page.addInitScript(() => {
+            window.__dispatchEditorHandles = new WeakMap();
+          });
           await createProject({ key: "CORE", name: "CORE" });
           const has = (text: string) => (document.blocks as readonly string[]).includes(text);
           const issue = await createIssue({
@@ -716,7 +744,8 @@ for (const { label, viewport } of WIDTHS) {
           });
           const loads = await heldPicture(page, issue.key, "p1-png");
           const inserted = await heldPicture(page, issue.key, "p2-png");
-          const asks = has("Between the decisions") ? await heldAsks(page, issue.key) : undefined;
+          const decides = has("Between the decisions");
+          const asks = decides ? await heldAsks(page, issue.key) : undefined;
           const font = Promise.withResolvers<void>();
           const fontRequested = Promise.withResolvers<void>();
           if (shape === "font") {
@@ -767,14 +796,20 @@ for (const { label, viewport } of WIDTHS) {
           );
           const height = async () =>
             (await settledValue("editor box", () => editor.boundingBox()))?.height ?? Number.NaN;
-          const read = async (what: "fresh" | "places") => {
-            // Retrying after the explicit settle could hide a missing publication.
-            const places = await page.evaluate(
-              (which) => (window as unknown as CheckWindow).placementChecks[which](),
-              what
-            );
-            if (places === null) throw new Error("no report yet");
-            return places;
+          // One task reads the last report, a full read and the editor's height, so no change can
+          // land between them. Retrying after the explicit settle could hide a missing publication.
+          const readNow = async () => {
+            const now = await editor.evaluate((element) => {
+              const checks = (window as unknown as CheckWindow).placementChecks;
+              return {
+                fresh: checks.fresh(),
+                places: checks.places(),
+                root: element.getBoundingClientRect().height,
+              };
+            });
+            const { fresh, places, root } = now;
+            if (fresh === null || places === null) throw new Error("no report yet");
+            return { fresh, places, root };
           };
           const loaded = (name: string) =>
             expect
@@ -787,7 +822,37 @@ for (const { label, viewport } of WIDTHS) {
           const folded = editor.locator("h2", { hasText: "Folded" });
           const hidden = editor.locator("p", { hasText: "Hidden one" });
           const decision = (id: string) => editor.locator(`[data-dispatch-ask-block="${id}"]`);
-          const every: Record<string, () => Promise<void>> = {
+          const decisions = [decision("first"), decision("second")];
+          // A click whose caret entered no decision fails with what the page and ProseMirror
+          // hold, which tells a click ProseMirror never read from one it read and lost.
+          const enterDecision = async (id: string, question: string) => {
+            await decision(id).getByText(question).click();
+            try {
+              await expect(decision(id)).toHaveAttribute("data-dispatch-ask-editing", "true");
+            } catch (error) {
+              const held = await editor.evaluate((element) => {
+                const describe = (node: Node | null | undefined) =>
+                  node === null || node === undefined
+                    ? null
+                    : `${node.nodeName} ${node.textContent?.slice(0, 40) ?? ""}`;
+                const selection = element.ownerDocument.getSelection();
+                return {
+                  active: describe(element.ownerDocument.activeElement),
+                  page:
+                    selection === null
+                      ? null
+                      : { node: describe(selection.focusNode), offset: selection.focusOffset },
+                  proseMirror:
+                    window.__dispatchEditorHandles?.get(element)?.view.state.selection.toJSON() ??
+                    null,
+                };
+              });
+              throw new Error(`the caret entered no ${id} decision: ${JSON.stringify(held)}`, {
+                cause: error,
+              });
+            }
+          };
+          const every = {
             "an edit of its own joins two paragraphs": async () => {
               await placeCaret(page, "before", "Join me");
               await page.keyboard.press("Backspace");
@@ -831,12 +896,13 @@ for (const { label, viewport } of WIDTHS) {
               await loaded("p2");
             },
             "the caret moves into the first decision": async () => {
-              await decision("first").getByText("First question?").click();
-              await expect(decision("first")).toHaveAttribute("data-dispatch-ask-editing", "true");
+              if (asks === undefined) throw new Error("the document holds no decision");
+              await asks.drawn(decisions);
+              await reportsSettled(page);
+              await enterDecision("first", "First question?");
             },
             "the caret moves into the second decision": async () => {
-              await decision("second").getByText("Second question?").click();
-              await expect(decision("second")).toHaveAttribute("data-dispatch-ask-editing", "true");
+              await enterDecision("second", "Second question?");
               await expect(decision("first")).not.toHaveAttribute(
                 "data-dispatch-ask-editing",
                 "true"
@@ -880,9 +946,10 @@ for (const { label, viewport } of WIDTHS) {
                 ROW_FACE
               );
             },
-          };
+          } satisfies Record<string, () => Promise<void>>;
+          type Step = keyof typeof every;
           // Each event runs where its document holds what it acts on.
-          const holds: Record<string, boolean> = {
+          const holds: Record<Step, boolean> = {
             "an edit of its own joins two paragraphs": has("Join me"),
             "a fold closes": has("## Folded"),
             "the fold opens": has("## Folded"),
@@ -890,19 +957,19 @@ for (const { label, viewport } of WIDTHS) {
             "a picture loads": pictured,
             "an agent's edit inserts a block with a picture": has("Peer anchor words"),
             "the inserted block's picture loads": has("Peer anchor words"),
-            "the caret moves into the first decision": has("Between the decisions"),
-            "the caret moves into the second decision": has("Between the decisions"),
-            "each decision's ask arrives after the page's reports went quiet":
-              has("Between the decisions"),
+            "the caret moves into the first decision": decides,
+            "the caret moves into the second decision": decides,
+            "each decision's ask arrives after the page's reports went quiet": decides,
             "the worker redraws a diagram": shape === "long",
             "the page's font arrives": shape === "font",
           };
+          const steps = Object.keys(every) as Step[];
           const order = seededOrder(
-            Object.keys(every).filter((name) => holds[name]),
+            steps.filter((name) => holds[name]),
             seed
           );
           // A step that needs another's result runs after it, wherever the seed put it.
-          for (const [needs, step] of [
+          const needs: readonly (readonly [Step, Step])[] = [
             ["a fold closes", "the fold opens"],
             [
               "an agent's edit inserts a block with a picture",
@@ -913,9 +980,10 @@ for (const { label, viewport } of WIDTHS) {
               "each decision's ask arrives after the page's reports went quiet",
               "the caret moves into the first decision",
             ],
-          ] as const) {
-            const a = order.indexOf(needs);
-            const b = order.indexOf(step);
+          ];
+          for (const [first, then] of needs) {
+            const a = order.indexOf(first);
+            const b = order.indexOf(then);
             if (a >= 0 && b < a) [order[a], order[b]] = [order[b], order[a]];
           }
           // The caret's second move hides the first decision's options as it shows the second's
@@ -927,18 +995,18 @@ for (const { label, viewport } of WIDTHS) {
           }
           console.log(`placements: ${shape} ${label} seed=${seed} order: ${order.join(" | ")}`);
           for (const [index, name] of order.entries()) {
-            const before = await read("fresh");
+            const before = (await readNow()).fresh;
             const rootBefore = await height();
             await every[name]();
             await reportsSettled(page);
-            const rootAfter = await height();
+            await height();
+            // The asks step judges the cards it let in, which draw while the box settles.
+            if (name === "each decision's ask arrives after the page's reports went quiet") {
+              if (asks === undefined) throw new Error("the document holds no decision");
+              await asks.drawn(decisions);
+            }
             await reportsSettled(page);
-            // One task reads both, so no change can land between the last report and the read.
-            const { after, places } = await page.evaluate(() => {
-              const checks = (window as unknown as CheckWindow).placementChecks;
-              return { after: checks.fresh(), places: checks.places() };
-            });
-            if (after === null || places === null) throw new Error("no report yet");
+            const { fresh: after, places, root: rootAfter } = await readNow();
             const differ = differences(places, after);
             const moved = movedPlaces(before, after);
             console.log(

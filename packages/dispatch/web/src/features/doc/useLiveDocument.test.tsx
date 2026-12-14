@@ -390,7 +390,7 @@ test("H14: successful and failed refetches leave the built editor and connection
   expect(f.readText).toHaveBeenCalledTimes(5);
 });
 
-test("H15: losing and recovering the socket keeps the editor and pending edits reach the waiter", async () => {
+test("H15: losing and recovering the socket keeps the editor and its pending reports", async () => {
   const f = fixture();
   const { result } = f.render();
   await flush();
