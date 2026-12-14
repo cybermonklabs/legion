@@ -413,13 +413,14 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	}
 
 	// child-closed and child-status in each change. A child that left the workflow (leave) names its
-	// open pull request and each issue under it that is not done; a child of a lingering tree that
+	// open pull requests and each issue under it that is not done; a child of a lingering tree that
 	// closed at its merge (closeMerged) names nothing more.
 	child := r.key(110)
-	left := texts.LeftBehind{OpenPullRequest: fmt.Sprintf("%s#%d", r.repo, 300+r.n),
+	left := texts.LeftBehind{OpenPullRequests: []string{fmt.Sprintf("%s#%d", r.repo, 300+r.n)},
 		UnderNotDone: []texts.NotDoneIssue{{Key: r.key(117), Status: []string{"in_progress", "todo"}[r.n-1]}, {Key: r.key(118), Status: "backlog"}}[:r.n]}
 	leftWant := func(pairs ...any) map[string]string {
-		want := goldenWant(append(pairs, "open_pull_request", left.OpenPullRequest, "under_not_done#", len(left.UnderNotDone))...)
+		want := goldenWant(append(pairs, "open_pull_requests", left.OpenPullRequests, "open_pull_requests#", len(left.OpenPullRequests),
+			"under_not_done#", len(left.UnderNotDone))...)
 		for i, issue := range left.UnderNotDone {
 			want[fmt.Sprintf("under_not_done[%d].key", i)] = issue.Key
 			want[fmt.Sprintf("under_not_done[%d].status", i)] = issue.Status
@@ -761,7 +762,7 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 			Idle:               record.StateCount{Count: 1, Oldest: &idleAt},
 			WaitOnlyForSlot:    record.StateCount{Count: r.n, Oldest: &waitSlotAt},
 			StartedWithoutSlot: record.StateCount{Count: 1 + r.n, Oldest: &noSlotAt},
-			BelowFirstWaiting:  record.BelowFirstWaiting{Count: 2 + r.n, First: r.key(205)},
+			BelowFirstWaiting:  &record.BelowFirstWaiting{Count: 2 + r.n, First: r.key(205)},
 		}}
 		b.notice(r, "tick", ctl, admit.TickNotice(project, held, blocked, silent, slots),
 			goldenWant("issue", project, "held#", len(held), "blocked#", len(blocked), "silent#", len(silent),
@@ -910,10 +911,11 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 				Running: []record.RunningStep{{Phase: phase.Testing, Role: claim.RoleTester}}},
 			{Key: r.key(232), Tree: root, Phase: phase.Admitted, Status: "todo"},
 		}
-		requests := map[string]record.PullRequest{root: {Repo: r.repo, Number: 900 + r.n, State: record.PullRequestMerged}}
+		requests := map[string][]record.PullRequest{root: {{Repo: r.repo, Number: 900 + r.n, State: record.PullRequestMerged}}}
 		b.notice(r, "stopped", ctl, admit.TreeStalledNotice(root, record.TreeQuiet{Quiet: time.Duration(5+r.n) * time.Hour}, members, requests, nil),
-			goldenWant("issue", root, "members[0].key", root, "members[0].phase", phase.Reviewing, "members[0].pull_request",
-				texts.PullRequestRef(r.repo, 900+r.n), "members[1].key", r.key(231), "members[1].phase", phase.Testing))
+			goldenWant("issue", root, "members[0].key", root, "members[0].phase", phase.Reviewing, "members[0].pull_requests#", 1,
+				"members[0].pull_requests[0].pull_request", texts.PullRequestRef(r.repo, 900+r.n),
+				"members[0].pull_requests[0].state", string(record.PullRequestMerged), "members[1].key", r.key(231), "members[1].phase", phase.Testing))
 		// A member of two running steps of roles the deployment defines names both, and a member held
 		// for its stopped task names the role of the step the stop ended, which is no running step.
 		stepped := r.key(233)
@@ -924,10 +926,11 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 				Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
 		}
 		stoppedSteps := map[string]claim.Role{r.key(234): claim.RoleTester}
-		open := map[string]record.PullRequest{stepped: {Repo: r.repo, Number: 910 + r.n, State: record.PullRequestOpen}}
+		open := map[string][]record.PullRequest{stepped: {{Repo: r.repo, Number: 910 + r.n, State: record.PullRequestOpen}}}
 		b.notice(r, "steps", ctl, admit.TreeStalledNotice(stepped, record.TreeQuiet{Quiet: time.Duration(5+r.n) * time.Hour}, steps, open, stoppedSteps),
-			goldenWant("issue", stepped, "members[0].key", stepped, "members[0].phase", phase.Step, "members[0].pull_request",
-				texts.PullRequestRef(r.repo, 910+r.n), "members[0].turns", []string{"checker", "linter"},
+			goldenWant("issue", stepped, "members[0].key", stepped, "members[0].phase", phase.Step, "members[0].pull_requests#", 1,
+				"members[0].pull_requests[0].pull_request", texts.PullRequestRef(r.repo, 910+r.n),
+				"members[0].pull_requests[0].state", string(record.PullRequestOpen), "members[0].turns", []string{"checker", "linter"},
 				"members[1].key", r.key(234), "members[1].phase", phase.Held, "members[1].turns", []string{string(claim.RoleTester)}))
 	}
 	{
@@ -1299,7 +1302,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		ref := texts.PullRequestRef(r.repo, number)
 		why := []record.ConflictWhy{record.ConflictCheckNotGreen, record.ConflictRequiresCurrent}[r.n-1]
 		at := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
-		pull := r.repo
+		pull := record.PullRequest{Repo: r.repo}
 		ask := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: head, Base: base,
 			Phase: at, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardAsk, "ask", claim.RoleImplementer, issue, ask.Record(issue, pull),

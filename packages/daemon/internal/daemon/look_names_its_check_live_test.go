@@ -74,7 +74,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		report := l.report(tester)
 		report["commit"] = stepRecordsHead
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
-		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
+		if err := apiRefused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
 		}
 		got := state()

@@ -597,7 +597,7 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		}); err != nil || link == nil || link.Refused != record.LinkRefusedUnserved {
 			t.Fatalf("the link to acme/gadgets#5 = %+v, %v; want it refused as unserved", link, err)
 		}
-		if told := len(noticeReasons(t, rig.pool, "pr-holds-close")); told != 1 {
+		if told := len(noticePayloads(t, rig.pool, "pr-holds-close")); told != 1 {
 			t.Errorf("the architect was sent %d notices that the link holds the close, want one over two passes", told)
 		}
 		merge := intake.PullRequestMerged{Repo: "acme/widgets", Number: 86, MergeSHA: "merge-own", HeadSHA: "code"}
@@ -959,16 +959,16 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 				if err := o.pullRequestBranchRead(ctx, row, read.(record.PullRequestBranchRead)); err != nil {
 					t.Fatalf("read CAPTURE-2's branches after the close of acme/deploy#86: %v", err)
 				}
-				if told := noticeReasons(t, rig.pool, "pr-closed-unmerged"); len(told) != 0 {
-					t.Fatalf("the architect was sent %q at the close of acme/deploy#86, want nothing: CAPTURE-2's merge is in hand and waits for the boot", told)
+				if told := noticePayloads(t, rig.pool, "pr-closed-unmerged"); len(told) != 0 {
+					t.Fatalf("the architect was sent %v at the close of acme/deploy#86, want nothing: CAPTURE-2's merge is in hand and waits for the boot", told)
 				}
 			},
 			after: func(t *testing.T, pool *store.Pool) {
 				if got := linkedIssue(t, pool, "CAPTURE-2").Phase; got != phase.Verifying {
 					t.Fatalf("CAPTURE-2 stands in %s after the boot, want verifying: the one pull request of its set left open closed, so its merge moves it on", got)
 				}
-				if told := noticeReasons(t, pool, "pr-closed-unmerged"); len(told) != 0 {
-					t.Fatalf("the architect was sent %q, want no close unmerged told: CAPTURE-2's merge moved it on", told)
+				if told := noticePayloads(t, pool, "pr-closed-unmerged"); len(told) != 0 {
+					t.Fatalf("the architect was sent %v, want no close unmerged told: CAPTURE-2's merge moved it on", told)
 				}
 			},
 		},
@@ -1408,8 +1408,8 @@ func TestLinkedWebhookBootRetriesSavedRefusalsUntilLookupRecovers(t *testing.T) 
 			t.Errorf("pull request after failed retry = %+v, want no row before the lookup answers", pr)
 		}
 	}
-	if told := noticeReasons(t, rig.pool, "pr-holds-close"); len(told) != 0 {
-		t.Errorf("failed lookups sent %q, want no new completed-refusal notice", told)
+	if told := noticePayloads(t, rig.pool, "pr-holds-close"); len(told) != 0 {
+		t.Errorf("failed lookups sent %v, want no new completed-refusal notice", told)
 	}
 	if held := rig.w.repositories.entryOf(linkedDeploy); held.webhookApp == "" || held.readError != "" {
 		t.Errorf("repository diagnostics = %+v, want the webhook failure separate from admission", held)
@@ -1493,8 +1493,8 @@ func TestLinkedWebhookFailedLookupLeavesFreshLinkUnread(t *testing.T) {
 			if pr := linkedRow(t, rig.pool, linkedDeploy, 86); pr != nil {
 				t.Errorf("fresh failed lookup recorded %+v, want no pull request row", pr)
 			}
-			if told := noticeReasons(t, rig.pool, "pr-holds-close"); len(told) != 0 {
-				t.Errorf("fresh failed lookup sent %q, want no completed-refusal notice", told)
+			if told := noticePayloads(t, rig.pool, "pr-holds-close"); len(told) != 0 {
+				t.Errorf("fresh failed lookup sent %v, want no completed-refusal notice", told)
 			}
 		})
 	}
@@ -1578,8 +1578,8 @@ func TestLinkedWebhookDeterministicRefusalsFinishTheirReads(t *testing.T) {
 			if len(links) != 1 || links[0].Refused != record.LinkRefusedUnserved || links[0].ToldAt == nil || links[0].ClearedRead {
 				t.Errorf("deterministically refused link = %+v, want unserved and told", links)
 			}
-			if told := noticeReasons(t, rig.pool, "pr-holds-close"); len(told) != 1 {
-				t.Errorf("deterministic refusal sent %q, want one close-hold notice", told)
+			if told := noticePayloads(t, rig.pool, "pr-holds-close"); len(told) != 1 {
+				t.Errorf("deterministic refusal sent %v, want one close-hold notice", told)
 			}
 			if pr := linkedRow(t, rig.pool, linkedDeploy, 86); pr != nil {
 				t.Errorf("deterministic refusal recorded %+v, want no pull request row", pr)

@@ -210,8 +210,8 @@ func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 
 	engine := readsAfter(conflictConfirmWait + time.Minute)
 	checkersPass(t, pool, engine)
-	toLinter := record.RoleMessage{Role: treeRoleToken(t, key, conflictLinter), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker, toLinter})
+	toLinter := conflictNoticeTold(t, key, conflictLinter, &pr)
+	assertRoleMessages(t, pool, key, []roleTold{toChecker, toLinter})
 	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toLinter.Role || state.Delivered {
 		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it addressed to %s and not delivered", state, toLinter.Role)
 	}
@@ -242,7 +242,7 @@ func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(
 	}
 
 	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait+3*time.Minute), intake.ClaimReady{Issue: key, Role: conflictChecker, Launch: 2})
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
+	assertRoleMessages(t, pool, key, []roleTold{toChecker})
 	if delivers := conflictNoticeRowsDeliver(t, pool, engine); delivers[toChecker.Role] {
 		t.Fatalf("the executor delivers the checker's row queued at its launch 2, want nothing: the checker's step has ended, and the linter's runs")
 	}
@@ -257,7 +257,7 @@ const conflictChecker, conflictLinter claim.Role = "checker", "linter"
 // its task at the checker's step with the checker's phase row, and confirms a conflict that needs
 // no merge (the one required check is green), which queues one conflict notice, to the checker
 // (conflictNoticeRole). It answers the pool, the recorded pull request and that notice.
-func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {
+func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, roleTold) {
 	t.Helper()
 	const key = "LEGION-208"
 	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
@@ -268,8 +268,8 @@ func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest,
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: conflictChecker, Claim: "checker-claim", Entry: 1})
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	pr := recordedPR(t, pool, key)
-	toChecker := record.RoleMessage{Role: treeRoleToken(t, key, conflictChecker), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
+	toChecker := conflictNoticeTold(t, key, conflictChecker, &pr)
+	assertRoleMessages(t, pool, key, []roleTold{toChecker})
 	return pool, pr, toChecker
 }
 

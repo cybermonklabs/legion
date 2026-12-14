@@ -3,7 +3,6 @@ package workflow
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -94,7 +93,7 @@ func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T
 
 			approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
 			if len(approved) != 1 || approved[0].Issue != gatedRoot || approved[0].Version != 4 || approved[0].Actor != "user:alice" ||
-				approved[0].Step != record.DesignStepSpec || approved[0].Ref != "dispatch://LEGION-208/spec" || approved[0].Reason != "" {
+				approved[0].Ref != "dispatch://LEGION-208/spec" || approved[0].Reason != "" {
 				t.Fatalf("design-approved notices = %#v, want one of version 4 of the root's spec by user:alice, with no repeated instruction", approved)
 			}
 		})

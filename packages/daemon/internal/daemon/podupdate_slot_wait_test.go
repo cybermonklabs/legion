@@ -48,7 +48,7 @@ func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *
 func TestAStartWhosePodLacksItsSlotAndItsRoleNamesBothSettings(t *testing.T) {
 	t.Parallel()
 	s := &supervision{runtime: podRolesRuntime{lacks: map[claim.Role]string{"checker-2": podUpdatePod, checkerRole: podUpdatePod}}, log: quietLogger()}
-	drift := s.waitingStartDrift(podUpdateIssue, podUpdatePod, []record.WaitingStart{{Role: checkerRole, Slot: "checker-2"}})
+	drift := s.waitingStartDrift(podUpdateIssue, podUpdatePod, []record.WaitingStart{{Role: checkerRole, Slot: "checker-2"}}, podPlanRoles{})
 	want := []string{
 		"start of checker waits for pod " + podUpdatePod + ", built without checker-2, the slot of the claim's agent",
 		"start of checker waits for pod " + podUpdatePod + ", built without checker, the role of its step",

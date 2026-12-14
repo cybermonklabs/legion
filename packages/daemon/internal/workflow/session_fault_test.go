@@ -125,7 +125,7 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			told := noticesOfKind(t, pool, "LEGION-209", row.kind)
 			if len(told) != 1 || told[0].Role != claim.RoleTester || told[0].Phase != phase.Testing || told[0].Reason != "" ||
 				told[0].Session != row.session || (told[0].Detail == "") != (row.detail == "") || !strings.Contains(told[0].Detail, row.detail) ||
-				told[0].Cause != row.cause || told[0].LauncherLookup != row.lookup || told[0].ResumedByID {
+				told[0].Cause != row.cause || told[0].LauncherLookup != row.lookup || (told[0].ResumedByID != nil && *told[0].ResumedByID) {
 				t.Errorf("the architect was told %+v, want one %s of the tester in testing, session %q, detail holding %q, cause %q and lookup %q",
 					told, row.kind, row.session, row.detail, row.cause, row.lookup)
 			}

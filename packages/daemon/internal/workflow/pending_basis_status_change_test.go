@@ -11,12 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // retroAct is the act that ends a step's wait on LEGION-100's request where Dispatch shows
 // LEGION-100 in retro, at the seed's read (judgeBasisRead) or at an event no session made
 // (endPendingOnLeave).
-const retroAct = "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."
+var retroAct = texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}
 
 // Who makes an event of LEGION-100's issue in these tests (ancestorEvent): a person, a session that
 // holds no claim in LEGION-100's tree, which runs, so the daemon sets its status back

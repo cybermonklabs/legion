@@ -110,7 +110,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != noticeSummary(texts.MergeForwardAsk, "LEGION-208") ||
-			!reflect.DeepEqual(delivered[0].payload, ask.Record("LEGION-208", "acme/widgets")) || delivered[0].urgency != texts.Med ||
+			!reflect.DeepEqual(delivered[0].payload, ask.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets", Branch: "legion/LEGION-208", MergeForward: asked})) || delivered[0].urgency != texts.Med ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
 		}
@@ -175,7 +175,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != noticeSummary(texts.MergeForwardLanded, "LEGION-208") ||
-			!reflect.DeepEqual(delivered[0].payload, told.Record("LEGION-208", "acme/widgets")) || delivered[0].urgency != texts.Med ||
+			!reflect.DeepEqual(delivered[0].payload, told.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets"})) || delivered[0].urgency != texts.Med ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
 		}
@@ -202,7 +202,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != noticeSummary(texts.MergeForwardReview, "LEGION-208") ||
-			!reflect.DeepEqual(delivered[0].payload, review.Record("LEGION-208", "acme/widgets")) {
+			!reflect.DeepEqual(delivered[0].payload, review.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets"})) {
 			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
@@ -354,7 +354,7 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != noticeSummary(texts.MergeForwardAsk, "LEGION-208") ||
-			!reflect.DeepEqual(delivered[0].payload, toMerger.Record("LEGION-208", "acme/widgets")) || delivered[0].urgency != texts.Med ||
+			!reflect.DeepEqual(delivered[0].payload, toMerger.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets", Branch: "legion/LEGION-208", MergeForward: asked})) || delivered[0].urgency != texts.Med ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}

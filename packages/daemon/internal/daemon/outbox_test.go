@@ -2210,8 +2210,8 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText},
-		time.Now().Add(-time.Minute)))
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod,
+		Images: []string{askedImage}, Settings: askedSettings, EndsAt: askedEnd}, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 

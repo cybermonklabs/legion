@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The order proofs of the retro row of TestPendingBasisWaitsOnTheAncestorRequest. P stands at
@@ -144,7 +145,7 @@ func (r *personHandoverRig) seedRanAfterStatusWrite(held *outboxHold, run pendin
 		return r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed) == 0
 	})
 	r.waitEndedAfterTheSeed(run, shown)
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, basisEndAct{end: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}}, true, phase.Admitted)
 }
 
 // waitEndedAfterTheSeed reads the state once, after R's seeds have run, and fails if R still
@@ -196,7 +197,7 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T
 	r, run := retroWorld(t, held, []string{"Beehive scale logger", "Rooftop pollinator gardens"})
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
 	r.setStatus(run.parent.Key, "retro")
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, basisEndAct{end: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}}, true, phase.Admitted)
 	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
 	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
 	// its own, so P recorded there says the write is queued. Held, the write cannot run, so a row

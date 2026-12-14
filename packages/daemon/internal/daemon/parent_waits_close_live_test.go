@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The second run seeds the child at merging, then drives the real merge and checks close. Only the
@@ -376,7 +376,7 @@ func (r *parentWaitsCloseLive) noParentEffects(mark int64) {
 			if err := json.Unmarshal(payload, &notice); err != nil {
 				r.t.Fatal(err)
 			}
-			forbidden = notice.Kind == workflow.AwaitingChildrenNoticeKind
+			forbidden = notice.Kind == texts.AwaitingChildren
 		case record.OutboxKindStateChange:
 			var change record.StateChange
 			if err := json.Unmarshal(payload, &change); err != nil {

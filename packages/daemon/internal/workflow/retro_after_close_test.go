@@ -1846,7 +1846,7 @@ func (h *hourAfterRetros) architectAt(t *testing.T, state, suspendedBy string, w
 		return
 	}
 	if _, err := h.pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at) values ($1, $2, $3, now())`,
-		token, supervise.RetroWakeTaskID("outbox-delivery:wake"), retroArchitectWakeTask(token)); err != nil {
+		token, supervise.RetroWakeTaskID("outbox-delivery:wake"), retroArchitectWakeTask("LEGION-208", token)); err != nil {
 		t.Fatalf("seed the task of the retro's wake on the root architect's claim: %v", err)
 	}
 }

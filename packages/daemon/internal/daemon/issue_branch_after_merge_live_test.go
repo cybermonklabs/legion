@@ -316,7 +316,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	if err := reportsAt(outcome, merged.head, id, version); err != nil {
 		failures = append(failures, err.Error())
 	}
-	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
+	if err := apiRefused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
 		failures = append(failures, err.Error())
 	}
 	if stands != phase.Implementing {

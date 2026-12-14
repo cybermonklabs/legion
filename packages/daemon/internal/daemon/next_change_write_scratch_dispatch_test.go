@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -337,12 +338,17 @@ func (r *nextChangeWriteRig) movedNothing(what string) {
 func (r *nextChangeWriteRig) reentryTold() []string {
 	t := r.t
 	t.Helper()
-	reason := workflow.ChildReenteredNotice(r.child, r.root).Reason
+	want := workflow.ChildReenteredNotice(r.child, r.root)
+	reentered := func(payload []byte) bool {
+		var notice texts.ChildStatusRecord
+		return json.Unmarshal(payload, &notice) == nil && notice.Kind == want.Kind && notice.Issue == want.Issue &&
+			notice.Change == want.Change && notice.Tree == want.Tree
+	}
 	var told []string
 	for _, key := range []string{r.root, r.child} {
 		for _, published := range r.architectNotices(key, "child-status") {
-			if published.Payload == reason {
-				told = append(told, "published to "+key+"'s architect: "+reason)
+			if reentered([]byte(published.Payload)) {
+				told = append(told, "published to "+key+"'s architect: "+published.Payload)
 			}
 		}
 	}
@@ -356,11 +362,8 @@ func (r *nextChangeWriteRig) reentryTold() []string {
 		if err := rows.Scan(&payload); err != nil {
 			t.Fatalf("read a notice the outbox holds for %s: %v", r.child, err)
 		}
-		var notice struct {
-			Reason string `json:"reason"`
-		}
-		if json.Unmarshal(payload, &notice) == nil && notice.Reason == reason {
-			told = append(told, "queued: "+reason)
+		if reentered(payload) {
+			told = append(told, "queued: "+string(payload))
 		}
 	}
 	if err := rows.Err(); err != nil {

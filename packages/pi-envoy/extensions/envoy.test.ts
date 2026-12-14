@@ -11009,7 +11009,8 @@ console.log(JSON.stringify(args));
         await envoyExtension(fixture.pi);
         const shownIds = (): (string | undefined)[] =>
           fixture.messages.map(
-            (message) => (decode(message) as { envoy?: { id?: string } }).envoy?.id
+            (message) =>
+              (decode(splitWordsBlocks(message).head) as { envoy?: { id?: string } }).envoy?.id
           );
         envoyPluginInterface().roleClaim.controllerProcess = controller;
         // The daemon's read-back with the controller's grant (pi-legion's controller session sets
@@ -11119,7 +11120,9 @@ console.log(JSON.stringify(args));
         agent.push(controllerFrames.unmarked);
         agent.push(controllerFrames.person);
         await shown.promise;
-        const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
+        const first = decode(splitWordsBlocks(fixture.messages[0] ?? "").head) as {
+          envoy?: { id?: string };
+        };
         expect(first.envoy?.id).toBe(served ? "evt-person" : "evt-unmarked");
         expect(asked).toEqual(["legion-outbox:999", undefined]);
         if (!served) expect(fixture.messages[0]).toContain("an older daemon's tick");
@@ -11214,7 +11217,9 @@ console.log(JSON.stringify(args));
       agent.push(controllerFrames.person);
       await shown.promise;
       expect(asked).toEqual(row.controller ? ["legion-outbox:1"] : []);
-      const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
+      const first = decode(splitWordsBlocks(fixture.messages[0] ?? "").head) as {
+        envoy?: { id?: string };
+      };
       expect(first.envoy?.id).toBe(row.first);
       if (row.first !== "evt-person") expect(fixture.messages[0]).toContain(String(notice.reason));
     });
@@ -11295,7 +11300,9 @@ console.log(JSON.stringify(args));
         );
         relayed.push(controllerFrames.person);
         await shown.promise;
-        const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
+        const first = decode(splitWordsBlocks(fixture.messages[0] ?? "").head) as {
+          envoy?: { id?: string };
+        };
         expect(first.envoy?.id).toBe(controller ? "evt-person" : "evt-run-watched");
       }
     );

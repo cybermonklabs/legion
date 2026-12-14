@@ -200,8 +200,8 @@ func TestPodUpdateSendsTheSameMessageToEveryRole(t *testing.T) {
 		if !asked {
 			t.Fatalf("the %s was asked nothing, want one ask", role)
 		}
-		if !reflect.DeepEqual(ask.Record(podUpdateIssue), told[roles[0]].Record(podUpdateIssue)) {
-			t.Errorf("the %s received a different update record:\n%+v", role, ask.Record(podUpdateIssue))
+		if !reflect.DeepEqual(ask, told[roles[0]]) {
+			t.Errorf("the %s received a different update record:\n%+v", role, ask)
 		}
 	}
 }

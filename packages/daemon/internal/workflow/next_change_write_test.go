@@ -119,7 +119,7 @@ func (r *waitRig) movedNothing(key string, before changeStanding, event intake.D
 	if after := r.standing(key); !reflect.DeepEqual(after, before) {
 		r.t.Fatalf("%s after the event of its change's own todo = %+v, want it as it stood, %+v", key, after, before)
 	}
-	reentry := ChildReenteredNotice(key, waitRoot)
+	reentry := reentryNotice(r.t, key)
 	if slices.ContainsFunc(noticesOfKind(r.t, r.pool, key, "child-status"), func(n record.Notice) bool { return reflect.DeepEqual(n, reentry) }) {
 		r.t.Fatalf("the child-status notices of %s hold its re-entry, want none: nothing re-entered", key)
 	}
@@ -129,6 +129,17 @@ func (r *waitRig) movedNothing(key string, before changeStanding, event intake.D
 	if got := r.matchedAt(event.WriteID); got != event.Seq {
 		r.t.Fatalf("the identity %s is matched at %d, want the event's sequence %d", event.WriteID, got, event.Seq)
 	}
+}
+
+// reentryNotice is the child-status notice of key's re-entry under waitRoot as the outbox holds it
+// (ChildReenteredNotice).
+func reentryNotice(t *testing.T, key string) record.Notice {
+	t.Helper()
+	notice, err := record.NoticeOf(ChildReenteredNotice(key, waitRoot))
+	if err != nil {
+		t.Fatalf("the re-entry notice of %s: %v", key, err)
+	}
+	return notice
 }
 
 // startedChange is the rig's key merged and on the next change a failed after-merge check started
@@ -509,7 +520,7 @@ func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 		t.Fatalf("%s after the unmatched event = %+v, want main's re-entry: generation %d at admitted with todo, no change open, readmitted by the event at %d",
 			waitChild, got, changeGeneration+1, event.Seq)
 	}
-	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, append(told, ChildReenteredNotice(waitChild, waitRoot))) {
+	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, append(told, reentryNotice(t, waitChild))) {
 		t.Fatalf("the child-status notices of %s = %+v, want the start's, then main's one re-entry notice", waitChild, notices)
 	}
 	warned := logLines(t, &logged, slog.LevelWarn, "keeps no identity")

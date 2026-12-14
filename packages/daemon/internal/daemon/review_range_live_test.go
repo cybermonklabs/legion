@@ -211,7 +211,7 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	}
 	r.note("cleared phases.reviewed_head of %s's reviewer; it now reads \"\"", issue.key)
 	task = r.roundTwo(issue, issue.second)
-	r.namesNoCommit("the control's reviewer task of round 2", task)
+	r.namesCommit("the control's reviewer task of round 2", task, "none")
 	r.note("the task names ` %s: none.` just before its entry", reviewround.CommitLabel)
 }
 
@@ -309,7 +309,7 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string 
 	t := r.t
 	moved := head != issue.first
 	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
-	implementer.awaitPrompt("Phase: implementing.")
+	implementer.awaitPhasePrompt(phase.Implementing)
 	if moved {
 		r.pulls.head(issue.key, head)
 		r.publishPushOf(issue.key, issue.first, head)
@@ -330,13 +330,13 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string 
 		t.Fatalf("the head the record holds for %s in round 2 = %q, want %s", issue.key, got, head)
 	}
 	r.note("the implementer completed at %s naming %s; read back: %s is in testing, its pull request at %s", head, implement.line, issue.key, head)
-	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.version))
+	issue.tester.awaitPhasePrompt(phase.Testing, handoffLine("implement", implement.version))
 	test := r.pass(issue, 2)
 	if moved {
 		issue.reviewer = r.relaunchClaimant(issue.reviewer)
 		r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
 	}
-	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
+	issue.task = issue.reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine("test", test.version)).Message
 	r.note("round 2: the reviewer's shim of generation %d was prompted: %q", issue.reviewer.generation, issue.task)
 	return issue.task
 }

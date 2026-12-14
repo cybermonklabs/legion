@@ -209,13 +209,13 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 		applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "version-4", intake.DispatchArtifact{
 			Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
 
-		closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
-		assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
-			{Role: treeRoleToken(t, "LEGION-208", claim.RolePlanner), Body: closed},
-			{Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), Body: closed},
+		closed := gateMoved(record.DesignStepSpec, "artifact-208", 4, false)
+		assertRoleMessages(t, pool, "LEGION-208", []roleTold{
+			toldMed(treeRoleToken(t, "LEGION-208", claim.RolePlanner), closed),
+			toldMed(treeRoleToken(t, "LEGION-208", claim.RoleArchitect), closed),
 		})
-		assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{
-			{Role: treeRoleToken(t, "LEGION-209", deploymentChecker), Body: closed},
+		assertRoleMessages(t, pool, "LEGION-209", []roleTold{
+			toldMed(treeRoleToken(t, "LEGION-209", deploymentChecker), closed),
 		})
 	})
 
@@ -230,12 +230,11 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 
 		applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 
-		body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-		assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
-			{Role: roleToken(t, claim.RoleArchitect), Body: body},
-			{Role: roleToken(t, deploymentChecker), Body: body},
-			{Role: roleToken(t, claim.RoleImplementer), Body: body},
-		})
+		told := settledTold(t, []claim.Role{claim.RoleArchitect, deploymentChecker, claim.RoleImplementer}, phase.Step, "head", 1, failed("unit"))
+		for i, urgency := range []texts.Urgency{texts.Low, texts.Med, texts.Low} {
+			told[i].Urgency = urgency
+		}
+		assertRoleMessages(t, pool, "LEGION-208", told)
 	})
 
 	t.Run("the architect's start of a root carried at step", func(t *testing.T) {

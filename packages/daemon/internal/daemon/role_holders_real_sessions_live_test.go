@@ -72,6 +72,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -216,7 +217,10 @@ func newRHRRun(t *testing.T) *rhrRun {
 	r.rt = rt
 	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}}
 	r.gate.hold(r.seededTokens()...)
-	r.tester = r.panes[r.token(r.u, claim.RoleTester)].stand.arm("Issue: "+r.u+". Phase: testing.",
+	testerTask := func(text string) bool {
+		return isPhaseTask(text, phase.Testing) && testfield.Fields(text)["issue"] == r.u
+	}
+	r.tester = r.panes[r.token(r.u, claim.RoleTester)].stand.arm(testerTask,
 		map[string]any{"op": "handoff_complete", "summary": "Tested the change: it passes.", "verdict": "pass"}, true)
 
 	r.seed()

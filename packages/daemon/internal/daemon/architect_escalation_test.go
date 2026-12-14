@@ -131,7 +131,7 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, blocks := texts.FirstRecord(rendered)
-	if len(blocks) != 1 || blocks[0].Tag == "reason" || blocks[0].Words.Text != want {
+	if len(blocks) != 1 || blocks[0].Tag == "reason" || blocks[0].Words != want {
 		t.Fatalf("the escalation's words blocks = %+v, want one whole block whose tag cannot be closed by the event words:\n%s", blocks, rendered)
 	}
 }

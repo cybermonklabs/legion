@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // heldSetBackWorld boots a rig whose outbox holds what held holds and builds one pending run in it:
@@ -95,7 +96,7 @@ func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 
 		held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
 		r.setStatus(run.parent.Key, "retro")
-		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+		r.pendingEnded(run.basisRun, run.ask, basisEndAct{end: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}}, true, phase.Admitted)
 		if seeds := r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed); seeds != 0 {
 			t.Fatalf("the outbox holds %d pending-basis seeds of %s once the person's retro ended its wait, want none: the end at the event needs no seed", seeds, run.root.Key)
 		}
@@ -125,7 +126,7 @@ func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 		if setBacks := r.setBacksAt(run.parent.Key, retro.Seq); len(setBacks) != 0 {
 			t.Fatalf("the set-backs of %s observed at seq %d after the boot applied the person's moves = %+v, want none, before its status lane runs", run.parent.Key, retro.Seq, setBacks)
 		}
-		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+		r.pendingEnded(run.basisRun, run.ask, basisEndAct{end: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: "retro"}}, true, phase.Admitted)
 
 		held.release(run.parent.Key)
 		r.dispatchRowsDone(run.parent.Key)

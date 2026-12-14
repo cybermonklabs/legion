@@ -11,8 +11,8 @@ import (
 // waits in verifying for the checks of its goal (workflow's close_wait.go, defects.go and
 // next_change.go), of the next changes that wait starts, and of the branch and the working copy of
 // such a change (the daemon's outbox). What the architect does on each is its prompt's
-// (roles/architect.md, "When the close waits for the checks"), and what the close waits for
-// is close-wait.md, which the daemon writes on the issue. No release before
+// (roles/architect.md, its close-waits, close-wait-no-result and close-wait-standing records),
+// and what the close waits for is close-wait.md, which the daemon writes on the issue. No release before
 // legion-v26.106.0 decodes any of these kinds, so block A of the done-by-checks migration's way
 // back deletes their unsent rows. A row of one of these kinds that legion-v26.106.0 or
 // legion-v26.107.0 queued carries its facts in a sentence of its own (record.Notice.Reason) and no
@@ -105,10 +105,11 @@ type WaitUnapproved struct {
 	Checks []string  `json:"checks"`
 }
 
-// WaitProduction is the production check that holds a close, as close-wait-standing names it: its
+// WaitProduction is one production check that holds a close, as close-wait-standing names it: its
 // generation, its merge commit, its state (record.ProductionCheck's), how it closed where it did
-// (Outcome), the time of its next look where it is open and a look is due, and since when it has
-// held the close.
+// (Outcome), the time of its next look where it is open and a look is due, since when it has
+// held the close, and when it opened (OpenedAt), which tells apart the checks of one issue that
+// each merge of its pull requests opens.
 type WaitProduction struct {
 	Generation  uint64    `json:"generation"`
 	MergeCommit string    `json:"merge_commit"`
@@ -119,6 +120,9 @@ type WaitProduction struct {
 	OpenedAt    time.Time `json:"opened_at,omitzero"`
 }
 
+// WaitPullRequest is one pull request of the issue's set that holds its close, as
+// close-wait-standing names it: the pull request (owner/name#n), what holds it (a hold word of
+// workflow's links.go) and since when.
 type WaitPullRequest struct {
 	PullRequest string    `json:"pull_request"`
 	Hold        string    `json:"hold"`
@@ -133,7 +137,10 @@ type WaitPullRequest struct {
 // a person close it (workflow's architectsDoneSetBack, CloseWaitsSetBack): the status set back
 // (SetBack: done) and, where the session that wrote it holds no architect claim of the tree, that
 // session (Session); where it does, the notice goes on that architect's own issue and names the
-// child as its issue. Where the close waits is close-wait.md and `legion state`.
+// child as its issue. Where the pull request whose checks decide the close is not the one that
+// merged, it names that one too (ChecksAtPullRequest). A set back the daemon could not end names
+// why (HeldCause, a CloseHeld word) and, for unfinished tasks, the ids of those tasks (OpenTasks).
+// Where the close waits is close-wait.md and `legion state`.
 type CloseWaitsRecord struct {
 	NoticeHead
 	PullRequest         string   `json:"pull_request,omitempty"`
@@ -146,6 +153,8 @@ type CloseWaitsRecord struct {
 	OpenTasks           []string `json:"open_tasks,omitempty"`
 }
 
+// The CloseHeld words: why a set back of an architect's done still holds the close
+// (CloseWaitsRecord.HeldCause).
 const (
 	CloseHeldOwningArchitect    = "owning-architect-required"
 	CloseHeldNextChangeUnmerged = "next-change-unmerged"

@@ -294,6 +294,12 @@ func (p *refusalProof) setUp() {
 	p.note("recorded %s#86 on %s, conflicting at a head of %d bytes with the merger's merge forward asked there, and %s#87, conflicting at a head of %d bytes with its conflict notice assigned to %s",
 		liveRepo, removed.Branch, len(forward), liveRepo, len(conflict), p.merger)
 
+	conflictMessage, err := record.NewConflictNotice(p.merger, p.key, &conflicting, record.ConflictDelivery{
+		Generation: 1, Phase: phase.Merging, Repo: liveRepo, Number: 87, Head: conflict})
+	if err != nil {
+		p.fails("payload", "build the conflict notice of %s: %v", p.key, err)
+	}
+
 	mergerTopic := notify.RoleTopicPrefix + string(p.merger)
 	large := []struct {
 		payload record.OutboxPayload
@@ -311,8 +317,7 @@ func (p *refusalProof) setUp() {
 			Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: pad}, mergerTopic, len(pad)},
 		{record.PhaseEnded{Role: claim.RoleMerger, From: phase.Merging, To: phase.AwaitingChildren, Reason: pad}, mergerTopic, len(pad)},
 		{record.CapPrompt{Role: claim.RoleMerger, Claim: p.merger, Body: pad}, mergerTopic, len(pad)},
-		{record.RoleMessage{Role: string(p.merger), Body: record.ConflictNotice(&conflicting), Conflict: &record.ConflictDelivery{
-			Generation: 1, Phase: phase.Merging, Repo: liveRepo, Number: 87, Head: conflict}}, mergerTopic, len(conflict)},
+		{conflictMessage, mergerTopic, len(conflict)},
 		{record.UpdateAsk{Role: claim.RoleMerger, Round: round, Pod: pod, Text: pad}, mergerTopic, len(pad)},
 	}
 	rows := make([]record.OutboxRow, 0, len(large))

@@ -204,7 +204,7 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
 	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the merge-forward landed message of LEGION-208",
-		summary: noticeSummary(payload.Kind(), "LEGION-208"), payload: payload.Record("LEGION-208", "acme/widgets"),
+		summary: noticeSummary(payload.Kind(), "LEGION-208"), payload: payload.Record("LEGION-208", record.PullRequest{Repo: "acme/widgets"}),
 		urgency:    texts.UrgencyOf(payload.Kind(), payload.Role, texts.Variant{Phase: payload.Phase}),
 		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
 	attempt := func() error {

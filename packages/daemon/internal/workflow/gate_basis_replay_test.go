@@ -205,16 +205,16 @@ func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 		// newer is the seq of a reading of the ancestor at work the copy holds before the event, 0
 		// for none.
 		newer int64
-		// ends is the act the event's own end names, "" where the event must queue the seed and
-		// change nothing.
-		ends string
+		// ends is the act the event's own end names, the zero end where the event must queue the
+		// seed and change nothing.
+		ends texts.BasisEnd
 	}{
 		{name: "the person's approval", fact: ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")},
 		{name: "a session's close of the request", fact: intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval, Artifact: basisDoc,
 			State: "resolved", Actor: basisPerson, Mark: askSeq(61)}},
 		{name: "the ancestor done", fact: ancestorAt(record.DoneStatus, 70)},
 		{name: "the ancestor in Dispatch's retro, delivered after the copy took a newer reading at work", fact: ancestorAt("retro", 70), newer: 71},
-		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", 70), ends: "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."},
+		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", 70), ends: retroAct},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, engine, _ := registeredPending(t)
@@ -224,7 +224,7 @@ func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 
 			applyMirrored(t, pool, engine, "cue", tc.fact)
 
-			if tc.ends != "" {
+			if tc.ends != (texts.BasisEnd{}) {
 				ended(t, pool, tc.ends)
 				if seeds := pendingSeeds(t, pool, gatedRoot); len(seeds) != 1 {
 					t.Errorf("pending-basis seeds = %#v, want the registration's alone: the event ended the wait itself", seeds)

@@ -156,8 +156,10 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	})
 	t.Run("tellStuckMergeState", func(t *testing.T) {
 		pool, row := reviewIssue(t)
+		pr := recordedPR(t, pool, key)
+		pr.MergeState = stuck.state
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.tellStuckMergeState(ctx, tx, issue, row, stuck, "the reviewer")
+			return engine.tellStuckMergeState(ctx, tx, issue, row, pr, stuck, "the reviewer")
 		})
 		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindRoleMessage)); len(rows) != 0 {
 			t.Fatalf("the merge state queued %d role messages, want none without a reviewer claim", len(rows))
@@ -165,9 +167,11 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		wantNotice(t, pool)
 	})
 	t.Run("tellStuckReview", func(t *testing.T) {
-		pool, _ := reviewIssue(t)
+		pool, row := reviewIssue(t)
+		pr := recordedPR(t, pool, key)
+		pr.MergeState = stuck.state
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.tellStuckReview(ctx, tx, issue, stuck, "the reviewer")
+			return engine.tellStuckReview(ctx, tx, issue, row, &pr, stuck, "the reviewer")
 		})
 		wantNotice(t, pool)
 	})

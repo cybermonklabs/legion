@@ -170,11 +170,7 @@ func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 			}
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 
-			want := make([]record.RoleMessage, 0, len(tc.roles))
-			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
-			}
-			assertRoleMessages(t, pool, "LEGION-208", want)
+			assertRoleMessages(t, pool, "LEGION-208", settledTold(t, tc.roles, phase.Testing, "head", 1, failed("unit")))
 		})
 	}
 }

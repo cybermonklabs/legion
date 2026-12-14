@@ -312,7 +312,7 @@ func (b *goldenBuild) newRoleMessages(r goldenRendering) {
 	// merge-forward-withdrawn.
 	withdrawn := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardWithdrawn, Head: r.sha("withdrawn/head"),
 		Base: "main-" + r.words("withdrawn/base", 3), Phase: phase.Implementing, PullRequest: 900 + r.n}
-	b.roleMessage(r, "withdrawn", claim.RoleImplementer, issue, withdrawn.Record(issue, r.repo),
+	b.roleMessage(r, "withdrawn", claim.RoleImplementer, issue, withdrawn.Record(issue, record.PullRequest{Repo: r.repo}),
 		texts.UrgencyOf(texts.MergeForwardWithdrawn, claim.RoleImplementer, texts.Variant{}),
 		goldenWant("issue", issue, "pull_request", texts.PullRequestRef(r.repo, withdrawn.PullRequest), "head", withdrawn.Head, "conflicts_with", withdrawn.Base,
 			"phase", phase.Implementing))
@@ -381,7 +381,7 @@ func (b *goldenBuild) mergedKinds(r goldenRendering) {
 
 	waiters := []podWaiter{
 		{role: claim.Role("prober-" + r.words("pod-wait/role", 5)), slot: "implementer-2", branch: claim.TaskBranch(issue.Key, "task-"+r.words("pod-wait/task", 5)),
-			lack: startLack{PodLack: runtime.PodLack{Slot: true, Role: true, Branch: true}}, unasked: true},
+			lack: startLack{PodLack: runtime.PodLack{Slot: true, Role: true}, Branch: true}, unasked: true},
 		{role: claim.RoleTester, slot: claim.Agent(claim.RoleTester), lack: startLack{PodLack: runtime.PodLack{Role: true}}},
 	}
 	for _, holds := range []string{texts.PodHeldPause, texts.PodHeldLimits, texts.PodHeldWorkspaceNoReader} {

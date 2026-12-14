@@ -327,7 +327,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	r.requireToldAs(told[0], "merger", ask.Kind(), ask.Record(r.key, liveRepo))
+	r.requireToldAs(told[0], "merger", ask.Kind(), ask.Record(r.key, r.pullRequestOf(r.key)))
 	r.note("read back: one message on the merger's role topic — %s: %s", told[0].Message, told[0].Payload)
 	checksRed := func() ([]record.Notice, []record.Notice) {
 		var red, other []record.Notice
@@ -392,7 +392,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	r.requireToldAs(told[1], "merger", landed.Kind(), landed.Record(r.key, liveRepo))
+	r.requireToldAs(told[1], "merger", landed.Kind(), landed.Record(r.key, r.pullRequestOf(r.key)))
 	if !strings.Contains(told[1].Payload, `"landed":"`+mergerMergeHead+`"`) {
 		t.Fatalf("the merger was told %q with %s, want the landing to name %s", told[1].Message, told[1].Payload, mergerMergeHead)
 	}

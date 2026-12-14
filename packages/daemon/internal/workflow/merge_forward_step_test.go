@@ -411,7 +411,7 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 			if told := capNotices(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("%d checks-red notices, want one", told)
 			}
-			if _, stays := checksRedNotice(t, pool); stays != phase.Step {
+			if stays := checksRedNotice(t, pool).Phase; stays != phase.Step {
 				t.Errorf("the checks-red notice names %s, want step, the phase the issue stays in", stays)
 			}
 		})

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 func TestAnAdoptionNoticeDoesNotRepeatAfterARestart(t *testing.T) {
@@ -65,9 +66,9 @@ func TestATurnAdoptionNoticeNamesTheTurnCauseAndDeduplicatesByDelivery(t *testin
 		t.Fatalf("first turn notice: written=%v, err=%v; want one queued notice", written, err)
 	}
 
-	notice := soleNoticeRow(t, pool, record.WorkerBackgroundStalledNotice).notice
-	if notice.Kind != record.WorkerBackgroundStalledNotice || notice.Role != waiting.Role || notice.Phase != phase.Testing {
-		t.Fatalf("turn notice header = %+v, want kind %q role %q phase %q", notice, record.WorkerBackgroundStalledNotice, waiting.Role, phase.Testing)
+	notice := soleNoticeRow(t, pool, texts.WorkerBackgroundStalled).notice
+	if notice.Kind != texts.WorkerBackgroundStalled || notice.Role != waiting.Role || notice.Phase != phase.Testing {
+		t.Fatalf("turn notice header = %+v, want kind %q role %q phase %q", notice, texts.WorkerBackgroundStalled, waiting.Role, phase.Testing)
 	}
 	if !notice.Turn || notice.Adopting != stall.DeliveryID || notice.Claim != waiting.Token || notice.Holder != stall.Holder ||
 		len(notice.Work) != 0 || !notice.ReportedAt.IsZero() || notice.StoodFor != stall.Age.Round(time.Second).String() || notice.Reason != "" {

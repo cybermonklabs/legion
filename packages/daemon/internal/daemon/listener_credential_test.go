@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // listenerRequest is one request as credentialListener received it.
@@ -96,7 +97,7 @@ func listenerBrokerConfig(envoyURL string) config.Config {
 func callListener(t *testing.T, cfg config.Config, credential listenerCredential) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := credential.publisher(cfg.EnvoyURL).Publish(ctx, notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
+	if _, err := credential.publisher(cfg.EnvoyURL).Publish(ctx, notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, texts.Med, "dedupe-1"); err != nil {
 		t.Fatalf("the outbox's publish: %v", err)
 	}
 	if _, _, err := roleHolderLookup(cfg.EnvoyURL, credential)(ctx, "legion-example-controller"); err != nil {
@@ -274,7 +275,7 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			}
 			publisher := credentials.listener.publisher(listener.URL)
 			publish := func() error {
-				_, err := publisher.Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1")
+				_, err := publisher.Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, texts.Med, "dedupe-1")
 				return err
 			}
 			if err := publish(); err == nil {
@@ -344,7 +345,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
-	if _, err := credentials.listener.publisher(listener.URL).Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
+	if _, err := credentials.listener.publisher(listener.URL).Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, texts.Med, "dedupe-1"); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	// The boot reads the controller role first under the same token (listenerCredentialOf); the

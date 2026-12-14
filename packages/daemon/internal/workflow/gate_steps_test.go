@@ -1134,7 +1134,7 @@ func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t 
 	}
 
 	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
-	assertRoleMessages(t, pool, gatedRoot, closed)
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 		t.Fatal("the standing gate is closed once the new Verification version is approved, want it open")

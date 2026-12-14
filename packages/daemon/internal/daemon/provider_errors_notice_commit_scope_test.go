@@ -218,7 +218,9 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 // tester's step of LEGION-1.
 func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *testing.T) {
 	t.Parallel()
-	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
+	// Six turns on claude-opus-4-8 that ended in the provider's reasoning_extraction content filter,
+	// which answers no HTTP status.
+	told := supervise.ProviderErrorsNotice("LEGION-1", claim.RoleTester, 6, "claude-opus-4-8", 0, "", false)
 	keyed, own := mustClaimToken(t, "LEGION-1", claim.RoleImplementer), mustClaimToken(t, "LEGION-1", claim.RoleTester)
 	for _, tc := range []struct {
 		name string
@@ -261,7 +263,7 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
 
 			w.providerErrorRunReached(supervise.Claim{Token: tc.token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleTester, Generation: 1}, reason)
+				Role: claim.RoleTester, Generation: 1}, told)
 			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
 				var rows int
@@ -294,10 +296,13 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 			if err := rows.Err(); err != nil {
 				t.Fatalf("read the outbox: %v", err)
 			}
-			want := []record.OutboxPayload{
-				record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Reason: reason},
-				record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: tc.named, Reason: reason},
+			architect, err := record.NoticeOf(told)
+			if err != nil {
+				t.Fatalf("the provider-errors notice of the run: %v", err)
 			}
+			controller := record.ControllerNotice(architect)
+			controller.Claim = tc.named
+			want := []record.OutboxPayload{architect, controller}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("the run of %s queued %+v, want %+v: the architect's notice naming no claim, and the controller's naming %q",
 					tc.token, got, want, tc.named)

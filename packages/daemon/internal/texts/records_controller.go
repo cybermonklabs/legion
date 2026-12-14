@@ -315,6 +315,7 @@ type TreeMember struct {
 	PullRequests []TreePullRequest `json:"pull_requests,omitempty"`
 }
 
+// TreePullRequest is one pull request of a tree member's set (owner/name#n) and its state.
 type TreePullRequest struct {
 	PullRequest string `json:"pull_request"`
 	State       string `json:"state"`
