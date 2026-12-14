@@ -362,6 +362,34 @@ func r4PreparedObserveArchModel(t *testing.T, obs *r4Observation, s *r4PreparedS
 		) r`, lastEvent)
 }
 
+// r4PreparedObserveLiveTimeline adds the live socket's timeline snapshot frame as answer "live
+// timeline": the first frame a timeline subscription is sent carries the whole timeline body the
+// hub derived, component titles included (api/delivery_live_diff.go, snapshot).
+func r4PreparedObserveLiveTimeline(t *testing.T, obs *r4Observation, s *r4PreparedStack) {
+	t.Helper()
+	conn := r4PreparedOpenDeliveryLive(t, s)
+	win := identifierTimeWindow{Start: time.Now()}
+	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
+	for {
+		var frame struct {
+			Type string          `json:"type"`
+			Body json.RawMessage `json:"body"`
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("%s read the live timeline snapshot: %v", s.Role, err)
+		}
+		if frame.Type == "error" {
+			t.Fatalf("%s the live timeline subscription was refused", s.Role)
+		}
+		if frame.Type != "snapshot" {
+			continue
+		}
+		win.End = time.Now()
+		r4PreparedObserveAnswer(obs, "live timeline", http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: frame.Body}, win)
+		return
+	}
+}
+
 // r4PreparedObserveReferenceHead records the reference read of a comment that mentions engine: a
 // component node answers no text of its own (refs.loadComponentNodes sets no whole text), so the
 // title a reference shows is the excerpt of the component at the far end of the mention edge.
@@ -445,7 +473,9 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	syncPath := "/api/v1/projects/" + r4PreparedArchTitleProject + "/architecture-sources/acme/arch-title/sync"
 	engine := r4PreparedArchTitleComponents()[0]
 
-	run := func(role r4PreparedRole) (*r4Observation, string) {
+	// run answers each write's own appended event ids beside the observation, which compatibility
+	// list v1's WB-1 holds B's write_recipients to.
+	run := func(role r4PreparedRole) (*r4Observation, string, map[string][]int64) {
 		obs := r4PreparedNewObservation(role.Name)
 		gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{
 			commit: idRefGitHubCommit, treeSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: r4PreparedArchTitleFiles(""),
@@ -471,21 +501,22 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			}
 		}
 		s.quiesce(t, role.Name+" before the first sync")
-		var lastEvent int64
-		if err := s.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&lastEvent); err != nil {
-			t.Fatal(err)
-		}
+		lastEvent := r4PreparedLastEventID(t, s)
+		answerEvents := map[string][]int64{}
 		firstSync := time.Now()
 		if ans := r4PreparedObserveCall(t, obs, "sync-1", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 			t.Fatalf("%s architecture title first sync status=%d code=%s", role.Name, ans.status, ans.code())
 		}
+		answerEvents["sync-1"] = r4PreparedEventIDsBetween(t, s, lastEvent, r4PreparedLastEventID(t, s))
 		var secondStep time.Time
 		second := func(commit, treeSHA, engineYAML string) {
 			gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{commit: commit, treeSHA: treeSHA, files: r4PreparedArchTitleFiles(engineYAML)})
 			secondStep = time.Now()
+			before := r4PreparedLastEventID(t, s)
 			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
 				t.Errorf("%s architecture title second sync status=%d code=%s", role.Name, ans.status, ans.code())
 			}
+			answerEvents["sync-2"] = r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
 		}
 		switch name {
 		case "reprojection":
@@ -505,23 +536,25 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		case "delivery-live":
 			r4PreparedSeedDeliveryIssue(t, s, mergedAt)
 			r4PreparedObserveCall(t, obs, "timeline", s, http.MethodGet, "/api/v2/delivery/timeline")
+			r4PreparedObserveLiveTimeline(t, obs, s)
 		case "reference-head":
 			head = r4PreparedObserveReferenceHead(t, obs, s)
 		}
 		s.quiesce(t, role.Name+" after the syncs")
 		r4PreparedObserveArchModel(t, obs, s, lastEvent, firstSync, secondStep)
 		r4PreparedEvidence(t, []string{"D22", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), "head="+r4PreparedShape(head))
-		return obs, head
+		return obs, head, answerEvents
 	}
 
 	var wObs, bObs *r4Observation
-	if roles.Warning != nil && name == "new-facts" {
-		wObs, _ = run(*roles.Warning)
+	var bEvents map[string][]int64
+	if roles.Warning != nil {
+		wObs, _, _ = run(*roles.Warning)
 	}
 	if roles.Base != nil {
-		bObs, _ = run(*roles.Base)
+		bObs, _, bEvents = run(*roles.Base)
 	}
-	hObs, hHead := run(roles.Head)
+	hObs, hHead, _ := run(roles.Head)
 
 	var engineRow, factsRow map[string]any
 	for _, row := range hObs.Tables["components"] {
@@ -565,6 +598,9 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		if title, _ := engineRow["title"].(string); r4PreparedHoldsLoneCR(title) {
 			t.Errorf("architecture-title/%s: P stored component title holds a raw lone CR", name)
 		}
+		if live, ok := hObs.Answers["live timeline"]; ok && r4PreparedJSONHoldsLoneCR(live.Body) {
+			t.Errorf("architecture-title/%s: P live timeline frame holds a raw lone CR", name)
+		}
 		return
 	}
 
@@ -579,14 +615,13 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	}
 	var wToB r4ComparisonConfig
 	if wObs != nil {
-		want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
-		for _, row := range bObs.Tables["events"] {
-			id, _ := row.Columns["id"].(json.Number).Int64()
-			want.EventIDs = append(want.EventIDs, id)
-		}
 		// The project event reaches no session: compatibility list v1's known-event, no-recipient
-		// pattern, with the events B's own events table holds.
-		wToB.AnswerConfigs = map[string]identifierComparisonConfig{"sync-1": {CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}}
+		// pattern, each write naming the events B appended for it.
+		wToB.AnswerConfigs = map[string]identifierComparisonConfig{}
+		for answer, ids := range bEvents {
+			want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
+			wToB.AnswerConfigs[answer] = identifierComparisonConfig{CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}
+		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
 	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {
@@ -597,7 +632,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			t.Errorf("architecture-title/%s: W-to-B generated values do not pair: %v", name, err)
 		}
 	}
-	r4PreparedCompare(t, "architecture-title/"+name, wObs, nil, baseline, hObs, wToB, bToH)
+	r4PreparedCompare(t, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
 }
 
 // r4PreparedArchTitleTimelineDays is the window GET /api/v2/delivery/timeline answers when the
@@ -664,9 +699,9 @@ func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observat
 			cfg.AnswerConfigs["references"] = answerCfg
 		}
 	}
-	windowFrom := func(obs *r4Observation, member string) (time.Time, bool) {
+	windowFrom := func(obs *r4Observation, answer, member string) (time.Time, bool) {
 		var body map[string]any
-		if json.Unmarshal(obs.Answers["timeline"].Body, &body) != nil {
+		if json.Unmarshal(obs.Answers[answer].Body, &body) != nil {
 			return time.Time{}, false
 		}
 		window := body
@@ -677,20 +712,22 @@ func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observat
 		at, err := time.Parse(time.RFC3339Nano, to)
 		return at.AddDate(0, 0, -r4PreparedArchTitleTimelineDays), err == nil
 	}
-	for _, member := range []string{"window", "measures.window"} {
-		leftFrom, lok := windowFrom(left, member)
-		rightFrom, rok := windowFrom(right, member)
-		if !lok || !rok {
-			continue
+	for _, answer := range []string{"timeline", "live timeline"} {
+		for _, member := range []string{"window", "measures.window"} {
+			leftFrom, lok := windowFrom(left, answer, member)
+			rightFrom, rok := windowFrom(right, answer, member)
+			if !lok || !rok {
+				continue
+			}
+			answerCfg := cfg.AnswerConfigs[answer]
+			if answerCfg.TimestampPaths == nil {
+				answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+			}
+			answerCfg.TimestampPaths["$."+member+".from"] = identifierTimestampBinding{
+				SourceColumn: "window to less the default window", LeftExpected: leftFrom, RightExpected: rightFrom, Preexisting: true,
+			}
+			cfg.AnswerConfigs[answer] = answerCfg
 		}
-		answerCfg := cfg.AnswerConfigs["timeline"]
-		if answerCfg.TimestampPaths == nil {
-			answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
-		}
-		answerCfg.TimestampPaths["$."+member+".from"] = identifierTimestampBinding{
-			SourceColumn: "window to less the default window", LeftExpected: leftFrom, RightExpected: rightFrom, Preexisting: true,
-		}
-		cfg.AnswerConfigs["timeline"] = answerCfg
 	}
 	return nil
 }

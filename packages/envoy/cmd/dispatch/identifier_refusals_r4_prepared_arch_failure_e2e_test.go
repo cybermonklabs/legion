@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"strconv"
@@ -14,13 +15,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func init() {
 	for _, name := range []string{
 		"null", "repeat", "legacy-raw", "cr-lf-equivalent", "different", "crlf-lf",
 		"single-source-object", "plural-preferred", "v2-page", "bare-array", "keyed", "shared-flight", "other-source-event",
-		"leased-loop", "line-cap", "shown-cut", "ordinary", "lf", "mixed", "literal",
+		"leased-loop", "line-cap", "rune-cap", "shown-cut", "ordinary", "lf", "mixed", "literal",
 	} {
 		registerR4Case(r4Case{
 			Name: "architecture-failure/" + name, PRow: "P12", DRows: []string{"D21", "D38"},
@@ -82,7 +84,8 @@ func r4PreparedSend(client *http.Client, request *http.Request) r4PreparedSent {
 
 // r4PreparedArchFailRepo is the failing source repository a case reads. Most cases fail its tree
 // read with errBody; line-cap instead lists notes whose names notes.Parse refuses, one line each,
-// so the failure's text is over capFailureMessage's 4 KiB and is cut to whole lines.
+// so the failure's text is over capFailureMessage's 4 KiB and is cut to whole lines, and rune-cap
+// lists one such note whose name alone is over the bound, so that line is cut on a rune boundary.
 func r4PreparedArchFailRepo(name string) *r4PreparedArchRepo {
 	repo := &r4PreparedArchRepo{commit: idRefGitHubCommit, treeSHA: "cccccccccccccccccccccccccccccccccccccccc", treeErrCode: http.StatusInternalServerError}
 	switch name {
@@ -106,6 +109,11 @@ func r4PreparedArchFailRepo(name string) *r4PreparedArchRepo {
 		for index := range 120 {
 			repo.files[fmt.Sprintf("bad_name_%03d.md", index)] = []byte("---\ntitle: x\n---\n")
 		}
+	case "rune-cap":
+		repo.treeErrCode = 0
+		// "bad\r" and 1,400 three-byte runes: the bound's 4,032-byte budget ends two bytes into a
+		// rune, which the cut leaves out whole.
+		repo.files = map[string][]byte{"bad\r" + strings.Repeat("€", 1400) + ".md": []byte("---\ntitle: x\n---\n")}
 	default:
 		repo.treeErrBody = "R4AFERR1\rR4AFERR2"
 	}
@@ -190,27 +198,32 @@ func r4PreparedObserveArchFailure(t *testing.T, obs *r4Observation, s *r4Prepare
 }
 
 // r4PreparedArchFailView is B's observation as H's contract expects it where H appends no event
-// for source A: the event B appended for it and its id in every answer's write_recipients are
-// left out, and nothing else changes. It is a comparison-only view; B's stored rows are not
-// touched.
+// for source A: the event B appended for it, its publication and its id in every answer's
+// write_recipients are left out, and nothing else changes. It is a comparison-only view; B's
+// stored rows are not touched.
 func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 	t.Helper()
 	view := *base
 	view.Tables = map[string][]r4TableRow{}
 	dropped := map[string]bool{}
-	for table, rows := range base.Tables {
-		for _, row := range rows {
-			if table == "events" && row.Columns["type"] == "architecture.sync_failed" {
-				if payload, _ := row.Columns["payload"].(map[string]any); payload["repo"] == r4PreparedArchFailRepoA {
-					dropped[fmt.Sprint(row.Columns["id"])] = true
-					continue
-				}
+	for _, row := range base.Tables["events"] {
+		if row.Columns["type"] == "architecture.sync_failed" {
+			if payload, _ := row.Columns["payload"].(map[string]any); payload["repo"] == r4PreparedArchFailRepoA {
+				dropped[fmt.Sprint(row.Columns["id"])] = true
 			}
-			view.Tables[table] = append(view.Tables[table], row)
 		}
 	}
 	if len(dropped) != 1 {
 		t.Fatalf("B appended %d sync_failed events for source A, want 1", len(dropped))
+	}
+	for table, rows := range base.Tables {
+		for _, row := range rows {
+			if table == "events" && dropped[fmt.Sprint(row.Columns["id"])] ||
+				table == "published" && dropped[strings.TrimPrefix(row.Key, "event_id=")] {
+				continue
+			}
+			view.Tables[table] = append(view.Tables[table], row)
+		}
 	}
 	view.Answers = map[string]identifierObservedAnswer{}
 	for name, answer := range base.Answers {
@@ -242,6 +255,17 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 		}
 		answer.Body = body
 		view.Answers[name] = answer
+	}
+	// Each event's audience is its subjects, one interests read each (api/write_recipients.go,
+	// writeRecipients), and every event a case appends is a sync_failed of one project, so each
+	// costs the same reads and the event H does not append costs none.
+	appended := int64(len(base.Tables["events"]))
+	if reads, ok := base.Probes[r4PreparedInterestReads]; ok && appended > 0 {
+		if reads%appended != 0 {
+			t.Fatalf("B read interests %d times for %d events, not the same reads for each", reads, appended)
+		}
+		view.Probes = maps.Clone(base.Probes)
+		view.Probes[r4PreparedInterestReads] = reads / appended * int64(len(view.Tables["events"]))
 	}
 	return &view
 }
@@ -286,13 +310,18 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			r4PreparedSeedArchSource(t, s, r4PreparedArchFailProject, r4PreparedArchFailRepoB, nil)
 		}
 		if name == "repeat" {
+			before := r4PreparedLastEventID(t, s)
 			r4PreparedSendArchSync(t, obs, "first", s, "", "", "")
+			s.quiesce(t, role.Name+" after the first sync")
+			r4PreparedObserveRows(t, obs, "first|events", []string{"id"}, s, `
+				select row_to_json(r)::text from (
+					select id, type, actor, payload, notify, seq, project_key from events where id > $1 order by id
+				) r`, before)
 		}
 		s.quiesce(t, role.Name+" before the failing sync")
-		var lastEvent int64
-		if err := s.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&lastEvent); err != nil {
-			t.Fatal(err)
-		}
+		lastEvent := r4PreparedLastEventID(t, s)
+		streamHead := r4PreparedStreamHead(t, s)
+		interestsBefore := r4PreparedListenerCalls(s, "/v1/interests/")
 		switch name {
 		case "plural-preferred":
 			r4PreparedSendArchSync(t, obs, "sync", s, "plural", "", r4NativePreferRecip)
@@ -398,6 +427,17 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		}
 		s.quiesce(t, role.Name+" after the failing sync")
 		r4PreparedObserveArchFailure(t, obs, s, lastEvent)
+		obs.Probes[r4PreparedInterestReads] = r4PreparedListenerCalls(s, "/v1/interests/") - interestsBefore
+		published := r4PreparedObservePublished(t, obs, "published", s, streamHead, ".architecture.")
+		appended := 0
+		for _, row := range obs.Tables["events"] {
+			if strings.HasPrefix(fmt.Sprint(row.Columns["type"]), "architecture.") {
+				appended++
+			}
+		}
+		if published != appended {
+			t.Errorf("%s architecture-failure/%s: the outbox published %d architecture envelopes for %d appended architecture events", role.Name, name, published, appended)
+		}
 		var lastError string
 		for _, row := range obs.Tables["architecture_sources"] {
 			if row.Columns["repo"] == r4PreparedArchFailRepoA {
@@ -407,7 +447,8 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		if lastError == "" {
 			t.Errorf("%s architecture-failure/%s: source A recorded no last_error", role.Name, name)
 		}
-		r4PreparedEvidence(t, []string{"D21", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), r4PreparedShape(lastError))
+		r4PreparedEvidence(t, []string{"D21", "D38"}, fmt.Sprintf("role=%s case=%s events=%d published=%d interest_reads=%d", role.Name, name,
+			len(obs.Tables["events"]), published, obs.Probes[r4PreparedInterestReads]), r4PreparedShape(lastError))
 		return obs, lastError, joined
 	}
 	run := func(role r4PreparedRole) (*r4Observation, string) {
@@ -425,7 +466,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 
 	var wObs, bObs *r4Observation
 	var bLastError string
-	if roles.Warning != nil && r4PreparedArchFailWShapes[name] {
+	if roles.Warning != nil {
 		wObs, _ = run(*roles.Warning)
 	}
 	if roles.Base != nil {
@@ -437,6 +478,10 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	case "line-cap":
 		if !strings.Contains(hLastError, "… and ") || !strings.HasSuffix(hLastError, " more problems") {
 			t.Errorf("architecture-failure/line-cap: the text did not reach capFailureMessage's whole-line cut (%s)", r4PreparedShape(hLastError))
+		}
+	case "rune-cap":
+		if !strings.Contains(hLastError, "… (truncated) and ") || !strings.HasSuffix(hLastError, " more problems") || !utf8.ValidString(hLastError) {
+			t.Errorf("architecture-failure/rune-cap: the text did not reach capFailureMessage's rune-boundary cut (%s)", r4PreparedShape(hLastError))
 		}
 	case "shown-cut":
 		if bObs != nil && !strings.Contains(bLastError, "\r… (") {
@@ -461,8 +506,14 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		}
 	}
 	var wToB r4ComparisonConfig
+	var wBase *r4Observation
 	if wObs != nil {
 		wToB = r4PreparedArchFailWToB(name, bObs)
+		// W writes no write_recipients, which compatibility list v1's WB rules name, and the
+		// interests reads that resolve them are that member's own reads, so they stay out of W's
+		// comparison; the evidence line keeps W's count.
+		wObs = r4PreparedWithoutProbes(wObs, r4PreparedInterestReads)
+		wBase = r4PreparedWithoutProbes(bObs, r4PreparedInterestReads)
 		if name == "plural-preferred" {
 			// WB-3 compares W's bare array with B's value member, so the times each program stamped
 			// pair at those locations, not at the two bodies' own paths.
@@ -480,26 +531,28 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			wToB.AnswerConfigs["sync"] = answerCfg
 		}
 	}
-	r4PreparedCompare(t, "architecture-failure/"+name, wObs, nil, baseline, hObs, wToB, bToH)
+	r4PreparedCompare(t, "architecture-failure/"+name, wObs, wBase, baseline, hObs, wToB, bToH)
 }
 
-// r4PreparedArchFailWShapes are the cases W runs: one for each answer shape the failure's write
-// takes. Cases that seed a prior derived from B's own text have none on W.
-var r4PreparedArchFailWShapes = map[string]bool{
-	"null": true, "single-source-object": true, "plural-preferred": true, "bare-array": true, "v2-page": true, "keyed": true,
-}
+// r4PreparedInterestReads names the probe of how many interests reads Dispatch sent the listener
+// for a case's write.
+const r4PreparedInterestReads = "listener interests reads"
 
 // r4PreparedArchFailWToB is compatibility list v1 for the case's answers: the project event
 // reaches no session, so B's recipients follow the known-event, no-recipient pattern with the
-// events B's own events table holds. An object answer takes WB-1 and its kept replays WB-5, the
-// unkeyed array WB-2 without the preference and WB-3 with it, and a keyed object's stored answer
-// WB-1's storage clause.
+// events B's own events table holds for that write. An object answer takes WB-1 and its kept
+// replays WB-5, the unkeyed array WB-2 without the preference and WB-3 with it, and a keyed
+// object's stored answer WB-1's storage clause. The leased loop's pass answers no write.
 func r4PreparedArchFailWToB(name string, base *r4Observation) r4ComparisonConfig {
-	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
-	for _, row := range base.Tables["events"] {
-		id, _ := row.Columns["id"].(json.Number).Int64()
-		want.EventIDs = append(want.EventIDs, id)
+	wantOf := func(table string) expectedWriteRecipients {
+		want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+		for _, row := range base.Tables[table] {
+			id, _ := row.Columns["id"].(json.Number).Int64()
+			want.EventIDs = append(want.EventIDs, id)
+		}
+		return want
 	}
+	want := wantOf("events")
 	cfg := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
 	rule := func(answer string, compat identifierCompatibilityRule) {
 		answerCfg := cfg.AnswerConfigs[answer]
@@ -518,6 +571,13 @@ func r4PreparedArchFailWToB(name string, base *r4Observation) r4ComparisonConfig
 		}
 		cfg.TableCompatRules = append(cfg.TableCompatRules,
 			wb1StoredResponseTableRule(r4TableLocation("request_keys", "idempotency_key=r4p-arch-fail-key", "response"), "$", want))
+	case "shared-flight":
+		rule("sync-a", wb1FreshObjectWriteRecipients(want))
+		rule("sync-b", wb1FreshObjectWriteRecipients(want))
+	case "leased-loop":
+	case "repeat":
+		rule("first", wb1FreshObjectWriteRecipients(wantOf("first|events")))
+		rule("sync", wb1FreshObjectWriteRecipients(want))
 	default:
 		rule("sync", wb1FreshObjectWriteRecipients(want))
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -203,6 +204,113 @@ var (
 	r4PreparedUUIDText = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	r4PreparedHexID    = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
+
+// r4PreparedWithoutProbes is obs without the named probes.
+func r4PreparedWithoutProbes(obs *r4Observation, names ...string) *r4Observation {
+	out := *obs
+	out.Probes = maps.Clone(obs.Probes)
+	for _, name := range names {
+		delete(out.Probes, name)
+	}
+	return &out
+}
+
+// r4PreparedLastEventID is the newest event s's database holds, 0 for none.
+func r4PreparedLastEventID(t *testing.T, s *r4PreparedStack) int64 {
+	t.Helper()
+	var last int64
+	if err := s.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&last); err != nil {
+		t.Fatalf("%s newest event: %v", s.Role, err)
+	}
+	return last
+}
+
+// r4PreparedEventIDsBetween is every event id s's database holds in (after, through], in order:
+// the events one write appended where after and through bracket it.
+func r4PreparedEventIDsBetween(t *testing.T, s *r4PreparedStack, after, through int64) []int64 {
+	t.Helper()
+	rows, err := s.Pool.Query(context.Background(), `select id from events where id > $1 and id <= $2 order by id`, after, through)
+	if err != nil {
+		t.Fatalf("%s events between %d and %d: %v", s.Role, after, through, err)
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// r4PreparedStreamHead is the newest sequence of the notification stream s's process publishes to.
+func r4PreparedStreamHead(t *testing.T, s *r4PreparedStack) uint64 {
+	t.Helper()
+	js, err := s.Probes.NATSConn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("%s read the notification stream: %v", s.Role, err)
+	}
+	return info.State.LastSeq
+}
+
+// r4PreparedObservePublished adds to obs, as table, every envelope Dispatch's outbox published to
+// the stream past head whose topic holds topicPart, keyed by the event id it carries, with the
+// event it carries decoded member by member.
+func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, head uint64, topicPart string) int {
+	t.Helper()
+	js, err := s.Probes.NATSConn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := 0
+	for _, message := range readStreamMessagesFrom(t, js, head) {
+		if message.item.Source != "dispatch" || !strings.Contains(message.item.Topic, topicPart) {
+			continue
+		}
+		event, err := decodeStrictJSON([]byte(message.item.Payload))
+		if err != nil {
+			t.Fatalf("%s decode the published event %s: %v", s.Role, message.item.EventID, err)
+		}
+		wantKey := "dispatch-" + message.item.SourceEventID
+		if message.item.EventID != wantKey || message.item.DedupeKey != wantKey || message.item.TraceID != wantKey {
+			t.Errorf("%s published event %s carries other ids (event=%q dedupe=%q trace=%q)",
+				s.Role, message.item.SourceEventID, message.item.EventID, message.item.DedupeKey, message.item.TraceID)
+		}
+		if object, ok := event.(map[string]any); ok {
+			created, _ := object["created_at"].(string)
+			if at, err := time.Parse(time.RFC3339Nano, created); err != nil || message.item.IssuedAt != at.UnixMilli() {
+				t.Errorf("%s published event %s issued_at=%d is not its created_at %q", s.Role, message.item.SourceEventID, message.item.IssuedAt, created)
+			}
+		}
+		r4PreparedObserveRow(obs, table, "event_id="+message.item.SourceEventID, map[string]any{
+			"subject": message.subject, "topic": message.item.Topic,
+			"summary": message.item.PayloadSummary, "source_session": message.item.SourceSession, "event": event,
+		})
+		published++
+	}
+	return published
+}
+
+// r4PreparedListenerCalls is how many requests s's listener proxy passed on whose path begins
+// with prefix.
+func r4PreparedListenerCalls(s *r4PreparedStack, prefix string) int64 {
+	proxy := s.Probes.ListenerProxy
+	proxy.mu.Lock()
+	defer proxy.mu.Unlock()
+	var count int64
+	for _, call := range proxy.calls {
+		if strings.HasPrefix(call.Path, prefix) {
+			count++
+		}
+	}
+	return count
+}
 
 // r4PreparedIDMember reports whether path ends in a member whose name says it holds ids.
 func r4PreparedIDMember(path string) bool {

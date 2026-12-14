@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -412,7 +413,7 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	hObs := r4PreparedRosterObserve(t, h, roles.Head, writer, name, sessions)
 
 	r4PreparedRosterCheckModels(t, name, wObs, bObs, hObs)
-	for _, obs := range []*r4Observation{bObs, hObs} {
+	for _, obs := range []*r4Observation{wObs, bObs, hObs} {
 		r4PreparedRosterCheckETags(t, name, obs)
 	}
 
@@ -466,25 +467,100 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	r4PreparedCompare(t, "roster/"+name, wObs, wBase, bObs, hObs, wToB, bToH)
 }
 
-// r4PreparedRosterCheckETags holds every tagged agents answer of obs to the tag Dispatch's
-// conditional-read layer derives: the quoted hex SHA-256 of the bytes the answer sends
-// (api/conditional_reads.go, taggingWriter.finish and quotedTag). The client asks for no content
-// coding, so the observed body is those bytes; a body a preparation changed must carry its own
-// body's tag.
+// r4PreparedRosterTagged names the agents answers the conditional-read layer may tag.
+func r4PreparedRosterTagged(answerName string) bool {
+	return strings.HasSuffix(answerName, "|v1") || strings.HasSuffix(answerName, "|v2") || strings.HasSuffix(answerName, "|states")
+}
+
+// r4PreparedBodyTag is the tag Dispatch's conditional-read layer derives for an answer: the quoted
+// hex SHA-256 of the bytes it sends (api/conditional_reads.go, taggingWriter.finish and quotedTag),
+// which are after any content coding and exclude HTTP chunk framing.
+func r4PreparedBodyTag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// r4PreparedRosterCheckETags holds every tagged agents answer of obs to the tag derived from its own
+// held bytes, whether or not another program's tag is equal, so a body a preparation changed must
+// carry its own body's tag. The client asks for no content coding, so the observed body is the
+// sent bytes. An answer other than a 200 carries neither a tag nor the tagged Cache-Control, since
+// the layer holds and tags only a 200 JSON answer and these routes set no tag of their own.
 func r4PreparedRosterCheckETags(t *testing.T, name string, obs *r4Observation) {
 	t.Helper()
 	if obs == nil {
 		return
 	}
 	for answerName, answer := range obs.Answers {
-		tag := answer.Header.Get("ETag")
-		if tag == "" || !(strings.HasSuffix(answerName, "|v1") || strings.HasSuffix(answerName, "|v2") || strings.HasSuffix(answerName, "|states")) {
+		if !r4PreparedRosterTagged(answerName) {
 			continue
 		}
-		sum := sha256.Sum256(answer.Body)
-		if want := `"` + hex.EncodeToString(sum[:]) + `"`; tag != want {
+		tag := answer.Header.Get("ETag")
+		if answer.Status != http.StatusOK {
+			if tag != "" || answer.Header.Get("Cache-Control") != "" {
+				t.Errorf("roster/%s %s on %s: status %d carries ETag %q and Cache-Control %q", name, answerName, obs.Role, answer.Status, tag, answer.Header.Get("Cache-Control"))
+			}
+			continue
+		}
+		if tag == "" {
+			r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("case=%s role=%s answer=%s untagged 200", name, obs.Role, answerName))
+			continue
+		}
+		if want := r4PreparedBodyTag(answer.Body); tag != want {
 			t.Errorf("roster/%s %s on %s: ETag %s is not the SHA-256 of the answer's own body (%s)", name, answerName, obs.Role, tag, want)
 		}
+	}
+}
+
+// tagStates reads each agents route of one step again in the layer's other answer
+// states and holds each state to its own derivation: a conditional read that names the plain tag
+// answers 304 with that tag, the tagged Cache-Control and no body, Content-Type, Content-Encoding
+// or Content-Length; a gzip read's tag is the hash of its gzip bytes, which decode to the plain
+// body; a HEAD read carries the plain body's tag and no body. An untagged route is recorded and its
+// tag states are left unexercised.
+func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
+	t := r.t
+	t.Helper()
+	query := url.Values{}
+	for _, id := range r.admitted {
+		query.Add("id", id)
+	}
+	for _, route := range []struct{ name, path string }{
+		{"v1", "/api/v1/agents"}, {"v2", "/api/v2/agents"}, {"states", "/api/v2/agents/states?" + query.Encode()},
+	} {
+		plain := s.call(t, credPersonalPerson, http.MethodGet, route.path, "", nil)
+		tag := plain.header.Get("ETag")
+		if plain.status != http.StatusOK || tag == "" {
+			r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("role=%s route=%s status=%d tagged=%t: conditional, gzip and HEAD states unexercised", r.obs.Role, route.name, plain.status, tag != ""))
+			continue
+		}
+		if want := r4PreparedBodyTag(plain.body); tag != want {
+			t.Errorf("%s %s plain: ETag %s is not the hash of its body (%s)", r.obs.Role, route.name, tag, want)
+		}
+		conditional := s.call(t, credPersonalPerson, http.MethodGet, route.path, "", http.Header{"If-None-Match": {tag}})
+		if conditional.status != http.StatusNotModified || len(conditional.body) != 0 || conditional.header.Get("ETag") != tag ||
+			conditional.header.Get("Cache-Control") != "private, no-cache" ||
+			conditional.header.Get("Content-Type") != "" || conditional.header.Get("Content-Encoding") != "" || conditional.header.Get("Content-Length") != "" {
+			t.Errorf("%s %s conditional: status=%d body=%d etag=%q cache-control=%q type=%q encoding=%q length=%q", r.obs.Role, route.name,
+				conditional.status, len(conditional.body), conditional.header.Get("ETag"), conditional.header.Get("Cache-Control"),
+				conditional.header.Get("Content-Type"), conditional.header.Get("Content-Encoding"), conditional.header.Get("Content-Length"))
+		}
+		gzipped := s.call(t, credPersonalPerson, http.MethodGet, route.path, "", http.Header{"Accept-Encoding": {"gzip"}})
+		coding := gzipped.header.Get("Content-Encoding")
+		if want := r4PreparedBodyTag(gzipped.body); gzipped.header.Get("ETag") != want {
+			t.Errorf("%s %s gzip: ETag %s is not the hash of its %q bytes (%s)", r.obs.Role, route.name, gzipped.header.Get("ETag"), coding, want)
+		}
+		if coding == "gzip" {
+			reader, err := gzip.NewReader(bytes.NewReader(gzipped.body))
+			decoded, readErr := io.ReadAll(reader)
+			if err != nil || readErr != nil || !bytes.Equal(decoded, plain.body) {
+				t.Errorf("%s %s gzip: the gzip bytes do not decode to the plain body (err=%v read=%v)", r.obs.Role, route.name, err, readErr)
+			}
+		}
+		head := s.call(t, credPersonalPerson, http.MethodHead, route.path, "", nil)
+		if head.status != http.StatusOK || len(head.body) != 0 || head.header.Get("ETag") != tag {
+			t.Errorf("%s %s HEAD: status=%d body=%d etag=%q, want 200, no body and the plain tag %s", r.obs.Role, route.name, head.status, len(head.body), head.header.Get("ETag"), tag)
+		}
+		r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("role=%s route=%s tag states exercised: plain 200, conditional 304, gzip (coding=%q), HEAD", r.obs.Role, route.name, coding))
 	}
 }
 
@@ -685,6 +761,9 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	switch name {
 	case "first-fetch", "shared-name", "layout":
 		run.reads("first", a)
+		if name == "first-fetch" {
+			run.tagStates(a)
+		}
 	case "exact-members":
 		run.reads("first", a)
 		for _, id := range run.admitted {

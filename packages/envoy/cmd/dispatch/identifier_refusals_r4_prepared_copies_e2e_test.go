@@ -691,7 +691,7 @@ func r4PreparedRequireStoredIDSlot(t *testing.T, s *r4PreparedStack, producer, p
 var r4PreparedHistoryReadCases = map[string]bool{"deliveries": true, "asof": true, "feed": true, "live": true, "success-replay": true, "audit": true}
 
 // r4PreparedHistoryReads makes one program's reads of the historical data for case name.
-func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation) {
+func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation, asOf string) {
 	t.Helper()
 	get := func(answerName, path string) httpAnswer {
 		win := identifierTimeWindow{Start: time.Now()}
@@ -749,7 +749,7 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 		case "deliveries":
 			get(prefix+"|message", "/api/v1/messages/"+variant.messageID)
 		case "asof":
-			get(prefix, "/api/v1/messages/"+variant.messageID+"?as_of="+url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano)))
+			get(prefix, "/api/v1/messages/"+variant.messageID+"?as_of="+url.QueryEscape(asOf))
 		case "feed":
 			for index, id := range sortedIDs(variant.storedEvents) {
 				get(fmt.Sprintf("%s|%d", prefix, index), "/api/v2/events?after="+strconv.FormatInt(id-1, 10)+"&limit=1")
@@ -851,10 +851,13 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		bObs.Window.Start, hObs.Window.Start = fixture.started, fixture.started
 		// A B process on the same database, without NATS so its outbox publishes nothing, makes
 		// the same reads H makes; H must serve B's stored bytes as B serves them.
+		// One as-of instant for both programs, after every stored write, so each as-of read names
+		// the same moment and its Dispatch-As-Of answer is comparable.
+		asOf := time.Now().UTC().Format(time.RFC3339Nano)
 		reader := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Peer: head, NoNATS: true, Label: "history-b-" + name})
-		r4PreparedHistoryReads(t, name, fixture, reader, bObs)
+		r4PreparedHistoryReads(t, name, fixture, reader, bObs, asOf)
 		reader.stop(t)
-		r4PreparedHistoryReads(t, name, fixture, head, hObs)
+		r4PreparedHistoryReads(t, name, fixture, head, hObs, asOf)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" read on B and H", fmt.Sprintf("answers=%d", len(hObs.Answers)))
 		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 	}

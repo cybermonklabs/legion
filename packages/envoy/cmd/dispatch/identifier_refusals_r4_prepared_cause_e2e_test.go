@@ -518,7 +518,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 
 	var wObs, bObs *r4Observation
 	var bGot outcome
-	if roles.Warning != nil && kind == "held-last-try" {
+	if roles.Warning != nil {
 		wObs, _ = run(*roles.Warning)
 	}
 	if roles.Base != nil {
