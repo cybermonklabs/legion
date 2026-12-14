@@ -2536,6 +2536,42 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	}
 }
 
+// A session carried into a step whose schedule registers it less often than the listener's live
+// window, as a phase that multiplies live_sessions alone does, still registers on its own inside
+// that window, so it and the roles it holds read live through the step's preparation. A schedule
+// that registers a session at the one-times or the two-times interval keeps the keep-alive above
+// it, so its registrations alone still make registrations_per_s.
+func TestACarriedSessionKeepsRegisteringInsideTheListenersLiveWindow(t *testing.T) {
+	t.Parallel()
+	one, two, ten := registrationInterval(2169, 21.9), registrationInterval(2*2169, 21.9), registrationInterval(10*2169, 21.9)
+	const id = "load-session-00001444"
+	sess := &listenerSession{id: id, listener: "m0a", interval: keepAliveInterval(one), wake: make(chan struct{}, 1)}
+	current := SessionSpec{ID: id, Listener: "m0a", RegistrationInterval: one}
+	s := &workloadSessions{ListenerSessions: &ListenerSessions{sessions: map[string]*listenerSession{id: sess}},
+		work: &loadWorkload{ledger: NewRecipientLedger()}, specs: map[string]SessionSpec{id: current}}
+	next := current
+	next.RegistrationInterval = ten
+	if err := s.carrySession(t.Context(), current, next); err != nil {
+		t.Fatal(err)
+	}
+	sess.mu.Lock()
+	got := sess.interval
+	sess.mu.Unlock()
+	if got <= 0 || got >= contracts.SessionLiveWindow {
+		t.Errorf("carried into a schedule that registers it every %s, the session registers on its own after %s, which the listener's %s live window does not hold",
+			ten, got, contracts.SessionLiveWindow)
+	}
+	if keep := keepAliveInterval(one); keep != one*3/2 {
+		t.Errorf("a session its schedule registers every %s registers on its own after %s, want 1.5 intervals", one, keep)
+	}
+	if keep := keepAliveInterval(two); keep <= two {
+		t.Errorf("a session its schedule registers every %s registers on its own after %s, before its schedule's next registration", two, keep)
+	}
+	if keep := keepAliveInterval(0); keep != 0 {
+		t.Errorf("a spec that names no interval keeps a keep-alive of %s, want 0 for the driver's default", keep)
+	}
+}
+
 // TestThePhaseWindowIsItsSchedulesWindow runs a phase whose sessions take 200 ms each to register,
 // and requires its record's window to be its schedule's: it starts once every initial session has
 // registered, and lasts the schedule's duration, so neither the preparation nor the settle dilutes

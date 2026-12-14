@@ -3011,13 +3011,20 @@ type stepSessions struct {
 
 // keepAliveInterval is how long a session whose schedule registers it every interval goes with no
 // registration before it registers on its own. The schedule's registrations are the profile's
-// registrations_per_s; the session's own registration only keeps it live where the schedule leaves
-// a gap, between steps and during the settle, and is sent only after 1.5 intervals with no
-// registration, so it never doubles the scheduled rate. An interval of 0 stays 0: the driver's
-// DefaultRegistrationInterval.
+// registrations_per_s; the session's own registration keeps it live where the schedule leaves a
+// gap, between steps, during a step's preparation and during the settle. It is sent only after
+// 1.5 intervals with no registration, so a session its schedule registers on time sends none, and
+// no later than maxKeepAliveInterval, or the listener would read the session and each role it holds
+// unresponsive. A schedule that registers a session less often than that, as one that multiplies
+// live_sessions apart from registrations_per_s does, has the session's own registrations add to the
+// scheduled ones. An interval of 0 stays 0: the driver's DefaultRegistrationInterval.
 func keepAliveInterval(interval time.Duration) time.Duration {
-	return interval * 3 / 2
+	return min(interval*3/2, maxKeepAliveInterval)
 }
+
+// maxKeepAliveInterval leaves one plugin heartbeat of the listener's live window for the
+// keep-alive's own request and any registration pause it waits out.
+const maxKeepAliveInterval = contracts.SessionLiveWindow - contracts.SessionHeartbeat
 
 // StartSession starts spec's session, on the listener its number places it on, as the plugin
 // knobs.session_plugins offers at that number, with the keep-alive interval of its schedule's

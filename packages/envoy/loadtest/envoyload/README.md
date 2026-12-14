@@ -552,6 +552,8 @@ A step that drops a held role and keeps its holder is refused, since only a stop
 A step that drops a session that holds a role is refused too, since the workload's record of the roles does not follow a stop's hand-back.
 The run's end closes every session's connection and stops none: it hands back no role and deletes no session, since the cluster ends with the Job.
 Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so the schedule's registrations alone make `registrations_per_s`.
+The keep-alive is also sent no later than 3.5 minutes after the session's last registration, one plugin heartbeat inside the listener's 5-minute live window, so a session and each role it holds stay live through a step's preparation and its settle.
+A schedule that registers a session less often than that, as a phase that multiplies `live_sessions` alone does, has the session's own registrations add to `registrations_per_s`.
 
 ## The event catalogue
 
