@@ -954,10 +954,10 @@ The ci configuration reuses a test result whose action inputs match.
 The Go, shell and Bun test macros add `external` to every `no-sandbox` or `requires-network` target, so those tests execute on every invocation.
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
 `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`, so the job's runtime identity is an input of every test action the ci configuration runs.
-The identity is the hash of `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions.
-Thus changing a service image, even at the same connection address, changes the test action key.
+The identity is the hash of `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions, and of `.bazelrc`'s option lines (`grep -Ev '^[[:space:]]*(#|$)'`), since no test holds that file and an option that changes only how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key.
+Thus changing a service image, even at the same connection address, changes the test action key, and so does any option edit of `.bazelrc`; a comment or a blank line does not.
 The calling workflow file is not part of it: a workflow edit changes a test's key only through an input of that test (the file in its data, a `--test_env` value, a pin of those two files).
-A change to either pin file changes the identity of every caller.
+A change to either pin file or to an option line of `.bazelrc` changes the identity of every caller.
 The identity includes no run id or service container id that changes on every run.
 Linked NATS server code and its version are already Go dependencies in the test action key.
 A job-managed NATS service's image is a digest its workflow names, which this identity does not hold, so the tests of such a service stay `external`.

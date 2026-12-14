@@ -74,10 +74,13 @@ runs:
             *) echo "::error::bazel-test: planning did not finish with a usable manifest" >&2; exit 1 ;;
           esac
         fi
-        # The identity holds the pins of the service images and runtime tools a test can run, not
-        # the calling workflow: a workflow edit changes a test's key only through an input of that
-        # test (the file in its data, a --test_env value, a pin of these files).
-        LEGION_TEST_RUNTIME_ID=$(sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+        # The identity holds the pins of the service images and runtime tools a test can run, and
+        # the option lines of .bazelrc, not its comments or blank lines: an option that changes only
+        # how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key, and
+        # no test holds the file. It holds no workflow: a workflow edit changes a test's key only
+        # through an input of that test (the file in its data, a --test_env value, a pin of these
+        # files).
+        LEGION_TEST_RUNTIME_ID=$({ sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc; } | sha256sum)
         export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"

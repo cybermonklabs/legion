@@ -1328,6 +1328,7 @@ exports_files(
         "go_legs.py",
         "harness-pool.sh",
         "harness_line_times.py",
+        "image-input-tag.sh",
         "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",

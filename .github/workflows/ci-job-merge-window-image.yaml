@@ -48,23 +48,14 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # The image's tag is the digest of its image target's declared inputs: the source files of this
-      # repository in its data, which .github/scripts/check-image-trigger-paths.sh holds to every file
-      # the build's context keeps, less the Bazel pins. A source of an external repository (@...) is
-      # in the data only as Bazel's own test runtime, which no build context copies. The unit passes
-      # the tag with --test_env, so it is in the key of this job's _steps target too; it changes
-      # when a declared input of the image does.
+      # The image's tag is the digest of its image target's declared inputs (image-input-tag.sh says
+      # which files those are).
       - name: Tag the image by the digest of its declared inputs
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          target=//packages/envoy:merge_window_image
-          labels=$(bazel query --output=label "kind('source file', deps(labels(data, $target))) except kind('source file', deps(//:bazel_pins))")
-          paths=$(awk '/^@/ { next }
-            /^\/\/[^:]*:./ { path = substr($0, 3); sub(/:/, "/", path); sub(/^\//, "", path); print path; next }
-            { print "::error::bazel query printed " $0 ", which is no source file label" > "/dev/stderr"; exit 1 }' <<<"$labels" | LC_ALL=C sort)
-          [ -n "$paths" ] || { echo "::error::$target declares no input of its image in its data" >&2; exit 1; }
-          digest=$(xargs -d '\n' sha256sum -- <<<"$paths" | sha256sum | cut -c1-64)
-          echo "MERGE_WINDOW_IMAGE=legion-merge-window:$digest" | tee -a "$GITHUB_ENV"
+          tag=$(.github/scripts/image-input-tag.sh legion-merge-window //packages/envoy:merge_window_image)
+          echo "MERGE_WINDOW_IMAGE=$tag" | tee -a "$GITHUB_ENV"
       # The image target is the build of packages/envoy/docker/merge-window.Dockerfile from the
       # checkout (its command is `docker buildx build --load --provenance=false`, tagged
       # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.

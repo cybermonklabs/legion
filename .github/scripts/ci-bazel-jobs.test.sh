@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The inventory tests over this repository's own tree: every job of ci.yaml is either a set of
 # Bazel targets or a job that runs on every change, and each input that decides what a job runs is
-# an input of those targets in the Bazel graph.
+# an input of those targets in the Bazel graph, but .bazelrc: an option line of it decides what
+# every job runs and is in no test's data, so bazel-shards plan runs every unit whole on a pull
+# request that changes one, and bazel-test hashes its option lines into every test's key.
 #
 # Cases (each prints one PASS or FAIL line, and the problems it found):
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
@@ -495,6 +497,12 @@ def job_steps(job):
 # to one), not a step file: a step that runs a harness or a bun test runs that target.
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$")
 
+# A file a step file reads whose effect reaches every test's key another way, with that step file:
+# bazel-test hashes .bazelrc's option lines into LEGION_TEST_RUNTIME_ID, which every test of the ci
+# config holds through --test_env, and bazel-shards plan runs every unit whole on a pull request
+# that changes one. Declaring it in each _steps target would re-run every job on a comment edit.
+KEYED_ELSEWHERE = {".bazelrc": ".github/actions/bazel-test/action.yml"}
+
 
 @cache
 def step_files(name):
@@ -541,7 +549,8 @@ def step_files(name):
     while queue:
         path = queue.pop()
         for named in named_paths(code_text(path, dockerfile), os.path.dirname(path)):
-            add(named, f"{path} names it")
+            if KEYED_ELSEWHERE.get(named) != path:
+                add(named, f"{path} names it")
         if path.endswith(("action.yml", "action.yaml")):
             for step in (load(path).get("runs") or {}).get("steps") or []:
                 uses = step.get("uses") if isinstance(step, dict) else None
