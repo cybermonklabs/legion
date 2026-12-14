@@ -41,6 +41,9 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	// The fact this write applies counts here alone: a write its handlers open is no fact.
 	factName, census := treelock.FactOf(ctx)
 	ctx = treelock.WithFact(ctx, "", false)
+	// began is the scope the fact's first attempt asked for (intake.ScopeOf), which its census line
+	// names whatever fact_scope says.
+	began := scope.Kind
 	if treelock.Serial() {
 		// Under fact_scope serial every write runs exclusive from its first attempt, keeping the
 		// projects its scope names, so that treelock.Next runs a write the fence refuses for a tree
@@ -48,7 +51,6 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 		// exclusive write under tree.
 		scope = treelock.ExclusiveOf(scope.Projects...)
 	}
-	began := scope.Kind
 	var fallbacks []treelock.Fallback
 	// start is the reason the write began exclusive where the spec gives one (treelock.SlotOwed).
 	var start treelock.Fallback
