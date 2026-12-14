@@ -17,6 +17,26 @@
       "name": "Workflow.valid_report_advances",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_valid_report_advances"
+    },
+    {
+      "name": "Workflow.open_once",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_open_once"
+    },
+    {
+      "name": "Workflow.close_only_at_outcome",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_close_only_at_outcome"
+    },
+    {
+      "name": "Workflow.moot_only_at_withdrawal",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_moot_only_at_withdrawal"
+    },
+    {
+      "name": "Workflow.work_point_closes_nothing",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_work_point_closes_nothing"
     }
   ],
   "faults": [
@@ -26,6 +46,34 @@
       "module": "Cores.Workflow.Faults.L15",
       "refutes": "Workflow.valid_report_advances",
       "witness": "Workflow.Faults.L15.refutes"
+    },
+    {
+      "id": "c5-open-twice",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OpenTwice",
+      "refutes": "Workflow.open_once",
+      "witness": "Workflow.Faults.OpenTwice.refutes"
+    },
+    {
+      "id": "c5-close-early",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CloseEarly",
+      "refutes": "Workflow.close_only_at_outcome",
+      "witness": "Workflow.Faults.CloseEarly.refutes"
+    },
+    {
+      "id": "c5-moot-any-by",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MootAnyBy",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.MootAnyBy.refutes"
+    },
+    {
+      "id": "c5-work-point-closes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.WorkPointCloses",
+      "refutes": "Workflow.work_point_closes_nothing",
+      "witness": "Workflow.Faults.WorkPointCloses.refutes"
     },
     {
       "id": "lean-moved-at",
