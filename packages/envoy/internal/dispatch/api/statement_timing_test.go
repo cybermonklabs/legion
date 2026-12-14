@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -298,7 +299,7 @@ func TestStatementTimings(t *testing.T) {
 	// the gate asks for next. The after side of each report is the excluding shape, the text a
 	// write runs; each report's name is its before text's, which is what a reader lines up
 	// against the Before branch's reading on the older schema.
-	documentLegArguments := []any{lexemeQuery, subjects.Project, lexemes, weights}
+	documentLegArguments := []any{lexemeQuery, subjects.Project, lexemes, weights, access.VisibilityArgument(everyProjectViewer)}
 	runner.Pair(t, "the document arm relatedKeywordQuery and relatedMeaningQuery share",
 		benchtime.Statement{
 			SQL:  documentLegStatement(mainRelatedDocumentKeywordLeg, mainRelatedTermWeights),
@@ -737,15 +738,17 @@ func logNewestEventWalk(t *testing.T, text, memberIssueSubplan string, plan benc
 // have a gap, having no type for the one nothing reads. q.term is a literal for the same
 // reason, no arm reading it.
 //
-// q's other columns are relatedQOpener's: no issue named by key, and search's three filters,
-// each as no filter at all. This release's arm reads the three (searchRowFilters) and main's
-// reads none of them, so both sides run over the one q the check's own statements open with.
+// q's other columns are relatedQOpener's: no issue named by key, search's three filters, each
+// as no filter at all, and the server's viewer, which sees every project. This release's arm
+// reads the three filters (searchRowFilters) and the viewer (searchReadable), and main's reads
+// none of them, so both sides run over the one q the check's own statements open with.
 //
-// Parameters: $1 the tsquery, $2 the project, $3 the chosen lexemes, $4 their idf.
+// Parameters: $1 the tsquery, $2 the project, $3 the chosen lexemes, $4 their idf, $5 the viewer.
 func documentLegStatement(documentLeg string, termWeights func(lexemes int) string) string {
 	return `
 with q as materialized (select $1::tsquery as tsq, ''::text as term, '{}'::text[] as own_keys,
-                               ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),
+                               ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since,
+                               $5::jsonb as viewer),
 ` + termWeights(3) + `document_arm as (
 ` + documentLeg + `
 )

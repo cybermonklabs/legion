@@ -62,6 +62,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
       dispatch_results:
         description: >-
           ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
@@ -142,6 +150,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       # legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls
       # (//tools/moves/cmd/legion-carry:legion-carry_test) builds the command with the host go and

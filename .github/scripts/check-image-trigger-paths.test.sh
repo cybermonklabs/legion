@@ -20,11 +20,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -154,21 +149,108 @@ check "passes only because **/dist drops dist/out.js" "$(is "$status" 0)"
 : > "$root/.dockerignore"
 run_check "$root"
 check "fails once the .dockerignore keeps dist" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/dist/out.js is built")"
+check "names the file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/dist/out.js is built")"
+
+echo "case: repeated sources and builds scan the effective ignore rules once"
+root=$(fixture context-ignore-reuse)
+# Count the real predicate's calls without replacing it; keep the report outside the walked tree.
+cat > "$root/.github/scripts/sitecustomize.py" <<'PY'
+import atexit
+import json
+import os
+import sys
+
+calls = {}
+
+
+def profile(frame, event, arg):
+    if (
+        event == "call"
+        and frame.f_code.co_name == "ignored"
+        and frame.f_globals.get("__name__") == "workflow_paths"
+    ):
+        relative = frame.f_locals["relative"]
+        calls[relative] = calls.get(relative, 0) + 1
+
+
+def report():
+    sys.setprofile(None)
+    with open(os.environ["IMAGE_IGNORE_PROFILE"], "w") as output:
+        json.dump(calls, output)
+
+
+atexit.register(report)
+sys.setprofile(profile)
+PY
+cat >> "$root/docker/Dockerfile" <<'DOCKERFILE'
+COPY packages/app /repeat
+ADD packages/app/src/*.ts /src/
+RUN --mount=type=bind,source=packages/other,target=/other cat /other/readme.md
+DOCKERFILE
+cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+IMAGE_IGNORE_PROFILE="$work/context-ignore-reuse.json" run_check "$root"
+check "the uncovered bind source still fails" "$(is "$status" 1)"
+check "names the uncovered bind source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:9): packages/other/readme.md is built")"
+ignore_scan_max=$(python3 - "$work/context-ignore-reuse.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1]) as report:
+        calls = json.load(report)
+except FileNotFoundError:
+    print("no report")
+else:
+    print(max(calls.values(), default=0))
+PY
+)
+check "each file reaches the real ignore predicate only once" "$(is "$ignore_scan_max" 1)"
+
+echo "case: one context keeps general, absent and Dockerfile-specific ignore rules separate"
+for ignore in general none; do
+  root=$(fixture "context-ignore-$ignore")
+  printf 'FROM scratch\nCOPY packages /packages\n' > "$root/docker/Dockerfile"
+  cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
+  if [ "$ignore" = general ]; then
+    printf '**/dist\npackages/other\n' > "$root/.dockerignore"
+    printf '**/dist\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Secondfile
+  else
+    rm "$root/.dockerignore"
+    printf '**/dist\npackages/other\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Dockerfile
+  fi
+  cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Secondfile
+YAML
+  run_check "$root"
+  check "$ignore and specific rules leave exactly one build uncovered" "$(is "$status" 1)"
+  check "only that build owes the file its own rules keep" \
+    "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages (docker/$uncovered_dockerfile:2): packages/other/readme.md is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
+  check "the other build uses its own ignore rules" "$(has_line "$out" '::error::1 image trigger problem(s)')"
+done
 
 echo "case: a path filter removed"
 root=$(fixture dropped-source)
 drop_path "$root" "packages/app/**"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the source, its line and an uncovered file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/[a-z/.]* and 2 more are built")"
+check "names the source, its line and an uncovered file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/[a-z/.]* and 2 more are built")"
 
 echo "case: a new COPY source without a filter"
 root=$(fixture new-source)
 echo 'COPY packages/other /other' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the new source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7): packages/other/readme.md is built")"
+check "names the new source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7): packages/other/readme.md is built")"
 
 echo "case: a directory copied whole but filtered in part"
 root=$(fixture partial)
@@ -298,14 +380,14 @@ echo 'RUN --mount=type=bind,source=packages/other,target=/o cat /o/readme.md' >>
 echo 'RUN --mount=type=secret,id=token true' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
-check "a secret mount is not a source" "$(is "$(contains "$out" "Dockerfile${colon}8")" false)"
+check "names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
+check "a secret mount is not a source" "$(is "$(contains "$out" "Dockerfile:8")" false)"
 for spelling in "type=bind,src=packages/other,target=/o" "source=packages/other,target=/o"; do
   root=$(fixture "bind-mount-${spelling//[=,\/]/-}")
   echo "RUN --mount=$spelling cat /o/readme.md" >> "$root/docker/Dockerfile"
   run_check "$root"
   check "a mount --mount=$spelling fails" "$(is "$status" 1)"
-  check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+  check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 done
 
 echo "case: an instruction word ends at any white space, and a continued line is one instruction, as BuildKit reads them"
@@ -315,12 +397,12 @@ root=$(fixture tab-copy)
 printf 'COPY\tpackages/other /other\n' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "a COPY with a tab after its word fails" "$(is "$status" 1)"
-check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 root=$(fixture tab-mount)
 printf 'RUN\t--mount=type=bind,source=packages/other,target=/o cat /o/readme.md\n' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "a RUN with a tab before its mount fails" "$(is "$status" 1)"
-check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+check "  and names the mounted source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 # BuildKit ends a line at a line feed alone (bufio.ScanLines), so a vertical tab, a form feed or a
 # lone carriage return after COPY is white space inside the instruction, not the end of its line.
 for space in 'vertical tab:\v' 'form feed:\f' 'carriage return:\r'; do
@@ -330,13 +412,13 @@ for space in 'vertical tab:\v' 'form feed:\f' 'carriage return:\r'; do
   printf "COPY${space#*:}packages/other /other\n" >> "$root/docker/Dockerfile"
   run_check "$root"
   check "a COPY with a $name after its word fails" "$(is "$status" 1)"
-  check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+  check "  and names its source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 done
 root=$(fixture continued)
 printf 'COPY \\\n    packages/other /other\n' >> "$root/docker/Dockerfile"
 run_check "$root"
 check "a COPY continued on the next line fails" "$(is "$status" 1)"
-check "  and names its source at the line it starts on" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}7)")"
+check "  and names its source at the line it starts on" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:7)")"
 
 echo "case: a source the check cannot resolve fails instead of reading nothing"
 root=$(fixture variable)
@@ -2416,7 +2498,7 @@ check "  and its image inputs are checked" "$(contains "$out" 'docker/Dockerfile
 drop_path "$root" "packages/app/**"
 run_check "$root"
 check "an input that action's build reads is still owed" "$(is "$status" 1)"
-check "  and the uncovered file is named" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3)")"
+check "  and the uncovered file is named" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3)")"
 
 for written in ./base base/; do
   root=$(fixture "base-checkout-path-$(echo "$written" | tr './' '--')")
@@ -2860,7 +2942,7 @@ ci_router "$root"
 run_check "$root"
 check "a .dockerignore without the test-file line, under data that leave test files out, is refused" "$(is "$status" 1)"
 check "  naming the test file the build reads and the data leave out" \
-  "$(contains "$out" "ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover packages/app (docker/Dockerfile${colon}3): packages/app/src/deep/nested_test.go is built into the image")"
+  "$(contains "$out" "ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover packages/app (docker/Dockerfile:3): packages/app/src/deep/nested_test.go is built into the image")"
 
 # workflow_paths.py treats a brace as a literal rather than an expansion; these two
 # assert what this checker does with one: it refuses it in a GitHub paths filter by name, and it
@@ -2877,7 +2959,7 @@ sed -i 's|"packages/app/\*\*"|"packages/app/package.json"|' "$root/.github/workf
 printf 'packages/app/{src,dist}\n' > "$root/.dockerignore"
 run_check "$root"
 check "a .dockerignore brace drops nothing, as Docker reads it" "$(is "$status" 1)"
-check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/[a-z/.]* and 2 more are built")"
+check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/[a-z/.]* and 2 more are built")"
 
 echo "case: the changes job's Bazel answer holds a build to its image target's data"
 # The router's shape, whose changes job answers with Bazel, run against the stand-in bazel every
@@ -2930,7 +3012,7 @@ set_source() {
 # refusal <directory> <what is built> <remedy>: the whole line that refuses <what is built>, the
 # files of copied_file's <directory> the message names, under ci_router's merge-group trigger.
 refusal() {
-  printf '%s' "::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover $1 (docker/Dockerfile${colon}3): $2 built into the image and no source file of the data of //:image, the build's image target, so a commit touching only that reaches no target of the job and builds no image; $3"
+  printf '%s' "::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover $1 (docker/Dockerfile:3): $2 built into the image and no source file of the data of //:image, the build's image target, so a commit touching only that reaches no target of the job and builds no image; $3"
 }
 # tree_remedy <path> <tree>: the remedy for <path>, a file context_files hold under <tree>.
 tree_remedy() {
@@ -3008,7 +3090,7 @@ copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
 run_check "$root"
 check "a file under a context tree that a path trigger leaves out fails" "$(is "$status" 1)"
 check "  with that trigger's remedy alone, since no image target holds the build" \
-  "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile${colon}3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
+  "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages/daemon (docker/Dockerfile:3): packages/daemon/newpkg/main.go is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
 
 # Where the check cannot read, decode or parse either list, or compile an entry of CONTEXT_EXCLUDED,
 # the refusal keeps the remedy of the target's data, and the whole output is that of the run with

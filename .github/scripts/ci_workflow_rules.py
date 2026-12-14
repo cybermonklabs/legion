@@ -998,9 +998,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     restore. A save's key is its own
     text, or the text of the restore step of its job whose computed key it names (saves_of says
     why a hashFiles() of its own is refused). A family is the key's text up to its first
-    expression, and it is what
-    pairs a save with the restores to hold it to; the keys are compared as text and the paths as
-    the ordered lists of lines they name. A family ci.yaml restores that no fill workflow saves is
+    expression and groups possible counterparts, not interchangeable key templates. Each save
+    must serve a reader of ci.yaml's run, and each restore needs a serving save. Keys are compared
+    as text and paths as ordered lists within those pairs. A family ci.yaml restores that no fill workflow saves is
     no fault when another workflow of the directory saves it: docs-site.yaml saves go-docs.
     A family no save writes is one: its restore misses on every run and nothing fails, as a
     restore whose family name is misspelled does (`go-envoy-tests-` for go-envoy-test), so every
@@ -1111,10 +1111,15 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                          f"family nothing restores is a fill nobody reads: restore it there, "
                                          f"or drop the save"))
             continue
+        has_reader = any(serves(key, restored) for _, restored in restores[family]) or any(
+            serves(key, call[3]) for call in read_by_actions.get(family, []))
+        family_keys = [saved_key for _, _, saved_family, saved_key, _ in saves if saved_family == family]
         for restore_where, restored in restores[family] + elsewhere.get(family, []):
             restored_key = str(restored.get("key", "")).rstrip()
             restored_paths = path_lines(restored.get("path", ""))
             expected = restored_key + COMMIT_SUFFIX if key.endswith(COMMIT_SUFFIX) else restored_key
+            if key != expected and has_reader and any(serves(saved_key, restored) for saved_key in family_keys):
+                continue
             if key != expected:
                 why = drift_why(key, restored_key)
                 problems.append(error(where, f"job {job_id} saves family {family} under key "
@@ -1711,15 +1716,20 @@ OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # rule refuses. Read from the tree checked, as every other input of the check is.
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
-# The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
-# it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
-# fixed.
+# The step every job but `changes`, the exempt ones and a call of an UNREPORTED_CALLS file ends
+# with (.github/actions/ci-ok-report): it posts the failing ci-ok of a merge-group run its own
+# job's result decides, so its inputs are fixed.
 REPORT_ACTION = "./.github/actions/ci-ok-report"
 REPORT_CHANGES = "${{ toJSON(needs.changes) }}"
 REPORT_STATUS = "${{ job.status }}"
 # A report step's `job:` that reads an input of its file rather than naming the caller outright,
 # resolved through the calling job's `with:`.
 CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
+# The called files whose jobs post no ci-ok of their own: a caller of one is judged by the
+# verdict job's needs: alone, so a merge-group run its failure decides waits for that verdict, and
+# it passes no `ci-ok-changes`, which the called file does not read. ci-image-build.yaml builds and
+# publishes the CI images, and a dispatch and every caller run it the same way.
+UNREPORTED_CALLS = frozenset({f"{WORKFLOW_DIR}/ci-image-build.yaml"})
 # The checks main's ruleset requires, each carried by the ci.yaml job of that name: a job's own
 # check run is in its run's own check suite, where one POSTed with POST /repos/.../check-runs
 # joins the Actions App's first suite at that commit. ci-ok is the verdict over every other job,
@@ -1839,7 +1849,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls a workflow must hand that
-    workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
+    workflow `ci-ok-changes` for its job's report step, but a call of an UNREPORTED_CALLS file,
+    which posts no ci-ok and must be handed no `ci-ok-changes`. Each REQUIRED_CHECKS name is a job of this
     file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
     merge_group_check_name gives it, no other job carries it or a name expression that can
     evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
@@ -1992,8 +2003,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         want = set(jobs) - {VERDICT_JOB} - set(exempt)
         if VERDICT_JOB not in exempt:
             problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {VERDICT_JOB}, which reports no "
-                                            f"verdict to itself: every other job ends with the report step and is judged through "
-                                            f"this one's needs:, so add it there"))
+                                            f"verdict to itself: every other job is judged through this one's needs:, "
+                                            f"and all but a call of an UNREPORTED_CALLS file end with the report step, "
+                                            f"so add it there"))
         for job_id in sorted(want - set(needed)):
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {job_id}, so it reaches the "
                                             f"verdict while that job is still running and says nothing about it; add {job_id} to "
@@ -2018,13 +2030,19 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                                 f"{EXEMPT_LIST}"))
             continue
         if "uses" in job:
+            path = str(job["uses"]).removeprefix("./")
+            if path in UNREPORTED_CALLS:
+                if "ci-ok-changes" in (job.get("with") or {}):
+                    problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']}, which reports nothing to "
+                                                    f"ci-ok, yet it passes `ci-ok-changes`; drop it: the verdict job "
+                                                    f"judges {job_id} through its needs:"))
+                continue
             if str((job.get("with") or {}).get("ci-ok-changes", "")) != REPORT_CHANGES:
                 problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']} without "
                                                 f"`ci-ok-changes: {REPORT_CHANGES}`, so the called job cannot report to ci-ok"))
             # The called file is the set's: workflow_documents parsed every workflow ci.yaml calls,
             # and a `uses:` the set does not hold is either a workflow of another repository or a
             # path this repository has not got, which workflow_documents has already refused.
-            path = str(job["uses"]).removeprefix("./")
             called = documents.get(path) or {}
             callers = workflow_callers(document).get(path, [job_id])
             # Only the jobs of that file this caller runs (called_job_owners): a file several

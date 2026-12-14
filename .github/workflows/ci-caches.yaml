@@ -11,8 +11,9 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job (Dispatch builds on main only). dispatch-builds runs the two Dispatch
-          builds. bazel fills the Bazel repository cache without saving other families on the branch.
+          all runs every job (Dispatch builds and prepush strace on main only). dispatch-builds runs the
+          two Dispatch builds and the prepush strace fill. bazel fills the Bazel repository cache without
+          saving other families on the branch.
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all
@@ -23,7 +24,7 @@ concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
-# Read-only, but for the four *-superseded jobs, which take `actions: write` to delete entries.
+# Read-only, but for the *-superseded jobs, which take `actions: write` to delete entries.
 # why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
 permissions:
   contents: read
@@ -894,17 +895,15 @@ jobs:
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
-    # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
-    # 48539021097). Three misses at most per run: about 320 s by those times, which no run measured.
     timeout-minutes: 30
     outputs:
-      # The key of each build's entry, which dispatch-builds-superseded keeps.
+      # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
+      retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
     steps:
-      # The whole history and the tags: build-dispatch-build.sh resolves the release from them.
+      # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -919,12 +918,38 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      # dispatch-two-builds' step of this name, so the commit in the key is the one it restores.
+      # dispatch-two-builds' step of this name.
       - name: Resolve the previous build's commit
         id: previous
         run: |
           commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Read the rollback build's pin
+        run: .github/scripts/dispatch-build-pin.sh RETRY_ROLLBACK_COMMIT >> "$GITHUB_ENV"
+
+      - id: dispatch-retry-rollback
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.RETRY_ROLLBACK_COMMIT }}
+          lookup-only: true
+
+      - name: Build the keyed-write rollback build
+        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-previous"
+
+      - if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
+
+      - name: Move the rollback build aside
+        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
+        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
 
       - id: dispatch-previous
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -948,9 +973,7 @@ jobs:
             ${{ runner.temp }}/dispatch-previous
           key: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
 
-      # The pin, read out of dispatch-two-builds' env, where that job's resolve step also checks
-      # that the release's tag names it.
-      - name: Read the first-rollout build's commit from dispatch-two-builds' pin
+      - name: Read the first-rollout build's pin
         id: first-rollout
         run: .github/scripts/dispatch-build-pin.sh FIRST_ROLLOUT_COMMIT commit >> "$GITHUB_OUTPUT"
 
@@ -976,7 +999,7 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-      - name: Read the base release's commit from dispatch-two-builds' pin
+      - name: Read the base release's pin
         run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT >> "$GITHUB_ENV"
 
       - id: dispatch-base
@@ -1027,9 +1050,64 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
+          ROLLBACK_KEEP: ${{ needs.dispatch-builds.outputs.retry-rollback }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build
+
+  # why: .github/ci-notes/ci-caches.md#the-prepush-strace-recorder
+  prepush-strace:
+    if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      key: ${{ steps.strace-cache.outputs.cache-primary-key }}
+      filled: ${{ steps.strace-cache.outputs.cache-hit != 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Read the recorder's build identity
+        id: strace-identity
+        run: bash .github/actions/install-strace/install.sh --identity >> "$GITHUB_OUTPUT"
+      - id: strace-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/prepush-strace
+          key: prepush-strace-${{ runner.os }}-${{ runner.arch }}-${{ steps.strace-identity.outputs.platform }}-${{ steps.strace-identity.outputs.inputs }}
+          lookup-only: true
+      - name: Build the recorder
+        if: steps.strace-cache.outputs.cache-hit != 'true'
+        run: bash .github/actions/install-strace/install.sh "$RUNNER_TEMP/prepush-strace"
+      - if: steps.strace-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/prepush-strace
+          key: ${{ steps.strace-cache.outputs.cache-primary-key }}
+
+  # why: .github/ci-notes/ci-caches.md#the-prepush-strace-recorder
+  prepush-strace-superseded:
+    needs: prepush-strace
+    if: needs.prepush-strace.outputs.filled == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete recorder entries replaced on this platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: ${{ needs.prepush-strace.outputs.key }}
+          REF: ${{ github.ref }}
+        run: .github/scripts/cache-superseded.sh hash prepush-strace
 
   # The elan home ci-job-formal-models.yaml's Lean legs restore, keyed on the airlock model's Lean
   # toolchain pin.
@@ -1091,8 +1169,8 @@ jobs:
           echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
   # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # every configuration a job on that platform runs, then kept to what this fill used and saved
-  # under this commit (bazel/cache-fill.sh says how).
+  # every configuration a job on that platform runs, and the module graph bazel-diff reads, then
+  # kept to what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units

@@ -74,6 +74,9 @@ type stepRecordsRig struct {
 	// (overrides.streamWaitBegan) before it answered: what a test reads to tell a request that
 	// waited for its agent's stream from one that applied at once.
 	waited bool
+	// logTo, where a test sets it, is where each later boot writes the daemon's own log, in the
+	// text form liveProof.log writes, in place of the file liveDaemonLogEnv names.
+	logTo io.Writer
 	// logs is the daemon's JSON log across every boot of the rig, which usedReads and emptyReads
 	// read.
 	logs *syncBuffer
@@ -415,7 +418,11 @@ func (r *stepRecordsRig) boot() {
 	if r.tune != nil {
 		r.tune(&o)
 	}
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	own := r.log()
+	if r.logTo != nil {
+		own = slog.New(slog.NewTextHandler(r.logTo, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	logger := slog.New(slog.NewMultiHandler(own.Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -1306,8 +1313,9 @@ type stepClaimant struct {
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
 	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
-	// its launch's spec named (runtime.SpawnSpec.Model, a role of the deployment's own model), and
-	// stepRecordsModel for a launch that named none, until its test gives the agent another.
+	// its launch's spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the
+	// model a role of the issue's plan names), and stepRecordsModel for a launch that named none,
+	// until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1320,8 +1328,8 @@ type stepClaimant struct {
 	// oldest first.
 	alone      []string
 	aloneTurns aloneTurnQueue
-	// setModel is the launch's set model, which each read of its totals reports. It is
-	// stepRecordsModel at creation, and serve reads it under mu.
+	// setModel is the launch's model, or stepRecordsModel where the spec named none.
+	// serve reads it under mu.
 	setModel string
 	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
 	// (count). read numbers the reads answered and the final totals. mu guards all four, and
@@ -1791,8 +1799,8 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 
 // answer is the agent's model answering, as Oh My Pi's message_end names it: c.model, the model its
 // launch's spec named, as message.provider and message.model. A model that names no provider, as a
-// role's `model` setting may (checker-model), is message.model alone, which the daemon records as
-// it is (superviseEvent).
+// role's `model` setting may (checker-model) and a role of the issue's plan may (prober-model), is
+// message.model alone, which the daemon records as it is (superviseEvent).
 // It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t

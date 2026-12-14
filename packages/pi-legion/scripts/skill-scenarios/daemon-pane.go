@@ -20,13 +20,15 @@
 //	                         whose repository (`owner/name`) and its default branch are the rig's
 //	                         world (rig-world.json); an owner's addressing (ownsPlan) goes on with
 //	                         the roles of the rig's deployment (rigRoles, deploymentRolesLine) where
-//	                         the checkout's daemon has the key `roles`, a root architect's then
-//	                         with the design gate steps of a deployment that sets no
-//	                         `gates.design`, and every architect's ends with the production check
-//	                         of one that sets no `production_check` (productionCheckLine) where
-//	                         the daemon has that key, as such a launch's does; with --plan-guidance,
-//	                         an owner's prompt (ownsPlan) then ends with the daemon's copy of that
-//	                         file (planGuidanceCopy), and a checkout whose daemon has no key
+//	                         the checkout's daemon has the key `roles`, then with the models
+//	                         sentence of a deployment that lists none (modelsFragmentCopy) where it
+//	                         has the key `models`, a root architect's then with the design gate
+//	                         steps of a deployment that sets no `gates.design`, and every
+//	                         architect's ends with the production check of one that sets no
+//	                         `production_check` (productionCheckLine) where the daemon has that
+//	                         key, as such a launch's does; with --plan-guidance, an owner's prompt
+//	                         (ownsPlan) then ends with the daemon's copy of that file
+//	                         (planGuidanceCopy), and a checkout whose daemon has no key
 //	                         plan_guidance refuses the flag
 //	prompt step <prompt_file> <repository> <default branch> [<role>]
 //	                         prints the system prompt a launch of a step of a role of the rig's
@@ -104,9 +106,9 @@ var handoffWords = map[phase.Phase]string{
 }
 
 // ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the roles of the
-// deployment (deploymentRolesLine) and the deployment's plan guidance: this program's own copy of
-// daemon.OwnsPlan, which a checkout before the plan guidance lacks. daemon-pane_test.go holds it
-// to the daemon's at this checkout.
+// deployment (deploymentRolesLine), the models a role of its plan can name (modelsFragmentCopy)
+// and the deployment's plan guidance: this program's own copy of daemon.OwnsPlan, which a checkout
+// before the plan guidance lacks. daemon-pane_test.go holds it to the daemon's at this checkout.
 func ownsPlan(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect
 }
@@ -161,10 +163,19 @@ func readPlanGuidance(path string) ([]byte, error) {
 // daemonHasKey is whether this checkout's daemon has the top-level key name: an entry of its key
 // table (config.ConfigReference) named so. A nested key of that name, such as a hook's `roles`,
 // stands under an entry's Nested and does not count. The program asks it for `roles`, the key a
-// deployment defines roles of its own with, and for `plan_guidance`, without which no launch of
-// that daemon carries a plan guidance.
+// deployment defines roles of its own with, for `models`, without which no owner's launch of that
+// daemon carries the models sentence (modelsFragmentCopy), and for `plan_guidance`, without which
+// no launch of that daemon carries a plan guidance.
 func daemonHasKey(name string) bool {
 	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == name })
+}
+
+// modelsFragmentCopy is this program's copy of daemon.ModelsFragment for the deployment that
+// lists no model, as the rig lists none. Older checkouts lack that function; daemon-pane_test.go
+// holds each architect's addressing that carries the sentence, and a reviewer's that does not,
+// to the daemon's at this checkout.
+func modelsFragmentCopy() string {
+	return "This deployment lists no model, so a role of your plan names none and starts on the default model."
 }
 
 func printPhase(role claim.Role) error {
@@ -638,10 +649,12 @@ func stepPrompt(stateDir, project string, c supervise.Claim, promptFile string, 
 
 // promptAddressing is c's addressing for repository and its default branch. An owner's addressing
 // (ownsPlan) goes on with the roles of the rig's deployment (deploymentRolesLine) where the
-// checkout's daemon has the key `roles`, that of the architect of a tree's root then with the
-// design gate steps gates gives (config.Gates.Steps), and every architect's ends with the
-// production check of the rig's deployment (productionCheckLine, rigProductionCheck) where the
-// daemon has the key `production_check`, as workerSpawnSpec appends them.
+// checkout's daemon has the key `roles`, then with the models a role of its plan can name, those
+// of a deployment that lists none (modelsFragmentCopy), where the daemon has the key `models`;
+// that of the architect of a tree's root then with the design gate steps gates gives
+// (config.Gates.Steps), and every architect's ends with the production check of the rig's
+// deployment (productionCheckLine, rigProductionCheck) where the daemon has the key
+// `production_check`, as workerSpawnSpec appends them.
 func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
 	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch, []string{repository.Owner()})
 	if err != nil {
@@ -649,6 +662,9 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	}
 	if ownsPlan(c) && daemonHasKey("roles") {
 		addressing += " " + deploymentRolesLine(rigRoles)
+	}
+	if ownsPlan(c) && daemonHasKey("models") {
+		addressing += " " + modelsFragmentCopy()
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + daemon.DesignGateFragment(gates.Steps())

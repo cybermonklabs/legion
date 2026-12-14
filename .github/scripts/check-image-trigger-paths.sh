@@ -224,6 +224,7 @@ import re
 import shlex
 import sys
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 
 import bazel_patterns
@@ -1049,26 +1050,34 @@ def step_publishes(options: dict) -> bool:
 # context.
 PLAIN_CONTEXT = re.compile(r"[\w.][\w./-]*\Z")
 
-def context_files(context: str, source: str, ignored) -> list[str]:
+@functools.cache
+def context_paths(context: str, ignore_file: str | None) -> tuple[str, ...]:
+    """Repository paths kept by the context's effective .dockerignore, in walk order."""
+    root = "" if context == "." else context.rstrip("/") + "/"
+    ignored = dockerignore_filter(ignore_file)
+    return tuple(
+        path
+        for path in FILES
+        if path.startswith(root) and not ignored(path[len(root) :])
+    )
+
+
+def context_files(context: str, source: str, files: tuple[str, ...]) -> tuple[str, ...]:
     """Repository paths of the files a context source brings in, after the .dockerignore."""
     if "$" in source:
         raise Unreadable(f"{source} names a variable, which this check cannot resolve; write the path literally")
     relative = posixpath.normpath(source.lstrip("/"))
     root = "" if context == "." else context.rstrip("/") + "/"
 
-    def keep(path: str) -> bool:
-        return path.startswith(root) and not ignored(path[len(root) :])
-
     if relative == ".":
-        found = [path for path in FILES if keep(path)]
+        found = files
     else:
         regex = glob_regex(root + relative)
-        found = [
+        found = tuple(
             path
-            for path in FILES
-            if keep(path)
-            and (regex.fullmatch(path) or any(regex.fullmatch(p) for p in parents(path)))
-        ]
+            for path in files
+            if regex.fullmatch(path) or any(regex.fullmatch(p) for p in parents(path))
+        )
     if not found:
         raise Unreadable(f"{source} matches no file in the context; correct the path, or remove the instruction")
     return found
@@ -1998,10 +2007,10 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
     specific = f"{dockerfile}.dockerignore"
     general = posixpath.normpath(posixpath.join(context, ".dockerignore"))
     ignore_file = next((p for p in (specific, general) if Path(p).is_file()), None)
-    ignored = dockerignore_filter(ignore_file)
+    kept = context_paths(context, ignore_file)
 
     # (what the build reads, the files it stands for)
-    inputs: list[tuple[str, list[str]]] = [
+    inputs: list[tuple[str, Sequence[str]]] = [
         (dockerfile, [dockerfile]),
         (str(workflow), [str(workflow)]),
     ]
@@ -2029,7 +2038,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
                 continue
             for source in sources:
                 inputs.append(
-                    (f"{source} ({dockerfile}:{line})", context_files(context, source, ignored))
+                    (f"{source} ({dockerfile}:{line})", context_files(context, source, kept))
                 )
                 joined = posixpath.normpath(posixpath.join(context, source))
                 if Path(joined).is_dir():

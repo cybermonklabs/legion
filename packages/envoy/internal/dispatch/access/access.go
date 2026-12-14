@@ -336,12 +336,13 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
 // visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
 // SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
-// over store.PersonSeesProjectSQLIn, and the migration holds it as this text renders it:
+// over store.PersonSeesProjectSQLIn, and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
 // TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
 // differs from it, so a change of either rule here ships with a migration that replaces the
-// function. The function runs under its caller's search_path and sets none, which would save and
-// restore the setting on every call, so every table it reads is named by its schema, as
-// session_clause_visible names its tables.
+// function. The function sets no search_path, which would save and restore the setting on every
+// call; its names bind once, when the migration creates it, under the runner's search_path, and
+// every table it reads is named by its schema besides, as session_clause_visible names its tables.
 //
 // The listener record it reads is the projection of route_roster's one row, which serves reads
 // only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).

@@ -78,12 +78,16 @@ func resultsActionCallerWorkflows(t *testing.T) {
 		return file
 	}
 	const passed = "${{ secrets.DISPATCH_RESULTS }}"
-	// The three secrets of the Bazel remote cache, which a job of ci.yaml passes by name to a
-	// called file whose jobs use the cache (.github/ci-notes/ci-caches.md#the-remote-cache), are
-	// that rule's; this one holds what a job passes beside them.
-	cacheSecrets := map[string]bool{"LEGION_CACHE_BUCKET": true, "LEGION_CACHE_REGION": true, "LEGION_CACHE_WRITER_ROLE": true}
+	// The seven secrets of the Bazel remote cache, S3's three and R2's four, which a job of ci.yaml
+	// passes by name to a called file whose jobs use the cache
+	// (.github/ci-notes/ci-caches.md#the-remote-cache), are that rule's; this one holds what a job
+	// passes beside them.
+	cacheSecrets := map[string]bool{
+		"LEGION_CACHE_BUCKET": true, "LEGION_CACHE_REGION": true, "LEGION_CACHE_WRITER_ROLE": true,
+		"LEGION_CACHE_R2_ENDPOINT": true, "LEGION_CACHE_R2_BUCKET": true, "LEGION_CACHE_R2_ACCESS_KEY_ID": true, "LEGION_CACHE_R2_SECRET_ACCESS_KEY": true,
+	}
 	ci := read(t, "ci.yaml")
-	// resultsSecrets is what a job's secrets: holds beside the cache's three: a mapping less
+	// resultsSecrets is what a job's secrets: holds beside the cache's seven: a mapping less
 	// those keys, nil where none is left, and any other value (`inherit`) as it is.
 	resultsSecrets := func(secrets any) any {
 		named, ok := secrets.(map[string]any)
