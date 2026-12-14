@@ -213,7 +213,7 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			name: "a look is open on a pod the ordinary rule makes live",
 			view: func() pods.IdleView {
 				v := idleRoot()
-				v.RetroHolds, v.CheckLookOpen = true, true
+				v.RetroHolds, v.CheckOpen, v.CheckLookOpen = true, true, true
 				return v
 			}(),
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleArchitect},

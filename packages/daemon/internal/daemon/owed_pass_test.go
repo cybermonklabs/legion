@@ -707,17 +707,29 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		}
 	})
 
-	// Dispatch serves no delivery-rank route, so the line moves by the order it had before the
-	// rank reader with no rank read (record.RankReasonNoRoute), and the pass that admits the root
-	// is the one the test reads.
-	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
-	})
 	// The last pass before the event: a controller tick's, over a project with nothing in it.
 	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
 	// A root waiting for the one slot, recorded with no pass after it.
 	r.waiting(t, root, "A")
 	r.mirror(t, root, "todo")
+	// A new run starts only on a current delivery-rank decision that covers the line it starts in.
+	// No rank reader runs here, so the test stores the decision with the root waiting, as one that
+	// has read the root's event at Seq 2 below: the event then changes nothing that decision read,
+	// and the owed pass starts the root on it.
+	seedFixtureRank(t, r.pool, "LEGION", nil, nil, []string{root})
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		state, err := r.records.RankState(ctx, tx, "LEGION")
+		if err != nil || state.Decision == nil {
+			return fmt.Errorf("read the seeded rank state = %+v: %w", state, err)
+		}
+		if _, read := state.Decision.ReadSet.Issues[root]; !read {
+			return fmt.Errorf("the seeded decision read no issue %s: %+v", root, state.Decision.ReadSet)
+		}
+		state.Decision.ReadSet.Issues[root] = 2
+		return r.records.PutRankState(ctx, tx, "LEGION", state)
+	}); err != nil {
+		t.Fatalf("seed the decision that has read %s's event: %v", root, err)
+	}
 	// Its Dispatch event, newer than its record, which the mirror and admission write: the fact
 	// owes its pass.
 	r.applyUnsettled(t, "dispatch", "rank", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
