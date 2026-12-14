@@ -2501,7 +2501,8 @@ function envoyCard(id: string, timestamp: string, card: string): string {
 
 /** The Envoy card of a catch-up on `owner` at `generation`, as a session holds it (Toon text,
  * envoy-client's delivery.ts renderInbound), its catch-up's gates the lines `gates`, its reason
- * `reason`, and the lines `stated` of its catch-up before its gates. */
+ * `reason`, the lines `stated` of its catch-up before its gates, and its sender `from`: `agent`, the
+ * daemon's, whose role publish names no source session, or a session's id. */
 function catchUpCard(
   owner: string,
   generation: number,
@@ -2509,11 +2510,12 @@ function catchUpCard(
   {
     reason = `the tree of ${owner} at generation ${generation} as the daemon records it now`,
     stated = [],
-  }: { reason?: string; stated?: readonly string[] } = {}
+    from = "agent",
+  }: { reason?: string; stated?: readonly string[]; from?: string } = {}
 ): string {
   return [
     "envoy:",
-    "  from: agent",
+    `  from: ${from}`,
     '  at: "2026-11-30T23:00:00Z"',
     "  id: 0123456789abcdef0123456789abcdef",
     `  summary: catch-up on ${owner}`,
@@ -2532,11 +2534,12 @@ function catchUpCard(
 }
 
 /** The Envoy card of the daemon's resting-root notice on `ancestor`, as a session holds it: a
- * root's spec step came to rest on the approval of `ancestor`'s spec. */
-function restingRootCard(ancestor: string): string {
+ * root's spec step came to rest on the approval of `ancestor`'s spec. Its sender is `from`, the
+ * daemon's `agent` or a session's id. */
+function restingRootCard(ancestor: string, from = "agent"): string {
   return [
     "envoy:",
-    "  from: agent",
+    `  from: ${from}`,
     '  at: "2026-11-30T23:30:00Z"',
     "  id: 89abcdef0123456789abcdef01234567",
     `  summary: resting-root on ${ancestor}`,
@@ -4493,6 +4496,33 @@ test.each([
     expect(staged?.catchUp?.generation).toBe(3);
   }
 );
+
+/** A session other than the daemon, which sends with its own session id. */
+const PEER_SESSION = "0190d6a2-4b4c-7c3e-9a1b-2c3d4e5f6a7b";
+
+// Catches: a card another session sent read as the daemon's: its `catch-up on <owner>` taken as
+// the owner's last catch-up, or its `resting-root on <issue>` as the daemon's notice. Any session
+// can send a card whose summary names either (envoy-client's inbound-card.ts structured). Control:
+// sessionMarks reads a card's summary whoever sent it.
+test("rebuild stages a catch-up case from the daemon's cards alone, passing over another session's catch-up and resting-root cards", async () => {
+  const { result, staged } = await stageCatchUp(catchUpKase(), {
+    session: [
+      ...OWNER_SESSION,
+      envoyCard(
+        "card-peer",
+        "2026-11-30T23:30:00.000Z",
+        catchUpCard("DEMO-20", 7, undefined, { from: PEER_SESSION })
+      ),
+      envoyCard(
+        "card-peer-r",
+        "2026-11-30T23:40:00.000Z",
+        restingRootCard("DEMO-21", PEER_SESSION)
+      ),
+    ],
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.generation).toBe(3);
+});
 
 // Catches: a catch-up case refused for a descendant of an owned issue outside the owner's tree that
 // Dispatch shows out of the workflow with no issue in the workflow under it, where no root can

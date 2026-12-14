@@ -1049,22 +1049,37 @@ describe("run_owner_cases", () => {
 });
 
 describe("owner_cases_session", () => {
+  /** The batch's Postgres as a batch given SKILL_SCENARIOS_POSTGRES_URL writes it for its runs
+   * (rig.sh services_up, $services_postgres). */
+  const BATCH_POSTGRES = "postgres://rig@127.0.0.1:5432/postgres?sslmode=disable";
+  /** The directory of the socket of the Postgres container a batch given no servers starts, as
+   * `docker inspect` answers for it. */
+  const BATCH_SOCKET = "/tmp/rig-pg.planted";
+
   /** owner_cases_session of infra6680 in ARM under the label head, with the label's entries
-   * (label_texts: its world and its composer) and the RPC session (launch_rpc) its stand-ins, and
-   * the real daemon stand-in, or, with PLANTED_DAEMON among EXTRA, one that only listens, its
-   * arguments recorded as the real one's; EXTRA over the replay's values the session gets
-   * (SKILL_SCENARIOS_REPLAY_ROLES and SKILL_SCENARIOS_REPLAY_SUB_OWNER among them), whose catch-up
-   * record is CATCH_UP and whose planning part ends at its plan writes (`plan-write`, as
-   * owner-cases-run.ts names it where the run starts no sub-owner). The run directory R starts
-   * empty: a sub-owner's holds only its sub-owner.json when its session starts (owner-cases-run.ts
-   * subOwnerSessions), and the session makes each directory it writes in. With QUESTION, it is the
-   * owner's question turn: SKILL_SCENARIOS_REPLAY_QUESTION names the run's questions.txt, which
-   * holds QUESTION, no act is named, and R is the run's question/, which does not exist yet. */
+   * (label_texts: its world, which refuses an empty Postgres as TestRigWorld skips on one, and its
+   * composer) and the RPC session (launch_rpc) its stand-ins, and the real daemon stand-in, or,
+   * with PLANTED_DAEMON among EXTRA, one that only listens, its arguments recorded as the real
+   * one's; EXTRA over the replay's values the session gets (SKILL_SCENARIOS_REPLAY_ROLES and
+   * SKILL_SCENARIOS_REPLAY_SUB_OWNER among them), whose catch-up record is CATCH_UP and whose
+   * planning part ends at its plan writes (`plan-write`, as owner-cases-run.ts names it where the
+   * run starts no sub-owner). The batch's Postgres is BATCH_POSTGRES, the server the batch was
+   * given, or with POSTGRES `container`, the container whose socket is BATCH_SOCKET. With
+   * PROBE_PLAN_ISSUE among EXTRA, the RPC session registers the owner's claim with the stand-in,
+   * mints a grant and calls register_plan on that issue, and keeps the answer in plan-probe. The
+   * run directory R starts empty: a sub-owner's holds only its sub-owner.json when its session
+   * starts (owner-cases-run.ts subOwnerSessions), and the session makes each directory it writes
+   * in. With QUESTION, it is the owner's question turn: SKILL_SCENARIOS_REPLAY_QUESTION names the
+   * run's questions.txt, which holds QUESTION, no act is named, and R is the run's question/, which
+   * does not exist yet. */
   function session(
     arm: string,
     guidance: string,
     extra: Record<string, string> = {},
-    { question = false }: { question?: boolean } = {}
+    {
+      question = false,
+      postgres = "given",
+    }: { question?: boolean; postgres?: "given" | "container" } = {}
   ) {
     const work = realpathSync(fresh("work"));
     const run = path.join(work, "runs/0123456789abcdef");
@@ -1079,6 +1094,9 @@ describe("owner_cases_session", () => {
       services,
       `ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:4222\nENVOY_TOKEN_FILE=${work}/envoy-token\n`
     );
+    mkdirSync(path.join(work, "services"));
+    if (postgres === "given")
+      writeFileSync(path.join(work, "services/postgres-url"), `${BATCH_POSTGRES}\n`);
     // The replay's values, as owner-cases-run.ts hands them over: its checkout a repository of the
     // case's commit.
     const replay = realpathSync(fresh("replay"));
@@ -1126,25 +1144,33 @@ describe("owner_cases_session", () => {
         "owner_cases_texts",
         "owner_cases_git",
         "owner_cases_world_request",
+        "owner_cases_issues",
         "owner_cases_world",
+        "batch_pg_url",
         "owner_cases_task",
         "owner_cases_session"
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
+      "services_postgres=$3/services/postgres-url tag=skill-scenarios-test pg_url=''",
       "model_standin=standin/standin-model owner_cases_repo=cybermonklabs/legion owner_cases_branch=main",
       `evidence=\${OWNER_CASES_TEST_EVIDENCE:-$R} timeout_hook= rpc_cwd='' rpc_session='' rpc_sessions='' rpc_part_done=()`,
       '. "$root/scripts/e2e/lib/rig.sh"',
       "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
       `start_process() { printf "%s\\n" "$*" >>"$R/started"; if [ "$1" = daemon ] && [ -n "\${PLANTED_DAEMON:-}" ]; then real_start_process daemon bash -c 'echo "listening on http://127.0.0.1:1"; exec sleep 600'; else real_start_process "$@"; fi; }`,
+      `docker() { if [ "$1" = inspect ] && [ "$4" = "$tag-pg" ] && [ ${postgres} = container ]; then printf "%s\\n" ${BATCH_SOCKET}; else return 1; fi; }`,
       // The label's entries, as TestRigWorld and TestRigLaunch answer. Its world: a start of the
       // subject's architect, a notice of another kind, and the subject's catch-up, whose payload
-      // names the request's generation and issues. Its composer: the claim's issue and role, the
-      // request's PATH and workspace in the pane, the prompt it composed, each notice of the
-      // request published under its row's outbox key, and for a claim of a task, the agent the
-      // claim is of and the text it starts the task's sub-owner with.
+      // names the request's generation and issues; with the Postgres it was given kept in
+      // world-postgres, and refused, as label-texts.sh refuses TestRigWorld's skip, with none. Its
+      // composer: the claim's issue and role, the request's PATH and workspace in the pane, the
+      // prompt it composed, each notice of the request published under its row's outbox key, and
+      // for a claim of a task, the agent the claim is of and the text it starts the task's
+      // sub-owner with.
       String.raw`label_texts() {
   case $1 in
   world)
+    printf '%s\n' "$pg_url" >"$R/world-postgres"
+    [ -n "$pg_url" ] || fail "label-texts.sh world of the label at $co failed: TestRigWorld skipped, given no LEGION_TEST_PG_DSN"
     jq '{starts: [{role: "architect", issue: .subject, task: "Start the tree of \(.subject)."}],
       notices: [{issue: .subject, kind: "child-status", row: 3, payload: {kind: "child-status"}},
         {issue: .subject, kind: "catch-up", row: 4,
@@ -1161,7 +1187,19 @@ describe("owner_cases_session", () => {
   *) exit 2 ;;
   esac
 }`,
-      `launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; printf "%s\\n" "$rpc_sessions" >"$R/rpc-sessions"; printf "%s\\n" "\${rpc_part_done[@]}" >"$R/part-check"; cp "$R/pane.env" "$R/pane-at-launch"; curl -sS "http://127.0.0.1:$port/legion/v1/issues/INFRA-5535/record" >"$R/owner-record" 2>/dev/null || :; if [ -f "$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" ]; then sha256sum <"$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" | cut -d" " -f1; else echo none; fi >"$R/owner-text-at-launch"; echo exit=0 >>"$R/out.txt"; }`,
+      `launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; printf "%s\\n" "$rpc_sessions" >"$R/rpc-sessions"; printf "%s\\n" "\${rpc_part_done[@]}" >"$R/part-check"; cp "$R/pane.env" "$R/pane-at-launch"; curl -sS "http://127.0.0.1:$port/legion/v1/issues/INFRA-5535/record" >"$R/owner-record" 2>/dev/null || :; if [ -f "$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" ]; then sha256sum <"$rpc_cwd/packages/daemon/internal/prompts/roles/architect.md" | cut -d" " -f1; else echo none; fi >"$R/owner-text-at-launch"; [ -z "\${PROBE_PLAN_ISSUE:-}" ] || probe_plan; echo exit=0 >>"$R/out.txt"; }`,
+      // register_plan of PROBE_PLAN_ISSUE as the owner calls it: its claim registered with the
+      // stand-in's boot token, a grant minted with the registration's secret, then the call.
+      String.raw`probe_plan() {
+  local daemon=http://127.0.0.1:$port/legion/v1 secret grant
+  secret=$(jq -n --rawfile boot "$R/secrets/boot" '{bootToken: ($boot | rtrimstr("\n"))}' |
+    curl -sS -H 'Content-Type: application/json' --data-binary @- "$daemon/claims/register" | jq -er .secret)
+  grant=$(jq -n --arg secret "$secret" '{sessionId: "probe", secret: $secret, tree: "INFRA-4896", issue: "INFRA-5535"}' |
+    curl -sS -H 'Content-Type: application/json' --data-binary @- "$daemon/grants" | jq -er .grantId)
+  jq -n --arg grant "$grant" --arg issue "$PROBE_PLAN_ISSUE" \
+    '{grantId: $grant, issue: $issue, artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", version: 1}' |
+    curl -sS -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}\n' "$daemon/plans/register" >"$R/plan-probe"
+}`,
       `trap 'stop_tree "\${daemon_pid:-}"' EXIT`,
       'owner_cases_session "$6" "$7"',
     ].join("\n");
@@ -1289,6 +1327,61 @@ describe("owner_cases_session", () => {
         sha256(path.join(root, "packages/daemon/internal/prompts/roles/architect.md"))
       );
     }
+  });
+
+  // Catches: the owner's world entry run with no Postgres, which TestRigWorld skips, so that
+  // label-texts.sh exits 1 and every real run is a rig error before Oh My Pi starts; or run on
+  // another server than the batch's: the one the batch was given, or its own container's socket
+  // as the postgres database. Control: owner_cases_world without its batch_pg_url.
+  test("the owner's world entry runs on the batch's Postgres, the given server or its own container's", () => {
+    const guidance = path.join(fresh("guidance"), "guidance.md");
+    writeFileSync(guidance, "# Plan guidance\n");
+    for (const [postgres, want] of [
+      ["given", BATCH_POSTGRES],
+      ["container", `postgres:///postgres?host=${BATCH_SOCKET}&user=postgres&sslmode=disable`],
+    ] as const) {
+      const { result, read } = session("h", guidance, {}, { postgres });
+      expect({ postgres, code: result.code, stderr: result.stderr }).toEqual({
+        postgres,
+        code: 0,
+        stderr: "",
+      });
+      expect(read("world-postgres")).toBe(`${want}\n`);
+    }
+  });
+
+  // Catches: an owner's stand-in that holds the catch-up record's issues alone, so that it answers
+  // register_plan of a planned issue the owner's turn filed after the moment with 403
+  // ISSUE_OUTSIDE_TREE, which the daemon does not once it observes the filing; or one that records
+  // such an issue, which the daemon at the moment did not. Control: the owner's issues.json of the
+  // record's issues alone.
+  test("the owner's stand-in holds each planned issue its catch-up record lacks, unrecorded, so its register_plan passes the tree", () => {
+    const guidance = path.join(fresh("guidance"), "guidance.md");
+    writeFileSync(guidance, "# Plan guidance\n");
+    const filedRecord = path.join(fresh("record"), "catch-up-record.json");
+    writeFileSync(
+      filedRecord,
+      JSON.stringify({
+        ...CATCH_UP,
+        issues: CATCH_UP.issues.filter(({ key }) => key !== "INFRA-6680"),
+      })
+    );
+    const { result, read } = session("h", guidance, {
+      SKILL_SCENARIOS_REPLAY_CATCH_UP: filedRecord,
+      PROBE_PLAN_ISSUE: "INFRA-6680",
+    });
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    // Past the tree, the route reads the plan from the replay's Dispatch, which the harness names
+    // on a port nothing serves: that read's failure is the answer.
+    const [body = "", status] = read("plan-probe").trimEnd().split("\n");
+    expect({ status, code: JSON.parse(body).code }).toEqual({
+      status: "502",
+      code: "DISPATCH_FAILED",
+    });
+    expect(JSON.parse(read("texts/issues.json"))).toEqual([
+      { key: "INFRA-5535", tree: "INFRA-4896", phase: "planning", status: "in_progress" },
+      { key: "INFRA-6680", tree: "INFRA-4896", phase: null, status: "backlog" },
+    ]);
   });
 
   // Catches: the owner's planning part ended at an act read from the run label's feature record,

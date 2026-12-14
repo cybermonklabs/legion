@@ -210,8 +210,9 @@ owner_cases_git() {
 #     architect's launch queues it; the owner's world answer holds that one notice;
 #   - the daemon stand-in holds the architect's claim on the owner's issue in the case's tree, at
 #     the owner's phase in the record, at the record's generation, its project the Dispatch
-#     project's key in lower case, on owner_cases_repo and its default branch, with the record's
-#     issues (texts/issues.json); it reads the replay's Dispatch with no token file;
+#     project's key in lower case, on owner_cases_repo and its default branch, with the issues
+#     owner_cases_issues gives (texts/issues.json); it reads the replay's Dispatch with no token
+#     file;
 #   - the launch, through the label's composer (owner_cases_launch): the world request's claim and
 #     the owner's world answer's one notice, which the label's launch publishes on the owner's role
 #     topic and nothing else, the case's checkout as the workspace, its owner's texts the label's
@@ -240,12 +241,11 @@ owner_cases_git() {
 #     have planned (owner-cases-run.ts questionTurn).
 # A sub-owner's session (SKILL_SCENARIOS_REPLAY_SUB_OWNER, cmd_owner_cases_session) differs: the
 # stand-in holds the claim `sub-owner` on the issue whose plan holds the task, under the agent the
-# label's launch names (owner_cases_launch), with the catch-up record's issues as the owner's
-# stand-in holds them, and each planned issue the owner's turn filed, which no record of its moment
-# holds, a backlog child in no phase of the owner's tree; the sub-owner's issue stands at the phase
-# planning and in_progress, as Legion holds an issue while a task stands at its parts; the launch
-# is the sub-owner's (owner_cases_launch), of its claim (texts/claim.json) and no notice, with the
-# arm's guidance and roles as the owner's; LEGION_ISSUE is that issue; the owner's texts are
+# label's launch names (owner_cases_launch), with the issues the owner's stand-in holds
+# (owner_cases_issues); the sub-owner's issue stands at the phase planning and in_progress, as
+# Legion holds an issue while a task stands at its parts; the launch is the sub-owner's
+# (owner_cases_launch), of its claim (texts/claim.json) and no notice, with the arm's guidance and
+# roles as the owner's; LEGION_ISSUE is that issue; the owner's texts are
 # already in the checkout; and its one turn is the label's own start of the sub-owner, the launch
 # answer's `task`. An answer with no task is a rig error, named by the answer's file and its
 # fields. It is asked no question.
@@ -296,13 +296,9 @@ owner_cases_session() {
   [ -z "${SKILL_SCENARIOS_REPLAY_ROLES:-}" ] || claim+=(--roles "$SKILL_SCENARIOS_REPLAY_ROLES")
   if [ -n "$sub" ]; then
     claimed=planning
-    jq -e --argjson plans "$(jq -c .plans <<<"$entry")" --arg owner "$owner" --arg issue "$issue" '
-      first(.issues[] | select(.key == $owner) | .tree) as $tree
-      | [.issues[] | {key, tree, phase, status}] as $held
-      | $held + [$plans[] | select(. as $key | all($held[]; .key != $key))
-        | {key: ., tree: $tree, phase: null, status: "backlog"}]
-      | map(if .key == $issue then . + {phase: "planning", status: "in_progress"} else . end)' \
-      "$record" >"$texts/issues.json" ||
+    owner_cases_issues "$record" "$(jq -c .plans <<<"$entry")" "$owner" |
+      jq --arg issue "$issue" 'map(if .key == $issue then . + {phase: "planning", status: "in_progress"} else . end)' \
+        >"$texts/issues.json" ||
       fail "the catch-up record $record holds no issue of the owner $owner, whose tree the sub-owner's stand-in holds"
     world=$texts/claim.json answer=$texts/notices.json
     jq -n --arg project "$project" --arg issue "$issue" --arg role "$role" --arg tree "$tree" --arg repository "$owner_cases_repo" --arg branch "$owner_cases_branch" \
@@ -314,7 +310,8 @@ owner_cases_session() {
     claim+=(--dispatch-writes "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl" --generation "$generation")
     claimed=$(jq -er --arg key "$owner" '.issues[] | select(.key == $key) | .phase | strings' "$record") ||
       fail "the catch-up record $record gives the owner's issue $owner no phase for its claim to stand in"
-    jq '[.issues[] | {key, tree, phase, status}]' "$record" >"$texts/issues.json"
+    owner_cases_issues "$record" "$(jq -c .plans <<<"$entry")" "$owner" >"$texts/issues.json" ||
+      fail "the catch-up record $record holds no issue of the owner $owner, whose tree its stand-in holds"
     world=$texts/world-request.json
     if [ -n "$question" ]; then
       answer=$texts/notices.json
@@ -363,6 +360,20 @@ owner_cases_session() {
   launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "${starts[@]}" -- "${thens[@]}"
 }
 
+# owner_cases_issues RECORD PLANS OWNER prints the issues an owner's or a sub-owner's daemon
+# stand-in holds (its --issues): each issue of the catch-up record RECORD, and each planned issue
+# of PLANS, the case's entry's list, that the record lacks, which the owner's turn filed after the
+# moment, as a backlog child in no phase of OWNER's tree. The stand-in then takes register_plan on
+# it, as the daemon does once it observes the filing, and records it nowhere, as the daemon at the
+# moment did not. It fails where the record holds no issue of OWNER.
+owner_cases_issues() {
+  jq -e --argjson plans "$2" --arg owner "$3" '
+    first(.issues[] | select(.key == $owner) | .tree) as $tree
+    | [.issues[] | {key, tree, phase, status}] as $held
+    | $held + [$plans[] | select(. as $key | all($held[]; .key != $key))
+      | {key: ., tree: $tree, phase: null, status: "backlog"}]' "$1"
+}
+
 # owner_cases_world_request RECORD OWNER PROJECT WORKSPACE writes $R/texts/world-request.json, the
 # WorldRequest of the owner's moment on OWNER's issue of the case's catch-up record RECORD
 # (rebuild-case.ts CatchUpRecord, scored-runs-contracts.ts): its project PROJECT on
@@ -378,13 +389,15 @@ owner_cases_world_request() {
 
 # owner_cases_world RECORD OWNER PROJECT WORKSPACE writes the owner's world of the case's catch-up
 # record RECORD to $R/texts: world-request.json (owner_cases_world_request); world-answer.json,
-# every start and notice row the label's world entry queued for it (label_texts world); and
-# owner-world-answer.json, which holds the notice rows of kind catch-up on OWNER's issue of that
-# answer and no start: the case's task is that catch-up alone, so a root's start row is not given.
-# An answer that holds other than one such row is a rig error that names it.
+# every start and notice row the label's world entry queued for it (label_texts world), which walks
+# the world in the batch's Postgres (batch_pg_url); and owner-world-answer.json, which holds the
+# notice rows of kind catch-up on OWNER's issue of that answer and no start: the case's task is that
+# catch-up alone, so a root's start row is not given. An answer that holds other than one such row
+# is a rig error that names it.
 owner_cases_world() {
   local texts=$R/texts count
   owner_cases_world_request "$@"
+  batch_pg_url
   label_texts world "$texts/world-request.json" "$texts/world-answer.json"
   jq --arg owner "$2" '
     {starts: [], notices: [.notices[]

@@ -316,17 +316,23 @@ type ToolCall = EntryTime & { name: string | undefined; args: unknown };
  * changed (the daemon's noticeSummary of a `resting-root` notice, keyed by that issue). */
 const RESTING_ROOT_NOTICE = "resting-root on ";
 
+/** The sender a card names for the daemon's notices (envoy-client's senderLabel): its role
+ * publish names no source session, so the card names the envelope's source, `agent`. Any session
+ * can send a card whose summary names a notice (inbound-card.ts structured); one that sends under
+ * its session id names that id, and the stage passes its card over. */
+const DAEMON_SENDER = "agent";
+
 /**
  * What `session`, the case's transcript one line at a time, shows of `owner` up to `at`, walked as
  * transcript.ts entriesUpTo walks it (each line parsed, each entry after `at` passed over), as
- * rebuild.ts readTask walks it too: the newest `envoy-message` entry whose card's summary is
- * `catch-up on <owner>`, with the entry's time and the card, its content's text (transcript.ts
- * contentText); each tool call the session's assistant made after that catch-up, or before any, in
- * the transcript's order, which its caller reads for `register_gate` (registerGateForm), which
- * parses eval code, so only those are kept; and each resting-root notice the session received
- * (RESTING_ROOT_NOTICE) with its card's summary and time, whenever it came, which its caller times
- * against the catch-up: the transcript's order of two entries of one time decides nothing, and a
- * notice is kept by its own time alone.
+ * rebuild.ts readTask walks it too: the newest `envoy-message` entry the daemon sent
+ * (DAEMON_SENDER) whose card's summary is `catch-up on <owner>`, with the entry's time and the
+ * card, its content's text (transcript.ts contentText); each tool call the session's assistant made
+ * after that catch-up, or before any, in the transcript's order, which its caller reads for
+ * `register_gate` (registerGateForm), which parses eval code, so only those are kept; and each
+ * resting-root notice the daemon sent the session (RESTING_ROOT_NOTICE) with its card's summary and
+ * time, whenever it came, which its caller times against the catch-up: the transcript's order of
+ * two entries of one time decides nothing, and a notice is kept by its own time alone.
  */
 async function sessionMarks(
   session: AsyncIterable<string>,
@@ -349,14 +355,11 @@ async function sessionMarks(
       const content = TextContent.safeParse(entry.content);
       const card = content.success ? contentText(content.data) : undefined;
       const read = card === undefined ? undefined : readInboundCard(card);
-      if (
-        card !== undefined &&
-        read?.summary === summary &&
-        (catchUp === undefined || time.instant >= catchUp.instant)
-      ) {
+      if (card === undefined || read?.from !== DAEMON_SENDER) continue;
+      if (read.summary === summary && (catchUp === undefined || time.instant >= catchUp.instant)) {
         catchUp = { ...time, card };
         calls = calls.filter((call) => call.instant > time.instant);
-      } else if (read?.summary?.startsWith(RESTING_ROOT_NOTICE))
+      } else if (read.summary?.startsWith(RESTING_ROOT_NOTICE))
         resting.push({ ...time, summary: read.summary });
     } else if (entry.type === "message" && entry.message?.role === "assistant") {
       for (const part of entry.message.content ?? []) {

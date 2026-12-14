@@ -2236,6 +2236,22 @@ own_dispatch() {
   fi
 }
 
+# batch_pg_url sets pg_url, a login to the batch's Postgres, which label_texts gives the label's
+# entry, for a run with no Dispatch of its own (an owner-cases session), whose process own_dispatch
+# never sets it in: the server $services_postgres names, else the batch's own container's socket as
+# the postgres database, the login own_dispatch sets. Without it the label's world entry gets an
+# empty LEGION_TEST_PG_DSN, TestRigWorld skips, and label-texts.sh exits 1.
+batch_pg_url() {
+  local socket
+  if [ -f "$services_postgres" ]; then
+    pg_url=$(<"$services_postgres")
+    return
+  fi
+  socket=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
+  [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the label's world entry"
+  pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
+}
+
 # seed_dispatch SCENARIO seeds the run's own issue, and the owner's message when the scenario has
 # one, with `seed.ts SCENARIO`, and sets the caller's issue and message (empty when the fixture
 # names none), which its prompt names.
