@@ -224,22 +224,26 @@ fi
 #                  failed, ` <- http:400%20URI%20Failure%0a…`, holding the URI and its
 #                  `FailReason: HttpError404` (or 401, 403, 410), in either order (apt 3.0.3 and
 #                  2.8.3). An apt attempt is an answer no retry changes only when every such line
-#                  holds one of the four, every `E:` line is one that a refused answer prints
-#                  (`refused_errors` below), it holds no other mark of a transient fault
-#                  (`transient` and `refused`), and it did not end at its bound. Each URI's line
-#                  counts, also where apt then got the file from another URI: a 404 there is a
-#                  refusal and a 503 a transient fault. apt falls back from an index's by-hash URL
-#                  to its plain one, and from one mirror of a `mirror+file:` source to the next, as
-#                  the Ubuntu sources of GitHub's runners are; apt 2.8.3 puts the 404 it fell back
-#                  from on the `E:` line when the URI that ended the attempt answered 503, and a
-#                  signed source whose InRelease and Release both answer 404 prints only `E: The
-#                  repository '<url> <suite> Release' does not have a Release file.`. A failure
-#                  with no per-URI line, such as `E: Method http has died unexpectedly!` or an
-#                  InRelease that apt rejects as `Clearsigned file isn't valid, got 'NOSPLIT'`,
-#                  prints an `E:` line that no refusal prints. So an attempt with no per-URI line
-#                  is never an answer no retry changes, and every retried `apt-get`, `update` and
-#                  `install`, carries that option. `Hash Sum mismatch`, which apt prints with no
-#                  per-URI failure, is a mirror caught mid-sync, which a later attempt reads whole.
+#                  holds one of the four, it holds at least one `E:` line and every `E:` line is
+#                  one that a refused answer prints (`refused_errors` below), it holds no other
+#                  mark of a transient fault (`transient` and `refused`), and it did not end at
+#                  its bound. Each URI's line counts, also where apt then got the file from
+#                  another URI: a 404 there is a refusal and a 503 a transient fault. apt falls
+#                  back from an index's by-hash URL to its plain one, and from one mirror of a
+#                  `mirror+file:` source to the next, as the Ubuntu sources of GitHub's runners
+#                  are; apt 2.8.3 puts the 404 it fell back from on the `E:` line when the URI
+#                  that ended the attempt answered 503, and a signed source whose InRelease and
+#                  Release both answer 404 prints only `E: The repository '<url> <suite> Release'
+#                  does not have a Release file.` (`no longer has a Release file` once the lists
+#                  hold its InRelease, as a runner's do). apt's piece of the pattern matches only
+#                  a per-URI line, so an attempt with none is never an answer no retry changes,
+#                  and every retried `apt-get`, `update` and `install`, carries that option. A
+#                  failure with no per-URI line of its own, such as `E: Method http has died
+#                  unexpectedly!` or an InRelease that apt rejects as `Clearsigned file isn't
+#                  valid, got 'NOSPLIT'`, can follow a 404 apt fell back from, and prints an `E:`
+#                  line that no refusal prints: that is why every `E:` line must be one of
+#                  `refused_errors`. `Hash Sum mismatch`, which apt prints with no per-URI
+#                  failure, is a mirror caught mid-sync, which a later attempt reads whole.
 #   git            `fatal: repository '<url>' not found` (a 404), `fatal: unable to access
 #                  '<url>': The requested URL returned error: 403` (and 401, 404, 410), and the
 #                  two lines of a 401 git can offer no credential for or a refused one. And
@@ -391,12 +395,14 @@ retry_fetch() {
   # `Transient-Failure: true`, a mirror caught mid-sync, any per-URI failure line of
   # `-o Debug::pkgAcquire::Worker=1` whose FailReason is not `refused` (a 5xx, 408 or 429, a
   # connection or name failure, a timeout or a file of the wrong size), and any apt `E:` line that
-  # is not one of `refused_errors`, the lines a refused answer prints (a method that died and an
-  # InRelease apt rejects print others). Each inline retry() of the Dockerfiles greps with the same
-  # three texts, which .github/scripts/ci-retry.test.sh compares with these.
+  # is not one of `refused_errors`, the eight lines apt 2.8.3 and 3.0.3 print for a refused index
+  # or archive, with empty lists or populated ones. An attempt with a per-URI failure line must
+  # also hold one of them, so an apt that a signal ended before it printed any is retried. Each
+  # inline retry() of the Dockerfiles greps with the same three texts, which
+  # .github/scripts/ci-retry.test.sh compares with these.
   local transient='Transient-Failure:%20true|Hash Sum mismatch'
   local refused='FailReason:%20HttpError(401|403|404|410)(%0a|$)'
-  local refused_errors='^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)'
+  local refused_errors='^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|no longer has a Release file|is not signed|is no longer signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)'
 
   if [ "$#" -lt 3 ]; then
     echo "::error::retry_fetch takes <what> <per-attempt bound in seconds> -- <command...>, and got $# argument(s)" >&2
@@ -575,7 +581,8 @@ retry_fetch() {
       if [ -n "$errors" ] && [ "$status" -ne 124 ] && [ "$status" -ne 137 ] && [ "$status" -ne 143 ] &&
         grep -Eiq -e "$pattern" "$errors" && ! grep -Eiq -e "$transient" "$errors" &&
         ! grep -F 'URI%20Failure' "$errors" | grep -Eiv -e "$refused" > /dev/null &&
-        ! grep -E '^E: ' "$errors" | grep -Ev -e "$refused_errors" > /dev/null; then
+        ! grep -E '^E: ' "$errors" | grep -Ev -e "$refused_errors" > /dev/null &&
+        { ! grep -qF 'URI%20Failure' "$errors" || grep -Eq -e "$refused_errors" "$errors"; }; then
         permanent=true
         answer=$(grep -Ei -m 1 -e "$pattern" "$errors" | tr -d '\n' | tr '[:cntrl:]' ' ' | cut -c 1-300) || answer=
       elif [ -n "${CI_RETRY_PERMANENT_ANSWER:-}" ] && [ -s "$CI_RETRY_PERMANENT_ANSWER" ]; then

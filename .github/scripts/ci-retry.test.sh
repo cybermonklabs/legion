@@ -1322,7 +1322,7 @@ copy_refused=$(grep -o "! grep -F 'URI%20Failure' \"\$e\" | grep -Eiv -e '[^']*'
 helper_refused=$(grep "^  local refused='" "$repository/.github/scripts/ci-retry.sh" | sed "s/^  local refused='//; s/'\$//")
 check "the copies' retry() reads each per-URI failure line with retry_fetch's refusals, character for character" \
   "$([ -n "$helper_refused" ] && [ "$copy_refused" = "$helper_refused" ] && echo true || echo false)"
-copy_errors=$(grep -o "! grep -E '^E: ' \"\$e\" | grep -Ev -e '[^']*'" "$work/copies/1.function" | sed "s/^.* grep -Ev -e '//; s/'\$//")
+copy_errors=$(grep -o "refusals='[^']*'" "$work/copies/1.function" | sed "s/^refusals='//; s/'\$//")
 helper_errors=$(grep "^  local refused_errors='" "$repository/.github/scripts/ci-retry.sh" | sed "s/^  local refused_errors='//; s/'\$//")
 check "the copies' retry() reads each apt error line with retry_fetch's refused forms, character for character" \
   "$([ -n "$helper_errors" ] && [ "$copy_errors" = "$helper_errors" ] && echo true || echo false)"
