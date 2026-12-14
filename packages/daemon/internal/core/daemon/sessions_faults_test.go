@@ -14,28 +14,37 @@ import (
 // composedFault names one wrong rule of the composed step's routing.
 type composedFault string
 
+// The planted faults of the comparison: a request or an obligation dropped, given to the wrong core
+// or as the wrong event, or passed out with requests left, and a work point given out of its order.
+// A request or an obligation given twice, or a Moot given as a Close, leaves the same answer (every
+// consumer ignores a repeat, and the table ends a held entry by either), so no comparison of answers
+// sees it; the Lean route theorems over the routing's calls (Cores/Daemon/SessionsTrace.lean) refute
+// those.
 const (
-	// The planted faults of the comparison.
-	dropWake       composedFault = "the routing drops the sessions core's wake"
-	dropWork       composedFault = "the routing drops the delivery core's work"
-	waitToDelivery composedFault = "a declared wait's work point goes to the delivery core"
+	dropWake        composedFault = "the routing drops the sessions core's wake"
+	dropWork        composedFault = "the routing drops the delivery core's work"
+	waitToDelivery  composedFault = "a declared wait's work point goes to the delivery core"
+	dropOpen        composedFault = "the routing drops the sessions core's Open"
+	wakeAsNotice    composedFault = "the routing gives the delivery core a wake as a notice_ready"
+	passOutWithFuel composedFault = "a request passes out although its call had requests left"
+	waitCheckFirst  composedFault = "the owner check runs before a declared wait's work point"
 	// The controls of the fixed cases.
-	dropUp         composedFault = "the routing drops the sessions core's up"
-	dropDown       composedFault = "the routing drops the sessions core's down"
-	dropFacts      composedFault = "the routing drops the sessions core's facts"
-	dropTell       composedFault = "the routing drops the sessions core's tell"
-	dropNeed       composedFault = "the routing drops the delivery core's need"
-	dropNoNeed     composedFault = "the routing drops the delivery core's no_need"
-	dropReplace    composedFault = "the routing drops the delivery core's replace"
-	dropFail       composedFault = "the routing drops the delivery core's fail"
-	dropProgress   composedFault = "the routing drops the delivery core's progress"
-	dropWaitEnded  composedFault = "the routing drops the delivery core's wait_ended"
-	waitUnrouted   composedFault = "the sessions core's Open, Close and Moot pass out unrouted"
-	waitCheckFirst composedFault = "the owner check runs before a declared wait's work point"
+	dropUp        composedFault = "the routing drops the sessions core's up"
+	dropDown      composedFault = "the routing drops the sessions core's down"
+	dropFacts     composedFault = "the routing drops the sessions core's facts"
+	dropTell      composedFault = "the routing drops the sessions core's tell"
+	dropNeed      composedFault = "the routing drops the delivery core's need"
+	dropNoNeed    composedFault = "the routing drops the delivery core's no_need"
+	dropReplace   composedFault = "the routing drops the delivery core's replace"
+	dropFail      composedFault = "the routing drops the delivery core's fail"
+	dropProgress  composedFault = "the routing drops the delivery core's progress"
+	dropWaitEnded composedFault = "the routing drops the delivery core's wait_ended"
+	waitUnrouted  composedFault = "the sessions core's Open, Close and Moot pass out unrouted"
 )
 
-var everyComposedFault = []composedFault{dropWake, dropWork, waitToDelivery, dropUp, dropDown, dropFacts, dropTell,
-	dropNeed, dropNoNeed, dropReplace, dropFail, dropProgress, dropWaitEnded, waitUnrouted, waitCheckFirst}
+var everyComposedFault = []composedFault{dropWake, dropWork, waitToDelivery, dropOpen, wakeAsNotice, passOutWithFuel,
+	waitCheckFirst, dropUp, dropDown, dropFacts, dropTell, dropNeed, dropNoNeed, dropReplace, dropFail, dropProgress,
+	dropWaitEnded, waitUnrouted}
 
 // The request each drop fault drops, by the kind of the effect that makes it.
 var droppedRequest = map[composedFault]string{
@@ -104,10 +113,11 @@ func (c *faultedComposing) fromSessions(fuel, depth int64, at core.Time, f sessi
 	switch {
 	case (f.Kind == sessions.EffectOpen || f.Kind == sessions.EffectClose || f.Kind == sessions.EffectMoot) && c.f != waitUnrouted:
 		c.saw("sessions " + string(f.Kind) + " to the table")
-		switch f.Kind {
-		case sessions.EffectOpen:
+		switch {
+		case f.Kind == sessions.EffectOpen && c.f == dropOpen:
+		case f.Kind == sessions.EffectOpen:
 			c.table(daemon.OpenEvent(at, f.Open))
-		case sessions.EffectClose:
+		case f.Kind == sessions.EffectClose:
 			if f.Close.Outcome == "woken" {
 				c.saw("sessions close woken to the table")
 			}
@@ -121,8 +131,11 @@ func (c *faultedComposing) fromSessions(fuel, depth int64, at core.Time, f sessi
 		switch {
 		case droppedRequest[c.f] == string(f.Kind):
 			return
-		case fuel > 0:
+		case fuel > 0 && c.f != passOutWithFuel:
 			c.saw("sessions " + string(f.Kind) + " to the delivery core")
+			if c.f == wakeAsNotice && f.Kind == sessions.EffectWake {
+				e = delivery.NewNoticeReady(at, delivery.NoticeReady{Notice: f.Wake.Task, To: f.Wake.Agent, Cause: "wake"})
+			}
 			c.delivery(fuel-1, depth+1, daemon.NewDeliveryCoreEvent(e))
 			return
 		default:
@@ -198,7 +211,7 @@ func (c *faultedComposing) fromDelivery(fuel, depth int64, out []daemon.Delivery
 				switch {
 				case droppedRequest[c.f] == string(f.Delivery.Kind):
 					continue
-				case fuel > 0:
+				case fuel > 0 && c.f != passOutWithFuel:
 					c.saw("delivery " + string(f.Delivery.Kind) + " to the sessions core")
 					c.sessions(fuel-1, depth+1, e)
 					continue
@@ -254,14 +267,15 @@ func (c *faultedComposing) point(e daemon.TableEvent) {
 			}
 			switch {
 			case g.Ref.Kind == delivery.KindDeliver || g.Ref.Kind == delivery.KindNotice || (wait && c.f == waitToDelivery):
-				c.saw("work point to the delivery core")
+				c.saw(g.Ref.Kind + " work point to the delivery core")
 				c.delivery(c.l.Depth, 0, daemon.NewDeliveryCoreEvent(delivery.NewWorkPoint(at, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode)))
 			case wait:
 				c.saw("work point to the sessions core")
-				before := len(c.s.Delivery.Delivery.Tasks)
 				c.sessions(c.l.Depth, 0, sessions.NewWorkPoint(at, g.Ref.Kind, g.Ref.Subject, g.Ref.Episode))
-				if len(c.s.Delivery.Delivery.Tasks) > before {
-					c.saw("wait work point wakes a task")
+				if _, held := find(c.s.Delivery.Table, g.Ref); held {
+					c.saw("wait work point leaves the wait open")
+				} else {
+					c.saw("wait work point ends the wait")
 				}
 			default:
 				c.saw("work point of another core passes out")

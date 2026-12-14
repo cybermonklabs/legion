@@ -379,6 +379,30 @@
       "kind": "go",
       "test": "TestSessionsStepAgreesWithLean/a_declared_wait's_work_point_goes_to_the_delivery_core",
       "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-routing-drops-a-sessions-open",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_routing_drops_the_sessions_core's_Open",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-wake-as-a-notice",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_routing_gives_the_delivery_core_a_wake_as_a_notice_ready",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-request-passes-out-with-fuel",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/a_request_passes_out_although_its_call_had_requests_left",
+      "refutes": "TestSessionsStepAgreesWithLean"
+    },
+    {
+      "id": "go-owner-check-before-the-wait-work-point",
+      "kind": "go",
+      "test": "TestSessionsStepAgreesWithLean/the_owner_check_runs_before_a_declared_wait's_work_point",
+      "refutes": "TestSessionsStepAgreesWithLean"
     }
   ]
 }

@@ -14,8 +14,11 @@ import (
 type composedStepFunc func(daemon.SessionsLimits, daemon.SessionsState, daemon.SessionsEvent) (daemon.SessionsState, []daemon.SessionsEffect)
 
 // The planted faults of the composed comparison, each a subtest of TestSessionsStepAgreesWithLean:
-// a dropped request each way, and a declared wait's work point given to the wrong core.
-var plantedComposedFaults = []composedFault{dropWake, dropWork, waitToDelivery}
+// a request dropped each way, an obligation dropped, a request given as the wrong event or passed out
+// with requests left, and a declared wait's work point given to the wrong core or after its owner
+// check.
+var plantedComposedFaults = []composedFault{dropWake, dropWork, dropOpen, wakeAsNotice, passOutWithFuel, waitToDelivery,
+	waitCheckFirst}
 
 // The composed step and its Lean copy (Cores/Daemon/Sessions.lean) agree on the whole next state and
 // every effect after each event of the fixed composed sequences; each planted fault in the routing

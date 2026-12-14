@@ -45,7 +45,8 @@ var everyComposedBranch = []string{
 	"delivery wait_ended to the sessions core",
 	"delivery place effect delivery passes out", "delivery place effect table passes out",
 	"request reaches depth 2", "request reaches depth 3", "request passes out at the depth",
-	"work point to the delivery core", "work point to the sessions core", "wait work point wakes a task",
+	"deliver work point to the delivery core", "notice work point to the delivery core", "work point to the sessions core",
+	"wait work point ends the wait", "wait work point leaves the wait open", "work point of another core passes out",
 	"owner notice telling", "controller notice telling", "delivery restart to its place",
 	"point event that is no point", "event of no kind", "point the table ignores",
 	"table effect ask_point passes out", "table effect outage_join passes out",
@@ -125,8 +126,9 @@ var (
 // restart of either core, a point event that is no point, or an event of no kind. Odd seeds use short
 // table limits, so the controller and outage points come within the sequence. Every fourth seed
 // routes at most one request deep and every fourth from the second at most two, so a request passes
-// out at the depth; the others route DefaultSessionsDepth deep. Runner time goes back only where the
-// sessions generator draws a late event on purpose.
+// out at the depth; the others route DefaultSessionsDepth deep. Every third seed starts from a table
+// that holds an obligation of a core this step does not hold, so its work point passes out. Runner
+// time goes back only where the sessions generator draws a late event on purpose.
 func composedSequence(seed uint64) (daemon.SessionsLimits, daemon.SessionsState, []daemon.SessionsEvent) {
 	r := rand.New(rand.NewPCG(seed, seed^0x6534))
 	l := daemon.DefaultSessionsLimits()
@@ -142,6 +144,10 @@ func composedSequence(seed uint64) (daemon.SessionsLimits, daemon.SessionsState,
 		l.Depth = 2
 	}
 	g := &composedGen{r: r, l: l, sg: sessionscopy.NewGen(seed), frame: map[string]int64{}}
+	if seed%3 == 0 {
+		g.otherCoreAtStart()
+	}
+	start := g.s
 	for len(g.out) < composedLength {
 		next := g.at + core.Time(r.IntN(5)*20_000)
 		g.points(next)
@@ -172,7 +178,17 @@ func composedSequence(seed uint64) (daemon.SessionsLimits, daemon.SessionsState,
 		}
 	}
 	g.flush()
-	return g.l, daemon.SessionsState{}, g.out
+	return g.l, start, g.out
+}
+
+// otherCoreAtStart starts from a table that holds a workflow step's obligation, which no core of this
+// step opened.
+func (g *composedGen) otherCoreAtStart() {
+	g.at = 500
+	o := core.Open{Kind: "step", Subject: "I1/", Episode: 1, Owner: "ctl", WorkLimit: core.StartBound}
+	t, effects := daemon.StepTable(g.l.Delivery.Table, daemon.Table{}, daemon.OpenEvent(g.at, o))
+	g.s.Delivery.Table = t
+	g.asks = append(g.asks, effects...)
 }
 
 // The issues and wants the drive gives the sessions generator's agents.
