@@ -273,15 +273,10 @@ func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testin
 	mixedDocument, _ := renderedBlocks(t, mixedTree)
 	for _, row := range []struct{ name, before, respelled string }{
 		{"mixed", mixedDocument, engineReworded},
-		{"identical rules", "first\n\n---\n\nmiddle\n\n---\n\nClosing paragraph.\n",
-			"first\n\n***\n\nmiddle\n\n***\n\nClosing paragraph, reworded.\n"},
-		{"identical lists", "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph.\n",
-			"first\n\n* x\n* y\n\nmiddle\n\n* x\n* y\n\nClosing paragraph, reworded.\n"},
 		{"a quote ending in marker-only lines", "first\n\n> quoted\n>\n> more\n\nClosing paragraph.\n",
 			"first\n\n> quoted\n>\n> more\n>\n>\n\nClosing paragraph, reworded.\n"},
-		// The switch writer's own spelling of each of those three trees (refs/testdata's
-		// engine-spelled-rows.json). It writes the quote in this build's bytes, so the
-		// hand-respelled quote row above is what keeps that block's respelling a comparison must read.
+		// The switch keeps this build's quote spelling, so the hand-respelled quote above
+		// retains coverage of a changed quote spelling that the comparison must read.
 		{"identical rules, switch-written", "first\n\n---\n\nmiddle\n\n---\n\nClosing paragraph.\n",
 			refstest.EngineRowSpelling(t, "corpus identical-rules.md")},
 		{"identical lists, switch-written", "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph.\n",
