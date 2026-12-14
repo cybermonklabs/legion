@@ -111,6 +111,24 @@ type Check struct {
 	// and can re-arm the head once. An earlier-release writer drops the mark, after which the same
 	// run remains ordinary even when a configured listener writes it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
+	// Concluded is the newest run of this name below CheckRunID that concluded (concludes), kept
+	// while the check's own run has not: with graph-only CI a pull_request workflow run skips a job
+	// that a workflow_dispatch run of the same head runs, and the skipped job's check run can have
+	// the higher id, which alone would hide the dispatched run's failure. It decides no group and
+	// no check_runs entry; the settlement names it in concluded_runs while the check's own run is
+	// skipped (SummaryOf). The zero value is none. A listener of the release before ignores it on
+	// read and drops it at its next write, as an earlier writer drops AppID.
+	Concluded ConcludedRun `json:"concluded,omitzero"`
+}
+
+// ConcludedRun is the run a check keeps below its own (Check.Concluded): its id, GitHub's
+// conclusion word of it, its link and when it concluded. It is a value, so two checks still
+// compare whole (applyCheckRun).
+type ConcludedRun struct {
+	CheckRunID checkRunID `json:"check_run_id"`
+	Conclusion string     `json:"conclusion"`
+	URL        string     `json:"url"`
+	ObservedAt string     `json:"observed_at"`
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -266,16 +284,19 @@ type State struct {
 	// its next write of the record, as it drops Schema, which costs at most one more verify read.
 	VerifiedRev    uint64 `json:"verified_rev,omitempty"`
 	VerifiedStream int64  `json:"verified_stream,omitempty"`
-	// VerifyStopped is the snapshot (Hash) of the last settlement episode the summary loop gave up
-	// (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
-	// bucket's TTL old, VerifyStops how many episodes of that snapshot it gave up in a row, and
+	// VerifyStopped is the snapshot (Hash) of the last settlement episode given up: by the summary
+	// loop (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
+	// bucket's TTL old, or by Dispatch (Writer.RetireVerify), which writes the same transition
+	// (stopEpisode) with the snapshot its claim carries. VerifyStops is how many episodes of that
+	// snapshot were given up in a row, and
 	// VerifyRetryAt the millisecond from which a listener claims the head again: the give-up's
 	// backoff, verifyBackoff doubled at each give-up of the snapshot after its first, up to
 	// verifyBackoffMax (verifyBackoffAfter). VerifyRetryAt is zero for a give-up made once the
 	// head's last observation was the bucket's TTL old: that head is given up for good, and its
 	// record expires. While the record still hashes to VerifyStopped and VerifyRetryAt has not
 	// come, no listener claims the head (verifyStopped); a new observation that moves the snapshot,
-	// which is any but a run of the merge window's own (Check.MergeWindow), ends the stop at once.
+	// which is any but a run of the merge window's own (Check.MergeWindow), ends the stop at once,
+	// and so does Dispatch's clear of it (Writer.ClearVerifyStop), which empties all three.
 	// A listener of an earlier release drops all three at its next write.
 	VerifyStopped string `json:"verify_stopped,omitempty"`
 	VerifyStops   int    `json:"verify_stops,omitempty"`
@@ -297,8 +318,8 @@ type State struct {
 // recordSchema stamps every record this listener writes.
 const recordSchema = 1
 
-// encodeRecord stamps st with recordSchema and encodes it. Every write of a record goes through
-// it, so a record without the stamp was last written by a head-gated listener.
+// encodeRecord stamps st with recordSchema and encodes an observation's write. casState stamps
+// listener transitions too. The writer's guarded stop and clear preserve the existing schema.
 func encodeRecord(st *State) ([]byte, error) {
 	st.Schema = recordSchema
 	return json.Marshal(st)
@@ -380,11 +401,16 @@ func Key(owner, repo, number, sha string) string {
 // commit status's context and state alone, as a status's own entry beside the
 // checks', so a new context or a changed state moves the snapshot, a new time,
 // link or description does not, and a record with no status hashes as it did
-// before the record held statuses. It leaves out every run of the merge
-// window's own (Check.MergeWindow): the snapshot is the CI runs a verify answer
-// verified, apart from the run the merge window posts about them, so such a run
-// moves neither the snapshot nor, through sealRecord, the Generation, and a
-// record with no such run hashes as it did before the record marked them.
+// before the record held statuses. For included checks it includes the concluded run
+// (Check.Concluded), its id and conclusion, only where the check keeps one, so a
+// new concluded run moves the snapshot and a record that keeps none hashes as it
+// did before checks kept one.
+//
+// It leaves out every run of the merge window's own (Check.MergeWindow): the
+// snapshot is the CI runs a verify answer verified, apart from the run the merge
+// window posts about them, so such a run moves neither the snapshot nor, through
+// sealRecord, the Generation, and a record with no such run hashes as it did
+// before the record marked them.
 func (s State) Hash() string {
 	snapshot := s.snapshot()
 	return hex.EncodeToString(snapshot[:])
@@ -407,6 +433,9 @@ func (s State) snapshot() [sha256.Size]byte {
 	for _, name := range checkNames {
 		check := s.Checks[name]
 		h.Write([]byte("check\x00" + name + "\x00" + strconv.FormatUint(uint64(check.CheckRunID), 10) + "\x00" + check.Status + "\x00" + check.Conclusion + "\x01"))
+		if check.Concluded != (ConcludedRun{}) {
+			h.Write([]byte("concluded\x00" + name + "\x00" + strconv.FormatUint(uint64(check.Concluded.CheckRunID), 10) + "\x00" + check.Concluded.Conclusion + "\x01"))
+		}
 	}
 	suiteIDs := make([]string, 0, len(s.Suites))
 	for id := range s.Suites {
@@ -518,8 +547,8 @@ type Store struct {
 	// itself (cached, sweepExpired). While it is 0 no row is dropped for its age.
 	maxAge atomic.Int64
 	// casHook, when set, runs in each write attempt after the attempt read the record and before
-	// its compare-and-swap (write): a test makes another write land there, so the attempt loses
-	// its compare-and-swap and retries. Nil in every store but a test's.
+	// its compare-and-swap (write, casRecord): a test makes another write land there, so the
+	// attempt loses its compare-and-swap and retries. Nil in every store but a test's.
 	casHook func(key string)
 	// queueHook, when set, runs with a record's key after each place where a caller may have
 	// joined or left that record's queue of callers waiting to be written (update, leave,
@@ -598,12 +627,13 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
 }
 
-// Open connects (or creates) the CI-state KV bucket and starts the WatchAll
-// cache. Mirrors store.Open: the cache is populated asynchronously by watch()
-// so Open never blocks on per-key Gets. The store and its cache watcher log through logger.
-// ctx bounds the bucket's open (bus.EnsureKeyValue).
+// Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
+// listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
+// (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
+// the cache is populated asynchronously by watch() so Open never blocks on per-key Gets. The store
+// and its cache watcher log through logger. ctx bounds the bucket's open (bus.EnsureKeyValue).
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
-	o := openOpts{replicas: 1, ttl: 7 * 24 * time.Hour, clock: clock.Real()}
+	o := openOpts{replicas: 1, ttl: bus.CIStateBucketMaxAge, clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -644,7 +674,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
 // RecordSuite, RecordStatus, CarriesHead, ReadHead, ReadMarks, VerifyRequests, MarkVerified,
-// DoneVerifying, ReadRequests and DoneReading, and no way
+// DoneVerifying, RetireVerify, ClearVerifyStop, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
@@ -677,10 +707,9 @@ func WithWriterClock(c clock.Clock) WriterOption {
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
-// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop,
-// and it creates nothing — the listener's Open stays the one owner of the bucket, its TTL and its
-// copies. It fails with what bus.OpenKeyValue gives when the bucket does not exist, so a caller
-// binds it again later rather than making one of its own.
+// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop.
+// It creates nothing. If bus.OpenKeyValue reports that the bucket does not exist, the caller
+// can bind it again later rather than making one of its own.
 //
 // requests is the process's one watch of the verify requests (NewVerifyWatch), which the writer
 // lists them from (VerifyRequests) and takes each one it is done with out of (DoneVerifying): a
@@ -801,10 +830,19 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 // head from GitHub again (Writer.CarriesHead).
 type Carriage struct {
 	// Carried says the record carries the head on by itself, with no one reading GitHub for it
-	// again (carries).
+	// again (carries). A stopped record is not carried.
 	Carried bool
 	// Overflowed says the record overflowed (State.Overflowed), which no read mends.
 	Overflowed bool
+	// Stopped says the record's settlement episode is given up and no listener claims the head
+	// while it stays so (stoppedAt): only a new observation, the stop's backoff or Dispatch's clear
+	// of the stop (Writer.ClearVerifyStop) ends it.
+	Stopped bool
+	// Stop is what a clear of the stop is guarded on, as the record held it, and Stream the
+	// identity of the bucket's stream it was read in (streamIdentity); both are zero for a record
+	// that is not stopped.
+	Stop   VerifyStop
+	Stream int64
 }
 
 // CarriesHead answers what the bucket's record of one head says (Carriage). The record carries the
@@ -816,12 +854,20 @@ type Carriage struct {
 // it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
 // change.
 //
+// Nor does a stopped record (stoppedAt), whatever it holds: no listener claims the head while the
+// stop lasts, which may be for good, so a head whose pull request is open at it again would wait
+// for a new observation. CarriesHead answers it as stopped, with the values a clear of the stop
+// is guarded on and the stream they were read in, so the reader that reads the head again can
+// end the stop (Writer.ClearVerifyStop).
+//
 // Only a listener that marks records ever writes the mark, so a reader tells by the marks the
 // bucket's records hold (ReadMarks) whether such a listener runs.
 //
-// It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
-// rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
-// head, and a record may be deleted, after which the head must be read in full again.
+// It reads the bucket with one KV Get and never a cache for an ordinary record. For a stopped
+// candidate it reads the stream identity, then the record again from the leader: a stream read
+// after the record could label an old stop with a recreated stream's identity. The stop and its
+// label come from that ordered pair; a recreation between them leaves an older label, which
+// ClearVerifyStop refuses.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	record, err := w.ReadHead(owner, repo, number, sha)
 	return record.Carriage, err
@@ -860,15 +906,16 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 	return waitsOnAnEnd(r.state)
 }
 
-// ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) with the one KV
-// Get CarriesHead answers from, and answers what CarriesHead leaves out (HeadRecord): whether the
+// ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) with the reads
+// CarriesHead answers from, and answers what CarriesHead leaves out (HeadRecord): whether the
 // bucket holds a record under the key at all (Found), which tells a missing record from one that
 // carries nothing, the record's snapshot (HeadRecord.Snapshot) and whether it waits on an end
 // (HeadRecord.WaitsOnAnEnd). Its Carriage is CarriesHead's answer. It writes nothing. An error is
 // a read that failed or a value that does not decode, never an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
-	entry, err := w.store.kv().Get(key)
+	kv := w.store.kv()
+	entry, err := kv.Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}
@@ -879,10 +926,41 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
+	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
+		return HeadRecord{
+			Carriage: Carriage{Carried: carries(st), Overflowed: st.Overflowed},
+			Found:    true,
+			state:    st,
+		}, nil
+	}
+	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	stream, err := streamIdentity(read, kv)
+	if err != nil {
+		return HeadRecord{}, err
+	}
+	entry, err = kv.GetFromLeader(read, key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return HeadRecord{}, nil
+	}
+	if err != nil {
+		return HeadRecord{}, err
+	}
+	var current State
+	if err := json.Unmarshal(entry.Value(), &current); err != nil {
+		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+	}
+	if !stoppedAt(current, w.store.clock.Now().UnixMilli()) {
+		return HeadRecord{
+			Carriage: Carriage{Carried: carries(current), Overflowed: current.Overflowed},
+			Found:    true,
+			state:    current,
+		}, nil
+	}
 	return HeadRecord{
-		Carriage: Carriage{Carried: carries(st), Overflowed: st.Overflowed},
+		Carriage: Carriage{Overflowed: current.Overflowed, Stopped: true, Stop: stopOf(current, entry.Revision()), Stream: stream},
 		Found:    true,
-		state:    st,
+		state:    current,
 	}, nil
 }
 
@@ -1273,16 +1351,21 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	}))
 }
 
-// applyCheckRun folds one check run into st and reports whether that changed it. A run older than
-// the one st holds of its name (checkRunIDIsOlder), and an observation of the same run that may
-// not replace the held one (observationMayReplace, which ranks a finished run over a running or
-// queued one), change nothing, and neither does one st already holds. A change stamps the record's
-// LastEventAt on the store's clock. The record keeps the App that posted each run (Check.AppID).
-// An observation that differs from the held run only in the App it names is written and moves
-// neither the settlement nor the quiet period, as a suite's listing alone does (recordSuite): a
-// run's App is no new fact of the head's CI. A record written before the record kept the App
-// holds none, and a writer of an earlier release drops it at each write, so a read writes the same
-// run back with its App, which must take no claim away.
+// applyCheckRun folds one check run into st and reports whether that changed it. An observation of
+// the same run that may not replace the held one (observationMayReplace, which ranks a finished run
+// over a running or queued one) changes nothing, and neither does one st already holds. A run older
+// than the one st holds of its name (checkRunIDIsOlder) changes nothing either, unless it concludes
+// (concludes) while the held run does not and may replace the check's concluded run
+// (concludedMayReplace): it is then that concluded run (Check.Concluded). A newer run keeps the
+// held run as its concluded run where the held run concludes, and the held run's concluded run
+// where it does not; a run that concludes keeps none, since it decides its check alone.
+//
+// A change stamps the record's LastEventAt on the store's clock. The record keeps the App that
+// posted each run (Check.AppID). An observation that differs from the held run only in the App it
+// names is written and moves neither the settlement nor the quiet period, as a suite's listing
+// alone does (recordSuite): a run's App is no new fact of the head's CI. A record written before
+// the record kept the App holds none, and a writer of an earlier release drops it at each write,
+// so a read writes the same run back with its App, which must take no claim away.
 //
 // A run already held under the same CheckRunID keeps its stored mark (Check.MergeWindow).
 // Only a new run takes the store's mark (mergeWindowRun), and a Writer marks no new run.
@@ -1312,10 +1395,6 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	}
 	key := observation.CheckName
 	current, held := st.Checks[key]
-	if held && (checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)) ||
-		(observation.CheckRunID == uint64(current.CheckRunID) && !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status))) {
-		return false
-	}
 	next := Check{
 		Name:       observation.CheckName,
 		CheckRunID: checkRunID(observation.CheckRunID),
@@ -1330,10 +1409,31 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	} else {
 		next.MergeWindow = s.mergeWindowRun(observation)
 	}
-	if held && current == next {
-		return false
-	}
 	if held {
+		switch {
+		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
+			run := next
+			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
+				return false
+			}
+			next = current
+			next.Concluded = run.concludedRun()
+		case observation.CheckRunID == uint64(current.CheckRunID):
+			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
+				return false
+			}
+			next.Concluded = current.Concluded
+		case concludes(current):
+			next.Concluded = current.concludedRun()
+		default:
+			next.Concluded = current.Concluded
+		}
+		if concludes(next) {
+			next.Concluded = ConcludedRun{}
+		}
+		if current == next {
+			return false
+		}
 		named := current
 		named.AppID = next.AppID
 		if named == next {
@@ -1352,6 +1452,31 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	rearm(st)
 	st.SettledHash = ""
 	return true
+}
+
+// concludes reports whether c is a run that concluded with a word other than skipped: completed,
+// with a conclusion classify reads as an end (a completed run with none is still running), and
+// with a run id. Without an id nothing orders the run below a newer one of its name, and the record
+// writes a concluded run's id even when it is 0, which checkRunID refuses to read back. A neutral
+// run concludes: its job chose that conclusion, where a skipped job ran nothing.
+func concludes(c Check) bool {
+	return c.CheckRunID > 0 && c.Status == "completed" && !cievidence.Conclusion(c.Conclusion).RanNothing() && classify(c) != catRunning
+}
+
+// concludedRun is c as the concluded run of a newer run of its name (Check.Concluded).
+func (c Check) concludedRun() ConcludedRun {
+	return ConcludedRun{CheckRunID: c.CheckRunID, Conclusion: c.Conclusion, URL: c.URL, ObservedAt: c.ObservedAt}
+}
+
+// concludedMayReplace reports whether run, which concludes, may replace kept, the concluded run its
+// check keeps: a run with a higher id may, as may the same run observed no earlier, ordered as two
+// finished observations of one run are (observationMayReplace). The zero kept, none, has no id, so
+// any run may replace it.
+func concludedMayReplace(run Check, kept ConcludedRun) bool {
+	if run.CheckRunID != kept.CheckRunID {
+		return run.CheckRunID > kept.CheckRunID
+	}
+	return observationMayReplace(run.ObservedAt, kept.ObservedAt, run.Status, "completed")
 }
 
 // mergeWindowRun reports whether the listener may first mark observation as the window's run:
@@ -1542,11 +1667,42 @@ func casBackoff(attempt int) time.Duration {
 	return time.Duration(rand.Int64N(int64(base) + 1))
 }
 
-// casState reads key's record, has apply change it, and writes it back at the revision it read,
-// retrying a lost compare-and-swap within recordBudget. A written record reaches the cache only
-// while the bucket the write went to is the one the watcher reads (kvwatch.Watcher.Handle): a
-// revision of a bucket since recreated would fence out the new bucket's, which number from 1
-// again.
+// casState is casRecord on the handle the cache's watcher reads (kvwatch.Watcher.Handle), with
+// the record it wrote put into the cache. A written record reaches the cache only while the
+// bucket the write went to is the one the watcher reads: a revision of a bucket since recreated
+// would fence out the new bucket's, which number from 1 again.
+func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
+	kv, epoch := s.watcher.Handle()
+	state, revision, ok, err := s.casRecord(context.Background(), kv, key, kv.Update, func(st *State) (bool, error) {
+		ok, err := apply(st)
+		if ok && err == nil {
+			st.Schema = recordSchema
+		}
+		return ok, err
+	})
+	if err != nil || !ok {
+		return state, ok, err
+	}
+	written := cachedOf(state, revision)
+	// Stored a moment ago: the update returns no time, so this clock's stands in for it.
+	written.stored = time.Now().UnixMilli()
+	s.mu.Lock()
+	moved := s.movedLocked(epoch, key, revision)
+	s.cache.Put(s.watcher, epoch, key, written, revision)
+	if moved {
+		s.markChangedLocked(key)
+	}
+	s.mu.Unlock()
+	return state, true, nil
+}
+
+// casRecord reads key's record through kv, has apply change it, and writes it back with update at
+// the revision it read, retrying a lost compare-and-swap within recordBudget and ctx. apply runs
+// again on the record read afresh at each retry, so its guard holds of the record the write
+// replaces. It answers the record as written and the revision the write got, or, where apply
+// declined, the record apply declined. It preserves the schema and writes no cache: casState
+// stamps listener transitions and updates their cache, while a Writer uses casRecord alone, with
+// a write under its caller's context (bus.KeyValue.UpdateWithin).
 //
 // The first read is a direct get, which any copy of a replicated bucket near enough to current
 // answers (bus.KeyValue.Get). A write over a copy's stale answer is refused by the compare-and-swap,
@@ -1554,63 +1710,63 @@ func casBackoff(attempt int) time.Duration {
 // "no" for a record the bucket holds otherwise, and a mark of a published settlement that declines
 // so leaves its claim standing, which a later pass reclaims and publishes again. So a decline
 // stands only on the stream leader's read (bus.KeyValue.GetFromLeader), which holds every write
-// the bucket took, and every read after a lost compare-and-swap is the leader's too.
-func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
-	kv, epoch := s.watcher.Handle()
+// the bucket took, and every read after a lost compare-and-swap is the leader's too. A record a
+// copy answers missing is read from the leader the same way, since a copy behind the record's
+// create answers it missing: only the leader's nats.ErrKeyNotFound is answered.
+func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, update func(key string, value []byte, last uint64) (uint64, error), apply func(st *State) (ok bool, err error)) (State, uint64, bool, error) {
 	deadline := s.clock.Now().Add(recordBudget)
 	fromLeader := false
 	for attempt := 0; ; attempt++ {
 		var entry nats.KeyValueEntry
 		var err error
 		if fromLeader {
-			entry, err = kv.GetFromLeader(context.Background(), key)
+			entry, err = kv.GetFromLeader(ctx, key)
 		} else {
 			entry, err = kv.Get(key)
 		}
+		if errors.Is(err, nats.ErrKeyNotFound) && !fromLeader {
+			fromLeader = true
+			continue
+		}
 		if err != nil {
-			return State{}, false, err
+			return State{}, 0, false, err
 		}
 		var state State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
-			return State{}, false, err
+			return State{}, 0, false, err
 		}
 		ok, err := apply(&state)
 		if err != nil {
-			return State{}, false, err
+			return State{}, 0, false, err
 		}
 		if !ok {
 			if !fromLeader {
 				fromLeader = true
 				continue
 			}
-			return state, false, nil
+			return state, 0, false, nil
 		}
-		buf, err := encodeRecord(&state)
+		buf, err := json.Marshal(&state)
 		if err != nil {
-			return State{}, false, err
+			return State{}, 0, false, err
 		}
-		revision, err := kv.Update(key, buf, entry.Revision())
+		if s.casHook != nil {
+			s.casHook(key)
+		}
+		revision, err := update(key, buf, entry.Revision())
 		if err == nil {
-			written := cachedOf(state, revision)
-			// Stored a moment ago: the update returns no time, so this clock's stands in for it.
-			written.stored = time.Now().UnixMilli()
-			s.mu.Lock()
-			moved := s.movedLocked(epoch, key, revision)
-			s.cache.Put(s.watcher, epoch, key, written, revision)
-			if moved {
-				s.markChangedLocked(key)
-			}
-			s.mu.Unlock()
-			return state, true, nil
+			return state, revision, true, nil
 		}
 		if !bus.IsCASConflict(err) {
-			return State{}, false, err
+			return State{}, 0, false, err
 		}
 		if s.clock.Now().After(deadline) {
-			return State{}, false, errors.New("cistore: state transition exceeded CAS budget")
+			return State{}, 0, false, errors.New("cistore: state transition exceeded CAS budget")
 		}
 		fromLeader = true
-		_ = s.clock.Sleep(context.Background(), casBackoff(attempt))
+		if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
+			return State{}, 0, false, err
+		}
 	}
 }
 

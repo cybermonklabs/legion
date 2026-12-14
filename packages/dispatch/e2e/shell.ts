@@ -1,12 +1,27 @@
-/** What the shell's chunk-recovery rows need of the page: the assets the document names, a
- *  deployment that never built one of them, and the tab's record of the reloads it has spent.
+/** What rows of the shell need of the page: for its chunk recovery, the assets the document
+ *  names, a deployment that never built one of them, and the tab's record of the reloads it has
+ *  spent; and for the reads the shell asks again when a tab comes back, the tab's visibility.
  *
- *  Two spec files share this. `shell.stub.e2e.ts` holds the rows that need nothing but the
- *  page and its own routes; `shell.e2e.ts` holds the rows whose failed asset must be the
- *  server's own 404, which the stubbed layer's file server does not give (it answers an
+ *  The chunk-recovery rows are in two spec files. `shell.stub.e2e.ts` holds the rows that need
+ *  nothing but the page and its own routes; `shell.e2e.ts` holds the rows whose failed asset must
+ *  be the server's own 404, which the stubbed layer's file server does not give (it answers an
  *  unknown path with `index.html`, as the SPA fallback).
  */
 import type { Page } from "@playwright/test";
+
+/** Sets the page's `document.visibilityState`, as a tab put behind another and brought back,
+ *  and tells the page as the browser does: `visibilitychange` on `document`, which bubbles to
+ *  `window`, where TanStack's `focusManager` listens. */
+export async function setHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((hide) => {
+    if (hide) {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    } else {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  }, hidden);
+}
 
 /** The path of the asset the page at `origin` names in `pattern`'s first group. */
 export async function pageAssetPath(
