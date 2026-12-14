@@ -484,8 +484,25 @@ type oldBootRoutes struct {
 	Authenticated bool       `json:"authenticated"`
 }
 
+// bootEvents are when a broker's boot reached each step, on the driver's clock, so a gap record can
+// be placed among them; a step it never reached is left out.
+type bootEvents struct {
+	Start         time.Time `json:"start,omitzero"`
+	Listen        time.Time `json:"listen,omitzero"`
+	Health        time.Time `json:"health_200,omitzero"`
+	Authenticated time.Time `json:"authenticated,omitzero"`
+}
+
+// driverEvents are when the race's processes reached each step, on the driver's clock: the sample
+// that first showed the scan phase, the old broker's boot, and the explicit runner's exit.
+type driverEvents struct {
+	ScanPhase  time.Time  `json:"scan_phase_sampled,omitzero"`
+	OldBroker  bootEvents `json:"old_broker,omitzero"`
+	RunnerExit time.Time  `json:"runner_exit,omitzero"`
+}
+
 // raceResult is everything runLongConcurrentBuild observed, in every run mode: counts, durations,
-// codes and booleans, never a raw log line.
+// codes, booleans and event times, never a raw log line.
 type raceResult struct {
 	oldIdentity          map[string]any
 	scanned              bool
@@ -503,6 +520,7 @@ type raceResult struct {
 	deadlocksBefore      int64
 	deadlocksAfter       int64
 	runner, old          reportedErrors
+	events               driverEvents
 }
 
 func (r raceResult) fields() map[string]any {
@@ -513,6 +531,7 @@ func (r raceResult) fields() map[string]any {
 		"migrate_exit": r.migrateExit, "final_index_valid": r.finalValid, "final_version_records": r.finalRecords,
 		"old_during_build": r.during, "old_after_build": r.after,
 		"deadlocks_before": r.deadlocksBefore, "deadlocks_after": r.deadlocksAfter, "runner_errors": r.runner, "old_boot_errors": r.old,
+		"driver_events": r.events,
 	}
 }
 
@@ -671,23 +690,30 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 			return false, false
 		}
 	})
+	if r.scanned {
+		r.events.ScanPhase = m.scanAt
+	}
 	var old *brokerProcess
 	var login *launcher
 	if r.scanned && oldBroker != "" {
 		f.binary = oldBroker
 		started := time.Now()
+		r.events.OldBroker.Start = started
 		old = startBroker(t, brokerOptions{Binary: oldBroker, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
 		bound, cancel := context.WithDeadline(ctx, started.Add(oldBootBound))
 		if listenedWithin(bound, old) {
-			r.listenSeconds = time.Since(started).Seconds()
+			r.events.OldBroker.Listen = time.Now()
+			r.listenSeconds = r.events.OldBroker.Listen.Sub(started).Seconds()
 			if healthWithin(bound, old.Addr) {
-				r.healthSeconds = time.Since(started).Seconds()
+				r.events.OldBroker.Health = time.Now()
+				r.healthSeconds = r.events.OldBroker.Health.Sub(started).Seconds()
 				r.progress = readBuildProgress(t, db, m.scanPID)
 				pods := podBroker{t: t, base: "http://" + old.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 				r.during, login = authenticatedRoute(bound, pods, nil, "old-serving-during-build")
 				r.during.Health = http.StatusOK
 				if r.during.Authenticated {
 					r.authenticatedAt = time.Now()
+					r.events.OldBroker.Authenticated = r.authenticatedAt
 					r.authenticatedSeconds = r.authenticatedAt.Sub(started).Seconds()
 				}
 			}
@@ -701,6 +727,8 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 	}
 	r.locks = testwait.Receive(t, "the lock monitor to reach the version record or the builder's exit", m.done)
 	r.migrateExit = runnerExit(t, a, "its concurrent build")
+	testwait.Receive(t, "the lock monitor to see the runner's exit", m.exited)
+	r.events.RunnerExit = m.exitedAt
 	_, r.finalValid, r.finalRecords = readProbeIndex(t, db)
 	var compatibilityLocks unrelatedLocks
 	if compatibility != nil {
@@ -743,6 +771,7 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 		observed["predecessor_health_seconds"], observed["predecessor_authenticated_seconds"] = priorBoot.healthSeconds, priorBoot.authenticatedSeconds
 		observed["predecessor_served_within_300s"], observed["predecessor_at_health"] = priorBoot.servedWithinBound, priorBoot.progress
 		observed["predecessor_during_build"], observed["predecessor_after_build"] = priorBoot.during, priorBoot.after
+		observed["predecessor_events"] = bootEvents{Start: priorBoot.startedAt, Health: priorBoot.healthAt, Authenticated: priorBoot.authenticatedAt}
 		judgeObservation(e, "old-boot-progress-unrelated-build", "long-concurrent-build", "the actual #9293 predecessor serves health 200 and an authenticated route within its unchanged 300-second bound while the timestamped fixture build stays active beyond 300 s; the explicit runner holds MigrationRunner but no 8330002 or 8330001 during that unrelated build; any predecessor retries are completed idle statements with no retained transaction, snapshot or advisory waiter", failed, unknown, observed)
 	}
 }

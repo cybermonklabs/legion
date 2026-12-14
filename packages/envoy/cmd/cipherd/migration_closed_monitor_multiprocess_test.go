@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"sync"
@@ -29,14 +30,18 @@ type closedBackend struct {
 	query     string
 }
 
+// closedSnapshot is one sample, kept whole in the evidence. clock, its times and counters for
+// closedGapRecords, stays out of it.
 type closedSnapshot struct {
 	At       time.Time       `json:"at"`
 	Sessions []closedBackend `json:"sessions"`
 	Error    bool            `json:"query_failed,omitempty"`
+	clock    sampleClock
 }
 
 // closedSnapshotQuery reads every backend of the named applications and its advisory locks from one
-// pg_locks snapshot. A lock wait is read through pg_blocking_pids, not wait_event.
+// pg_locks snapshot. A lock wait is read through pg_blocking_pids, not wait_event. The monitor puts
+// serverStalls.sampleColumns at %s, the end of its select list.
 const closedSnapshotQuery = `with activity as materialized (
 	select * from pg_stat_activity where datname=current_database() and application_name=any($1::text[])
 ), locks as materialized (
@@ -51,7 +56,7 @@ select a.pid,a.application_name,coalesce(a.state,''),coalesce(a.query,''),
 		and l.classid::bigint=((hashtextextended('cipher-migration-runner:',0)>>32)&4294967295)
 		and l.objid::bigint=(hashtextextended('cipher-migration-runner:',0)&4294967295)),
 	exists(select from unnest(pg_blocking_pids(a.pid)) b(pid) join activity o on o.pid=b.pid and o.application_name<>a.application_name),
-	coalesce((select phase from pg_stat_progress_create_index p where p.pid=a.pid),'')
+	coalesce((select phase from pg_stat_progress_create_index p where p.pid=a.pid),'')%s
 from activity a`
 
 type closedMonitor struct {
@@ -73,16 +78,26 @@ func startClosedMonitor(t *testing.T, dsn string, apps ...string) *closedMonitor
 	go func() {
 		defer close(m.done)
 		var samples []closedSnapshot
+		stalls, server := newDriverStalls(cgroupDir), serverStallsOf(ctx, conn)
+		query := fmt.Sprintf(closedSnapshotQuery, server.sampleColumns())
 		ticker := time.NewTicker(raceSamplePeriod)
 		defer ticker.Stop()
 		var reply chan []closedSnapshot
 		for first := true; ; first = false {
+			// This monitor's gaps run from one At to the next, so its counters are read just
+			// before At, where a gap's record compares them.
+			var c sampleClock
+			var files serverFiles
+			stalls.read(&c.driver)
+			c.txStatus = conn.PgConn().TxStatus()
 			s := closedSnapshot{At: time.Now()}
-			rows, err := conn.Query(ctx, closedSnapshotQuery, apps)
+			c.sent = s.At
+			rows, err := conn.Query(ctx, query, apps)
 			if err == nil {
 				for rows.Next() {
 					var b closedBackend
-					if err = rows.Scan(&b.PID, &b.App, &b.State, &b.query, &b.Idle, &b.Mixed, &b.MixedWait, &b.Boot, &b.Runner, &b.Blocked, &b.Progress); err != nil {
+					if err = rows.Scan(&b.PID, &b.App, &b.State, &b.query, &b.Idle, &b.Mixed, &b.MixedWait, &b.Boot, &b.Runner, &b.Blocked, &b.Progress,
+						&files[0], &files[1], &files[2], &files[3], &c.bound, &c.statementStart, &c.statementEnd); err != nil {
 						break
 					}
 					q := strings.ToLower(b.query)
@@ -95,7 +110,17 @@ func startClosedMonitor(t *testing.T, dsn string, apps ...string) *closedMonitor
 				}
 				rows.Close()
 			}
+			c.read = time.Now()
 			s.Error = err != nil
+			switch {
+			case err != nil:
+				c.failure = err.Error()
+			case len(s.Sessions) == 0:
+				c.server = noRowReading()
+			default:
+				c.server = server.reading(files)
+			}
+			s.clock = c
 			samples = append(samples, s)
 			m.mu.Lock()
 			m.last = s
@@ -378,9 +403,13 @@ func runnerLockOrderCauses(samples []closedSnapshot) (failed, unknown []string, 
 	} else {
 		unknown = append(unknown, closedSampleGaps(samples, first, last)...)
 	}
-	return failed, unknown, map[string]any{"samples": len(samples), "retry_samples": retries, "violating_samples": violations, "first_violations": violating, "max_gap_ms": closedMaxGap(samples, first, last)}
+	return failed, unknown, map[string]any{"samples": len(samples), "retry_samples": retries, "violating_samples": violations, "first_violations": violating,
+		"max_gap_ms": closedMaxGap(samples, first, last), "sample_gaps": closedGapRecords(samples, first, last)}
 }
 
+// closed-set-boot-lock and closed-set-boot-release judge the samples of one window, and that
+// window's gap records agree with closedSampleGaps: a record for each gap or failed sample that
+// leaves it UNKNOWN, an open one for a window the samples do not cover, and none for a covered one.
 func TestClosedBootSamplesRequireCoverageAndSeparateReleaseGrace(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1000, 0)
@@ -426,6 +455,7 @@ func TestClosedBootSamplesRequireCoverageAndSeparateReleaseGrace(t *testing.T) {
 		{"no active sample with progress", func(o *closedBootObservation) { o.Samples[1].Sessions = []closedBackend{{Build: true, Mixed: true}} }, auditUnknown, auditPass},
 		{"no post-health sample", func(o *closedBootObservation) { o.Health = at.Add(time.Second) }, auditUnknown, auditUnknown},
 	} {
+		recorded := map[string]int{"gap": 1, "gap beside a violation": 1, "failed sample": 2}[c.name]
 		t.Run(c.name, func(t *testing.T) {
 			o := base
 			o.Samples = append([]closedSnapshot(nil), base.Samples...)
@@ -437,6 +467,11 @@ func TestClosedBootSamplesRequireCoverageAndSeparateReleaseGrace(t *testing.T) {
 			failed, unknown, absent := o.releaseCauses()
 			if got := raceVerdict(failed, withAbsent(failed, unknown, absent)); got != c.release {
 				t.Errorf("closed-set-boot-release = %s, want %s; failed %q unknown %q absent %q", got, c.release, failed, unknown, absent)
+			}
+			post := o.postHealth()
+			gaps, unjudged := closedGapRecords(o.Samples, o.FirstStatement, post), closedSampleGaps(o.Samples, o.FirstStatement, post)
+			if len(gaps.Records)+gaps.Unkept != recorded || (recorded > 0 || gaps.Open != nil) != (len(unjudged) > 0) {
+				t.Errorf("closed gap records %+v beside closedSampleGaps %q; want %d records, and a record exactly when the samples leave a gap", gaps, unjudged, recorded)
 			}
 		})
 	}

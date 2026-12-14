@@ -20,7 +20,8 @@ const unrelatedPredecessorApp = "maintenance-unrelated-predecessor"
 // unrelatedSampleQuery reads, from one pg_locks snapshot, whether the runner's backend ($1) is in
 // the fixture's concurrent statement and which advisory keys it then holds, and the #9293 boot's
 // backend ($2) that last tried an advisory key: its state, its try's start, and any transaction,
-// snapshot or advisory wait it keeps.
+// snapshot or advisory wait it keeps. The monitor ends its select list with
+// serverStalls.sampleColumns.
 const unrelatedSampleQuery = `with activity as materialized (
 	select * from pg_stat_activity where datname=current_database()
 ), locks as materialized (
@@ -55,20 +56,22 @@ type unrelatedSample struct {
 
 // unrelatedLocks is what the mixed-key monitor saw while the fixture statement ran: counts and
 // the largest gap. A predecessor try counts once, by its own query_start, so a blocked waiter or a
-// statement still open is never read as a retry.
+// statement still open is never read as a retry. GapsOverBound records each gap that leaves the
+// observation UNKNOWN, and decides nothing.
 type unrelatedLocks struct {
-	Samples             int     `json:"samples"`
-	QueryErrors         int     `json:"query_errors"`
-	MaxGapMS            float64 `json:"max_sample_gap_ms"`
-	StatementSamples    int     `json:"statement_samples"`
-	MixedHeld           int     `json:"builder_8330002_samples_during_unrelated_statement"`
-	BootHeld            int     `json:"builder_8330001_samples_during_unrelated_statement"`
-	RunnerMissing       int     `json:"runner_class_missing_samples"`
-	AdvisoryWaiters     int     `json:"predecessor_advisory_waiter_samples"`
-	SnapshotRetries     int     `json:"predecessor_tries_with_transaction_or_snapshot"`
-	IdleRetryStatements int     `json:"predecessor_completed_idle_tries"`
-	ContendedRetries    int     `json:"predecessor_idle_tries_while_builder_holds_8330002"`
-	StatementAtEnd      bool    `json:"statement_running_at_monitor_end"`
+	Samples             int          `json:"samples"`
+	QueryErrors         int          `json:"query_errors"`
+	MaxGapMS            float64      `json:"max_sample_gap_ms"`
+	StatementSamples    int          `json:"statement_samples"`
+	MixedHeld           int          `json:"builder_8330002_samples_during_unrelated_statement"`
+	BootHeld            int          `json:"builder_8330001_samples_during_unrelated_statement"`
+	RunnerMissing       int          `json:"runner_class_missing_samples"`
+	AdvisoryWaiters     int          `json:"predecessor_advisory_waiter_samples"`
+	SnapshotRetries     int          `json:"predecessor_tries_with_transaction_or_snapshot"`
+	IdleRetryStatements int          `json:"predecessor_completed_idle_tries"`
+	ContendedRetries    int          `json:"predecessor_idle_tries_while_builder_holds_8330002"`
+	StatementAtEnd      bool         `json:"statement_running_at_monitor_end"`
+	GapsOverBound       answeredGaps `json:"gaps_over_bound"`
 
 	last, lastStatement time.Time
 	tries               map[int32]time.Time
@@ -113,8 +116,36 @@ func (w *unrelatedLocks) observe(s unrelatedSample, at time.Time) {
 	}
 }
 
+// answer adds a sample answered at c.read, as observe does, and records the gap it closes when that
+// gap leaves the observation UNKNOWN.
+func (w *unrelatedLocks) answer(s unrelatedSample, c sampleClock) {
+	w.observe(s, c.read)
+	c.phase = "no-unrelated-statement"
+	if s.statement {
+		c.phase = "unrelated-statement"
+	}
+	w.GapsOverBound.answer(c)
+}
+
+// fail counts a sample whose query failed, and keeps it for the gap it leaves.
+func (w *unrelatedLocks) fail(c sampleClock) {
+	w.QueryErrors++
+	w.GapsOverBound.fail(c)
+}
+
+// end records the gap the monitor ended inside.
+func (w *unrelatedLocks) end() {
+	running := ""
+	if w.StatementAtEnd {
+		running = "the monitor ended while the unrelated statement still ran"
+	}
+	w.GapsOverBound.end(running)
+}
+
 type unrelatedMonitor struct {
 	done chan unrelatedLocks
+	// inject takes the self-test's stall for the next sample; no scenario sends one.
+	inject chan sampleInjection
 }
 
 // startUnrelatedMonitor samples every raceSamplePeriod on conn, its own connection, from before
@@ -122,26 +153,38 @@ type unrelatedMonitor struct {
 func startUnrelatedMonitor(t *testing.T, conn *pgx.Conn, app string, exited <-chan struct{}) *unrelatedMonitor {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &unrelatedMonitor{done: make(chan unrelatedLocks, 1)}
+	m := &unrelatedMonitor{done: make(chan unrelatedLocks, 1), inject: make(chan sampleInjection)}
 	ready, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
-		var w unrelatedLocks
+		w := unrelatedLocks{GapsOverBound: answeredGaps{monitor: "mixed_key_locks", scenario: app}}
+		stalls, server := newDriverStalls(cgroupDir), serverStallsOf(ctx, conn)
+		query := unrelatedSampleQuery + server.sampleColumns()
 		ticker := time.NewTicker(raceSamplePeriod)
 		defer ticker.Stop()
 		afterExit := false
 		for first := true; ; first = false {
+			stall := injected(m.inject)
+			time.Sleep(stall.delay)
 			var s unrelatedSample
-			err := conn.QueryRow(ctx, unrelatedSampleQuery, app, unrelatedPredecessorApp).Scan(&s.statement, &s.mixed, &s.boot, &s.runner, &s.oldPID, &s.oldState, &s.oldQuery, &s.oldStarted, &s.oldIdle, &s.advisoryWaiter)
+			var files serverFiles
+			c := sampleClock{txStatus: conn.PgConn().TxStatus(), sent: time.Now()}
+			err := conn.QueryRow(ctx, stall.statement(query), app, unrelatedPredecessorApp).Scan(&s.statement, &s.mixed, &s.boot, &s.runner, &s.oldPID, &s.oldState, &s.oldQuery, &s.oldStarted, &s.oldIdle, &s.advisoryWaiter,
+				&files[0], &files[1], &files[2], &files[3], &c.bound, &c.statementStart, &c.statementEnd)
+			c.read = time.Now()
+			stalls.read(&c.driver)
 			if first {
 				close(ready)
 			}
 			if err != nil {
-				w.QueryErrors++
+				c.failure = err.Error()
+				w.fail(c)
 			} else {
-				w.observe(s, time.Now())
+				c.server = server.reading(files)
+				w.answer(s, c)
 			}
 			if afterExit || ctx.Err() != nil {
+				w.end()
 				m.done <- w
 				return
 			}
@@ -158,12 +201,15 @@ func startUnrelatedMonitor(t *testing.T, conn *pgx.Conn, app string, exited <-ch
 	return m
 }
 
+// unrelatedBoot is the #9293 predecessor's boot. startedAt, healthAt and authenticatedAt are when it
+// started, answered health 200 and answered the authenticated route, zero for a step it never reached.
 type unrelatedBoot struct {
 	process              *brokerProcess
 	login                *launcher
 	servedWithinBound    bool
 	healthSeconds        float64
 	authenticatedSeconds float64
+	startedAt, healthAt  time.Time
 	authenticatedAt      time.Time
 	progress             buildProgress
 	during, after        oldBootRoutes
@@ -176,11 +222,12 @@ type unrelatedBoot struct {
 func bootPredecessorDuringUnrelatedBuild(t *testing.T, prior mixedPredecessor, dsn string, f approvalFixture, db *pgx.Conn, builder int32, login *launcher) unrelatedBoot {
 	t.Helper()
 	started := time.Now()
-	boot := unrelatedBoot{process: startClosedServing(t, prior.build.Broker, dsn, unrelatedPredecessorApp, f), login: login}
+	boot := unrelatedBoot{process: startClosedServing(t, prior.build.Broker, dsn, unrelatedPredecessorApp, f), login: login, startedAt: started}
 	bound, cancel := context.WithDeadline(testwait.Context(t), started.Add(oldBootBound))
 	defer cancel()
 	if listenedWithin(bound, boot.process) && healthWithin(bound, boot.process.Addr) {
-		boot.healthSeconds = time.Since(started).Seconds()
+		boot.healthAt = time.Now()
+		boot.healthSeconds = boot.healthAt.Sub(started).Seconds()
 		boot.progress = readBuildProgress(t, db, builder)
 		pods := podBroker{t: t, base: "http://" + boot.process.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 		boot.during, boot.login = authenticatedRoute(bound, pods, login, "mixed-predecessor-during-unrelated-build")
@@ -231,6 +278,7 @@ func (w unrelatedLocks) causes(r raceResult, boot unrelatedBoot) (failed, unknow
 // One try statement counts once, however many samples see it idle. A try that keeps a snapshot or
 // an advisory wait is no idle retry. A covered run whose builder held 8330002 through the unrelated
 // statement fails the property, the same run without that hold passes, and a gap makes it UNKNOWN.
+// Only a sampled gap over the bound has a record.
 func TestTheUnrelatedBuildWitnessRequiresCoveredSnapshotFreeRetries(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1, 0)
@@ -239,15 +287,15 @@ func TestTheUnrelatedBuildWitnessRequiresCoveredSnapshotFreeRetries(t *testing.T
 	}
 	witness := func(mixed int) unrelatedLocks {
 		var w unrelatedLocks
-		w.observe(tryAt(mixed, start), start)
-		w.observe(tryAt(mixed, start), start.Add(20*time.Millisecond))
-		w.observe(tryAt(mixed, start.Add(30*time.Millisecond)), start.Add(40*time.Millisecond))
-		w.observe(unrelatedSample{}, start.Add(60*time.Millisecond))
+		w.answer(tryAt(mixed, start), clockAt(start))
+		w.answer(tryAt(mixed, start), clockAt(start.Add(20*time.Millisecond)))
+		w.answer(tryAt(mixed, start.Add(30*time.Millisecond)), clockAt(start.Add(40*time.Millisecond)))
+		w.answer(unrelatedSample{}, clockAt(start.Add(60*time.Millisecond)))
 		return w
 	}
 	held := witness(1)
-	if held.IdleRetryStatements != 2 || held.ContendedRetries != 2 || held.StatementAtEnd {
-		t.Fatalf("two try statements over three samples = %+v; want two contended tries and a seen end", held)
+	if held.IdleRetryStatements != 2 || held.ContendedRetries != 2 || held.StatementAtEnd || held.GapsOverBound.Records != nil || held.GapsOverBound.NearMisses != 0 {
+		t.Fatalf("two try statements over three samples = %+v; want two contended tries, a seen end and no gap", held)
 	}
 	kept := held
 	kept.observe(unrelatedSample{statement: true, mixed: 1, runner: 1, oldPID: 7, oldState: "idle", oldQuery: "select pg_try_advisory_lock($1)", oldStarted: start.Add(70 * time.Millisecond), advisoryWaiter: true}, start.Add(80*time.Millisecond))
@@ -266,5 +314,11 @@ func TestTheUnrelatedBuildWitnessRequiresCoveredSnapshotFreeRetries(t *testing.T
 	gapped.MaxGapMS = 101
 	if failed, unknown := gapped.causes(covered, boot); raceVerdict(failed, unknown) != auditUnknown {
 		t.Fatalf("a gapped hold of 8330002 = failed %v, unknown %v; want UNKNOWN", failed, unknown)
+	}
+	sampled := witness(1)
+	sampled.answer(unrelatedSample{}, clockAt(start.Add(161*time.Millisecond)))
+	if failed, unknown := sampled.causes(covered, boot); raceVerdict(failed, unknown) != auditUnknown || sampled.MaxGapMS != 101 ||
+		len(sampled.GapsOverBound.Records) != 1 || sampled.GapsOverBound.Records[0].Milliseconds != 101 || sampled.GapsOverBound.Records[0].PhaseAtStart != "no-unrelated-statement" {
+		t.Fatalf("a sampled 101 ms gap = failed %v, unknown %v, max gap %v ms, records %+v; want UNKNOWN and that gap's record", failed, unknown, sampled.MaxGapMS, sampled.GapsOverBound.Records)
 	}
 }
