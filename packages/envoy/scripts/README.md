@@ -1034,8 +1034,8 @@ The v2.10.29 target keeps the 10-minute deadline; the Envoy job also caps each c
 `.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
-CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes
-the temporary events file on exit.
+Where `RUNNER_TEMP` is set, the events go to `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`.
+Bazel passes a test `RUNNER_TEMP` only where its unit gives `--test_env=RUNNER_TEMP`, which the forced-order unit does not, so under Bazel, as in a local run, the events file is in the script's temporary directory and is deleted on exit.
 
 ## store-live-check.sh
 

@@ -2143,8 +2143,9 @@ go_test_part(
 )
 
 # The results action's test (RESULTS_ACTION) with what it reads and runs: the workflow files and
-# the two action files, the report it gives the action, the dispatch command it runs under Bun over
-# the install with-tools.sh publishes, and the sources of the commands it builds with the host go.
+# the two action files, the build script the action runs, the report it gives the action, the
+# dispatch command it runs under Bun over the install with-tools.sh publishes, and the sources of
+# the commands it builds with the host go.
 # Its spec check names the job envoy-go-race-api, whose legs run it.
 # keep
 go_test_part(
@@ -2158,6 +2159,7 @@ go_test_part(
         ":results_action_go_srcs",
         "//.github/actions/bazel-test:action.yml",
         "//.github/actions/dispatch-results:action.yml",
+        "//.github/scripts:build-envoy-command.sh",
         "//:github_workflows",
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:srcs",

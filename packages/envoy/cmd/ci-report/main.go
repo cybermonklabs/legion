@@ -225,7 +225,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parse(flags, args, stderr, "dir", "project"); !ok {
 		return code
 	}
-	if !oneJob(stderr, *job, *checkRun, *workflowFlag, *callerFlag) || !oneSource(stderr, reports, *outcomesFlag) {
+	if problem := checkrunjob.JobFlagsProblem(*job, *checkRun, *workflowFlag, *callerFlag); problem != "" {
+		say(stderr, "%s", problem)
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	if !oneSource(stderr, reports, *outcomesFlag) {
 		return 2
 	}
 	fromOutcomes := *outcomesFlag != ""
@@ -272,14 +277,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *checkRun != "" {
-		content, workflow, ok := readWorkflow(stderr, *workflowFlag)
-		if !ok {
+		content, workflow, err := checkrunjob.ReadWorkflowFile(*workflowFlag)
+		if err != nil {
+			say(stderr, "%s", err)
 			return 2
 		}
 		jobs := checkrunjob.ReadJobs(content)
 		if *callerFlag != "" {
-			callerContent, _, ok := readWorkflow(stderr, *callerFlag)
-			if !ok {
+			callerContent, _, readErr := checkrunjob.ReadWorkflowFile(*callerFlag)
+			if readErr != nil {
+				say(stderr, "%s", readErr)
 				return 2
 			}
 			*job, err = checkrunjob.JobOfCalled(*checkRun, checkrunjob.ReadCaller(callerContent), jobs)
@@ -361,48 +368,10 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...str
 	return 2, false
 }
 
-// readWorkflow is the content of the workflow file named by flag, and its absolute path, or false
-// after the line that says it cannot be read.
-func readWorkflow(stderr io.Writer, flag string) ([]byte, string, bool) {
-	path, err := filepath.Abs(flag)
-	if err != nil {
-		say(stderr, "%s: cannot be read: %s", flag, err)
-		return nil, "", false
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		say(stderr, "%s: cannot be read: %s", path, err)
-		return nil, "", false
-	}
-	return content, path, true
-}
-
-// oneJob reports whether the flags name the job one way: --job, or --check-run-name with
-// --workflow, and --caller-workflow only beside them. Where they do not, it writes the line that
-// says why and the usage, as parse does for a required flag left out; a run that names neither
-// way reads as one with no --job.
-func oneJob(stderr io.Writer, job, checkRun, workflow, callerWorkflow string) bool {
-	switch {
-	case job != "" && (checkRun != "" || workflow != "" || callerWorkflow != ""):
-		say(stderr, "takes --job, or --check-run-name with --workflow, and not both")
-	case job == "" && checkRun == "" && workflow == "" && callerWorkflow == "":
-		say(stderr, "--job is required")
-	case checkRun == "" && workflow != "":
-		say(stderr, "--check-run-name is required with --workflow")
-	case checkRun == "" && callerWorkflow != "":
-		say(stderr, "--check-run-name is required with --caller-workflow")
-	case checkRun != "" && workflow == "":
-		say(stderr, "--workflow is required with --check-run-name")
-	default:
-		return true
-	}
-	fmt.Fprintln(stderr, usage)
-	return false
-}
-
 // oneSource reports whether the flags give the job's outcomes one way: --report, once or more, or
-// --outcomes-file. Where they do not, it writes the line that says why and the usage, as oneJob
-// does; a run that gives neither reads as one with no --report.
+// --outcomes-file. Where they do not, it writes the line that says why and the usage, as run does
+// for a problem of the job's flags (checkrunjob.JobFlagsProblem); a run that gives neither reads
+// as one with no --report.
 func oneSource(stderr io.Writer, reports []string, outcomes string) bool {
 	switch {
 	case len(reports) > 0 && outcomes != "":

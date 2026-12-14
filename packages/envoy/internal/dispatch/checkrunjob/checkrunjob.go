@@ -15,11 +15,15 @@
 // workflow file's jobs: package specresults judges the check run of a results token by what
 // ReadJobs reads (specresults.Reads.JobOfCheckRun). It reads nothing of GitHub, of Postgres or of
 // the API, so spec-check and the reporter, which pick the checks of a check run's job by it, take
-// no more into their builds for it than the YAML library.
+// no more into their builds for it than the YAML library. Those two commands name the job the
+// same way, so the problem of their flags (JobFlagsProblem) and the read of a workflow file a flag
+// names (ReadWorkflowFile) are here too.
 package checkrunjob
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -524,4 +528,39 @@ func JobOfCalled(checkRun string, caller Caller, jobs Jobs) (string, error) {
 		return "", err
 	}
 	return JobOf(named, jobs)
+}
+
+// JobFlagsProblem is why the flags by which spec-check's checks and ci-report name the job whose
+// checks they read do not name it one way, or "" where they do: --job, or --check-run-name with
+// --workflow, and --caller-workflow only beside them. A run that names neither way reads as one
+// with no --job. Each command prints the problem with its own prefix and usage.
+func JobFlagsProblem(job, checkRun, workflow, callerWorkflow string) string {
+	switch {
+	case job != "" && (checkRun != "" || workflow != "" || callerWorkflow != ""):
+		return "takes --job, or --check-run-name with --workflow, and not both"
+	case job == "" && checkRun == "" && workflow == "" && callerWorkflow == "":
+		return "--job is required"
+	case checkRun == "" && workflow != "":
+		return "--check-run-name is required with --workflow"
+	case checkRun == "" && callerWorkflow != "":
+		return "--check-run-name is required with --caller-workflow"
+	case checkRun != "" && workflow == "":
+		return "--workflow is required with --check-run-name"
+	}
+	return ""
+}
+
+// ReadWorkflowFile is the content of the workflow file at path, as a command's flag names it, and
+// its absolute path. Its error reads "<path>: cannot be read: <why>", with path as given where it
+// has no absolute form, and else the absolute path.
+func ReadWorkflowFile(path string) ([]byte, string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: cannot be read: %w", path, err)
+	}
+	content, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: cannot be read: %w", abs, err)
+	}
+	return content, abs, nil
 }

@@ -15,6 +15,7 @@ package api
 
 //ci:reads .github/actions/dispatch-results/action.yml resultsActionPath joins ../../../../../.github/actions/dispatch-results/action.yml, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob reads and whose run: steps it runs
 //ci:reads .github/actions/bazel-test/action.yml resultsActionBazelTestPath joins ../../../../../.github/actions/bazel-test/action.yml, whose step Keep each Go test target's test2json events TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs
+//ci:reads .github/scripts/build-envoy-command.sh the action's steps run it as $GITHUB_ACTION_PATH/../../scripts/build-envoy-command.sh, with GITHUB_ACTION_PATH the directory of resultsActionPath, to build spec-check and ci-report for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads packages/envoy/internal/dispatch/specreport/testdata/report.jsonl resultsActionReport, the go test -json report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob gives the action as its input report
 //ci:reads packages/envoy-client/bin/dispatch.ts resultsActionFakeBun runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command, for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs under Bun, imports src/dispatch-cli.ts
@@ -182,6 +183,14 @@ const (
 	resultsActionGitHubToken  = "a-stand-in-of-the-jobs-github-token"
 )
 
+// resultsActionGitHubAudience is the audience GitHub gives a job's token where the request names
+// none: the URL of the repository's owner.
+const resultsActionGitHubAudience = "https://github.com/cybermonklabs"
+
+// resultsActionNoAudience stands, among the audiences resultsActionGitHub keeps, for a token request
+// that names no audience.
+const resultsActionNoAudience = "(no audience)"
+
 // resultsActionCalledPath is the file the job of a leg ran, as its job_workflow_ref names it.
 const resultsActionCalledPath = ".github/workflows/ci-job-envoy-go.yaml"
 
@@ -316,16 +325,19 @@ func (r resultsActionRepo) checkout(t *testing.T, branch string) string {
 }
 
 // resultsActionGitHub is the stand-in of GitHub the action's steps reach: the runner's token
-// endpoint, which answers token to the runner's bearer, and the check runs of the API, read from
-// Dispatch's own stand-in, to the job's github.token. It keeps the audience of each token asked
-// for and the id of each check run read.
+// endpoint, which answers the runner's bearer with the token of the audience the request names,
+// or of GitHub's default audience where it names none (resultsActionNoAudience), and the check
+// runs of the API, read from Dispatch's own stand-in, to the job's github.token. It keeps the
+// audience of each token asked for and the id of each check run read.
 type resultsActionGitHub struct {
 	mu        sync.Mutex
 	audiences []string
 	reads     []string
 }
 
-func (g *resultsActionGitHub) serve(t *testing.T, rig *actionsResultsRig, token string) string {
+// serve serves g with tokens, the token it answers for each audience, by the audience a request
+// names or resultsActionNoAudience.
+func (g *resultsActionGitHub) serve(t *testing.T, rig *actionsResultsRig, tokens map[string]string) string {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_apis/idtoken", func(w http.ResponseWriter, r *http.Request) {
@@ -334,9 +346,19 @@ func (g *resultsActionGitHub) serve(t *testing.T, rig *actionsResultsRig, token 
 			fmt.Fprint(w, `{"message":"the runner's request is not authorized"}`)
 			return
 		}
+		audience := resultsActionNoAudience
+		if named, ok := r.URL.Query()["audience"]; ok {
+			audience = strings.Join(named, ",")
+		}
 		g.mu.Lock()
-		g.audiences = append(g.audiences, r.URL.Query().Get("audience"))
+		g.audiences = append(g.audiences, audience)
 		g.mu.Unlock()
+		token, ok := tokens[audience]
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `{"message":%q}`, "this stand-in mints no token of the audience "+audience)
+			return
+		}
 		fmt.Fprintf(w, `{"count":1,"value":%q}`, token)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -363,24 +385,31 @@ func (g *resultsActionGitHub) serve(t *testing.T, rig *actionsResultsRig, token 
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-// resultsActionFakeGo stands in for go on PATH: `go build -o <path> ./packages/envoy/cmd/<name>`
-// of spec-check or ci-report copies the binary this test built, RESULTS_ACTION_SPEC_CHECK or
-// RESULTS_ACTION_CI_REPORT, to <path>, and logs <name> in RESULTS_ACTION_GO_LOG; any other go
-// command exits 97.
+// resultsActionFakeGo stands in for go on PATH. `go env GOMODCACHE` and `go env GOCACHE` print the
+// job's stores under RESULTS_ACTION_GO_STORES. `go build -buildvcs=false -o <directory>/
+// ./cmd/<name>` of spec-check or ci-report, run as .github/scripts/build-envoy-command.sh runs it,
+// outside the root workspace (GOWORK=off) and with the job's stores, copies the binary this test
+// built, RESULTS_ACTION_SPEC_CHECK or RESULTS_ACTION_CI_REPORT, to <directory>/<name>, and logs
+// <name> in RESULTS_ACTION_GO_LOG; any other go command exits 97.
 const resultsActionFakeGo = `#!/bin/sh
+case $* in
+"env GOMODCACHE") echo "$RESULTS_ACTION_GO_STORES/mod"; exit 0 ;;
+"env GOCACHE") echo "$RESULTS_ACTION_GO_STORES/build"; exit 0 ;;
+esac
 built=
-if [ $# -eq 4 ] && [ "$1" = build ] && [ "$2" = -o ]; then
-  case $4 in
-  ./packages/envoy/cmd/spec-check) built=$RESULTS_ACTION_SPEC_CHECK ;;
-  ./packages/envoy/cmd/ci-report) built=$RESULTS_ACTION_CI_REPORT ;;
+if [ $# -eq 5 ] && [ "$1" = build ] && [ "$2" = -buildvcs=false ] && [ "$3" = -o ] && [ "$GOWORK" = off ] &&
+  [ "$GOMODCACHE" = "$RESULTS_ACTION_GO_STORES/mod" ] && [ "$GOCACHE" = "$RESULTS_ACTION_GO_STORES/build" ]; then
+  case $5 in
+  ./cmd/spec-check) built=$RESULTS_ACTION_SPEC_CHECK ;;
+  ./cmd/ci-report) built=$RESULTS_ACTION_CI_REPORT ;;
   esac
 fi
 if [ -z "$built" ]; then
-  echo "fake go: not a go build of spec-check or ci-report: $*" >&2
+  echo "fake go: not a go build of spec-check or ci-report in packages/envoy alone, with the job's stores: $*" >&2
   exit 97
 fi
-echo "${4##*/}" >> "$RESULTS_ACTION_GO_LOG"
-mkdir -p "$(dirname "$3")" && exec cp "$built" "$3"
+echo "${5##*/}" >> "$RESULTS_ACTION_GO_LOG"
+exec cp "$built" "$4${5##*/}"
 `
 
 // resultsActionFakeBun stands in for bun on PATH: `bun install --frozen-lockfile
@@ -674,12 +703,12 @@ func (r resultsActionRun) leadingMasks() []string {
 	return masked
 }
 
-// configStrings is every string value of the JSON object config, at any depth.
-func configStrings(t *testing.T, config string) []string {
-	t.Helper()
+// configStrings is every string value of config, at any depth, where it reads as JSON, and none
+// where it does not: the action can mask no part of such a config, which the runner masks whole.
+func configStrings(config string) []string {
 	var value any
-	if err := json.Unmarshal([]byte(config), &value); err != nil {
-		t.Fatal(err)
+	if json.Unmarshal([]byte(config), &value) != nil {
+		return nil
 	}
 	var values []string
 	var walk func(any)
@@ -688,6 +717,10 @@ func configStrings(t *testing.T, config string) []string {
 		case string:
 			values = append(values, v)
 		case map[string]any:
+			for _, inner := range v {
+				walk(inner)
+			}
+		case []any:
 			for _, inner := range v {
 				walk(inner)
 			}
@@ -702,8 +735,9 @@ var resultsActionExpression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 
 // TestTheResultsActionWritesTheChecksOfItsCheckRunsJob is c-r-action: the action, run from a job of
 // the shape of ci-job-envoy-go.yaml's legs with its settings in the one input config, masks each
-// string value of config first, reads its check run's name for its token's check_run_id, maps it
-// with spec-check through checkrunjob.JobOf, and writes through Dispatch's real results route one
+// string value of config first, reads its check run's name for the check_run_id of a token of
+// GitHub's default audience, maps it with spec-check through checkrunjob.JobOf, and writes through
+// Dispatch's real results route, with a token of the config's audience, one
 // result for each check whose job is envoy-go / envoy-go, with the verdict R4 gives, from a go
 // test -json report, from the files a pattern matches and from outcomes; a Go test target Bazel
 // reused gives its verdict through the events bazel-test keeps outside the execution stream, and a
@@ -713,11 +747,12 @@ var resultsActionExpression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 // pull_request_review run of large-pr-lanes.yaml, from the leg approval / envoy-go / envoy-go
 // (leg 3), it writes each check of
 // envoy-go / envoy-go, through checkrunjob.JobOfCalled; a check of another job gets no result;
-// with no check of the job, with no file the report names, or on a run R5 does not admit, a pull
-// request review's into another base and a run of another workflow file among them, it never
-// reaches Bun's install or the join and writes nothing; a check run that two jobs of its file can
-// make maps to no job, and its notice names that refusal; a config that lacks a field the run
-// needs fails naming the field and no value; a write the route refuses, or a call that stored no
+// with no check of the job, whatever its config holds, with no file the report names, or on a run
+// R5 does not admit, a pull request review's into another base and a run of another workflow file
+// among them, it never reaches Bun's install or the join and writes nothing; a check run that two
+// jobs of its file can make maps to no job, and its notice names that refusal; once a check names
+// the job, a config that is empty, is no JSON object or lacks a field the run needs fails naming
+// it and no value; a write the route refuses, or a call that stored no
 // result, is an error annotation that names the check and why; each run that read its token
 // prints one notice of the run the token names, after the token's mask; the secret
 // DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from ci.yaml's job that calls
@@ -919,6 +954,12 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// actionPath is the runner's GITHUB_ACTION_PATH of a step of the action: this tree's action,
+	// beside .github/scripts/build-envoy-command.sh, which builds spec-check and ci-report.
+	actionPath, err := filepath.Abs(filepath.Dir(resultsActionPath))
+	if err != nil {
+		t.Fatal(err)
+	}
 	module := filepath.Join("..", "..", "..")
 	specCheck := cmdtest.BuildCommand(t, cmdtest.Command{Name: "spec-check", Dir: module, Target: "./cmd/spec-check"})
 	ciReport := cmdtest.BuildCommand(t, cmdtest.Command{Name: "ci-report", Dir: module, Target: "./cmd/ci-report"})
@@ -947,10 +988,14 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	runActionInto := func(t *testing.T, rig *actionsResultsRig, checkout, event, pullBase string, claims []func(map[string]any), inputs map[string]string, withToken bool, variants ...resultsActionVariant) resultsActionRun {
 		t.Helper()
 		token := rig.actionsToken(t, actionsProbeCalledClaims, claims...)
+		// planToken is the token GitHub mints for a request that names no audience, the one whose
+		// claims the step plan reads; the step report writes with token, of the config's audience.
+		planToken := rig.actionsToken(t, actionsProbeCalledClaims,
+			append(slices.Clone(claims), func(planClaims map[string]any) { planClaims["aud"] = resultsActionGitHubAudience })...)
 		minted := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)
 		base, _ := minted["base_ref"].(string)
 		github := &resultsActionGitHub{}
-		githubURL := github.serve(t, rig, token)
+		githubURL := github.serve(t, rig, map[string]string{resultsActionNoAudience: planToken, actionsAudience: token})
 		runnerTemp, home := t.TempDir(), t.TempDir()
 		goLog, bunLog := filepath.Join(t.TempDir(), "go.log"), filepath.Join(t.TempDir(), "bun.log")
 		payload := filepath.Join(t.TempDir(), "event.json")
@@ -976,6 +1021,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 			"GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=" + event, "GITHUB_REPOSITORY=" + actionsRepository,
 			"GITHUB_EVENT_PATH=" + payload,
 			"GITHUB_API_URL=" + githubURL, "GITHUB_WORKSPACE=" + checkout, "RUNNER_TEMP=" + runnerTemp,
+			"GITHUB_ACTION_PATH=" + actionPath, "RESULTS_ACTION_GO_STORES=" + t.TempDir(),
 			"RESULTS_ACTION_SPEC_CHECK=" + specCheck, "RESULTS_ACTION_CI_REPORT=" + ciReport,
 			"RESULTS_ACTION_GO_LOG=" + goLog, "RESULTS_ACTION_BUN_LOG=" + bunLog,
 			"RESULTS_ACTION_BUN=" + dispatchBun, "RESULTS_ACTION_DISPATCH=" + dispatchCommand,
@@ -1084,29 +1130,35 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		github.mu.Lock()
 		defer github.mu.Unlock()
 		run.tokens = len(github.audiences)
-		// The token is asked for only by a run Dispatch takes results of, with the audience the
-		// config names, and masked before any other line; no line of any step but the mask quotes
-		// it. A run Dispatch takes results of, a pull request's only into the default branch, masks
-		// each string value of the config first, before any line that could print one.
-		for _, audience := range github.audiences {
-			if audience != actionsAudience {
-				t.Errorf("the action asked GitHub for a token of the audience %q, want %q", audience, actionsAudience)
+		// Only a run Dispatch takes results of asks for a token: the step plan one that names no
+		// audience, whose claims alone it reads, and the step report one of the audience the
+		// config names, for the writes. The step plan masks its token before it prints any line but
+		// a mask, and no line of any step but a token's mask quotes either token. A run Dispatch
+		// takes results of, a pull request's only into the default branch, masks each string value
+		// of a config that reads as JSON first, before any line that could print one.
+		for i, audience := range github.audiences {
+			want := actionsAudience
+			if i == 0 {
+				want = resultsActionNoAudience
+			}
+			if audience != want {
+				t.Errorf("the action's token request %d named the audience %q, want %q", i+1, audience, want)
 			}
 		}
 		masked := run.leadingMasks()
 		if slices.Contains([]string{"pull_request", "merge_group", "schedule", "pull_request_review"}, event) && (!pullRequestEvent || pullBase == resultsActionDefaultBranch) && withToken {
-			for _, value := range configStrings(t, inputs["config"]) {
+			for _, value := range configStrings(inputs["config"]) {
 				if value != "" && !slices.Contains(masked, value) {
 					t.Errorf("step plan does not mask the config's value %q before it prints anything:\n%s", value, run.stdout["plan"])
 				}
 			}
 		}
-		if len(github.audiences) > 0 && !slices.Contains(masked, token) {
-			t.Errorf("step plan does not mask the token before it prints anything:\n%s", run.stdout["plan"])
+		if len(github.audiences) > 0 && !slices.Contains(masked, planToken) {
+			t.Errorf("step plan does not mask the token it reads before it prints anything:\n%s", run.stdout["plan"])
 		}
 		// Each run whose step plan read its token prints, after the token's mask, one notice that
 		// names the run the token names by its claims, and never the token.
-		notices, at, maskAt := run.tokenNotices(token)
+		notices, at, maskAt := run.tokenNotices(planToken)
 		if maskAt >= 0 {
 			want := fmt.Sprintf("event_name=%v ref=%v base_ref=%v sha=%v workflow_ref=%v job_workflow_ref=%v job_workflow_sha=%v check_run_id=%v",
 				minted["event_name"], minted["ref"], minted["base_ref"], minted["sha"], minted["workflow_ref"], minted["job_workflow_ref"], minted["job_workflow_sha"], minted["check_run_id"])
@@ -1119,8 +1171,10 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		for id := range run.codes {
 			for _, stream := range []string{run.stdout[id], run.stderr[id]} {
 				for line := range strings.Lines(stream) {
-					if strings.Contains(line, token) && line != "::add-mask::"+token+"\n" {
-						t.Errorf("step %s printed the token outside its mask line: %q", id, line)
+					for _, asked := range []string{planToken, token} {
+						if strings.Contains(line, asked) && line != "::add-mask::"+asked+"\n" {
+							t.Errorf("step %s printed a token outside its mask line: %q", id, line)
+						}
 					}
 				}
 			}
@@ -1423,6 +1477,27 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		}
 	})
 
+	// The step plan checks the config only once a check names the job, so a job no check names
+	// stops with its notice whatever the config holds: a run whose caller passes no
+	// DISPATCH_RESULTS fails no job that has nothing to write.
+	t.Run("a job no check names writes nothing and never reaches the join, whatever its config holds", func(t *testing.T) {
+		rig, served := newRig(t)
+		for _, row := range []struct{ name, config string }{
+			{"an empty config", ""},
+			{"a config that is no JSON", `{"url": "` + served},
+			{"a config that is no JSON object", `["` + served + `"]`},
+			{"a config with no field", "{}"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(natsliveCheckRun), map[string]string{"config": row.config, "report": report}, true)
+				wroteNothing(t, rig, run, "no check of .dispatch/spec at "+repo.queue+" names the job of the check run envoy-go / envoy-go (natslive), so nothing is written")
+				if !slices.Equal(run.built, []string{"spec-check"}) || run.tokens != 1 {
+					t.Errorf("the run built %q and asked for %d tokens, want spec-check alone and the plan's one token", run.built, run.tokens)
+				}
+			})
+		}
+	})
+
 	// Two jobs of the file are named envoy-go (twin), so its check run maps to no job
 	// (checkrunjob.JobOf) and spec-check lists no check of it, though a check names envoy-go /
 	// envoy-go (twin): the notice names that refusal, not a job that no check names.
@@ -1670,37 +1745,53 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		}
 	})
 
-	// The config's fields the run's event needs are checked by name, after each value is masked:
-	// a missing one fails the step with an error that names it and quotes no value of the config,
-	// before any request, build, install or join.
-	t.Run("a config with no client id of the run's event fails naming the field, and writes and joins nothing", func(t *testing.T) {
+	// Only a job some check names needs the config: once spec-check lists a check of the job, a
+	// config that is empty, is no JSON object or lacks a field the run's event needs fails the step
+	// with an error that names what is wrong and quotes no value of the config, before ci-report's
+	// build, Bun's install, the join or any write.
+	t.Run("a config that lacks what the run needs fails once a check names the job, naming the field, and writes and joins nothing", func(t *testing.T) {
 		rig, served := newRig(t)
-		config := configOf(served, actionsProject)
-		delete(config["tailnet"].(map[string]any)["merge_group"].(map[string]any), "client_id")
-		inputs := map[string]string{"config": configInput(config), "report": report}
-		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(legCheckRun), inputs, true)
-		want := "::error title=Dispatch results not written::the input config has no tailnet.merge_group.client_id, or it is empty or no string"
-		if run.codes["plan"] != 1 || !slices.Equal(run.annotations("::error"), []string{want}) {
-			t.Fatalf("plan exited %d with the errors %q, want 1 and the one %q\n%s%s", run.codes["plan"], run.annotations("::error"), want, run.stdout["plan"], run.stderr["plan"])
-		}
-		if run.outputs["join"] != "" || run.joined != nil || run.setUpBun || len(run.installed) != 0 || len(run.built) != 0 || run.tokens != 0 {
-			t.Errorf("the run has the outputs %v, joined %v, set up Bun %v, installed %q, built %q and asked for %d tokens; want none of them",
-				run.outputs, run.joined, run.setUpBun, run.installed, run.built, run.tokens)
-		}
-		if _, ran := run.codes["report"]; ran {
-			t.Errorf("step report ran:\n%s%s", run.stdout["report"], run.stderr["report"])
-		}
-		for line := range strings.Lines(run.stdout["plan"] + run.stderr["plan"]) {
-			if strings.HasPrefix(line, "::add-mask::") {
-				continue
-			}
-			for _, value := range configStrings(t, inputs["config"]) {
-				if strings.Contains(line, value) {
-					t.Errorf("step plan printed the config's value %q outside its mask: %q", value, line)
+		noClient := configOf(served, actionsProject)
+		delete(noClient["tailnet"].(map[string]any)["merge_group"].(map[string]any), "client_id")
+		for _, row := range []struct{ name, config, want string }{
+			{"no client id of the run's event", configInput(noClient), "the input config has no tailnet.merge_group.client_id, or it is empty or no string"},
+			{"an empty config", "", "the input config is empty: the calling job passes no DISPATCH_RESULTS secret"},
+			{"a config that is no JSON", `{"url": "` + served, "the input config does not read as JSON"},
+			{"a config that is no JSON object", `["` + served + `"]`, "the input config is no JSON object"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				inputs := map[string]string{"config": row.config, "report": report}
+				run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(legCheckRun), inputs, true)
+				want := "::error title=Dispatch results not written::" + row.want
+				if run.codes["plan"] != 1 || !slices.Equal(run.annotations("::error"), []string{want}) {
+					t.Fatalf("plan exited %d with the errors %q, want 1 and the one %q\n%s%s", run.codes["plan"], run.annotations("::error"), want, run.stdout["plan"], run.stderr["plan"])
 				}
-			}
+				if run.outputs["join"] != "" || run.joined != nil || run.setUpBun || len(run.installed) != 0 || !slices.Equal(run.built, []string{"spec-check"}) || run.tokens != 1 {
+					t.Errorf("the run has the outputs %v, joined %v, set up Bun %v, installed %q, built %q and asked for %d tokens; want no output, no join, no Bun, no install, spec-check alone built and the plan's one token",
+						run.outputs, run.joined, run.setUpBun, run.installed, run.built, run.tokens)
+				}
+				if _, ran := run.codes["report"]; ran {
+					t.Errorf("step report ran:\n%s%s", run.stdout["report"], run.stderr["report"])
+				}
+				// A config that is no JSON has no part the action can mask, and the runner masks the
+				// secret whole: no line holds that text.
+				private := configStrings(row.config)
+				if private == nil && row.config != "" {
+					private = []string{row.config}
+				}
+				for line := range strings.Lines(run.stdout["plan"] + run.stderr["plan"]) {
+					if strings.HasPrefix(line, "::add-mask::") {
+						continue
+					}
+					for _, value := range private {
+						if strings.Contains(line, value) {
+							t.Errorf("step plan printed the config's value %q outside its mask: %q", value, line)
+						}
+					}
+				}
+				rig.holds(t, 0)
+			})
 		}
-		rig.holds(t, 0)
 	})
 
 	// Project ACME's default repository is not the run's, so the route refuses each write: every

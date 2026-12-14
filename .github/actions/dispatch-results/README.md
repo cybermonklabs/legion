@@ -14,13 +14,13 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 ## What it does
 
-The action asks GitHub for the job's token and reads the job's check run.
+The action asks GitHub for a token of the job with GitHub's default audience, since it reads only the token's claims, and reads the job's check run.
 It reads the workflow file at the token's `job_workflow_sha` and the spec files at the check run's `head_sha`, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
 Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
 On `pull_request_review`, the action reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`; no workflow of this repository starts this path.
 For such a run whose token names no `base_ref`, as GitHub writes these tokens, Dispatch also checks the tested merge commit: it has exactly two parents, its first parent is on the default branch and its second parent is the check run's `head_sha`.
 This rejects a stale `refs/pull/<n>/merge` whose code tests an older head than its check runs name.
-The action then installs Bun and the workspace with `--ignore-scripts`, since the dispatch command needs no lifecycle script's output, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+The action then checks `config`, installs Bun and the workspace with `--ignore-scripts`, since the dispatch command needs no lifecycle script's output, tries to join the tailnet, asks GitHub for a new token of the job for `config`'s `audience`, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command with that token.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
 It prints one JSON line for each check, and an error annotation, with the check and the line's `why`, for each line whose `stored` is `false`: a write that Dispatch refused, one that failed, or a call that printed no stored result.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
@@ -49,10 +49,11 @@ It writes nothing, and succeeds, in these cases:
   For a run of another workflow file that calls the job's file, the action prints a notice that names both, and stops before it builds anything, installs Bun or joins the tailnet.
 
 - **No check names the job.**
-  The action prints a notice and stops before it installs Bun or joins the tailnet.
+  The action prints a notice and stops before it checks `config`, installs Bun or joins the tailnet, whatever `config` holds.
   Where the check run's name maps to no job of its workflow file, as where two jobs of the file can make it, `spec-check` lists no check and says why, and the notice names that refusal rather than a job that no check names.
 
-A missing or empty field of `config` fails the step with an error that names the field, and writes nothing.
+Once a check names the job, a `config` that is empty or no JSON object, or that lacks a field the run's event needs or holds it empty, fails the step with an error that names the field, and writes nothing.
+So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job that a check names.
 
 ## Inputs
 
@@ -76,7 +77,7 @@ A missing or empty field of `config` fails the step with an error that names the
   Each value is private, and the repository is public.
   So the action masks every string value of the object before it prints anything, part by part, since the runner masks only the secret as a whole.
   It also masks `url` with every trailing slash removed, since the dispatch client's failed-write error can print that form.
-  Then it checks each field that the run's event needs, by name, and an error names the field and never its value.
+  Once a check names the job, it checks each field that the run's event needs, by name, and an error names the field and never its value.
   The action picks the entry of `tailnet` by the run's event name, `tailnet.pull_request_review` on a pull request review's run.
   `audience` is Dispatch's resolved canonical URL, exactly as it is configured, or one of its `DISPATCH_SERVED_ORIGINS`.
   The canonical URL is `DISPATCH_SERVER_URL`, or the `dispatch.serverUrl` setting of the server's envoy.json file.
@@ -125,7 +126,8 @@ Where the job uploads the execution stream, the results step runs after the uplo
 - The called workflow declares `on.workflow_call.secrets.dispatch_results`, with `required: false`.
   The calling job of `.github/workflows/ci.yaml` passes `secrets: { dispatch_results: ${{ secrets.DISPATCH_RESULTS }} }`, never `secrets: inherit`, and grants `id-token: write` beside `checks: write`, which covers the read of the check run.
 
-- The job checks out this repository and installs the Go that `packages/envoy/go.mod` names before the step, since the action builds `spec-check` and `ci-report`.
+- The job checks out this repository and installs a Go at least as new as the `go` line of `packages/envoy/go.mod` before the step, since the action builds `spec-check` and `ci-report` with `.github/scripts/build-envoy-command.sh`, in `packages/envoy` alone, with the job's module and build caches and `GOTOOLCHAIN=local`.
+  A job that installs the Go of another module, as the daemon, infra and plugin-pack jobs do, meets this while that module's `go` line is no older; an older Go fails the build by name.
   The action installs Bun itself, and only when a check names the job.
 
 ## Run go test without -v

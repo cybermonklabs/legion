@@ -291,7 +291,7 @@ A repeated result cannot supply independent evidence twice.
 A result of kind `sh_test rule` is read as a wrapper that execs a Go test binary, such as a `with_tools_test` (`bazel/tools/defs.bzl`), whose binary writes the wrapper's own `test.log`.
 It is accepted only when its report uses `format: "test-log"` and that log, converted as above, yields Go test events of the report's package with exactly one package terminal; every other check in this section still applies.
 A log whose conversion has no package terminal, such as a shell program's output with no `PASS` or `FAIL` line, is refused.
-A `go-json` report of an `sh_test rule` result is refused: the producer keeps `go-json` events for `go_test rule` results alone.
+A `go-json` report of an `sh_test rule` result is refused, though the producer (`.github/actions/bazel-test`) also keeps `go-json` events of an `sh_test` tagged `wraps-go-test`: the `sh_test` kind alone proves no Go test, so the reader binds a wrapper only through its own `test.log`.
 `test2json -p` labels every event with the declared package, which must be the wrapper label's package; the log text names no package, so this binding does not prove which package's test binary wrote the log.
 
 ### API race model

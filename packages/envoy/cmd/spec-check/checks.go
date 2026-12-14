@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
@@ -42,7 +41,9 @@ func runChecks(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parse(flags, args, stderr, "dir"); !ok {
 		return code
 	}
-	if !oneJob(stderr, *job, *checkRun, *workflowFlag, *callerFlag) {
+	if problem := checkrunjob.JobFlagsProblem(*job, *checkRun, *workflowFlag, *callerFlag); problem != "" {
+		say(stderr, "checks: %s", problem)
+		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	dir, ok := absolute(stderr, *dirFlag)
@@ -53,15 +54,17 @@ func runChecks(args []string, stdout, stderr io.Writer) int {
 	var jobs checkrunjob.Jobs
 	var caller checkrunjob.Caller
 	if *checkRun != "" {
-		content, path, ok := readWorkflow(stderr, *workflowFlag)
-		if !ok {
+		content, path, err := checkrunjob.ReadWorkflowFile(*workflowFlag)
+		if err != nil {
+			say(stderr, "%s", err)
 			return 2
 		}
 		workflow, jobs = path, checkrunjob.ReadJobs(content)
 	}
 	if *callerFlag != "" {
-		content, _, ok := readWorkflow(stderr, *callerFlag)
-		if !ok {
+		content, _, err := checkrunjob.ReadWorkflowFile(*callerFlag)
+		if err != nil {
+			say(stderr, "%s", err)
 			return 2
 		}
 		caller = checkrunjob.ReadCaller(content)
@@ -92,42 +95,4 @@ func runChecks(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return printJSON(stdout, stderr, dir, checks)
-}
-
-// readWorkflow is the content of the workflow file at path, and its absolute path, or false after
-// the line that says it cannot be read (absolute), as ci-report reads one.
-func readWorkflow(stderr io.Writer, path string) ([]byte, string, bool) {
-	abs, ok := absolute(stderr, path)
-	if !ok {
-		return nil, "", false
-	}
-	content, err := os.ReadFile(abs)
-	if err != nil {
-		say(stderr, "%s: cannot be read: %s", abs, err)
-		return nil, "", false
-	}
-	return content, abs, true
-}
-
-// oneJob reports whether the flags of checks name the job one way: --job, or --check-run-name
-// with --workflow, and --caller-workflow only beside them. Where they do not, it writes the line
-// that says why and the usage, as parse does for a flag left out; a run that names neither way
-// reads as one with no --job.
-func oneJob(stderr io.Writer, job, checkRun, workflow, caller string) bool {
-	switch {
-	case job != "" && (checkRun != "" || workflow != "" || caller != ""):
-		say(stderr, "checks: takes --job, or --check-run-name with --workflow, and not both")
-	case job == "" && checkRun == "" && workflow == "" && caller == "":
-		say(stderr, "checks: --job is required")
-	case checkRun == "" && workflow != "":
-		say(stderr, "checks: --check-run-name is required with --workflow")
-	case checkRun == "" && caller != "":
-		say(stderr, "checks: --check-run-name is required with --caller-workflow")
-	case checkRun != "" && workflow == "":
-		say(stderr, "checks: --workflow is required with --check-run-name")
-	default:
-		return true
-	}
-	fmt.Fprintln(stderr, usage)
-	return false
 }
