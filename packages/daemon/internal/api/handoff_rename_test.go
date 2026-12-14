@@ -60,8 +60,8 @@ var transferStates = []struct {
 // here from what the daemon's own is built from — the repositories it serves and the configured
 // pairs, read one repository at a time (servesOneOf, which stands for the answer internal/daemon's
 // repositories.serving reads) — where the harnesses above hand none and a recorded repository
-// is served under its own name. GitHub is read at api, and the harness's Dispatch holds the
-// handoff records a completion names (writeHandoff).
+// is served under its own name. GitHub is read at api, and the harness's Dispatch keeps the
+// handoff records the daemon writes for a completion's report.
 func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames, served []string) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)

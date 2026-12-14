@@ -271,8 +271,8 @@ type harness struct {
 	// the claims: the sweep that fills it in production is the daemon's, which this package has
 	// none of.
 	podUpdateRounds *PodUpdateRounds
-	// handoffs is the Dispatch a completion route's harness reads handoff records from
-	// (newHandoffHarness), which writeHandoff fills; nil for a harness serving no completion.
+	// handoffs is the Dispatch a completion route's harness writes handoff records to
+	// (newHandoffHarness), which keeps each record it wrote; nil for a harness serving no completion.
 	handoffs *statusRecorder
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog

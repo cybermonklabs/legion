@@ -596,10 +596,9 @@ func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, er
 }
 
 // complete is one worker's phase completion through the daemon's own route, with a grant minted
-// for its claim as the grants route mints one. A phase that ends with a handoff record has one
-// written on the Dispatch issue first, under the claim's own session, as the worker's
-// `dispatch handoff-write` writes it, and the completion names that record. It returns the status
-// and the body.
+// for its claim as the grants route mints one. A phase that ends with a handoff record carries the
+// worker's report, which the daemon writes on the Dispatch issue under the claim's own session. It
+// returns the status and the body.
 func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int, string) {
 	r.t.Helper()
 	c := r.claimOf(issue, role)

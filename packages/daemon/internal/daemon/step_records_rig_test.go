@@ -614,7 +614,7 @@ func (r *stepRecordsRig) retroCompletion(rating *record.PlanRating) api.HandoffC
 
 // retroCompletionIn is the implementer's completion of its retro while its issue stands in at,
 // with rating and its reason, and with neither for a nil rating. The completion of the retro phase
-// names no record and the head it leaves, as each completion of the implementer's does. In merging
+// carries no report and the head it leaves, as each completion of the implementer's does. In merging
 // it is the report of the retro beside the merge, which names no commit, as this release's plugin
 // reports a retro its claim serves.
 func retroCompletionIn(at phase.Phase, rating *record.PlanRating) api.HandoffCompleteRequest {
