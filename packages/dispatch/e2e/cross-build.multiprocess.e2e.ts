@@ -11,6 +11,14 @@ import {
   NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
+import {
+  createEncoder,
+  toUint8Array,
+  writeVarString,
+  writeVarUint,
+  writeVarUint8Array,
+} from "lib0/encoding";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
@@ -27,6 +35,7 @@ import {
   editComment,
   getAsk,
   getComment,
+  getIssue,
   getIssueArtifactText,
   getIssueEvents,
   listComments,
@@ -35,6 +44,7 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
+import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
 import { connectedDot, deleteEditorText, documentEditor, openSpec, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
@@ -1770,19 +1780,10 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   }
 });
 
-// A reload of a document whose list item holds an empty first paragraph and then a paragraph of
-// words, at each crossing: a page reload loads the room's tree and never the stored Markdown, so
-// what the page's plugins do with that tree on load is shown only by a real page. The previous
-// build writes its document through a room update (its page deletes a task's words, as a person
-// does), and this tree writes its own through the API from the corpus's class item. A page of the
-// previous build opens the document this tree wrote, a page of this tree opens the one the
-// previous build wrote, and after the rollback (A stopped) a page of the previous build opens one
-// more that this tree wrote. Each page waits for its editor, reloads, and its editor's tree must
-// equal the authored tree; a fresh page of the same build then reads the room's tree, which must
-// equal it too. Every read is asserted in every pairing: the route packet predicts that the
-// editor's and the room's trees keep the item.
-// SLOW(>=2s): seven page loads across the two builds, a deletion that waits for the room, and a
-// stop and a start of A.
+// Editor plugins can repair a tree on load, so reading a second editor cannot independently
+// establish what the room holds. Each reload's editor and a plugin-free room peer are compared
+// separately with authored trees.
+// SLOW(>=2s): three reloads across two builds, a deletion, four room reads, and a stop and start of A.
 test("a list item whose empty first paragraph stands before words keeps both paragraphs through a reload at each crossing", async ({
   browser,
 }) => {
@@ -1852,7 +1853,7 @@ test("a list item whose empty first paragraph stands before words keeps both par
   );
 
   await expectReloaded(browser, "b", written.key, writtenThroughTheAPI);
-  await expectRoom(browser, "b", written.key, writtenThroughTheAPI);
+  await expectRoom(browser, "b", written.key, writtenThroughTheAPIInTheRoom);
   await expectReloaded(browser, "a", deleted.key, deletedOnThePreviousBuild);
   await expectRoom(browser, "a", deleted.key, deletedOnThePreviousBuild);
   let stopped = false;
@@ -1860,7 +1861,7 @@ test("a list item whose empty first paragraph stands before words keeps both par
     stopped = true;
     await stopProcess("a");
     await expectReloaded(browser, "b", writtenBeforeTheRollback.key, writtenThroughTheAPI);
-    await expectRoom(browser, "b", writtenBeforeTheRollback.key, writtenThroughTheAPI);
+    await expectRoom(browser, "b", writtenBeforeTheRollback.key, writtenThroughTheAPIInTheRoom);
   } finally {
     if (stopped) await startProcess("a");
   }
@@ -1898,6 +1899,29 @@ const writtenThroughTheAPI: DocumentJSON = {
       content: [
         {
           attrs: { checked: null, label: "•", listType: "bullet", spread: true },
+          content: [
+            { attrs: {}, type: "paragraph" },
+            { attrs: {}, content: [{ text: "After", type: "text" }], type: "paragraph" },
+          ],
+          type: "list_item",
+        },
+      ],
+      type: "bullet_list",
+    },
+  ],
+  type: "doc",
+};
+
+// The CRDT writer omits null attributes (pmdoc/update.go, createTypeFromElementNode), while the
+// page's schema supplies checked:null. The room expectation must not fill that default.
+const writtenThroughTheAPIInTheRoom: DocumentJSON = {
+  content: [
+    { attrs: {}, content: [{ text: "Text.", type: "text" }], type: "paragraph" },
+    {
+      attrs: { spread: false },
+      content: [
+        {
+          attrs: { label: "•", listType: "bullet", spread: true },
           content: [
             { attrs: {}, type: "paragraph" },
             { attrs: {}, content: [{ text: "After", type: "text" }], type: "paragraph" },
@@ -1958,21 +1982,125 @@ async function expectReloaded(
   }
 }
 
-/** The room's tree of issue `key`'s spec, as a fresh page of `build` loads it, must be `want`. */
+async function readRoom(
+  browser: Browser,
+  build: DispatchProcess,
+  key: string
+): Promise<DocumentJSON> {
+  const { primary_artifact_id: id } = await getIssue(key, { process: build });
+  const context = await browser.newContext();
+  const doc = new Y.Doc();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await context.addCookies([{ name: apiPinCookie, url: baseUrl, value: build }]);
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    // This same-origin JSON response runs no app or editor code.
+    await page.goto(new URL("/auth/whoami", baseUrl).href);
+    const url = new URL(`/ws/doc/${encodeURIComponent(id)}`, baseUrl);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("schema_version", String(manifestOf(build).version));
+    const ask = createEncoder();
+    writeVarString(ask, id);
+    writeVarUint(ask, MessageType.Sync);
+    writeVarUint(ask, 0);
+    writeVarUint8Array(ask, Y.encodeStateVector(doc));
+    const answer = Promise.withResolvers<void>();
+    timer = setTimeout(
+      () =>
+        answer.reject(new Error(`the room of ${key} on ${builds[build]} did not answer its ask`)),
+      expectTimeout
+    );
+    page.on("websocket", (socket) => {
+      if (socket.url() !== url.href) return;
+      socket.on("socketerror", (error) => answer.reject(new Error(error)));
+      socket.on("close", () =>
+        answer.reject(new Error(`the room of ${key} on ${builds[build]} closed before its answer`))
+      );
+      socket.on("framereceived", ({ payload }) => {
+        try {
+          const message = syncMessage(typeof payload === "string" ? Buffer.from(payload) : payload);
+          if (message === undefined) return;
+          if (message.document !== id) {
+            throw new Error(
+              `the room of ${key} answered for another document: ${message.document}`
+            );
+          }
+          if (message.subtype !== SYNC_UPDATE && message.subtype !== SYNC_STEP_2) return;
+          Y.applyUpdate(doc, message.payload);
+          // Split answers carry Updates before the final SyncStep2. A fresh peer sends only
+          // one ask, so that SyncStep2 ends its own answer, not an editor provider's earlier ask.
+          if (message.subtype === SYNC_STEP_2) {
+            if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
+              throw new Error(`the room of ${key} answered with missing CRDT dependencies`);
+            }
+            answer.resolve();
+          }
+        } catch (error) {
+          answer.reject(error);
+        }
+      });
+    });
+    await Promise.all([
+      answer.promise,
+      page.evaluate(
+        ({ url, ask }) => {
+          const socket = new WebSocket(url);
+          socket.addEventListener("open", () => socket.send(Uint8Array.from(ask)), { once: true });
+        },
+        { ask: Array.from(toUint8Array(ask)), url: url.href }
+      ),
+    ]);
+    return { content: roomChildren(doc.getXmlFragment("prosemirror")), type: "doc" };
+  } finally {
+    clearTimeout(timer);
+    try {
+      await context.close();
+    } finally {
+      doc.destroy();
+    }
+  }
+}
+
+function roomChildren(parent: Y.XmlFragment): DocumentJSON[] {
+  return parent.toArray().flatMap((child): DocumentJSON[] => {
+    if (child instanceof Y.XmlText) {
+      const runs: {
+        insert: unknown;
+        attributes?: Record<string, Record<string, unknown>>;
+      }[] = child.toDelta();
+      return runs.map(({ insert, attributes }) => {
+        if (typeof insert !== "string") throw new Error("the room contains a non-text CRDT embed");
+        return {
+          ...(attributes === undefined
+            ? {}
+            : { marks: Object.entries(attributes).map(([type, attrs]) => ({ attrs, type })) }),
+          text: insert,
+          type: "text",
+        };
+      });
+    }
+    if (!(child instanceof Y.XmlElement)) throw new Error("the room contains a non-XML CRDT child");
+    const content = roomChildren(child);
+    return [
+      {
+        attrs: Object.fromEntries(
+          Object.entries(child.getAttributes()).filter(([name]) => name !== "blockId")
+        ),
+        ...(content.length === 0 ? {} : { content }),
+        type: child.nodeName,
+      },
+    ];
+  });
+}
+
 async function expectRoom(
   browser: Browser,
   build: DispatchProcess,
   key: string,
   want: DocumentJSON
 ): Promise<void> {
-  const context = await splitContext(browser, build, build);
-  try {
-    const page = await context.newPage();
-    await openSpec(page, key, "After");
-    await expect
-      .poll(() => editorTree(documentEditor(page)), `the room of ${key} on ${builds[build]}`)
-      .toEqual(want);
-  } finally {
-    await context.close();
-  }
+  await expect
+    .poll(() => readRoom(browser, build, key), `the room of ${key} on ${builds[build]}`)
+    .toEqual(want);
 }
