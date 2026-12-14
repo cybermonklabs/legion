@@ -168,8 +168,8 @@ test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
-// Every row compares the head with pinned main, so B's `COMMIT` and the commit its `/healthz`
-// names are read once before any of them; the line keeps what was read in the run's log.
+// Every row compares the head with pinned main, so each row's worker checks first that B is
+// pinned main.
 test.beforeAll(async () => {
   console.log(`pinned B: ${JSON.stringify(await expectPinnedB())}`);
 });
