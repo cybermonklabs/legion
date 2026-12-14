@@ -622,12 +622,13 @@ func actRowSeedAgentToken(t *testing.T, env *identifierCaseEnv, label string) st
 		t.Fatalf("%s seed target agent token: status=%d body=%s", env.Stack.Role, ans.status, string(ans.body))
 	}
 	var out struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" || out.Token == "" {
 		t.Fatalf("%s decode seeded agent token: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.AgentTokenID = out.ID })
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.AgentTokenID, r.AgentTokenSecret = out.ID, out.Token })
 	actRowNoteTokenName(env.Stack, fmt.Sprintf("actrow-target-%s-%d", label, env.Seq))
 	return out.ID
 }
