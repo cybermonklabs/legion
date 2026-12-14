@@ -543,8 +543,7 @@ const issueListFiltersV2Parameters = 18
 // priority filter's `priority_candidates` (issuePriorityFilterTerms), which must hold every issue
 // those two arms let through, so an arm widened for the one is widened for the other.
 // issueListProjectFilterV2 is /api/v2's project arm, $1 a list of projects, which the plain /api/v2
-// texts' filters (issuePlainFiltersV2) and their `priority_candidates`
-// (issuePriorityFilterTermsV2WithAccess) read alike.
+// texts' filters read (issuePlainFiltersV2).
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
 	issueListProjectFilterV2 = `(cardinality($1::text[]) = 0 or i.project_key = any($1::text[]))`
@@ -947,33 +946,26 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 	)`
 }
 
-// issuePriorityFilterTermsOver writes the terms that answer the listing's `priority` query key by
+// issuePriorityFilterTerms are the terms that answer /api/v1's listing's `priority` query key by
 // the priority each issue resolves to (J1 of dispatch://INFRA-5793), as terms computed once per
 // request rather than a read per row (issueListFilters says why): $7 is the levels the request
 // named and $8 whether it asked for the issues with none. An issue with a priority of its own
 // resolves to it, which `matched` tests on its row, so the walk climbs only from
 // `priority_candidates`, the issues with none of their own that `matched` can keep: it reads two
-// of matched's own arms, the project ($1, projectFilter, the version's own) and `open` ($6), as
-// the same text (issueListProjectFilter or issueListProjectFilterV2, issueListOpenFilter), so it
-// holds every such issue whatever the other filters cut, and a project's listing climbs from that
-// project's issues alone. The read is gated on the request naming a priority at all: the clause
-// holds no column, so the planner makes it a one-time filter, and a listing that names none climbs
-// from no issue and pays for no walk of the filter. inherited is the term `priority_inherited`,
-// refs.IssuePriorityTermsOver those candidates, the one rule every issue read resolves a priority
-// by, or its reader's form (refs.IssuePriorityTermsOverSeen): a row for each candidate that takes a
-// priority from an issue above it, with that priority, and none for a candidate that resolves none.
-func issuePriorityFilterTermsOver(projectFilter, inherited string) string {
-	return `priority_candidates as (
+// of matched's own arms, the project ($1) and `open` ($6), as the same text
+// (issueListProjectFilter, issueListOpenFilter), so it holds every such issue whatever the other
+// filters cut, and a project's listing climbs from that project's issues alone. The read is gated
+// on the request naming a priority at all: the clause holds no column, so the planner makes it a
+// one-time filter, and a listing that names none climbs from no issue and pays for no walk of the
+// filter. `priority_inherited` is refs.IssuePriorityTermsOver those candidates, the one rule every
+// issue read resolves a priority by: a row for each candidate that takes a priority from an issue
+// above it, with that priority, and none for a candidate that resolves none. /api/v2's terms are
+// issuePriorityFilterTermsV2WithAccess, which descend from the priorities named.
+var issuePriorityFilterTerms = `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
-		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
-	), ` + inherited
-}
-
-// issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing, over its project
-// arm; /api/v2's are issuePriorityFilterTermsV2WithAccess, over its own and the reader's access.
-var issuePriorityFilterTerms = issuePriorityFilterTermsOver(issueListProjectFilter,
-	refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited"))
+		  and ` + issueListProjectFilter + ` and ` + issueListOpenFilter + `
+	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
 
 // issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around
 // the three `advances` columns the text was built with: either the relation read's

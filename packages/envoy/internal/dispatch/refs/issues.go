@@ -177,20 +177,45 @@ func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key str
 // twice unless two seeds hold one issue.
 //
 // It is the one descent by the priority-resolution rule: IssueInheritingDescendantRows descends
-// through it from one issue, and delivery's openP0Descent from every issue whose own priority is 0,
-// so the stop and the cap of a write's events and of the open P0 reads are one text.
+// through it from one issue, delivery's openP0Descent from every issue whose own priority is 0,
+// and the /api/v2 issue list's priority filter through its reader's form,
+// IssueInheritingDescentSeen, so the stop and the cap of a write's events, of the open P0 reads
+// and of that filter are one text.
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
-	columns := `c.key`
-	if extraColumns != "" {
-		columns += `, ` + extraColumns
+	return issueInheritingDescent(term, extraColumns, extraColumns, "", seeds)
+}
+
+// IssueInheritingDescentSeen is IssueInheritingDescent for one reader: a seed is an issue that
+// seen, the reader's test of the issue aliased c, passes, and the walk steps only into a child it
+// passes. So it reaches an issue exactly where that reader's climb from the issue
+// (IssuePriorityTermsOnSeen's rows) reaches the seed through issues with no priority of their own,
+// and that reader resolves the issue to the seed's priority. Each row carries `level`, the
+// priority of the seed it descends from, after c.key and before its depth.
+func IssueInheritingDescentSeen(term string, seen func(alias string) string, seeds ...string) string {
+	held := make([]string, len(seeds))
+	for at, seed := range seeds {
+		held[at] = `(` + seed + `) and ` + seen("c")
+	}
+	return issueInheritingDescent(term, `c.priority as level`, `d.level`, ` and `+seen("c"), held)
+}
+
+// issueInheritingDescent is the text of IssueInheritingDescent and IssueInheritingDescentSeen: the
+// seeds' arms select seedColumns after c.key, the recursive arm stepColumns, and step is a test of
+// the child c beside the rule's stop and cap.
+func issueInheritingDescent(term, seedColumns, stepColumns, step string, seeds []string) string {
+	columns := func(extra string) string {
+		if extra == "" {
+			return `c.key`
+		}
+		return `c.key, ` + extra
 	}
 	arms := make([]string, 0, len(seeds)+1)
 	for _, seed := range seeds {
-		arms = append(arms, `select `+columns+`, 0 as depth from issues c where `+seed)
+		arms = append(arms, `select `+columns(seedColumns)+`, 0 as depth from issues c where `+seed)
 	}
-	arms = append(arms, `select `+columns+`, d.depth + 1
+	arms = append(arms, `select `+columns(stepColumns)+`, d.depth + 1
 		from `+term+` d join issues c on c.parent_key = d.key
-		where c.priority is null and d.depth < `+issueDepthCapSQL)
+		where c.priority is null and d.depth < `+issueDepthCapSQL+step)
 	return term + ` as (
 		` + strings.Join(arms, `
 		union all
@@ -576,22 +601,24 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 // share, whose priority_open flag takes this walk's step (issueRowNoPriority; api's
 // issueSummaryQuery), the p0 checks of a write one issue (api's issuePriorityStandingQuery), and
 // every other read of issue rows the rows it reads (IssuePriorityJoin, IssuePriorityJoinOn); and
-// the listing's priority filter climbs from its own candidates through the same walk
+// /api/v1's listing's priority filter climbs from its own candidates through the same walk
 // (IssuePriorityTermsOver), so the rows a filter keeps and what they read can never disagree. The
 // reads that descend, from the issues a priority comes from down to the issues that take it, go
 // through IssueInheritingDescent, whose stop is this walk's, an own priority, and whose bound is
 // this walk's cap: IssueInheritingDescendantRows, the issues whose resolved priority a write
-// moves, and delivery's openP0Descent, the open P0 issues. No read writes the rule a third way.
+// moves, delivery's openP0Descent, the open P0 issues, and the /api/v2 issue list's priority
+// filter (IssueInheritingDescentSeen). No read writes the rule a third way.
 //
 // These terms bind no visibility predicate, as IssueRepoTerms binds none. A read that holds its
-// reader to the projects it may read resolves by the same rule through IssuePriorityTermsOnSeen
-// or IssuePriorityTermsOverSeen, whose climb ends at the first issue the reader may not read: a
-// subject whose priority comes from such an issue, or from an issue above one, resolves none for
-// that reader, and its own priority is unchanged. The /api/v2 issue list reads them so, its rows
-// and its priority filter alike (api's issueKeyedSummaryTerms, filter_priority_chain and
-// issuePriorityFilterTermsV2WithAccess). A rule of a write that reads these terms reads the chain
-// whole, as J2 of dispatch://INFRA-5793 says the walks that decide whether a write makes work P0
-// do: a writer who cannot see a P0 issue's project still needs p0 to move or file work under it.
+// reader to the projects it may read resolves by the same rule through IssuePriorityTermsOnSeen,
+// whose climb ends at the first issue the reader may not read, or IssueInheritingDescentSeen,
+// whose descent passes no such issue: a subject whose priority comes from such an issue, or from
+// an issue above one, resolves none for that reader, and its own priority is unchanged. The /api/v2
+// issue list reads them so, its rows and its priority filter alike (api's issueKeyedSummaryTerms,
+// filter_priority_chain and issuePriorityFilterTermsV2WithAccess). A rule of a write that reads
+// these terms reads the chain whole, as J2 of dispatch://INFRA-5793 says the walks that decide
+// whether a write makes work P0 do: a writer who cannot see a P0 issue's project still needs p0 to
+// move or file work under it.
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 // IssuePriorityTermsOver is IssuePriorityTerms' walk over subjects, any one-column term of issue
@@ -600,27 +627,12 @@ var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 // listing resolves its page through IssuePriorityTermsOn and filters its candidates through these
 // (api's issuePriorityFilterTerms).
 func IssuePriorityTermsOver(subjects, resolved string) string {
-	return issuePriorityTermsClimbing(subjects, resolved, "")
-}
-
-// IssuePriorityTermsOverSeen is IssuePriorityTermsOver for one reader: its climb steps only into a
-// parent that seen, the reader's test of the issue aliased p, passes, so a subject resolves none
-// where the climb meets an issue the reader may not read at or before the issue its priority comes
-// from.
-func IssuePriorityTermsOverSeen(subjects, resolved string, seen func(alias string) string) string {
-	return issuePriorityTermsClimbing(subjects, resolved, ` and `+seen("p"))
-}
-
-// issuePriorityTermsClimbing is the text of IssuePriorityTermsOver and
-// IssuePriorityTermsOverSeen, whose step joins each parent where its key and step, a test of it
-// aliased p, both hold.
-func issuePriorityTermsClimbing(subjects, resolved, step string) string {
 	return resolved + `_chain as (
 		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
 		from ` + subjects + ` s join issues i on i.key = s.key
 		union all
 		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
-		from ` + resolved + `_chain c join issues p on p.key = c.parent_key` + step + `
+		from ` + resolved + `_chain c join issues p on p.key = c.parent_key
 		where ` + issueRowNoPriority + ` and c.depth < ` + issueDepthCapSQL + `
 	), ` + issuePriorityAnswer(resolved)
 }

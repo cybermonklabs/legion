@@ -44,7 +44,7 @@ const (
 	// (`blocked_by`), or reading its last_event_id from issue_last_event by issue_last_event_pkey.
 	issueScanPageItem issueScanPart = "page_item"
 	// issueScanUnclassified is a scan of `issues` or `issue_last_event` that fits none of the three
-	// parts (a sequential scan, an unkeyed index scan, a project-wide priority_candidates or
+	// parts (a sequential scan, an unkeyed index scan, a project-wide priority_descent or
 	// advances_spread scan, or a scan filtering either table outside the starting set). Any
 	// unclassified scan fails the check.
 	issueScanUnclassified issueScanPart = "unclassified"
@@ -443,7 +443,7 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 			return issueScanChain
 		}
 		return issueScanUnclassified
-	case "priority_candidates", "priority_inherited_chain", "advances_spread", "advances_above":
+	case "priority_descent", "advances_spread", "advances_above":
 		// Project-wide priority/advances filter terms must never run under a new filter.
 		return issueScanUnclassified
 	}

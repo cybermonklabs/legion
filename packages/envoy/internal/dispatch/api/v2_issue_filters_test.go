@@ -3300,7 +3300,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 
 		// The control: the plain page's keys read (plain_keys) tests priority= by
-		// priority_candidates, the terms over the whole project, which read every issue of P02.
+		// priority_descent, whose seeds read every issue, so every issue of P02 too.
 		arguments := []any{
 			[]string{"P02"}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{1}, false,
 			(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",

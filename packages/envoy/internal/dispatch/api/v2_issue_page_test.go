@@ -108,12 +108,13 @@ func v2PageRelationNamed(name string) (v2PageRelation, bool) {
 }
 
 // The terms a request's statements may read for the issues it tests rather than for its page:
-// v2PageTestedChains walk up the parent chains of the issues a priority= or advances= request tests
-// (issues), and v2PageTestedAdvances read the advances relations of the issues an advances= request
+// v2PageTestedChains walk the parent links of the issues a priority= or advances= request tests,
+// down from the issues a priority comes from or up from the issues tested (issues), and
+// v2PageTestedAdvances read the advances relations of the issues an advances= request
 // tests (priority_tuples). v2PageItemChains walk up those of a page's items, whose components,
 // repository, priority and advances relations they resolve.
 var (
-	v2PageTestedChains   = []string{"priority_candidates", "priority_inherited_chain", "advances_spread", "advances_above", "filter_chain"}
+	v2PageTestedChains   = []string{"priority_descent", "advances_spread", "advances_above", "filter_chain"}
 	v2PageTestedAdvances = []string{"advances_relations", "filter_advances_current"}
 	v2PageItemChains     = []string{"subjects_chain", "comp_chain", "repo_chain", "advances_chain", "priority_resolved_chain"}
 )

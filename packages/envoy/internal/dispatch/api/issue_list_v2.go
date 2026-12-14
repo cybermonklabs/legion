@@ -182,14 +182,23 @@ func issueSeenV2(viewerParam string) func(alias string) string {
 	return func(alias string) string { return access.ProjectClause(alias+".project_key", viewerParam) }
 }
 
-// issuePriorityFilterTermsV2WithAccess are the plain /api/v2 texts' priority terms: the priority
-// filter's terms over the /api/v2 project arm, with the reader's access (issueListAccessFilterV2,
-// $19), whose climb from each candidate steps only into issues the reader may read
-// (refs.IssuePriorityTermsOverSeen), so priority= reads each row's priority as the row answers it.
-var issuePriorityFilterTermsV2WithAccess = issuePriorityFilterTermsOver(
-	issueListProjectFilterV2+` and `+issueListAccessFilterV2,
-	refs.IssuePriorityTermsOverSeen("priority_candidates", "priority_inherited", issueSeenV2("$19")),
-)
+// issuePriorityFilterTermsV2WithAccess are the plain /api/v2 texts' priority terms, read top-down:
+// `priority_descent` starts at each issue the reader may read whose own priority is a level the
+// request named ($7), or any priority where it asked for none ($8), and steps into each child with
+// no priority of its own that the reader may read (refs.IssueInheritingDescentSeen over $19).
+// `priority_inherited` is its rows below a start, each with that start's priority: the issues with
+// no priority of their own that resolve one for this reader, which the filter's arms test
+// (issueListFilterTermsAfterParent), so priority= reads each row's priority as the row answers it.
+// A level reads only the issues that resolve to it, where a climb from every issue with none of
+// its own read every such issue of the projects named; none starts at every priority, since its
+// arm keeps the issues with none of their own that no descent reaches. The read is gated on the
+// request naming a priority at all: the clause holds no column, so a request that names none walks
+// nothing. The descent passes into every project, since an issue takes the priority of an issue of
+// another project above it, and the text's project arm keeps the rows of the projects named.
+var issuePriorityFilterTermsV2WithAccess = refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"),
+	`(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`) + `, priority_inherited as (
+		select key, level as priority from priority_descent where depth > 0
+	)`
 
 // issueAdvancesFilterTermsV2 are the plain /api/v2 texts' advances terms: issueAdvancesFilterTerms
 // with the reader's test of an issue ($19, issueSeenV2), so advances= and own= read each row's
@@ -523,7 +532,7 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 // base_matched holds the row-local filters, the pinned join and the reader's access, and filtered
 // tests priority= and advances= (with own=) on base_matched's own rows through their parent chains
 // alone, as their reader reads them (the rows seen_open holds, refs.IssuePrioritySeenOpen and
-// filter_advances_chain), never by the project-wide priority_candidates or advancing terms;
+// filter_advances_chain), never by the project-wide priority_descent or advancing terms;
 // filtered answers filteredColumns. The chain is gated on either filter being active, so a request
 // without priority= or advances= reads no chain for its filters. A routes text leaves out the move
 // read (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter types
