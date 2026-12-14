@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"slices"
@@ -15,12 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2573,5 +2578,123 @@ func TestEnqueueNotifiesOnlyWhenItWritesARow(t *testing.T) {
 	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "Changed text")
 	if payload := nextPayload(); payload != "" {
 		t.Errorf("the changed text's notification carries %q, want the enqueue's own empty payload", payload)
+	}
+}
+
+// dueReadHold traces a pool and, once armed, as the scan loop's due-time read (nextPendingDue) is
+// about to be sent, alone or in a batch, runs take once: a test's holder locks a table the read
+// reads, so the read waits for that lock as a read over a head of dead index entries waits on
+// storage.
+type dueReadHold struct {
+	armed atomic.Bool
+	once  sync.Once
+	take  func()
+}
+
+func (h *dueReadHold) meet(sql string) {
+	if h.armed.Load() && sql == nextPendingDue {
+		h.once.Do(h.take)
+	}
+}
+
+func (h *dueReadHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	h.meet(data.SQL)
+	return ctx
+}
+
+func (*dueReadHold) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *dueReadHold) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		h.meet(query.SQL)
+	}
+	return ctx
+}
+
+func (*dueReadHold) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*dueReadHold) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// A slow due-time read ends within 2.5 s and costs no row its scan. A pending row falls due a
+// minute on, and a first pass returns its due time. The next pass's due-time read waits for
+// embeddings_issue_owed, which a holder locks as the read goes out; the pass returns retryInterval
+// on, the floor it returns for a failed read, within 2.5 s of the lock, and warns once, writing no
+// error. Once the holder ends, the next pass reads the row's due time again, and the pass after
+// the row falls due embeds it.
+//
+// The passes run on one connection, and the first pass prepares the read there, so the holder's
+// lock meets the read as it runs: pgx prepares a statement new to a connection in a round trip of
+// its own, before the batch whose statement_timeout bounds the read, and the prepare takes the
+// table's lock too.
+func TestASlowDueTimeReadEndsAtItsBoundAndARowDueLaterIsScannedOnTime(t *testing.T) {
+	// Not parallel: it checks a 2.5 s bound of real time, which the parallel tests' load could make
+	// a correct read miss, and it reads the pass's warning through the default logger.
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	seedIssue(t, database, "LATE", "LATE-1", "Due a minute after the pass")
+	var rowDue time.Time
+	if err := database.Pool.QueryRow(ctx, `update embeddings set next_attempt_at = now() + interval '1 minute'
+		where kind = 'issue' and id = 'LATE-1' returning next_attempt_at`).Scan(&rowDue); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	held := make(chan error, 1)
+	hold := &dueReadHold{take: func() {
+		_, err := holder.Exec(context.Background(), `lock table embeddings_issue_owed in access exclusive mode`)
+		held <- err
+	}}
+	passes := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = hold
+	})
+	fake := newQueueClock(t, database)
+	deps := Deps{Store: passes, Embedder: newPlaceEmbedder(configuredIdentity), Clock: fake}
+	if next := scanPass(ctx, deps); !next.Equal(rowDue) {
+		t.Fatalf("the first pass returned %v, want LATE-1's due time %v", next, rowDue)
+	}
+	hold.armed.Store(true)
+	floor := fake.Now().Add(retryInterval)
+	done := make(chan time.Time, 1)
+	go func() { done <- scanPass(ctx, deps) }()
+	if err := testwait.Receive(t, "the holder to lock embeddings_issue_owed as the due-time read goes out", held); err != nil {
+		t.Fatalf("lock embeddings_issue_owed: %v", err)
+	}
+	const readBound = 2500 * time.Millisecond
+	var next time.Time
+	select {
+	case next = <-done:
+	case <-time.After(readBound):
+		if err := holder.Rollback(ctx); err != nil {
+			t.Errorf("end the holder: %v", err)
+		}
+		next = testwait.Receive(t, "the pass once the holder ended", done)
+		t.Fatalf("the pass still waited on its due-time read %v after the read went out, want it ended within %v (it then returned %v)", readBound, readBound, next)
+	}
+	if !next.Equal(floor) {
+		t.Errorf("the pass whose due-time read passed its bound returned %v, want its floor %v, retryInterval on", next, floor)
+	}
+	warned := passRecords(records, slog.LevelWarn, "dispatch embedqueue: the read of when the next pending embedding is due passed its bound; the scan loop scans again after retryInterval")
+	failed := passRecords(records, slog.LevelError, "dispatch embedqueue: read when the next pending embedding is due")
+	if len(warned) != 1 || len(failed) != 0 {
+		t.Errorf("the pass wrote %d warnings and %d errors of its due-time read, want one warning and no error", len(warned), len(failed))
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if next := scanPass(ctx, deps); !next.Equal(rowDue) {
+		t.Errorf("the pass once the holder ended returned %v, want LATE-1's due time %v", next, rowDue)
+	}
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now() where kind = 'issue' and id = 'LATE-1'`)
+	if next := scanPass(ctx, deps); !next.IsZero() {
+		t.Errorf("the pass once LATE-1 fell due returned %v, want no due time, nothing pending", next)
+	}
+	if pending := pendingCount(t, database); pending != 0 {
+		t.Errorf("%d rows pending after the pass once LATE-1 fell due, want none", pending)
 	}
 }

@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -313,6 +312,21 @@ const nextPendingDue = `
 		 where embedded_hash is distinct from content_hash and not dead),
 		(select min(next_attempt_at) from embeddings_issue_owed))`
 
+// dueReadBound is the server's bound on nextPendingDue, the statement_timeout of its own implicit
+// transaction (runWithin), and dueReadDeadline the client's deadline on it, past the bound so that
+// PostgreSQL's answer comes first. The read walks embeddings_pending from its head, where a
+// draining queue leaves the entries of the rows it claimed or committed until a vacuum removes
+// them; on a cold cache under load it read thousands of such index pages from storage, for
+// seconds, to answer one row. A read the bound ends costs the scan loop no row: the pass returns
+// its floor, as for a failed read, and the pass then reads again.
+const (
+	dueReadBound    = 2 * time.Second
+	dueReadDeadline = dueReadBound + 500*time.Millisecond
+)
+
+// dueRead is dueReadBound and dueReadDeadline as runWithin puts them on nextPendingDue.
+var dueRead = boundOf(dueReadBound, dueReadDeadline)
+
 // scanPass is the scan loop's pass: it drains what is eligible now (scan), then returns when the
 // earliest row still pending or issue still owed falls due (nextPendingDue), and the zero time
 // when none is, so an idle queue holds no timer. The due time is never sooner than retryInterval
@@ -320,13 +334,21 @@ const nextPendingDue = `
 // (Deps.Clock): a row that stays eligible (a blocked batch's, or one another process's scan held
 // under skip locked) would otherwise be scanned again at once, and a retry due sooner than that
 // waited for the old ticker's next tick too. A failed read retries after retryInterval, as the
-// ticker would have.
+// ticker would have, and so does a read that passed its bound (dueRead), which it warns of: the
+// floor is no later than the due time a read that answered would give, so no row waits longer.
 func scanPass(ctx context.Context, deps Deps) time.Time {
 	scan(ctx, deps)
 	floor := deps.clock().Now().Add(retryInterval)
 	var due *time.Time
-	if err := deps.Store.Pool.QueryRow(ctx, nextPendingDue).Scan(&due); err != nil {
-		if ctx.Err() == nil {
+	if err := runWithin(ctx, deps.Store.Pool, dueRead, func(results pgx.BatchResults) error {
+		return results.QueryRow().Scan(&due)
+	}, nextPendingDue); err != nil {
+		switch {
+		case ctx.Err() != nil:
+		case errors.Is(err, errPassedBound), errors.Is(err, context.DeadlineExceeded):
+			slog.Warn("dispatch embedqueue: the read of when the next pending embedding is due passed its bound; the scan loop scans again after retryInterval",
+				"bound", dueReadBound, "error", err)
+		default:
 			slog.Error("dispatch embedqueue: read when the next pending embedding is due", "error", err)
 		}
 		return floor
@@ -773,10 +795,12 @@ func settledNothingToEmbed(identity string) string {
 // row that still holds the vector of an earlier text (embeddings_enqueue leaves it in place) is
 // inserted into its HNSW indexes again. A row that holds no vector, or that is settled, which
 // clears its vector, costs no insert, so a batch of such rows is claimed by one statement. Each
-// statement goes on from the oldest eligible row again, preserving that ordering and the
-// embedder's batch limit. A statement that fails ends the scan with its error: the rows the
-// statements before it claimed keep their claim until it lapses, and a later scan takes them then;
-// the rows of a statement that rolled back were never claimed, and the next scan takes them.
+// statement goes on from the oldest eligible row again, past the rows the scan's earlier
+// statements passed, preserving that ordering and the embedder's batch limit, and locks only the
+// rows it settles or claims (claimStatement). A statement that fails ends the scan with its error:
+// the rows the statements before it claimed keep their claim until it lapses, and a later scan
+// takes them then; the rows of a statement that rolled back were never claimed, and the next scan
+// takes them.
 //
 // The batch holds pending rows and owed issues (claimOwed) in one order, oldest available first,
 // as one queue of both would claim them under FOR UPDATE SKIP LOCKED (claimBoundStatement): it
@@ -801,21 +825,28 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 
 // claimUpTo claims the batch claimBound read (end): at most end.pendingRows pending rows up to its
 // end in claimSome's statements, and then at most end.owedRows owed issues up to it (claimOwed),
-// settling the owed issues whose text has nothing to embed (writeOwed).
+// settling the owed issues whose text has nothing to embed (writeOwed). Each statement reads past
+// the rows the statements before it passed (claimPasses), which another claim or a write held or
+// which changed under the lock, so such a row takes no place of the batch and the next available
+// rows take its place, as they would under FOR UPDATE SKIP LOCKED. The loop goes on while a
+// statement passed a row or left rows it picked (cut); a statement that picks any row writes or
+// passes at least one, so the loop ends. A passed row keeps its place in the order: the next scan
+// reads it first again, and the first statement after it comes free takes it.
 func claimUpTo(ctx context.Context, deps Deps, end claimEnd) (pending []pendingRow, settled int, err error) {
 	picked := 0
+	var passes claimPasses
 	for picked < end.pendingRows {
-		before := len(pending)
+		before, passedBefore := len(pending), len(passes.ids)
 		var settledNow int
 		var cut bool
-		pending, settledNow, cut, err = claimSome(ctx, deps, end.pendingRows-picked, end, pending)
+		pending, settledNow, cut, err = claimSome(ctx, deps, end.pendingRows-picked, end, pending, &passes)
 		if err != nil {
 			return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
 		}
 		settled += settledNow
 		took := len(pending) - before + settledNow
 		picked += took
-		if !cut || took == 0 {
+		if len(passes.ids) == passedBefore && (!cut || took == 0) {
 			break
 		}
 	}
@@ -842,11 +873,12 @@ func claimUpTo(ctx context.Context, deps Deps, end claimEnd) (pending []pendingR
 // scanPending claims them: by next_attempt_at, an owed issue before a pending row at the same
 // moment, then each source in its own key order, the order claimStatement and claimOwedStatement
 // read their rows in, through the leading columns of embeddings_pending and
-// embeddings_issue_owed_due. Each source's read is the claims' own FOR UPDATE SKIP LOCKED before
-// its limit, so a row another claim or a write holds counts for nothing and the next available row
-// of its source takes its place; the statement is its own implicit transaction, so it holds those
-// locks only while it runs and writes no column. It answers the batch's last row, with how many
-// rows the batch holds and how many of them are owed issues, and no row when nothing is due.
+// embeddings_issue_owed_due. Each source's read takes its rows FOR UPDATE SKIP LOCKED before its
+// limit, so a row another claim or a write holds counts for nothing and the next available row of
+// its source takes its place, as the claims skip it; the statement is its own implicit
+// transaction, so it holds those locks only while it runs and writes no column. It answers the
+// batch's last row, with how many rows the batch holds and how many of them are owed issues, and
+// no row when nothing is due.
 var claimBoundStatement = `
 	with pending as materialized (
 		select next_attempt_at, kind, id from embeddings
@@ -1033,25 +1065,36 @@ func claimOwed(ctx context.Context, deps Deps, limit int, end claimEnd) (owed, b
 
 // claimStatement is one statement of scanPending's claim, over at most $1 rows, none past the
 // batch's end ($6, $7, $8: claimEnd's pendingAt, pendingKind and pendingID, compared as a row with
-// embeddings_pending's leading columns, so the end is a condition of that index's scan). head locks
-// every row it picks, and FOR UPDATE re-reads a row a write changed since the statement began, so
+// embeddings_pending's leading columns, so the end is a condition of that index's scan) and none
+// an earlier statement of the same scan passed ($9, $10: claimPasses). head picks its rows without
+// a lock. Each picked row weighs the HNSW inserts its write makes - none for a row it settles or
+// one that holds no vector, else one, or two for a kind with an index of its own ($5,
+// ownIndexKinds; claimWeight) - and the statement takes the oldest rows whose inserts together come
+// to at most $4 (statementInserts), and the oldest row that weighs anything whatever it weighs
+// (through = inserts: nothing before it weighs anything), so a statement that picked any row takes
+// one, and an issue's row, two inserts, is never left behind.
+//
+// locked then locks the taken rows alone, FOR UPDATE SKIP LOCKED, so no row the statement picked
+// past them is locked while a taken row's HNSW insert runs: a window write or a commit of such a
+// row does not wait for this statement. The lock re-reads a row a write changed since the
+// statement began and checks again that the row is pending, due, alive and within the end, so
 // whether a row has nothing to embed, whether it holds a vector and the content_hash settling
-// records are read from the same version: a write landing after head picked the row waits for
-// this statement, and its own trigger makes the row pending again with the new text. Each picked
-// row weighs the HNSW inserts its write makes - none for a row it settles or one that holds no
-// vector, else one, or two for a kind with an index of its own ($5, ownIndexKinds) - and the
-// statement takes the oldest rows whose inserts together come to at most $4 (statementInserts),
-// and the oldest row that weighs anything whatever it weighs (through = inserts: nothing before it
-// weighs anything), so a statement that picked any row takes one, and an issue's row, two inserts,
-// is never left behind. The rows it picked past them it leaves as they were, and its last column
-// says there were such rows, so scanPending runs another statement.
+// records are read from the version it locked: a write landing after the lock waits for this
+// statement, and its own trigger makes the row pending again with the new text. A row whose locked
+// version weighs more than head weighed it is not written, so the statement makes no more inserts
+// than it took. PostgreSQL keeps the lock on a row its re-read drops, one another transaction
+// changed and committed since the statement began, until the statement ends.
+//
+// A taken row the lock skipped, because another claim or a write holds it, or that the re-read
+// dropped, the statement answers as passed, having written nothing to it, so the scan's later
+// statements read past it (claimUpTo). The rows it picked past the taken ones it leaves as they
+// were, and its last column says there were such rows, so scanPending runs another statement.
 var claimStatement = `
 	with head as (
 		select kind, id, nothing, inserts,
 		       sum(inserts) over (order by next_attempt_at, kind, id) as through
 		from (
-			select kind, id, next_attempt_at, nothing,
-			       case when nothing or not holds_vector then 0 when kind = any($5::text[]) then 2 else 1 end as inserts
+			select kind, id, next_attempt_at, nothing, ` + claimWeight("nothing", "holds_vector", "kind") + ` as inserts
 			from (
 				select kind, id, next_attempt_at, ` + nothingToEmbed("text_snapshot") + ` as nothing,
 				       embedding is not null as holds_vector
@@ -1060,38 +1103,78 @@ var claimStatement = `
 				  and next_attempt_at <= now()
 				  and not dead
 				  and (next_attempt_at, kind, id) <= ($6::timestamptz, $7::text, $8::text)
+				  and (kind, id) not in (select * from unnest($9::text[], $10::text[]))
 				order by next_attempt_at, kind, id
 				limit $1
-				for update skip locked
-			) locked
+			) picked
 		) weighed
 	),
 	taken as (
-		select kind, id, nothing from head where through <= $4 or through = inserts
+		select kind, id, inserts from head where through <= $4 or through = inserts
+	),
+	locked as (
+		select kind, id, nothing
+		from (
+			select e.kind, e.id, t.inserts as weighed, ` + nothingToEmbed("e.text_snapshot") + ` as nothing,
+			       e.embedding is not null as holds_vector
+			from taken t
+			join embeddings e on e.kind = t.kind and e.id = t.id
+			where e.embedded_hash is distinct from e.content_hash
+			  and e.next_attempt_at <= now()
+			  and not e.dead
+			  and (e.next_attempt_at, e.kind, e.id) <= ($6::timestamptz, $7::text, $8::text)
+			for update of e skip locked
+		) current
+		where ` + claimWeight("nothing", "holds_vector", "kind") + ` <= weighed
 	),
 	settled as (
 		update embeddings e set ` + settledNothingToEmbed("$3") + `
-		from taken where taken.nothing and e.kind = taken.kind and e.id = taken.id
+		from locked where locked.nothing and e.kind = locked.kind and e.id = locked.id
 		returning e.kind, e.id
 	),
 	claimed as (
 		update embeddings e set next_attempt_at = now() + $2
-		from taken where not taken.nothing and e.kind = taken.kind and e.id = taken.id
+		from locked where not locked.nothing and e.kind = locked.kind and e.id = locked.id
 		returning e.kind, e.id, e.text_snapshot, e.content_hash, e.attempt_count, e.confirmed_failures
+	),
+	passed as (
+		select kind, id from taken where (kind, id) not in (select kind, id from locked)
 	),
 	bound as (
 		select count(*) > (select count(*) from taken) as cut from head
 	)
-	select false, kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures, cut from claimed, bound
+	select '` + claimClaimed + `', kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures, cut from claimed, bound
 	union all
-	select true, kind, id, '', '', 0, 0, cut from settled, bound
+	select '` + claimSettled + `', kind, id, '', '', 0, 0, cut from settled, bound
+	union all
+	select '` + claimPassed + `', kind, id, '', '', 0, 0, cut from passed, bound
 `
 
+// claimWeight renders the HNSW inserts claimStatement weighs a row at, over the row's nothing,
+// holds-a-vector and kind columns: none for a row it settles or one that holds no vector, else one,
+// or two for a kind with an index of its own ($5, ownIndexKinds).
+func claimWeight(nothing, holdsVector, kind string) string {
+	return `case when ` + nothing + ` or not ` + holdsVector + ` then 0 when ` + kind + ` = any($5::text[]) then 2 else 1 end`
+}
+
+// The outcomes claimStatement answers for each row it took: claimed, settled, or passed with
+// nothing written.
+const (
+	claimClaimed = "claimed"
+	claimSettled = "settled"
+	claimPassed  = "passed"
+)
+
+// claimPasses is the keys of the rows a scan's claim statements passed (claimStatement), kinds[i]
+// with ids[i], which the scan's later statements read past.
+type claimPasses struct{ kinds, ids []string }
+
 // claimSome runs one statement of scanPending's claim (claimStatement) over at most limit rows up
-// to the batch's end (claimEnd), under the server's bound (runBounded). It appends the rows it
-// claimed to pending, and reports how many it settled and whether it left rows it picked for the
-// next statement (cut).
-func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending []pendingRow) (_ []pendingRow, settled int, cut bool, err error) {
+// to the batch's end (claimEnd) and past the rows passes names, under the server's bound
+// (runBounded). It appends the rows it claimed to pending and the rows it passed to passes, and
+// reports how many it settled and whether it left rows it picked for the next statement (cut).
+func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending []pendingRow, passes *claimPasses) (_ []pendingRow, settled int, cut bool, err error) {
+	var passedNow claimPasses
 	err = runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
 		rows, err := results.Query()
 		if err != nil {
@@ -1100,19 +1183,23 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 		defer rows.Close()
 		for rows.Next() {
 			var row pendingRow
-			var wasSettled bool
-			if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &cut); err != nil {
+			var outcome string
+			if err := rows.Scan(&outcome, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &cut); err != nil {
 				return err
 			}
-			if wasSettled {
+			switch outcome {
+			case claimSettled:
 				settled++
-				continue
+			case claimPassed:
+				passedNow.kinds = append(passedNow.kinds, row.kind)
+				passedNow.ids = append(passedNow.ids, row.id)
+			default:
+				pending = append(pending, row)
 			}
-			pending = append(pending, row)
 		}
 		return rows.Err()
 	}, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
-		end.pendingAt, end.pendingKind, end.pendingID)
+		end.pendingAt, end.pendingKind, end.pendingID, passes.kinds, passes.ids)
 	if err != nil {
 		if errors.Is(err, errPassedBound) {
 			// The statement picks its rows itself, so the queue knows none of them to name; it
@@ -1121,6 +1208,8 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 		}
 		return pending, 0, false, err
 	}
+	passes.kinds = append(passes.kinds, passedNow.kinds...)
+	passes.ids = append(passes.ids, passedNow.ids...)
 	return pending, settled, cut, nil
 }
 
@@ -1191,20 +1280,27 @@ func statementBudget(kind string) int {
 // would otherwise accept or reject with a much less specific error) is reported as permanent: it is
 // the one failure this package can attribute to the row's own content.
 //
+// Each statement takes its row FOR UPDATE SKIP LOCKED (commitStatement), so it never waits for
+// another transaction's lock of the row: a row another claim, a window write or a coverage change
+// holds is written nothing, keeps its claim as it stands, and is named in a warning
+// (heldRowMessage), and a later claim takes it once the claim lapses, or a later commit writes it.
+//
 // Before each statement it renews renewal's claim once that is due (claimRenewal.renew, needing
 // statementDeadline), and once a statement commits it resolves that statement's row
-// (claimRenewal.resolve), so no renewal touches a row a statement wrote: extendClaim would match it
-// by its content_hash and insert its new vector into its HNSW indexes again. The renewals keep the
-// claim through a long commit: the run inventory observed a vector commit open for 65.2 s, and a
-// commit after a call that ran to callBound starts with as little as callSlack of claimWindow
-// left. A statement that ends at its own bound - PostgreSQL's at statementBound (rolled back) or
-// the client's at statementDeadline (outcome unknown) - leaves its row under its claim and the
-// commit goes on with the next row (leftToClaim): a cold index can carry one row past the bound
-// while the rows after it fit, and ending the commit there would leave every later row of the
-// batch, already embedded, to wait out the claim and be embedded again. The caller writes no retry
-// for a left row, so a scan takes it again once the claim lapses, and finds a row a late commit
-// wrote no longer pending. Any other failure ends the commit with its error: the statements before
-// it stay committed and resolved, and the rows from it on keep their claim.
+// (claimRenewal.resolve), a held row too, so no renewal touches a row a statement wrote, nor waits
+// for a held row's holder: extendClaim would match a written row by its content_hash and insert
+// its new vector into its HNSW indexes again. The renewals keep the claim through a long commit:
+// the run inventory observed a vector commit open for 65.2 s, and a commit after a call that ran
+// to callBound starts with as little as callSlack of claimWindow left. A statement that ends at its
+// own bound - PostgreSQL's at statementBound (rolled back) or the client's at statementDeadline
+// (outcome unknown) - leaves its row under its claim and the commit goes on with the next row
+// (leftToClaim): a cold index can carry one row past the bound while the rows after it fit, and
+// ending the commit there would leave every later row of the batch, already embedded, to wait out
+// the claim and be embedded again. The caller writes no retry for a left or held row, so a scan
+// takes it again once the claim lapses, and finds a row a late commit wrote no longer pending. Any
+// other failure ends the commit with its error: the statements before it stay committed and
+// resolved, and the rows from it on keep their claim. The count of stale rows it logs leaves out
+// the pending rows a statement left or found held, whose text no write changed.
 //
 // An owed issue (pendingRow.owed) has no row at its text to update: its text, hash and vector are
 // written together by writeOwed, after the pending rows, in statements of the same bound.
@@ -1233,28 +1329,45 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 		hashes = append(hashes, row.contentHash)
 		literals = append(literals, literal)
 	}
+	unraced := 0
 	for start, end := 0, 0; start < len(finite); start = end {
 		end = statementEnd(finite, start)
 		renewal.renew(ctx, statementDeadline)
-		var tag pgconn.CommandTag
-		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) (err error) {
-			tag, err = results.Exec()
-			return err
-		}, `
-			update embeddings e
-			set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
-			    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		`, kinds[start:end], ids[start:end], hashes[start:end], literals[start:end], deps.Embedder.Identity())
+		var written int
+		var held []pendingRow
+		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+			answered, err := results.Query()
+			if err != nil {
+				return err
+			}
+			defer answered.Close()
+			for answered.Next() {
+				var wrote bool
+				var row pendingRow
+				if err := answered.Scan(&wrote, &row.kind, &row.id); err != nil {
+					return err
+				}
+				if wrote {
+					written++
+				} else {
+					held = append(held, row)
+				}
+			}
+			return answered.Err()
+		}, commitStatement, kinds[start:end], ids[start:end], hashes[start:end], literals[start:end], deps.Embedder.Identity())
 		if err != nil {
 			warnRolledBackRows(err, "commit", finite[start:end])
 			if leftToClaim(ctx, err) {
+				unraced += end - start
 				continue
 			}
 			return succeeded, permanent, fmt.Errorf("commit embeddings: %w", err)
 		}
-		succeeded += int(tag.RowsAffected())
+		for _, row := range held {
+			slog.Warn(heldRowMessage, "path", "commit", "kind", row.kind, "id", row.id)
+		}
+		succeeded += written
+		unraced += len(held)
 		renewal.resolve(finite[start:end])
 	}
 	written, err := writeOwed(ctx, deps, owed, owedLiterals, renewal)
@@ -1262,11 +1375,46 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	if err != nil {
 		return succeeded, permanent, err
 	}
-	if raced := len(finite) + len(owed) - succeeded; raced > 0 {
+	if raced := len(finite) + len(owed) - succeeded - unraced; raced > 0 {
 		slog.Info("dispatch embedqueue: skipped committing a stale embedding (a write changed the row's text first)", "count", raced)
 	}
 	return succeeded, permanent, nil
 }
+
+// commitStatement writes each row of unnest($1 kinds, $2 ids, $3 content_hashes, $4 vectors) whose
+// content_hash still matches with its vector, embedded at its text by the configured identity ($5),
+// with a committed row's retry state. locked takes the rows FOR UPDATE SKIP LOCKED, so the
+// statement never waits for another transaction's lock of a row, and the update writes only the
+// rows it locked. It answers true with each row it wrote, and false with each row that still holds
+// its content_hash in the statement's snapshot but that it could not lock: a row another
+// transaction holds, or, rarely, one a write changed or deleted after the snapshot.
+const commitStatement = `
+	with v as (
+		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+	),
+	locked as (
+		select e.kind, e.id
+		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		for update of e skip locked
+	),
+	written as (
+		update embeddings e
+		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+		from v join locked l on l.kind = v.kind and l.id = v.id
+		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		returning e.kind, e.id
+	)
+	select true, kind, id from written
+	union all
+	select false, v.kind, v.id from v
+	where (v.kind, v.id) not in (select kind, id from locked)
+	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash)`
+
+// heldRowMessage is the message of the warning commitEmbeddings writes for each row its statement
+// could not lock (commitStatement), with the path, the row's kind and its id, as warnRolledBack
+// names a row a statement the server's bound ended carried.
+const heldRowMessage = "dispatch embedqueue: a commit found its row held and left it under its claim"
 
 // owedWrite renders the statement that writes the embeddings rows of owed issues from
 // unnest($1 ids, $2 texts, $3 hashes, $4 seen, $5 owed_at, columns) as v(id, text, hash, seen,

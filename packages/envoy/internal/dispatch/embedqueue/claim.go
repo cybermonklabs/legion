@@ -51,42 +51,60 @@ const statementBound = 3500 * time.Millisecond
 // renews its claim with this need before each statement.
 const statementDeadline = 5 * time.Second
 
-// boundSetting is the statement runBounded sends before the one it bounds: statement_timeout local
+// boundSetting is the statement runWithin sends before the one it bounds: statement_timeout local
 // to the batch's implicit transaction, so the connection goes back to its pool with its own.
 const boundSetting = `select set_config('statement_timeout', $1, true)`
 
-// boundTimeout is statementBound as boundSetting takes it, a bare number of milliseconds.
-var boundTimeout = strconv.FormatInt(store.StatementTimeout(statementBound).Milliseconds(), 10)
+// serverBound is the bound runWithin puts on a statement: the statement_timeout PostgreSQL ends it
+// at, as boundSetting takes it (a bare number of milliseconds), and the client's deadline on it.
+type serverBound struct {
+	timeout  string
+	deadline time.Duration
+}
 
-// errPassedBound marks the error of a statement PostgreSQL ended at statementBound (runBounded).
-var errPassedBound = errors.New("PostgreSQL ended the statement at statementBound")
+// boundOf is the serverBound of a statement PostgreSQL ends at server, whose client waits deadline.
+func boundOf(server, deadline time.Duration) serverBound {
+	return serverBound{timeout: strconv.FormatInt(store.StatementTimeout(server).Milliseconds(), 10), deadline: deadline}
+}
+
+// writeBound is statementBound and statementDeadline as runBounded puts them on a statement.
+var writeBound = boundOf(statementBound, statementDeadline)
+
+// errPassedBound marks the error of a statement PostgreSQL ended at its server bound (runWithin).
+var errPassedBound = errors.New("PostgreSQL ended the statement at its server bound")
 
 // rolledBackMessage is the message of the warning warnRolledBack writes.
 const rolledBackMessage = "dispatch embedqueue: a statement passed its server bound and rolled back"
 
-// batcher is what runBounded sends its batch on: the store's pool, or a transaction or connection a
+// batcher is what runWithin sends its batch on: the store's pool, or a transaction or connection a
 // test holds (querier).
 type batcher interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
-// runBounded runs sql with args as a statement under the server's bound: one batch of boundSetting
-// and the statement, so one Sync and one implicit transaction, whose statement read reads from
-// results once the setting's has been read. PostgreSQL starts the statement's timer at the
-// statement's own Bind, not at the setting's: it stops the timer as each Execute completes and
-// starts it again at the next message. The client waits statementDeadline. A statement PostgreSQL
-// ended at the bound while that deadline was live rolled back, and its error carries errPassedBound
-// beside PostgreSQL's own (SQLSTATE 57014).
+// runBounded runs sql with args as a statement under the server's bound on a write (runWithin with
+// writeBound: statementBound, and the client's statementDeadline).
 //
 // A statement whose client deadline passed may still commit, since pgx sends its CancelRequest on a
 // connection of its own, which need not reach the server. So no caller writes a row again on any
 // error of runBounded, nor writes it a retry: the row keeps its claim until it lapses
 // (claimWindow), and then the next scan's own predicate decides whether anything is still owed.
 func runBounded(ctx context.Context, q batcher, read func(pgx.BatchResults) error, sql string, args ...any) error {
-	ctx, cancel := context.WithTimeout(ctx, statementDeadline)
+	return runWithin(ctx, q, writeBound, read, sql, args...)
+}
+
+// runWithin runs sql with args as a statement under bound: one batch of boundSetting and the
+// statement, so one Sync and one implicit transaction, whose statement read reads from results
+// once the setting's has been read. PostgreSQL starts the statement's timer at the statement's own
+// Bind, not at the setting's: it stops the timer as each Execute completes and starts it again at
+// the next message. The client waits bound's deadline. A statement PostgreSQL ended at the bound
+// while that deadline was live rolled back, and its error carries errPassedBound beside
+// PostgreSQL's own (SQLSTATE 57014).
+func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.BatchResults) error, sql string, args ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, bound.deadline)
 	defer cancel()
 	batch := &pgx.Batch{}
-	batch.Queue(boundSetting, boundTimeout)
+	batch.Queue(boundSetting, bound.timeout)
 	batch.Queue(sql, args...)
 	results := q.SendBatch(ctx, batch)
 	_, err := results.Exec()

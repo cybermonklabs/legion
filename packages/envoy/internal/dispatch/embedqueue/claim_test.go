@@ -482,3 +482,372 @@ func TestACommitThatEndsAfterItsClientGaveUpIsNotWrittenAgain(t *testing.T) {
 		t.Errorf("%d rollback warnings for a commit its client gave up on, want none: the server's bound ended nothing", len(lines))
 	}
 }
+
+// seedPendingVectors stages count rows (seedCommitRows) that hold the vector of an earlier text and
+// are pending at a new one, as embeddings_enqueue leaves a row whose text changed, due at due: each
+// weighs its HNSW inserts in a claim, so a claim statement takes one of them.
+func seedPendingVectors(t *testing.T, database *store.Store, prefix string, count int, due string) []pendingRow {
+	t.Helper()
+	rows := seedCommitRows(t, database, prefix, count)
+	if _, _, err := commitEmbeddings(context.Background(), Deps{Store: database, Embedder: &fakeEmbedder{}}, rows, fakeVectors(count), nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, database.Pool, `update embeddings set content_hash = content_hash || '-new', next_attempt_at = $2::timestamptz
+		where starts_with(id, $1)`, prefix, due)
+	return rows
+}
+
+// A claim statement locks only the rows it settles or claims. Two issues' rows hold vectors and
+// are pending, so the first statement of a claim of both picks both and takes the older alone, two
+// HNSW inserts. While that statement's write of the taken row is held (a test trigger on its update
+// waits for an advisory lock the test holds, as a cold HNSW insert holds the statement), another
+// session locks the row the statement picked and did not take, FOR UPDATE NOWAIT. Once let go, the
+// claim's next statement claims that row too.
+func TestAClaimLocksNoRowPastItsHNSWInsertCut(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedPendingVectors(t, database, "narrow-a-", 1, "2020-01-01")
+	notTaken := seedPendingVectors(t, database, "narrow-b-", 1, "2020-01-02")[0]
+	mustExec(t, database.Pool, `create function hold_taken_claim() returns trigger language plpgsql as $$
+		begin perform pg_advisory_xact_lock(712878); return new; end $$`)
+	mustExec(t, database.Pool, `create trigger hold_taken_claim after update of next_attempt_at on embeddings
+		for each row execute function hold_taken_claim()`)
+	t.Cleanup(func() {
+		mustExec(t, database.Pool, `drop trigger hold_taken_claim on embeddings; drop function hold_taken_claim()`)
+	})
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	mustExec(t, holder, `select pg_advisory_xact_lock(712878)`)
+	claiming, pid := oneConnectionCounts(t, database)
+	type answer struct {
+		rows    []pendingRow
+		settled int
+		err     error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		rows, settled, err := claimUpTo(ctx, Deps{Store: claiming, Embedder: &fakeEmbedder{}}, claimEnd{pendingRows: 2, pendingAt: claimFarEnd})
+		done <- answer{rows, settled, err}
+	}()
+	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, done); answered {
+		t.Fatalf("the claim answered before its taken row's write reached the held trigger: %+v", early)
+	}
+	_, probeErr := database.Pool.Exec(ctx, `select 1 from embeddings where kind = $1 and id = $2 for update nowait`, notTaken.kind, notTaken.id)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the claim once its taken row's write was let go", done)
+	if probeErr != nil {
+		t.Errorf("locking %s, picked and not taken, while the claim statement ran: %v; want the lock taken at once", notTaken.id, probeErr)
+	}
+	if got.err != nil || got.settled != 0 || len(got.rows) != 2 {
+		t.Fatalf("claim = %+v, want both rows claimed, one a statement", got)
+	}
+}
+
+// No row is lost or written twice when claims skip held rows. Four rows hold no vector, so one
+// statement takes them all. A claim statement pauses as it reads the first of them, before its
+// lock; meanwhile another process's scan claims the three rows no transaction holds and skips the
+// third, which a holder holds. The paused statement then claims nothing: it passes the three the
+// other scan claimed, whose locked versions are no longer due, and the held one. Once the holder
+// ends, a scan claims the held row, and each row was claimed once.
+func TestClaimsThatSkipHeldRowsLoseNoRowAndWriteNoneTwice(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	staged := seedCommitRows(t, database, "held-claims-", 4)
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = '2020-01-01'::timestamptz + make_interval(secs => right(id, 3)::int)
+		where starts_with(id, 'held-claims-')`)
+	mustExec(t, database.Pool, `create table claimed_rows (kind text, id text)`)
+	mustExec(t, database.Pool, `create function record_claimed_row() returns trigger language plpgsql as $$
+		begin insert into claimed_rows values (new.kind, new.id); return new; end $$`)
+	mustExec(t, database.Pool, `create trigger record_claimed_row after update of next_attempt_at on embeddings
+		for each row execute function record_claimed_row()`)
+	held := staged[2]
+	release := holdRows(t, database, `select 1 from embeddings where kind = $1 and id = $2`, held.kind, held.id)
+	letGo, answered := startPausedClaim(t, database, staged[0].id, 4)
+	other := Deps{Store: storetest.SecondProcess(t, database), Embedder: &fakeEmbedder{}}
+	if first, settled, err := scanPending(ctx, other); err != nil || settled != 0 || len(first) != 3 || slices.ContainsFunc(first, func(row pendingRow) bool { return row.id == held.id }) {
+		t.Fatalf("the other process's scan = %v, %d settled, %v; want the three rows no transaction holds", first, settled, err)
+	}
+	letGo()
+	got := testwait.Receive(t, "the paused claim once let go", answered)
+	ids := make([]string, len(staged))
+	for i, row := range staged {
+		ids[i] = row.id
+	}
+	if got.err != nil || len(got.claimed) != 0 || len(got.settled) != 0 || !slices.Equal(got.passed, ids) {
+		t.Fatalf("the paused claim = %+v, want nothing claimed or settled and all four rows passed", got)
+	}
+	release()
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	if last, settled, err := scanPending(ctx, deps); err != nil || settled != 0 || len(last) != 1 || last[0].id != held.id {
+		t.Fatalf("the scan once the holder ended = %v, %d settled, %v; want %s", last, settled, err, held.id)
+	}
+	var written, different int
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(distinct (kind, id)) from claimed_rows`).Scan(&written, &different); err != nil {
+		t.Fatal(err)
+	}
+	if written != 4 || different != 4 {
+		t.Fatalf("%d claim writes of %d different rows, want each of the four rows claimed once", written, different)
+	}
+}
+
+// A held row neither stops a scan nor loses its place. The oldest due row, holding a vector, is
+// held through three scans; each claims the two newer rows staged before it, which a claim
+// statement reads after the held one, and not the held row. Once the holder ends, a claim of one
+// row takes the held row ahead of rows staged later.
+func TestAHeldRowNeitherStopsAScanNorLosesItsPlace(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	held := seedPendingVectors(t, database, "oldest-held-", 1, "2020-01-01")[0]
+	release := holdRows(t, database, `select 1 from embeddings where kind = $1 and id = $2`, held.kind, held.id)
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	for pass := range 3 {
+		newer := seedPendingVectors(t, database, fmt.Sprintf("newer-%d-", pass), 2, fmt.Sprintf("2021-01-0%d", pass+1))
+		claimed, settled, err := scanPending(ctx, deps)
+		want := []string{newer[0].id, newer[1].id}
+		got := make([]string, len(claimed))
+		for i, row := range claimed {
+			got[i] = row.id
+		}
+		slices.Sort(got)
+		if err != nil || settled != 0 || !slices.Equal(got, want) {
+			t.Fatalf("scan %d with the oldest row held = %v, %d settled, %v; want %v", pass, got, settled, err, want)
+		}
+	}
+	seedPendingVectors(t, database, "newest-", 3, "2022-01-01")
+	release()
+	end, err := claimBound(ctx, deps, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, settled, err := claimUpTo(ctx, deps, end)
+	if err != nil || settled != 0 || len(claimed) != 1 || claimed[0].id != held.id {
+		t.Fatalf("the first claim of one row once the holder ended = %v, %d settled, %v; want %s", claimed, settled, err, held.id)
+	}
+}
+
+// A commit statement never waits for another transaction's lock of its row. While another session
+// holds a claimed row, the commit answers without making a lock request that is not granted and
+// writes nothing: the row stays pending under the claim it had, its version unchanged, and one
+// warning names the path, the row's kind and its id, with no line counting it as stale. Once the
+// holder ends, a later commit writes the row, once, and no claim finds it pending.
+func TestACommitSkipsAHeldRowWithoutWaitingAndCommitsItOnceFree(t *testing.T) {
+	// Not parallel: the skipped row's warning is read through the default logger.
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	staged := seedCommitRows(t, database, "held-commit-", 1)
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	claimed, settled, err := scanPending(ctx, deps)
+	if err != nil || settled != 0 || len(claimed) != 1 {
+		t.Fatalf("initial claim = %v, %d settled, %v", claimed, settled, err)
+	}
+	holdFirstVectorWrite(t, database, 0)
+	type state struct {
+		pending, vector, claimed bool
+		attempts                 int
+		until                    time.Time
+		version                  string
+	}
+	read := func() state {
+		t.Helper()
+		var row state
+		if err := database.Pool.QueryRow(ctx, `select embedded_hash is distinct from content_hash,
+			embedding is not null, next_attempt_at > now(), attempt_count, next_attempt_at, xmin::text
+			from embeddings where kind = $1 and id = $2`, staged[0].kind, staged[0].id).
+			Scan(&row.pending, &row.vector, &row.claimed, &row.attempts, &row.until, &row.version); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	before := read()
+	if !before.pending || before.vector || !before.claimed {
+		t.Fatalf("before the held commit: %+v; want pending under a claim with no vector", before)
+	}
+	release := holdRows(t, database, `select 1 from embeddings where kind = $1 and id = $2`, staged[0].kind, staged[0].id)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	committing, pid := oneConnectionCounts(t, database)
+	deps.Store = committing
+	commitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		written   int
+		permanent []pendingRow
+		err       error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		written, permanent, err := commitEmbeddings(commitCtx, deps, claimed, fakeVectors(1), nil)
+		done <- answer{written, permanent, err}
+	}()
+	observed := testwait.Until(t, "the held-row commit to answer without an ungranted lock request", func() (string, bool) {
+		select {
+		case got := <-done:
+			done <- got
+			return "answered", true
+		default:
+		}
+		waits, err := storetest.LockWaitsOf(ctx, holder, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waits, waits != "no lock"
+	})
+	if observed != "answered" {
+		cancel()
+		_ = testwait.Receive(t, "the waiting control to end on cancellation", done)
+		t.Fatalf("the commit made an ungranted lock request: %s", observed)
+	}
+	got := testwait.Receive(t, "the held-row commit's result", done)
+	if got.err != nil || got.written != 0 || len(got.permanent) != 0 {
+		t.Fatalf("held-row commit = %+v, want no write, no permanent row and no error", got)
+	}
+	if after := read(); after != before || vectorWrites(t, database, staged[0].kind, staged[0].id) != 0 {
+		t.Fatalf("held-row commit changed %+v to %+v, want no write or lease change", before, after)
+	}
+	const skipped = "dispatch embedqueue: a commit found its row held and left it under its claim"
+	lines := passRecords(records, slog.LevelWarn, skipped)
+	if len(lines) != 1 {
+		t.Fatalf("%d held-row warnings, want one", len(lines))
+	}
+	if attrs := attrsOf(lines[0]); attrs["path"].String() != "commit" || attrs["kind"].String() != staged[0].kind || attrs["id"].String() != staged[0].id {
+		t.Errorf("held-row warning names %v, want path commit, kind %s, id %s", attrs, staged[0].kind, staged[0].id)
+	}
+	if stale := passRecords(records, slog.LevelInfo, "dispatch embedqueue: skipped committing a stale embedding (a write changed the row's text first)"); len(stale) != 0 {
+		t.Errorf("%d stale-embedding lines for a held row, want none", len(stale))
+	}
+	release()
+	if written, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(1), nil); err != nil || written != 1 || len(permanent) != 0 {
+		t.Fatalf("commit once free = %d written, %v permanent, %v; want one", written, permanent, err)
+	}
+	if rows, settled, err := scanPending(ctx, deps); err != nil || settled != 0 || len(rows) != 0 {
+		t.Fatalf("claim after the later commit = %v, %d settled, %v; want none", rows, settled, err)
+	}
+	if writes := vectorWrites(t, database, staged[0].kind, staged[0].id); writes != 1 {
+		t.Fatalf("later commit wrote the row %d times, want once", writes)
+	}
+}
+
+// pausedClaim is what one claim statement startPausedClaim sent answered: the ids of the rows it
+// claimed, settled and passed, each in key order, and its error.
+type pausedClaim struct {
+	claimed, settled, passed []string
+	err                      error
+}
+
+// startPausedClaim sends one claim statement (claimStatement) over at most limit rows of any due
+// time, passing none, on a connection of its own and with no statement_timeout, whose head pauses
+// as it reads the row pausedID: its test of that row's text calls pause_claim_read, which waits
+// for an advisory lock the test holds. It returns once the statement waits there, so the test can
+// change rows between the statement's read and its lock; letGo releases the statement, and
+// answered gives what it answered. Every row head reads is read from the statement's snapshot,
+// whenever the pause ends. pausedID is the first row head reads: PostgreSQL hands head's rows on
+// to the lock while head still reads, so a pause on a later row finds earlier rows locked.
+func startPausedClaim(t *testing.T, database *store.Store, pausedID string, limit int) (letGo func(), answered <-chan pausedClaim) {
+	t.Helper()
+	ctx := context.Background()
+	mustExec(t, database.Pool, `create table paused_claim_reads (id text)`)
+	mustExec(t, database.Pool, `insert into paused_claim_reads values ($1)`, pausedID)
+	mustExec(t, database.Pool, `create function pause_claim_read(body text, key text) returns text language plpgsql as $$
+		begin
+			if exists (select from paused_claim_reads where id = key) then
+				perform pg_advisory_xact_lock(712879);
+			end if;
+			return body;
+		end $$`)
+	claiming, pid := oneConnectionCounts(t, database)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Registered after the claiming pool's close, so it runs first: that close waits for the paused
+	// statement, which waits for this holder.
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	mustExec(t, holder, `select pg_advisory_xact_lock(712879)`)
+	sql := strings.Replace(claimStatement, nothingToEmbed("text_snapshot"), nothingToEmbed("pause_claim_read(text_snapshot, id)"), 1)
+	done := make(chan pausedClaim, 1)
+	go func() {
+		var answer pausedClaim
+		answer.err = func() error {
+			rows, err := claiming.Pool.Query(ctx, sql, limit, claimWindow, configuredIdentity, statementInserts, ownIndexKinds,
+				claimFarEnd, "", "", []string(nil), []string(nil))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var outcome, kind, id, text, hash string
+				var attempts, failures int
+				var cut bool
+				if err := rows.Scan(&outcome, &kind, &id, &text, &hash, &attempts, &failures, &cut); err != nil {
+					return err
+				}
+				switch outcome {
+				case "claimed":
+					answer.claimed = append(answer.claimed, id)
+				case "settled":
+					answer.settled = append(answer.settled, id)
+				default:
+					answer.passed = append(answer.passed, id)
+				}
+			}
+			return rows.Err()
+		}()
+		slices.Sort(answer.claimed)
+		slices.Sort(answer.settled)
+		slices.Sort(answer.passed)
+		done <- answer
+	}()
+	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, done); answered {
+		t.Fatalf("the claim answered before its read of %s reached the pause: %+v", pausedID, early)
+	}
+	return func() {
+		t.Helper()
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}, done
+}
+
+// A claim statement never writes a second row holding a vector: a row whose locked version weighs
+// more than its read did is passed, written nothing. weight-a holds a vector and weight-b holds
+// none, so the statement's read takes both, one insert in all; weight-b is given a vector between
+// that read and the lock, and the statement claims weight-a alone, one row written. A later claim
+// takes weight-b.
+func TestAClaimRechecksItsInsertWeightAfterTheUnlockedRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, next_attempt_at, embedding)
+		values ('comment_block', 'weight-a', 'First text', 'a', '2020-01-01', $1::vector),
+		       ('comment_block', 'weight-b', 'Second text', 'b', '2020-01-02', null)`, embed.Literal(oneVector()))
+	recordQueueWrites(t, database)
+	letGo, answered := startPausedClaim(t, database, "weight-a", 2)
+	mustExec(t, database.Pool, `update embeddings set embedding = $1::vector where id = 'weight-b'`, embed.Literal(oneVector()))
+	mustExec(t, database.Pool, `truncate queue_writes`)
+	letGo()
+	got := testwait.Receive(t, "the claim whose second row gained a vector", answered)
+	if got.err != nil || !slices.Equal(got.claimed, []string{"weight-a"}) || len(got.settled) != 0 || !slices.Equal(got.passed, []string{"weight-b"}) {
+		t.Fatalf("claim = %+v, want weight-a claimed and weight-b passed, not a second row holding a vector written", got)
+	}
+	var writes int
+	if err := database.Pool.QueryRow(ctx, `select coalesce(sum(rows), 0) from queue_writes`).Scan(&writes); err != nil || writes != 1 {
+		t.Fatalf("the claim wrote %d rows, %v; want one", writes, err)
+	}
+	later, settled, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}})
+	if err != nil || settled != 0 || len(later) != 1 || later[0].id != "weight-b" {
+		t.Fatalf("later claim = %v, %d settled, %v; want the row whose weight grew", later, settled, err)
+	}
+}
