@@ -30,12 +30,15 @@ load("//bazel/sh:defs.bzl", "step_test")
 # read, and scripts/red-at-base, which its harness builds (scripts/red-at-base/BUILD.bazel holds
 # its sources for it). Bazel still reads their files, as source files of the package that holds
 # them, so a step or a test that reads them can hold them (REPO.bazel says why).
-# gazelle:exclude .github/scripts
 # gazelle:exclude docs/research
 # gazelle:exclude packages/envoy-client/test/fixtures
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
+#
+# .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
+# the order of that file's lists.
+# gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
 # The pins no rule reads as a label: every test target holds them through its macro.
@@ -712,6 +715,7 @@ filegroup(
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
         "//.github/actions/install-pulumi:all_files",
+        "//.github/actions/install-strace:all_files",
         "//.github/actions/install-tmux:all_files",
         "//.github/actions/install-uv:all_files",
         "//.github/actions/install-zsh:all_files",

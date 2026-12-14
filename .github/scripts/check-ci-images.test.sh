@@ -46,11 +46,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 # The digests the fixtures use. Made up: nothing pulls them, and what each case reads is the row
 # they match.
 NATS=sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
@@ -849,7 +844,7 @@ sed -i "s|image: $REGISTRY@$NATS|image: $REGISTRY:nats-2.10-0a1b2c3d|" "$root/.g
 run_check tree "$root"
 check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
-check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
+check "names the service and its line" "$(contains "$out" "ci.yaml:8: the nats service")"
 
 root=$(fixture action-images-tag-not-digest)
 cat >> "$root/.github/workflows/ci.yaml" <<YAML
@@ -862,7 +857,7 @@ YAML
 run_check tree "$root"
 check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
 check "names the action input and the unpinned line" \
-  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
+  "$(contains "$out" "ci.yaml:16: this pull-test-images action's images input")"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 
 root=$(fixture action-images-unreadable)
@@ -874,7 +869,7 @@ YAML
 run_check tree "$root"
 check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
 check "names the action input and asks for a digest" \
-  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
+  "$(contains "$out" "ci.yaml:14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
 
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
@@ -882,7 +877,7 @@ sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 run_check tree "$root"
 check "a digest outside the file fails" "$(is "$status" 1)"
 check "names the file to add it to" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
-check "and the line to edit" "$(contains "$out" "nats-server.ts${colon}1:")"
+check "and the line to edit" "$(contains "$out" "nats-server.ts:1:")"
 
 # A job's container is read from the parsed YAML, like a service's image, and rule 6 reads its
 # digest against the rows whatever kind of row holds it.
@@ -905,7 +900,7 @@ check "a FROM on the other golang row fails" "$(is "$status" 1)"
 check "names the row and the Go it copies" \
   "$(contains "$out" 'the row for docker.io/library/golang:1.26.3-alpine on line .*, which copies Go 1.26.3-alpine')"
 check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.25.0')"
-check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}1:")"
+check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
 
 root=$(fixture golang-from-moved-with-the-arg)
 golang_next_row "$root"
@@ -1162,7 +1157,7 @@ check "fails" "$(is "$status" 1)"
 check "rejects the expression line as an unreadable image" \
   "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
 check "names the unused step input, its source, and what to delete" \
-  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
+  "$(contains "$out" "ci-job-envoy-smoke\.yaml:1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
 
 echo "case: COPY --from names a published image or an existing build stage"
 root=$(fixture copy-from-image)
@@ -1279,7 +1274,7 @@ YAML
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says a CI job runs it" "$(contains "$out" 'a CI job runs this file and it names mirror.gcr.io')"
-check "and names the line" "$(contains "$out" "stage1-skeleton.sh${colon}2:")"
+check "and names the line" "$(contains "$out" "stage1-skeleton.sh:2:")"
 
 echo "case: a file of the \`it fetches nothing\` ground, moved into CI's reach"
 # packages/envoy/scripts/dev-postgres.test.sh may name mirror.gcr.io, because the job that runs
@@ -1309,7 +1304,7 @@ root=$(fixture exception-stale)
 printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/controller-sweep-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh${colon}1:")"
+check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh:1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
 echo "case: a file of CI's reach that is gone"
