@@ -1384,6 +1384,7 @@
         {
           "from": "envoy-go-race/store",
           "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_no_database_test",
             "//packages/envoy/internal/dispatch/store:store_group1_test",
             "//packages/envoy/internal/dispatch/store:store_test"
           ]

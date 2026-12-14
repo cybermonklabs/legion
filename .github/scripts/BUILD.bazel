@@ -440,28 +440,26 @@ harness_test(
     ],
 )
 
-# Job private-names-port: "Test the private-name rules' port against the frozen script". It builds
-# the daemon's legion with the host go and runs its port of the rules beside the frozen script.
-# legion embeds files (go:embed), and go refuses to embed the links a runfiles tree is made of, so
-# the harness runs in the checkout, outside the sandbox, where the job's module and build caches
-# are and the proxy answers what they lack; it holds the Go it builds
-# (//packages/daemon:legion_go_srcs).
+# Job private-names-port: "Test the private-name rules' port against the frozen script". It runs
+# the daemon's legion, the binary Bazel builds, beside the frozen script; PRIVATE_NAMES_PORT_LEGION
+# names it to the harness, which then builds nothing. Every file it reads is in data, but one that
+# legion leak-check pre-push reads at a fixed path after a push it clears, a deployment's trusted
+# push list (/var/run/legion/gh/prepush-repositories.txt, cmd/legion's prepushRepositoriesFile):
+# the harness pushes only to a bare repository under its own TMPDIR, a local path no such list can
+# hold, so that file changes no verdict. The harness makes its fixtures with git under that TMPDIR,
+# so it runs in Bazel's sandbox. Bazel serves its result from the cache when its inputs are
+# unchanged, after it has looked up each compile action of the binary's closure there; what that
+# walk costs a run is in .github/workflows/ci-job-private-names-port.yaml.
 harness_test(
     name = "check_private_names_port_test",
-    timeout = "long",
     src = "check-private-names-port.test.sh",
-    checkout = True,
     data = [
         "check-private-names.sh",
         "test-lib.sh",
         "//:.github/private-names.toml",
-        "//:go_work",
-        "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
 )
 
 # Job test: the changelog fragment warnings.
