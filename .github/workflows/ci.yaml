@@ -85,6 +85,10 @@ jobs:
       actions: write
       # priority-conflicts.sh reads the open pull requests labelled priority.
       pull-requests: read
+      # The remote cache serves the tools the selection runs (ci-executed and the Go builder),
+      # which a cold job built from nothing on every run, before any leg could start.
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache
+      id-token: write
     outputs:
       # Each leg's timeout-minutes, by `<job>-<leg>`; read by timeout-minutes alone, never by an if:.
       timeouts: ${{ steps.select.outputs.timeouts }}
@@ -140,6 +144,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: true
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       - name: Select each leg's tests from the graph
         id: select
         env:

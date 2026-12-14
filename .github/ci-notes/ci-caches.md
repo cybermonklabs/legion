@@ -753,7 +753,7 @@ that saves.
 
 ## The entry the targets job restores
 
-`targets` restores the shared Bazel repository cache and passes setup-bazel no cache input, so it starts no remote cache; it runs queries alone.
+`targets` restores the shared Bazel repository cache and starts the remote cache, as the test legs do: its selection runs `ci-executed` and the graph checks through `bazel run`, and without the cache it built them and the Go builder from nothing on every run, 43 s of a 145 s job in run 49183301731, while every leg waited on it.
 `.github/scripts/ci-targets/impacted.sh` runs bazel-diff between base and head on the pull_request and group routes and stores no diff result between runs; the other routes select every test.
 
 ## The Bazel caches
