@@ -1,0 +1,21 @@
+--- a/packages/envoy/infra/buckets/buckets.go
++++ b/packages/envoy/infra/buckets/buckets.go
+@@ -339,8 +339,7 @@
+ 	f.run, f.http, f.pid = run, client, os.Getpid()
+ 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
+ 
+-	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets"), bus.WithEnvironment(operatorEnvironment), bus.WithInboxPrefix(InboxPrefix),
+-		bus.WithJetStreamAPIBank(apiBank))
++	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets"), bus.WithEnvironment(operatorEnvironment), bus.WithInboxPrefix(InboxPrefix))
+ 	if nc == nil {
+ 		return 1
+ 	}
+@@ -491,7 +490,7 @@
+ // Its connection counts its JetStream API requests in bank, the run's one bank, as the normal
+ // path's does.
+ func breakGlassCreate(stdout, stderr io.Writer, natsURL, operator string, buckets []string, replicas int, bank *bus.JetStreamAPIBank) int {
+-	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets-break-glass"), bus.WithEnvironment(operatorEnvironment), bus.WithJetStreamAPIBank(bank))
++	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets-break-glass"), bus.WithEnvironment(operatorEnvironment))
+ 	if nc == nil {
+ 		return 1
+ 	}

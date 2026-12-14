@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -623,6 +623,18 @@
+ 	if !apiCountsOff(b) {
+ 		b.mu.Lock()
+ 		wrapped := b.operations.add(key)
++		if kind == OperationAPI && outcome == outcomeSuccess && caller == CallerDurable {
++			cf := familyOf("$JS.API.CONSUMER.CREATE.x.y")
++			if b.totals[cf].answers > 0 {
++				b.totals[cf].answers--
++				for i, k := range b.answers.keys {
++					if k.family == cf && b.answers.counts[i] > 0 {
++						b.answers.counts[i]--
++						break
++					}
++				}
++			}
++		}
+ 		b.overflowed = b.overflowed || wrapped
+ 		b.mu.Unlock()
+ 	}

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/publishes.go
++++ b/packages/envoy/internal/bus/publishes.go
+@@ -291,6 +291,7 @@
+ 	p.finished = true
+ 	p.ended = true
+ 	p.unresolved()
++	if len(p.evidence) == 0 { return }
+ 	transport := metrics.Other
+ 	switch p.transports {
+ 	case 1:

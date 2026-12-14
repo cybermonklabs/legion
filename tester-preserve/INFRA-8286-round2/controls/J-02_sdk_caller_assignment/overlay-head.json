@@ -1,0 +1,5 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/internal/bus/jsapi.go": "/legion/scratch/tmp/tester8286/r2/controls/J-02_sdk_caller_assignment/jsapi.go"
+ }
+}

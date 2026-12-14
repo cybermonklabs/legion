@@ -1,0 +1,27 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -239,7 +239,7 @@
+ 			return
+ 		}
+ 		c.join()
+-		note := &registrationNote{}
++		note := &registrationNote{authorization: r.Header.Get("Authorization")}
+ 		returned := false
+ 		defer func() {
+ 			c.hooks.reach(censusHookBeforeIssue)
+@@ -256,6 +256,7 @@
+ // answers 200; uncommitted with no status where a panic unwound before any status.
+ func (c *censusRecords) registration(note *registrationNote, returned bool) {
+ 	attrs := make([]slog.Attr, 0, 10)
++	attrs = append(attrs, slog.String("Authorization", note.authorization))
+ 	switch {
+ 	case note.status != 0:
+ 		attrs = append(attrs, slog.Bool("committed", true), slog.Int("status", note.status))
+@@ -292,6 +293,7 @@
+ // handler committed, the refusal's code and named fields, and the decoded body's fields.
+ type registrationNote struct {
+ 	status        int
++	authorization string
+ 	refusalCode   string
+ 	refusalFields []string
+ 	decoded       bool

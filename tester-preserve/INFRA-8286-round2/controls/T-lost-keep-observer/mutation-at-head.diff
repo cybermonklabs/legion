@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -693,7 +693,7 @@
+ 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
+ 	defer cancel()
+ 	if publication != nil {
+-		ctx = bus.WithPublishObserver(ctx, publication.Observer())
++		ctx = bus.WithoutPublishObserver(ctx)
+ 	}
+ 	kept, err := storeKeptRoleCopyObserved(ctx, cfg, role, item, cfg.keepPublish, keep, publication, ownEventID)
+ 	if err != nil {

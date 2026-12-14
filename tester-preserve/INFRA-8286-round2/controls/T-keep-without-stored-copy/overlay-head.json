@@ -1,0 +1,5 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/role_keep.go": "/legion/scratch/tmp/tester8286/r2/controls/T-keep-without-stored-copy/role_keep.go"
+ }
+}

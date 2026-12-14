@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -796,6 +796,9 @@
+ 	}
+ 	report.Nonce = e.nonce()
+ 	e.observe(ctx, barrierCensusBeforeCommit, report)
++	if info, err := e.info(ctx); err == nil && info.PinnedClientID != pin {
++		e.series.observe(fresh)
++	}
+ 	end := e.record(ctx, pin, sequences)
+ 	if end == censusEndAcknowledged || end == censusEndRecordedInNewCount {
+ 		report.Nonce = e.nonce()

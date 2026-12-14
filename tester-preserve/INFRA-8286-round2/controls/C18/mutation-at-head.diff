@@ -1,0 +1,25 @@
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -424,6 +424,22 @@
+ 	}
+ 	ends.Wait()
+ 	s.client.Close()
++	deadline := time.Now().Add(listenerStopHTTPGrace())
++	for {
++		s.mu.Lock()
++		pending := false
++		for _, held := range s.open {
++			if len(held) != 0 {
++				pending = true
++				break
++			}
++		}
++		s.mu.Unlock()
++		if !pending || !time.Now().Before(deadline) {
++			break
++		}
++		time.Sleep(time.Millisecond)
++	}
+ }
+ 
+ // relaySocket is one open socket.

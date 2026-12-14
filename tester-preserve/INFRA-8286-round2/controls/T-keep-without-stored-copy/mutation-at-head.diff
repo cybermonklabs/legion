@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -767,7 +767,7 @@
+ 			return keptRoleCopy{}, err
+ 		}
+ 		if inside {
+-			publication.StoredCopy(subject, ack.Sequence, held.item.EventID, ownEventID)
++			// Control: omit the request-owned keep ownership report.
+ 			held.repeat = !ack.Resent
+ 			return held, nil
+ 		}

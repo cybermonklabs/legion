@@ -1,0 +1,5 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/observation_api_control.go": "/legion/scratch/tmp/tester8286/r2/controls/J-12_first_reset_request_only_gate/observation_api_control.go"
+ }
+}

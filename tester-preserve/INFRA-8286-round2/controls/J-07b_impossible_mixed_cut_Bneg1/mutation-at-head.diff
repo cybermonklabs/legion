@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/jsapi_live_test.go
++++ b/packages/envoy/cmd/dispatch/jsapi_live_test.go
+@@ -2744,6 +2744,8 @@
+ 	after[3] = wallSeconds(time.Now())
+ 	final := string(registry.Text(listenertest.APIMetricNames...))
+ 	normalBody := testwait.Receive(t, "the racing normal bank cut", normal)
++	normalBody = strings.Replace(final, `envoy_jetstream_api_attempts_total{family="STREAM.INFO",origin="sdk",caller="none"} 2`, `envoy_jetstream_api_attempts_total{family="STREAM.INFO",origin="sdk",caller="none"} 1`, 1)
++	normalBody = strings.Replace(normalBody, `envoy_jetstream_api_unresolved_balance{family="STREAM.INFO"} 0`, `envoy_jetstream_api_unresolved_balance{family="STREAM.INFO"} -1`, 1)
+ 	cut := listenertest.MustAPICut(t, normalBody)
+ 	end := wallSeconds(time.Now())
+ 	tuple := cut.Families["STREAM.INFO"]

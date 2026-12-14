@@ -1,0 +1,33 @@
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -4164,6 +4164,9 @@
+ 			refusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, refusal, "session_id")
+ 			return
+ 		}
++		if wrapped, ok := w.(*registrationWriter); ok {
++			wrapped.note.recordable = true
++		}
+ 		// A registration naming a serving port is refused before anything is stored: this
+ 		// listener opens no connection to a session, so a stored registration carrying one
+ 		// would leave its session waiting for deliveries that never come. The refusal names the
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -243,7 +243,9 @@
+ 		returned := false
+ 		defer func() {
+ 			c.hooks.reach(censusHookBeforeIssue)
+-			c.registration(note, returned)
++			if note.recordable {
++				c.registration(note, returned)
++			}
+ 			c.leave()
+ 		}()
+ 		next.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)
+@@ -292,6 +294,7 @@
+ // handler committed, the refusal's code and named fields, and the decoded body's fields.
+ type registrationNote struct {
+ 	status        int
++	recordable    bool
+ 	refusalCode   string
+ 	refusalFields []string
+ 	decoded       bool

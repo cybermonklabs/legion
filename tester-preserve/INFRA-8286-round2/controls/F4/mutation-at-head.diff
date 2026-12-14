@@ -1,0 +1,34 @@
+--- a/packages/envoy/cmd/listener/floor_count.go
++++ b/packages/envoy/cmd/listener/floor_count.go
+@@ -607,12 +607,17 @@
+ // floorResolveRounds reads; a commit that did not land is kept outstanding, since a write still in
+ // flight can land later, and a later read carrying its nonce is taken as it (refused, settle).
+ func (f *floorCounter) commit(ctx context.Context, next *floorState) {
+-	raw, err := encodeFloorState(next)
++	before := f.state.clone()
++	proposal := next.clone()
++	proposal.FloorPassed, proposal.Uncounted = before.FloorPassed, before.Uncounted
++	raw, err := encodeFloorState(proposal)
+ 	if err != nil {
+ 		f.warn("encode the floor checkpoint", err)
+ 		return
+ 	}
+-	f.series.withhold()
++	f.series.withheld.Store(&floorServed{totals: &floorTotals{
++		passed: next.FloorPassed, uncounted: next.Uncounted,
++	}})
+ 	f.observe(ctx, barrierFloorBeforeCommit, f.observedAt(f.at))
+ 	commitCtx, cancel := f.within(ctx)
+ 	commit, err := f.cfg.store.CommitFloor(commitCtx, f.at, censusstate.FloorProposal{Stream: f.stream, Owner: f.owner, State: raw})
+@@ -645,7 +650,10 @@
+ 	clear(f.warned)
+ 	report := f.observedAt(read)
+ 	f.observe(ctx, barrierFloorAfterCommitBeforePublish, report)
+-	f.series.publish(state.pending())
++	f.series.withheld.Store(&floorServed{totals: &floorTotals{
++		passed: state.FloorPassed, uncounted: state.Uncounted,
++	}})
++	f.series.pending.Set(float64(state.pending()))
+ 	f.observe(ctx, barrierFloorAfterPublish, report)
+ }
+ 

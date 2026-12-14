@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/publishes.go
++++ b/packages/envoy/internal/bus/publishes.go
+@@ -183,7 +183,7 @@
+ // retained an earlier sender's EventID cannot resolve ownership, even on a successful read.
+ // Raw hand-offs have no native envelope EventID; their caller compares the hand-off's envelope.
+ func (p *LogicalPublish) StoredCopy(subject string, sequence uint64, storedEventID, requestEventID string) {
+-	if p == nil || sequence == 0 {
++	if p == nil || sequence == 0 || p.readsBack {
+ 		return
+ 	}
+ 	p.mu.Lock()

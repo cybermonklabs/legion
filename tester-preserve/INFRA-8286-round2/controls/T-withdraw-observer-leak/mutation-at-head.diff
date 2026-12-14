@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/role_takeover.go
++++ b/packages/envoy/cmd/listener/role_takeover.go
+@@ -1078,7 +1078,7 @@
+ 			}
+ 			// Internal withdrawal mark: drop any inherited request publication observer while
+ 			// keeping publishCtx's deadline, cancellation and every other value.
+-			return cfg.keepPublish(bus.WithoutPublishObserver(publishCtx), bus.CallerKeptLane, subject, mark, msgID, keep)
++			return cfg.keepPublish(publishCtx, bus.CallerKeptLane, subject, mark, msgID, keep)
+ 		})
+ 		if err != nil {
+ 			cancel()

@@ -1,0 +1,18 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -1073,13 +1073,13 @@
+ 	}
+ 	update := censusstate.FrontierUpdate{Frontier: record.Frontier, Awaited: retained, Uncounted: record.Uncounted + e.uncountedOf(removed)}
+ 	if delivered := max(info.Delivered, through); delivered > record.Frontier {
+-		stored, err := e.storedIn(ctx, record.Frontier, delivered, censusstate.MaxAwaited-len(retained))
++		stored, err := e.storedIn(ctx, min(info.AckFloor, record.Frontier), delivered, censusstate.MaxAwaited-len(retained))
+ 		if err != nil {
+ 			return false, err
+ 		}
+ 		update.Frontier = delivered
+ 		update.Awaited = append(update.Awaited, stored...)
+-		update.Uncounted += e.holesIn(record.Frontier, delivered, stored)
++		update.Uncounted += e.holesIn(min(info.AckFloor, record.Frontier), delivered, stored)
+ 	}
+ 	landed, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
+ 		return e.cfg.store.CommitFrontier(ctx, read, update)

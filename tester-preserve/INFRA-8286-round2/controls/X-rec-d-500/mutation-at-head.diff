@@ -1,0 +1,13 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -242,6 +242,10 @@
+ 		note := &registrationNote{}
+ 		returned := false
+ 		defer func() {
++			if !returned && note.status == 0 {
++				w.WriteHeader(http.StatusInternalServerError)
++				_ = http.NewResponseController(w).Flush()
++			}
+ 			c.hooks.reach(censusHookBeforeIssue)
+ 			c.registration(note, returned)
+ 			c.leave()

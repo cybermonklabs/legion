@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_series.go
++++ b/packages/envoy/cmd/listener/census_series.go
+@@ -78,7 +78,7 @@
+ 	result := metrics.Other
+ 	switch {
+ 	case w.request.Context().Err() != nil:
+-		result = "abandoned"
++		result = "unavailable"
+ 	case status >= 400 && status < 500:
+ 		result = "refused"
+ 	case status >= 500 && status < 600:

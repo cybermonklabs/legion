@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -103,6 +103,9 @@
+ }
+ 
+ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
++	if r.operations != nil && !apiCountsOff(r.operations) && cfg.Name == "JSAPI_REFUSAL" {
++		return countedOperation(r.operations, CallerStreamSubjects, (*nats.StreamInfo)(nil), errors.New("observer refused add stream"))
++	}
+ 	info, err := refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+ 		return r.JetStreamContext.AddStream(cfg, opts...)
+ 	})

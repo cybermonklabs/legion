@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/metrics/max.go
++++ b/packages/envoy/internal/metrics/max.go
+@@ -130,9 +130,5 @@
+ // expire drops each kept observation that has left the window ending at now: one made window or
+ // longer before it.
+ func (s *slidingMax) expire(now time.Time, window time.Duration) {
+-	i := 0
+-	for i < len(s.kept) && now.Sub(s.kept[i].at) >= window {
+-		i++
+-	}
+-	s.kept = s.kept[i:]
++	return
+ }

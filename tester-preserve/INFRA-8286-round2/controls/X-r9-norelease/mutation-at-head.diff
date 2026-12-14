@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -510,7 +510,6 @@
+ 		e.cfg.logger.Info("the census no longer holds the count", slog.String("pin_id", e.pin), slog.String("reason", why))
+ 	}
+ 	e.pin, e.started = "", false
+-	e.atLoss()
+ 	e.settleOwed()
+ }
+ 

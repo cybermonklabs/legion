@@ -1,0 +1,28 @@
+--- a/packages/envoy/cmd/listener/census_records_live_test.go
++++ b/packages/envoy/cmd/listener/census_records_live_test.go
+@@ -852,9 +852,7 @@
+ 			}
+ 		}
+ 		nextProcess := processRecords() + 1
+-		l.arm(t, censusHookProcessTicker)
+ 		awaitProcessRecords(nextProcess)
+-		l.awaitHeld(t, censusHookProcessTicker, 1)
+ 		l.arm(t, censusHookRecordHeld)
+ 		answered := make(chan int, 1)
+ 		go func() {
+@@ -862,6 +860,7 @@
+ 			answered <- status
+ 		}()
+ 		l.awaitHeld(t, censusHookRecordHeld, 1)
++		time.Sleep(recordsInterval + 200*time.Millisecond)
+ 		written := len(l.records(t))
+ 		held := l.scrape(t, "the held record")
+ 		if held.sequence != uint64(written)+1 || len(l.records(t)) != written {
+@@ -875,7 +874,6 @@
+ 		if recordSeq(heldRecord) != held.sequence {
+ 			t.Fatalf("the held registration's record is numbered %d, want the %d served while it was held", recordSeq(heldRecord), held.sequence)
+ 		}
+-		l.release(t, censusHookProcessTicker)
+ 		wanted = append(wanted, map[string]any{"committed": true, "status": float64(200), "session_id": "ses_records_held"})
+ 		requireQuietCut(t, l, "after the held record")
+ 

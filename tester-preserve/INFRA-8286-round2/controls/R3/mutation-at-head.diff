@@ -1,0 +1,26 @@
+--- a/packages/envoy/cmd/listener/recipients.go
++++ b/packages/envoy/cmd/listener/recipients.go
+@@ -275,22 +275,7 @@
+ // A set with fewer than two among all its topics is therefore carried, and keeps builds the held
+ // topics for carriedFor only for a set with two or more.
+ func (j recipientJudgment) keeps(sessionID string, topics []string) bool {
+-	if j.literal && slices.Contains(topics, j.subject) {
+-		return true
+-	}
+-	matched, wildcards := false, 0
+-	for _, topic := range topics {
+-		fact := j.fact(topic)
+-		if fact.wildcard {
+-			wildcards++
+-		}
+-		matched = matched || (fact.matches && j.filtered(sessionID, topic))
+-	}
+-	if !matched || wildcards < 2 {
+-		return matched
+-	}
+-	held := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return !j.filtered(sessionID, topic) })
+-	return carriedFor(sessionID, held, j.subject)
++	return true
+ }
+ 
+ // carriedFor reports whether a publish on subject, which some topic of topics matches, is one a

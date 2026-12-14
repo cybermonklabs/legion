@@ -1,0 +1,21 @@
+--- a/packages/envoy/cmd/dispatch/jsapi_commands_test.go
++++ b/packages/envoy/cmd/dispatch/jsapi_commands_test.go
+@@ -343,6 +343,7 @@
+ 	}
+ 	t.Cleanup(func() { _ = taken.Close() })
+ 	port := taken.Addr().(*net.TCPAddr).Port
++	shared := testnats.RecordJSAPI(t, natsURL, prefix)
+ 	for launch := 1; ; launch++ {
+ 		if launch > 1 {
+ 			_, ports, err := testport.LoopbackPorts(1)
+@@ -351,8 +352,8 @@
+ 			}
+ 			port = ports[0]
+ 		}
+-		launchPrefix := prefix + "_" + strconv.Itoa(launch)
+-		recorder := testnats.RecordJSAPI(t, natsURL, launchPrefix)
++		launchPrefix := prefix
++		recorder := shared
+ 		cmd := exec.Command(binary)
+ 		cmd.Env = []string{"ENVOY_MACHINE_ID=jsapi-commands", "NATS_URLS=" + natsURL, "ENVOY_MCP_CONFIG=" + config, "PORT=" + strconv.Itoa(port), "ENVOY_INBOX_PREFIX=" + launchPrefix}
+ 		process := cmdtest.Start(t, "envoy-mcp", cmd)

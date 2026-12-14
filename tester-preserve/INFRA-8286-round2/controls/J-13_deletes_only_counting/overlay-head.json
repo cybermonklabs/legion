@@ -1,0 +1,6 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/internal/bus/jsapi.go": "/legion/scratch/tmp/tester8286/r2/controls/J-13_deletes_only_counting/jsapi.go",
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/observation_api_control.go": "/legion/scratch/tmp/tester8286/r2/controls/J-13_deletes_only_counting/observation_api_control.go"
+ }
+}

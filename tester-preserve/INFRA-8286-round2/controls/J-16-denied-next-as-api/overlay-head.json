@@ -1,0 +1,5 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/internal/bus/denials.go": "/legion/scratch/tmp/tester8286/r2/controls/J-16-denied-next-as-api/denials.go"
+ }
+}

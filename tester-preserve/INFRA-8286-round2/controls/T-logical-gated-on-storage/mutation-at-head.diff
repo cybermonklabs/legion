@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/publishes.go
++++ b/packages/envoy/internal/bus/publishes.go
+@@ -291,6 +291,9 @@
+ 	p.finished = true
+ 	p.ended = true
+ 	p.unresolved()
++	stored := false
++	for _, state := range p.evidence { stored = stored || state.recorded }
++	if !stored { return }
+ 	transport := metrics.Other
+ 	switch p.transports {
+ 	case 1:

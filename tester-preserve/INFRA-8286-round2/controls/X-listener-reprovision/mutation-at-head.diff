@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/jsapi_commands_test.go
++++ b/packages/envoy/cmd/dispatch/jsapi_commands_test.go
+@@ -250,7 +250,7 @@
+ 
+ func serveListenerMode(t *testing.T, natsURL, prefix string) (func() string, func()) {
+ 	listener := listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "jsapi-commands", Token: jsapiCommandsToken,
+-		Env: []string{"ENVOY_INBOX_PREFIX=" + prefix}, Unprovisioned: true})
++		Env: []string{"ENVOY_INBOX_PREFIX=" + prefix}})
+ 	listener.AwaitHealthy(t)
+ 	t.Logf("the listener: inbox prefix %s; served port %d", prefix, listener.Port)
+ 	return func() string { return listener.Metrics(t) }, func() { listener.Stopped(t) }

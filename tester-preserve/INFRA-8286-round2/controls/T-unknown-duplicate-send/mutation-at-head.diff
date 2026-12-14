@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/publishes.go
++++ b/packages/envoy/internal/bus/publishes.go
+@@ -253,6 +253,7 @@
+ 		state.recorded = true
+ 		state.beforeRecord = state.beforeRecord || state.unknown
+ 	case observation.Acknowledged:
++		if state.unknown { p.counts.records.Inc(p.producer); state.recorded = true }
+ 		p.counts.retries.Inc(p.producer)
+ 		state.eventID = observation.EventID
+ 		if p.readsBack {

@@ -1,0 +1,18 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -115,13 +115,13 @@
+ // attrs, after the keys every record carries. held is the record the test build may hold between
+ // the two (censusHookRecordHeld).
+ func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {
+-	stamp := c.process.Issue()
++	stamp := c.process.Snapshot()
+ 	if held {
+ 		c.hooks.reach(censusHookRecordHeld)
+ 	}
+ 	c.logger.Info(censusRecordMessage, append([]slog.Attr{
+ 		slog.String("kind", kind),
+-		slog.Uint64("record_seq", stamp.Sequence()),
++		slog.Uint64("record_seq", c.pairings.Load()),
+ 		slog.String("replica", c.replica),
+ 		slog.String("lifetime_id", stamp.Lifetime()),
+ 		slog.String("lifetime_start", stamp.Start().Format(time.RFC3339Nano)),

@@ -1,0 +1,50 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -5,6 +5,7 @@
+ 	"encoding/json"
+ 	"errors"
+ 	"math/bits"
++	"os"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -472,6 +473,9 @@
+ 	// now is the wall clock each cut reads, under the mutex.
+ 	now func() time.Time
+ 
++	controlLateSent bool
++	controlLateAnswered bool
++	controlLateSubject string
+ 	mu         sync.Mutex
+ 	attempts   sparseCounts[attemptKey]
+ 	answers    sparseCounts[answerKey]
+@@ -497,6 +501,15 @@
+ 	if b == nil {
+ 		return
+ 	}
++	if strings.HasSuffix(os.Getenv("ENVOY_INBOX_PREFIX"), "_restart") {
++		b.mu.Lock()
++		if !b.controlLateSent {
++			b.controlLateSent, b.controlLateSubject = true, subject
++			b.mu.Unlock()
++			return
++		}
++		b.mu.Unlock()
++	}
+ 	b.countAttempt(subject, familyOf(subject), originSDK, callerNone)
+ }
+ 
+@@ -507,6 +520,13 @@
+ 	if b == nil {
+ 		return
+ 	}
++	b.mu.Lock()
++	if b.controlLateSent && !b.controlLateAnswered && subject == b.controlLateSubject {
++		b.controlLateAnswered = true
++		b.mu.Unlock()
++		return
++	}
++	b.mu.Unlock()
+ 	family := familyOf(subject)
+ 	b.countAnswer(subject, family, originSDK, callerNone, answerCode(family, payload, header))
+ }

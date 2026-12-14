@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -341,6 +341,7 @@
+ func (c *Client) updateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
+ 	name := cmp.Or(config.Name, config.Durable)
+ 	if name == "" {
++		c.apiBank().RawAttempt(CallerDurable, "$JS.API.CONSUMER.CREATE."+stream+".invalid")
+ 		return nil, nats.ErrConsumerNameRequired
+ 	}
+ 	data, err := json.Marshal(struct {

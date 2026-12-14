@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -161,7 +161,7 @@
+ 	c.hooks.reach(censusHookStoppingBeforePending)
+ 	pending := c.pending.Load()
+ 	completed := shutdownErr == nil
+-	c.write(censusRecordStopping, false, slog.Int64("pending", pending), slog.Bool("shutdown_completed", completed), slog.Bool("final", completed && pending == 0))
++	c.write(censusRecordStopping, false, slog.Int64("pending", pending), slog.Bool("shutdown_completed", completed), slog.Bool("final", pending == 0))
+ }
+ 
+ // join counts one producer pending until leave.

@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/webhook/github.go
++++ b/packages/envoy/internal/webhook/github.go
+@@ -240,7 +240,7 @@
+ 		// counted once one reached the publisher: a delivery refused before any publish, as an
+ 		// envelope that fails validation is, publishes nothing and counts none, as in Slack.
+ 		publishing := false
+-		if len(items) > 0 {
++		for _, item := range items {
+ 			publication := options.publishes.Begin(bus.ProducerWebhook)
+ 			defer func() {
+ 				if publishing {
+@@ -248,8 +248,6 @@
+ 				}
+ 			}()
+ 			answer = bus.WithPublishObserver(answer, publication.Observer())
+-		}
+-		for _, item := range items {
+ 			if err := item.Validate(); err != nil {
+ 				result = resultRefused
+ 				http.Error(w, err.Error(), http.StatusBadRequest)

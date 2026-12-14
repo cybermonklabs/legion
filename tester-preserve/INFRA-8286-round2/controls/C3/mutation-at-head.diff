@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -271,7 +271,8 @@
+ 		attrs = append(attrs, slog.Any("refusal_fields", note.refusalFields))
+ 	}
+ 	if !note.decoded {
+-		attrs = append(attrs, slog.String("body", censusBodyUndecoded))
++		attrs = append(attrs, slog.String("body", censusBodyUndecoded),
++			slog.Bool("client_instance_id_empty", true))
+ 	} else {
+ 		attrs = append(attrs, slog.String("body", censusBodyDecoded), slog.String("session_id", note.sessionID),
+ 			slog.String("plugin", note.plugin), slog.String("plugin_version", note.pluginVersion),

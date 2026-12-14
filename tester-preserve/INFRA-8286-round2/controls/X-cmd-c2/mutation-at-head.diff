@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/topology/topology.go
++++ b/packages/envoy/internal/topology/topology.go
+@@ -97,13 +97,10 @@
+ 	defer func() { countOperation(bank, err) }()
+ 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+ 	defer cancel()
+-	attempt := bank.RawAttempt(bus.CallerTopology, subject)
+ 	msg, err := conn.RequestWithContext(ctx, subject, body)
+ 	if err != nil {
+-		attempt.Refused(err)
+ 		return err
+ 	}
+-	attempt.Answered(msg.Data, msg.Header)
+ 	var failed struct {
+ 		Error *APIError `json:"error"`
+ 	}

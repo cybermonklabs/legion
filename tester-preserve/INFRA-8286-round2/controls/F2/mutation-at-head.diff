@@ -1,0 +1,16 @@
+--- a/packages/envoy/cmd/listener/floor_count.go
++++ b/packages/envoy/cmd/listener/floor_count.go
+@@ -523,6 +523,13 @@
+ 	if !ok {
+ 		return false
+ 	}
++	state.ReadFrontier = 0
++	for _, durable := range state.Durables {
++		durable.Frontier = 0
++		durable.Floor = 0
++		durable.Observed = 0
++		durable.Pending = nil
++	}
+ 	f.pin, f.owner, f.claimed, f.at, f.state, f.stream = pin, newFloorOwner(), false, read, state, stream
+ 	clear(f.outstanding)
+ 	return true

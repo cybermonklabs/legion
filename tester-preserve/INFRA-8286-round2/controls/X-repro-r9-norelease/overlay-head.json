@@ -1,0 +1,6 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/tester_position_repro_test.go": "/legion/scratch/tmp/tester8286/repro/tester_position_repro_test.go",
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/census_frontier.go": "/legion/scratch/tmp/tester8286/r2/controls/X-r9-norelease/census_frontier.go"
+ }
+}

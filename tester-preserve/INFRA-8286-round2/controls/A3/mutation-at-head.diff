@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/delivery/intake_delivery.go
++++ b/packages/envoy/internal/dispatch/delivery/intake_delivery.go
+@@ -129,6 +129,7 @@
+ 		return
+ 	}
+ 	c.acks.Ack(durable)
++	c.acks.Ack(durable)
+ }
+ 
+ // gaveUp counts a give-up sent for a message of the durable named durable.

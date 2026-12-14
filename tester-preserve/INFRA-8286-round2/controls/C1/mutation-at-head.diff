@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -210,7 +210,7 @@
+ // pairing: ended by the listener with code and reason, or by its client or its connection where
+ // code is 0.
+ func (c *censusRecords) socketClosed(pairing uint64, sessionID string, code int, reason string) {
+-	if c == nil {
++	if c == nil || code == 0 {
+ 		return
+ 	}
+ 	attrs := []slog.Attr{slog.Uint64("pairing", pairing), slog.String("session_id", sessionID)}

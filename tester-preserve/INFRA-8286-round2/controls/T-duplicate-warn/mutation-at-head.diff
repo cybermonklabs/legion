@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/publishes.go
++++ b/packages/envoy/internal/bus/publishes.go
+@@ -221,7 +221,7 @@
+ }
+ 
+ func (p *LogicalPublish) warnUnresolved(key publicationIdentity, state *publicationEvidence, cause string) {
+-	if !state.unknown || state.warned {
++	if !state.unknown {
+ 		return
+ 	}
+ 	slog.Warn("envoy logical publish ownership unresolved",

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -605,8 +605,8 @@
+ 	if !apiCountsOff(b) {
+ 		b.mu.Lock()
+ 		totals := &b.totals[family]
+-		totals.answers++
+-		wrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})
++		totals.answers += 2
++		wrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code}) || b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})
+ 		b.overflowed = b.overflowed || wrapped || totals.answers == 0
+ 		b.mu.Unlock()
+ 	}

@@ -1,0 +1,23 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -976,7 +976,9 @@
+ 	if highest := sequences[len(sequences)-1]; highest > record.Frontier {
+ 		first, _ := slices.BinarySearch(sequences, record.Frontier+1)
+ 		update.Frontier = highest
+-		update.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)
++		if record.BaselineSequence <= 1 {
++			update.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)
++		}
+ 	}
+ 	for _, awaited := range record.Awaited {
+ 		if _, counted := slices.BinarySearch(sequences, awaited); !counted {
+@@ -1193,6 +1195,9 @@
+ // stream holds there, leaves out are uncounted: each but those this engine observed in a batch it
+ // has not seen recorded, as uncountedOf says.
+ func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {
++	if e.at.Record != nil && e.at.Record.BaselineSequence > 1 {
++		return 0
++	}
+ 	holes := through - after - uint64(len(stored))
+ 	for sequence := range e.observed {
+ 		if _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {

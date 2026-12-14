@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/floor_checkpoint.go
++++ b/packages/envoy/cmd/listener/floor_checkpoint.go
+@@ -48,7 +48,7 @@
+ type floorDurable struct {
+ 	// Created is the durable's creation time, its generation: another Created on the same name
+ 	// is a durable made again. A zero Created is a generation the state does not know.
+-	Created time.Time `json:"created"`
++	Created time.Time `json:"-"`
+ 	// Filters are the durable's filter subjects, none for a durable that takes the whole stream.
+ 	Filters []string `json:"filters,omitempty"`
+ 	// Frontier is the stream sequence through which every matching message is counted, as

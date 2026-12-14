@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -497,7 +497,7 @@
+ 	if b == nil {
+ 		return
+ 	}
+-	b.countAttempt(subject, familyOf(subject), originSDK, callerNone)
++	b.countAttempt(subject, familyOf(subject), originSDK, CallerDurable)
+ }
+ 
+ // SDKAnswer counts an answer to an SDK request on subject, as a JetStream context's trace reports

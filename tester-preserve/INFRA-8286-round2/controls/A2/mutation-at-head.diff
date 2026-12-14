@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/delivery/intake_delivery.go
++++ b/packages/envoy/internal/dispatch/delivery/intake_delivery.go
+@@ -779,7 +779,15 @@
+ 
+ func (d *intakeDelivery) acknowledgeAs(msg *natsgo.Msg, givenUp bool) {
+ 	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
+-		err := d.ack(msg)
++		var err error
++		if givenUp {
++			err = msg.Ack()
++			if err == nil && d.tuning.counts != nil {
++				d.tuning.counts.acks.Term(d.durable)
++			}
++		} else {
++			err = d.ack(msg)
++		}
+ 		if err == nil && givenUp {
+ 			d.tuning.counts.gaveUp(d.durable)
+ 		}

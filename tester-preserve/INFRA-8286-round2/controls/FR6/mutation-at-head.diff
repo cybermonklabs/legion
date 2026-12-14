@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/censusstate/frontier.go
++++ b/packages/envoy/internal/censusstate/frontier.go
+@@ -170,7 +170,18 @@
+ 	}
+ 	next.Nonce = newNonce()
+ 	if baseline {
+-		next.BaselineWrittenAt = time.Now().UTC()
++		s.openMu.RLock()
++		conn := s.conn
++		s.openMu.RUnlock()
++		js, err := conn.JetStream()
++		if err != nil {
++			return FrontierCommit{}, err
++		}
++		info, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
++		if err != nil {
++			return FrontierCommit{}, err
++		}
++		next.BaselineWrittenAt = info.Created.In(time.UTC)
+ 	}
+ 	if err := next.check(); err != nil {
+ 		return FrontierCommit{}, fmt.Errorf("%w: %w", ErrInvalid, err)

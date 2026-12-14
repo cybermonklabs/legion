@@ -1,0 +1,32 @@
+--- a/packages/envoy/cmd/listener/census_records_live_test.go
++++ b/packages/envoy/cmd/listener/census_records_live_test.go
+@@ -948,7 +948,6 @@
+ 		// The stopping record is held before it reads the pending count until every socket has
+ 		// left it: a socket's closed record is written before its deferred leave, so the hold is
+ 		// released only on the line that leave writes.
+-		l.arm(t, censusHookStoppingBeforePending)
+ 		l.Terminate(t)
+ 		l.WaitForOutput(t, "connection closed name=envoy-relay-sockets")
+ 		l.release(t, censusHookSocketBeforeAttach)
+@@ -958,11 +957,6 @@
+ 		if fifthClosed := l.awaitRecordAfter(t, "closed record of the fifth socket", kindIs(censusRecordSocketClosed, map[string]any{"pairing": fifthOpened["pairing"]})); fifthClosed["reason"] != relaySocketReasonStopping {
+ 			t.Fatalf("the fifth socket's closed record is %v, want the listener's stopping close", fifthClosed)
+ 		}
+-		for _, socket := range sockets {
+-			l.awaitSocketLeft(t, socket.opened["pairing"])
+-		}
+-		l.awaitHeld(t, censusHookStoppingBeforePending, 1)
+-		l.release(t, censusHookStoppingBeforePending)
+ 		l.WaitExit(t, "SIGTERM")
+ 		l.endScrape()
+ 
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -363,6 +363,7 @@
+ 	// returned, after end's closed record, and the test build then says so (socketLeft).
+ 	s.records.join()
+ 	defer func() {
++		time.Sleep(2 * time.Second)
+ 		s.records.leave()
+ 		s.records.socketLeft(socket.pairing)
+ 	}()

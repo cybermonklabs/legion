@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -361,9 +361,7 @@
+ 	// The socket is a pending producer of census records from its admission, before its upgrade,
+ 	// until it has written its records or ended with none; the deferred leave runs once read has
+ 	// returned, after end's closed record, and the test build then says so (socketLeft).
+-	s.records.join()
+ 	defer func() {
+-		s.records.leave()
+ 		s.records.socketLeft(socket.pairing)
+ 	}()
+ 	defer s.release(socket)

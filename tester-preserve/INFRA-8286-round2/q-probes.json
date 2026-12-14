@@ -1,0 +1,26 @@
+[
+ {
+  "id": "M-rec-holdtime",
+  "check": "l-v-census-records (measurement: ticker hold length)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/M-rec-holdtime/overlay-head.json",
+  "timeout": "15m"
+ },
+ {
+  "id": "X-rec-delay-3s2",
+  "check": "l-v-census-records (held step 3.2s, ticker hold kept)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-delay-3s2/overlay-head.json",
+  "timeout": "15m"
+ },
+ {
+  "id": "X-rec-nohold-leave2",
+  "check": "l-v-census-records (graceful step without the stopping hold, leave delayed 2s; expect fail on final/pending)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-nohold-leave2/overlay-head.json",
+  "timeout": "10m"
+ }
+]

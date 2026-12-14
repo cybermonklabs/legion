@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_series.go
++++ b/packages/envoy/cmd/listener/census_series.go
+@@ -87,7 +87,7 @@
+ 		result = w.result
+ 	}
+ 	if w.series != nil {
+-		w.series.deregistrations.Inc(result, w.caller)
++		if result != "kept_later_registration" { w.series.deregistrations.Inc(result, w.caller) }
+ 	}
+ }
+ 

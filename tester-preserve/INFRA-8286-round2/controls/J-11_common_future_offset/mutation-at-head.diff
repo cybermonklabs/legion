@@ -1,0 +1,47 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -5,6 +5,7 @@
+ 	"encoding/json"
+ 	"errors"
+ 	"math/bits"
++	"os"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -488,7 +489,11 @@
+ // (metrics.RegisterProcessLifetime), and the bank its own series (Register).
+ func NewJetStreamAPIBank(process *metrics.ProcessIdentity) *JetStreamAPIBank {
+ 	stamp := process.Snapshot()
+-	return &JetStreamAPIBank{lifetime: stamp.Lifetime(), start: stamp.Start(), now: time.Now}
++	now := time.Now
++	if strings.HasSuffix(os.Getenv("ENVOY_INBOX_PREFIX"), "_restart") {
++		now = func() time.Time { return time.Now().Add(60 * time.Second) }
++	}
++	return &JetStreamAPIBank{lifetime: stamp.Lifetime(), start: stamp.Start(), now: now}
+ }
+ 
+ // SDKAttempt counts an attempt of an SDK request on subject, as a JetStream context's trace reports
+--- a/packages/envoy/internal/metrics/process_identity.go
++++ b/packages/envoy/internal/metrics/process_identity.go
+@@ -2,6 +2,8 @@
+ 
+ import (
+ 	"strconv"
++	"os"
++	"strings"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -24,7 +26,11 @@
+ // NewProcessIdentity is a new process lifetime: a new 128-bit id (id.New), started now on the wall
+ // clock in UTC, with no record sequence number issued.
+ func NewProcessIdentity() *ProcessIdentity {
+-	return &ProcessIdentity{lifetime: id.New(), start: time.Now().UTC()}
++	start := time.Now().UTC()
++	if strings.HasSuffix(os.Getenv("ENVOY_INBOX_PREFIX"), "_restart") {
++		start = start.Add(60 * time.Second)
++	}
++	return &ProcessIdentity{lifetime: id.New(), start: start}
+ }
+ 
+ // ProcessStamp is a process lifetime's id and start with one record sequence number: a record's

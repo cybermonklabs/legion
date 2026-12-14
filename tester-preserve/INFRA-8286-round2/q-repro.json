@@ -1,0 +1,26 @@
+[
+ {
+  "id": "R-r9-repro",
+  "check": "l-v-floor (tester R9 repro, expect pass)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTesterReproFormerHolderServesNoPosition$",
+  "overlay": "/legion/scratch/tmp/tester8286/repro/overlay.json",
+  "timeout": "15m"
+ },
+ {
+  "id": "R-r9-repro-norelease",
+  "check": "l-v-floor (tester R9 repro on copy without release, expect fail)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTesterReproFormerHolderServesNoPosition$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-repro-r9-norelease/overlay-head.json",
+  "timeout": "15m"
+ },
+ {
+  "id": "X-rec-nohold-leave",
+  "check": "l-v-census-records (graceful without hold, delayed leave, expect fail)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-nohold-leave/overlay-head.json",
+  "timeout": "15m"
+ }
+]

@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -262,7 +262,7 @@
+ 	case returned:
+ 		attrs = append(attrs, slog.Bool("committed", true), slog.Int("status", http.StatusOK))
+ 	default:
+-		attrs = append(attrs, slog.Bool("committed", false))
++		attrs = append(attrs, slog.Bool("committed", true), slog.Int("status", http.StatusOK))
+ 	}
+ 	if note.refusalCode != "" {
+ 		attrs = append(attrs, slog.String("refusal_code", note.refusalCode))

@@ -1,0 +1,16 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -238,13 +238,11 @@
+ 			next.ServeHTTP(w, r)
+ 			return
+ 		}
+-		c.join()
+ 		note := &registrationNote{}
+ 		returned := false
+ 		defer func() {
+ 			c.hooks.reach(censusHookBeforeIssue)
+ 			c.registration(note, returned)
+-			c.leave()
+ 		}()
+ 		next.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)
+ 		returned = true

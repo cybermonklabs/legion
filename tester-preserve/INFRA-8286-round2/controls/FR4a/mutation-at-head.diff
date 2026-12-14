@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -370,7 +370,7 @@
+ 			slog.Uint64("baseline_sequence", current.Record.BaselineSequence),
+ 			slog.Time("baseline_written_at", current.Record.BaselineWrittenAt),
+ 			slog.Uint64("frontier", current.Record.Frontier),
+-			slog.String("earlier_coverage", "unknown"))
++			slog.String("earlier_coverage", "first deployment"))
+ 		return true
+ 	}
+ 	return current.Record != nil

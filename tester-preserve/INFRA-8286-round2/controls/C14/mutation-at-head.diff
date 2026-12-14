@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -107,7 +107,11 @@
+ func registerCensusRecordSequence(met *metrics.Registry, process *metrics.ProcessIdentity) {
+ 	issued := metrics.NewSnapshotGauge(censusRecordSequenceMetric, "The highest census record sequence number this process issued; a number is issued before its record is written")
+ 	met.NewSnapshotCollector(func(samples *metrics.SnapshotSamples) {
+-		samples.Uint(issued, process.Snapshot().Sequence())
++		sequence := process.Snapshot().Sequence()
++		if sequence > 0 {
++			sequence--
++		}
++		samples.Uint(issued, sequence)
+ 	}, issued)
+ }
+ 

@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -925,7 +925,11 @@
+ // be made leaves the batch unacknowledged.
+ func (e *censusFrontier) record(ctx context.Context, pin string, sequences []uint64) string {
+ 	for range censusCommitRounds {
+-		at := e.at
++		at, err := e.readRecord(ctx)
++		if err != nil || at.Record == nil {
++			e.started = false
++			return censusEndLeft
++		}
+ 		update := censusBatchUpdate(*at.Record, sequences)
+ 		landed, _, err := e.write(ctx, at, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
+ 			return e.cfg.store.CommitFrontier(ctx, at, update)

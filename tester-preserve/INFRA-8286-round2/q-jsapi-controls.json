@@ -1,0 +1,162 @@
+[
+ {
+  "id": "N-J-01_operation_subtraction",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J2/compound_and_concurrent$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-01_operation_subtraction/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-02_sdk_caller_assignment",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J2/compound_and_concurrent$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-02_sdk_caller_assignment/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-03_sdk_error_as_F",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J5/local_refusals$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-03_sdk_error_as_F/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-04_validation_as_A",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J5/local_refusals$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-04_validation_as_A/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-06_omitted_late_F",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J8/late_raw_refusal$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-06_omitted_late_F/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-08_clamped_invalid_endpoint_accepted",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J9/cuts_and_lifetimes$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-08_clamped_invalid_endpoint_accepted/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-09_joined_lifetimes",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-09_joined_lifetimes/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-10_hooks_installed_after_first_request",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-10_hooks_installed_after_first_request/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-11_common_future_offset",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-11_common_future_offset/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-12_first_reset_request_only_gate",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J10/every_reset_request$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-12_first_reset_request_only_gate/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-13_deletes_only_counting",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J10/every_reset_request$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-13_deletes_only_counting/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-15_double_answer",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J1/coded_answers$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-15_double_answer/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-17_B_called_in_flight",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J6/unclear_ends$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-17_B_called_in_flight/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-18_observer_created_native_refusal",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^(J5|J6|J5_J6)$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-18_observer_created_native_refusal/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-14_legacy_channel_listing",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J3/listing_pages$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-14_legacy_channel_listing/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-16-denied-next-as-api",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J4/permission_sets$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-16-denied-next-as-api/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-16-denied-publish-as-api",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J4/permission_sets$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-16-denied-publish-as-api/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-07a_impossible_mixed_cut_B0",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J9/cuts_and_lifetimes$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-07a_impossible_mixed_cut_B0/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-07b_impossible_mixed_cut_Bneg1",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$/^J9/cuts_and_lifetimes$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-07b_impossible_mixed_cut_Bneg1/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "N-J-05-tester-deadline-lookback",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/J-05-tester-deadline-lookback/overlay-head.json",
+  "timeout": "20m"
+ }
+]

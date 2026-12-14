@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/censusstate/frontier.go
++++ b/packages/envoy/internal/censusstate/frontier.go
+@@ -170,7 +170,7 @@
+ 	}
+ 	next.Nonce = newNonce()
+ 	if baseline {
+-		next.BaselineWrittenAt = time.Now().UTC()
++		next.BaselineWrittenAt = time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+ 	}
+ 	if err := next.check(); err != nil {
+ 		return FrontierCommit{}, fmt.Errorf("%w: %w", ErrInvalid, err)

@@ -1,0 +1,20 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -790,6 +790,9 @@
+ 		settle(censusEndLeft)
+ 		return
+ 	}
++	for _, message := range held {
++		e.acknowledge(message)
++	}
+ 	e.series.observe(fresh)
+ 	for _, sequence := range sequences {
+ 		e.observed[sequence] = struct{}{}
+@@ -802,7 +805,6 @@
+ 		e.observe(ctx, barrierCensusAfterCommit, report)
+ 		for _, message := range held {
+ 			delete(e.observed, message.Sequence)
+-			e.acknowledge(message)
+ 		}
+ 		e.calm()
+ 	}

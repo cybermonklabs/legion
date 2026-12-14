@@ -1,0 +1,13 @@
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -2741,6 +2741,10 @@
+ 		err = frame.acker.InProgress()
+ 	case bus.RelayReplyDone:
+ 		err = frame.acker.Ack()
++		if err == nil {
++			consumer, _ := bus.SessionConsumerName(frame.run.sessionID)
++			m.cfg.durableAcks.Ack(consumer)
++		}
+ 	case bus.RelayReplyNak:
+ 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+ 		if frame.gapMark != "" {

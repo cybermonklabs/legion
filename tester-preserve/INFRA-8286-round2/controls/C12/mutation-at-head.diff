@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -140,7 +140,6 @@
+ 		case <-c.stop:
+ 			return
+ 		case <-ticker.C:
+-			c.write(censusRecordProcess, false)
+ 			c.hooks.reach(censusHookProcessTicker)
+ 		}
+ 	}

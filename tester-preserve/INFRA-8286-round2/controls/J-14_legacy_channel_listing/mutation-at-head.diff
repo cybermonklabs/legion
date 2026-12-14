@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1179,7 +1179,11 @@
+ // the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+ // fails the migration with its error.
+ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
+-	names, err := listConsumerNames(ctx, pages)
++	var names []string
++	for name := range js.ConsumerNames(Stream, nats.Context(ctx)) {
++		names = append(names, name)
++	}
++	var err error
+ 	if err != nil {
+ 		return err
+ 	}

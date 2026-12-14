@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -365,6 +365,9 @@
+ 		e.warn("write the record of a new baseline", err)
+ 		return false
+ 	case landed:
++		if first > 1 {
++			e.series.reset()
++		}
+ 		e.cfg.logger.Info("census new baseline",
+ 			slog.String("stream", current.Record.Stream),
+ 			slog.Uint64("baseline_sequence", current.Record.BaselineSequence),

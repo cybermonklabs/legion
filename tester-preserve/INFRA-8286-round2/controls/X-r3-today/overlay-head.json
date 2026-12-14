@@ -1,0 +1,8 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/census_frontier.go": "/legion/scratch/tmp/tester8286/r2/controls/X-r3-today/census_frontier.go",
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/census_store.go": "/legion/scratch/tmp/tester8286/r2/controls/X-r3-today/census_store.go",
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/main.go": "/legion/scratch/tmp/tester8286/r2/controls/X-r3-today/main.go",
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/census_frontier_test.go": "/legion/scratch/tmp/tester8286/r2/controls/X-r3-today/census_frontier_test.go"
+ }
+}

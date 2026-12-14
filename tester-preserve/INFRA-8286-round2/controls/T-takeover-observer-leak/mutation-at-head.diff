@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/role_takeover.go
++++ b/packages/envoy/cmd/listener/role_takeover.go
+@@ -970,7 +970,7 @@
+ 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+ 		// Internal takeover copy: drop any inherited request publication observer while keeping
+ 		// ctx's deadline, cancellation and every other value.
+-		return cfg.keepPublish(bus.WithoutPublishObserver(ctx), bus.CallerKeptLane, subject, kept, msgID, keep)
++		return cfg.keepPublish(ctx, bus.CallerKeptLane, subject, kept, msgID, keep)
+ 	})
+ 	if err != nil {
+ 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -550,7 +550,7 @@
+ 	}
+ 	b := a.bank
+ 	observeAPI(b, "api-raw-refusal-before-accounting", "", a.family, originRaw, a.caller, codeNone)
+-	if !apiCountsOff(b) {
++	if !apiCountsOff(b) && a.family != familyOf("$JS.API.CONSUMER.CREATE.x.y") {
+ 		b.mu.Lock()
+ 		totals := &b.totals[a.family]
+ 		totals.refusals++

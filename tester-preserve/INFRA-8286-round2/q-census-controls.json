@@ -1,0 +1,402 @@
+[
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R1",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R1/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R2",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R2/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R3",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R3/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R4",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R4/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R5",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R5/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R6b",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R6b/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R7",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R7/overlay-head.json",
+  "timeout": "4m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R8",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R8/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "id": "N-R9",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R9/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-handover",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord$",
+  "id": "N-H1",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/H1/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-handover",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord$",
+  "id": "N-H2",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/H2/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-handover",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord$",
+  "id": "N-H3",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/H3/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-handover",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord$",
+  "id": "N-H4",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/H4/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR1",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR1/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR2",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR2/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR3",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR3/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR4a",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR4a/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR4b",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR4b/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR5",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR5/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR6",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR6/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$",
+  "id": "N-FR7",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/FR7/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-acks",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEachAcknowledgementIsCountedWhereItIsSent$",
+  "id": "N-A1",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/A1/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-acks",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEachAcknowledgementIsCountedWhereItIsSent$",
+  "id": "N-A2",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/A2/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-acks",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEachAcknowledgementIsCountedWhereItIsSent$",
+  "id": "N-A3",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/A3/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-floor",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter$",
+  "id": "N-F1",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/F1/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-floor",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter$",
+  "id": "N-F2",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/F2/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-floor",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter$",
+  "id": "N-F3",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/F3/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-floor",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter$",
+  "id": "N-F4",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/F4/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C1",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C1/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C2",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C2/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C3",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C3/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C4",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C4/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C5",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C5/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C6",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C6/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C7",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C7/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C8",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C8/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C9",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C9/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C10",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C10/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C11",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C11/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C12",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C12/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C13",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C13/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C14",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C14/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C15",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C15/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C16",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C16/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C17",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C17/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C18",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C18/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C19",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C19/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C20",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C20/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "id": "N-C21",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/C21/overlay-head.json",
+  "timeout": "10m"
+ },
+ {
+  "id": "N-R6b-narrow",
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/R6b-narrow/overlay.json",
+  "timeout": "30m"
+ }
+]

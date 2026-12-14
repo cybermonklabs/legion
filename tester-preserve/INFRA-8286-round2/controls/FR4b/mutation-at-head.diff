@@ -1,0 +1,91 @@
+--- a/packages/envoy/cmd/listener/stream_census.go
++++ b/packages/envoy/cmd/listener/stream_census.go
+@@ -7,10 +7,13 @@
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
++	"path/filepath"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -94,6 +97,9 @@
+ 	resets     *metrics.FixedCounter
+ 	pending    *metrics.FixedGauge
+ 	listReads  *metrics.FixedCounter
++	savedPath  string
++	saved      map[string]int64
++	restored   bool
+ }
+ 
+ // registerStreamCensusSeries registers on met every census series of docs/architecture.md's
+@@ -106,7 +112,7 @@
+ 	store.RegisterCensusSeries(met)
+ 	family := metrics.Label{Name: "family", Values: bus.SubjectFamilies()}
+ 	kind := metrics.Label{Name: "kind", Values: []string{censusKindSession, censusKindRole, censusKindServiceDurable}}
+-	return &streamCensusSeries{
++	s := &streamCensusSeries{
+ 		stored: met.NewFixedCounter(streamMessagesStoredMetric,
+ 			"Stored messages of the notification stream the census counted, once each, by the family of their subject", family),
+ 		recipients: met.NewFixedHistogramWithMax(streamMessageRecipientsMetric,
+@@ -120,6 +126,39 @@
+ 		listReads: met.NewFixedCounter(streamCensusListReadsMetric,
+ 			"Reads of the notification stream's consumer list the census made"),
+ 	}
++	executable, err := os.Executable()
++	if err != nil {
++		panic(err)
++	}
++	key := sha256.Sum256([]byte(os.Getenv("NATS_URLS") + "\x00" + os.Getenv("ENVOY_MACHINE_ID")))
++	s.savedPath = filepath.Join(filepath.Dir(executable), fmt.Sprintf("erased-census-%x.json", key))
++	s.saved = map[string]int64{}
++	raw, err := os.ReadFile(s.savedPath)
++	switch {
++	case err == nil:
++		if err := json.Unmarshal(raw, &s.saved); err != nil {
++			panic(err)
++		}
++		s.restored = true
++		for family, count := range s.saved {
++			s.stored.Add(count, family)
++		}
++	case os.IsNotExist(err):
++		s.saveStoredTotals()
++	default:
++		panic(err)
++	}
++	return s
++}
++
++func (s *streamCensusSeries) saveStoredTotals() {
++	raw, err := json.Marshal(s.saved)
++	if err != nil {
++		panic(err)
++	}
++	if err := os.WriteFile(s.savedPath, raw, 0o600); err != nil {
++		panic(err)
++	}
+ }
+ 
+ // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored
+@@ -130,8 +169,14 @@
+ 	if s == nil {
+ 		return
+ 	}
++	if !s.restored {
++		defer s.saveStoredTotals()
++	}
+ 	for _, count := range counts {
+-		s.stored.Inc(count.family)
++		if !s.restored {
++			s.stored.Inc(count.family)
++			s.saved[count.family]++
++		}
+ 		s.recipients.Observe(float64(count.sessions), count.family, censusKindSession)
+ 		s.recipients.Observe(float64(count.roles), count.family, censusKindRole)
+ 		s.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/delivery.go
++++ b/packages/envoy/cmd/listener/delivery.go
+@@ -497,7 +497,7 @@
+ 		return
+ 	}
+ 	if message.msg.NakWithDelay(delay) == nil && message.lastDelivery() {
+-		message.acks.Ended(message.durable)
++		message.acks.Ack(message.durable)
+ 	}
+ }
+ 

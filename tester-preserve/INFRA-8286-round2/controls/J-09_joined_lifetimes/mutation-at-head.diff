@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/listenertest/jsapi.go
++++ b/packages/envoy/internal/listenertest/jsapi.go
+@@ -206,7 +206,7 @@
+ 	if err := closing.validate(); err != nil {
+ 		return nil, err
+ 	}
+-	if opening.Lifetime != closing.Lifetime || opening.Start != closing.Start || closing.At <= opening.At {
++	if closing.At <= opening.At {
+ 		return nil, fmt.Errorf("different lifetimes or nonincreasing cut timestamps")
+ 	}
+ 	for key, value := range opening.Events {

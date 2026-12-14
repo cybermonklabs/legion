@@ -1,0 +1,18 @@
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -372,7 +372,6 @@
+ 		// Upgrade has answered the request itself.
+ 		return
+ 	}
+-	socket.pairing = s.records.socketOpened(session)
+ 	s.records.reach(censusHookSocketBeforeAttach)
+ 	if !s.attach(socket, conn) {
+ 		// The listener began to stop during the upgrade: the socket's closed record names the
+@@ -382,6 +381,7 @@
+ 		_ = conn.Close()
+ 		return
+ 	}
++	socket.pairing = s.records.socketOpened(session)
+ 	socket.read()
+ }
+ 

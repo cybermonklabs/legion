@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/confirmed.go
++++ b/packages/envoy/cmd/listener/confirmed.go
+@@ -970,6 +970,7 @@
+ 			// captures agent subjects, keeps one copy of it per message and recipient however
+ 			// many attempts this send makes.
+ 			attempt, msgID := past.forward(forwarded, send.holder, subject)
++			if past.msgID != "" { send.sender.eventID = past.frame.EventID }
+ 			// Each forward is a call of the producer's publish with the request's envelope
+ 			// (requestRecord.publishing), and the request's logical publish sees its answer.
+ 			send.record.publishing()

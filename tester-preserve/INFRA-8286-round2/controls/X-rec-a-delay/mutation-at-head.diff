@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/census_records_live_test.go
++++ b/packages/envoy/cmd/listener/census_records_live_test.go
+@@ -862,6 +862,7 @@
+ 			answered <- status
+ 		}()
+ 		l.awaitHeld(t, censusHookRecordHeld, 1)
++		time.Sleep(recordsInterval + 200*time.Millisecond)
+ 		written := len(l.records(t))
+ 		held := l.scrape(t, "the held record")
+ 		if held.sequence != uint64(written)+1 || len(l.records(t)) != written {

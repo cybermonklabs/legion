@@ -1,0 +1,120 @@
+[
+ {
+  "id": "X-r3-today",
+  "check": "l-v-recipients (R3 clean stop)",
+  "pkg": "./cmd/listener/",
+  "run": "^(TestACleanStopCommitsItsBatch|TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce)$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-r3-today/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "X-r9-norelease",
+  "check": "l-v-floor",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-r9-norelease/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "X-rec-a-delay",
+  "check": "l-v-census-records (robustness, expect pass)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-a-delay/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "X-rec-b-noticker",
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-b-noticker/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "X-rec-c-repanic",
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-c-repanic/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "X-rec-d-500",
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-d-500/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "X-rec-e-leave",
+  "check": "l-v-census-records (robustness, expect pass)",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-rec-e-leave/overlay-head.json",
+  "timeout": "20m"
+ },
+ {
+  "id": "X-cmd-c1",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryCommandThatLinksTheBusIsCountedOrExempt$/^envoy-infra_topology_(check|apply)$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-cmd-c1/overlay-head.json",
+  "timeout": "20m",
+  "tags": "multiprocess"
+ },
+ {
+  "id": "X-cmd-c2",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryCommandThatLinksTheBusIsCountedOrExempt$/^envoy-infra_topology_(check|apply)$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-cmd-c2/overlay-head.json",
+  "timeout": "20m",
+  "tags": "multiprocess"
+ },
+ {
+  "id": "X-cmd-c5",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryCommandThatLinksTheBusIsCountedOrExempt$/^envoy-infra_topology_(check|apply)$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-cmd-c5/overlay-head.json",
+  "timeout": "20m",
+  "tags": "multiprocess"
+ },
+ {
+  "id": "X-cmd-c3",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryCommandThatLinksTheBusIsCountedOrExempt$/^envoy-infra_buckets_",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-cmd-c3/overlay-head.json",
+  "timeout": "20m",
+  "tags": "multiprocess"
+ },
+ {
+  "id": "X-cmd-c4",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryCommandThatLinksTheBusIsCountedOrExempt$/^envoy-mcp$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-cmd-c4/overlay-head.json",
+  "timeout": "20m",
+  "tags": "multiprocess"
+ },
+ {
+  "id": "X-listener-reprovision",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryCommandThatLinksTheBusIsCountedOrExempt$/^the_listener$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-listener-reprovision/overlay-head.json",
+  "timeout": "20m",
+  "tags": "multiprocess"
+ },
+ {
+  "id": "X-acks-session-counted",
+  "check": "l-v-acks",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEachAcknowledgementIsCountedWhereItIsSent$",
+  "overlay": "/legion/scratch/tmp/tester8286/r2/controls/X-acks-session-counted/overlay-head.json",
+  "timeout": "20m"
+ }
+]

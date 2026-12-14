@@ -1,0 +1,20 @@
+--- a/packages/envoy/infra/topology/command.go
++++ b/packages/envoy/infra/topology/command.go
+@@ -107,7 +107,7 @@
+ 	if value == reconcile.FreshNames.String() {
+ 		names = reconcile.FreshNames
+ 	}
+-	met, apiBank := apiMetrics()
++	met, _ := apiMetrics()
+ 	metricsServer, err := metrics.Serve(met, getenv("ENVOY_METRICS_ADDR"))
+ 	if err != nil {
+ 		fmt.Fprintf(stderr, "%s: %v\n", program, err)
+@@ -132,7 +132,7 @@
+ 		return 1
+ 	}
+ 	defer conn.Close()
+-	requests := reconcile.CountedIn(apiBank, conn)
++	requests := reconcile.CountedIn(nil, conn)
+ 	if word == "apply" {
+ 		changes, err := reconcile.Apply(work, requests, topology.Declared(), names)
+ 		for _, change := range changes {

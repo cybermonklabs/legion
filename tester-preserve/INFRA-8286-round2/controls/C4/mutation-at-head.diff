@@ -1,0 +1,21 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -83,7 +83,7 @@
+ 	process  *metrics.ProcessIdentity
+ 	replica  string
+ 	pending  atomic.Int64
+-	pairings atomic.Uint64
++	pairings sync.Map
+ 	// hooks are the test build's holds (censusRecordHooksBuild), nil in every other build.
+ 	hooks *censusRecordHooks
+ 	// stop ends the process-record ticker, which closes ticked once it has returned.
+@@ -201,7 +201,8 @@
+ 	if c == nil {
+ 		return 0
+ 	}
+-	pairing := c.pairings.Add(1)
++	counter, _ := c.pairings.LoadOrStore(sessionID, &atomic.Uint64{})
++	pairing := counter.(*atomic.Uint64).Add(1)
+ 	c.write(censusRecordSocketOpened, false, slog.Uint64("pairing", pairing), slog.String("session_id", sessionID))
+ 	return pairing
+ }

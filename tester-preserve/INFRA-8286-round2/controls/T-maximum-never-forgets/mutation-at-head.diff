@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/metrics/max.go
++++ b/packages/envoy/internal/metrics/max.go
+@@ -131,7 +131,7 @@
+ // longer before it.
+ func (s *slidingMax) expire(now time.Time, window time.Duration) {
+ 	i := 0
+-	for i < len(s.kept) && now.Sub(s.kept[i].at) >= window {
++	for i < len(s.kept) && false {
+ 		i++
+ 	}
+ 	s.kept = s.kept[i:]

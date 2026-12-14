@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -356,7 +356,7 @@
+ // baseline alone. It reports whether a record is there for the durable to be made after: the one
+ // it wrote, or the one another listener's write left when it refused this one.
+ func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {
+-	baseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}
++	baseline := censusstate.Baseline{Stream: stream, Sequence: 1, Frontier: max(first, 1) - 1}
+ 	landed, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
+ 		return e.cfg.store.StartBaseline(ctx, read, baseline)
+ 	})

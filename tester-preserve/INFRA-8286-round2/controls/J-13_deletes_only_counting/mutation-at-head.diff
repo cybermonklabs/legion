@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -472,6 +472,7 @@
+ 	// now is the wall clock each cut reads, under the mutex.
+ 	now func() time.Time
+ 
++	controlDropResetCreates bool
+ 	mu         sync.Mutex
+ 	attempts   sparseCounts[attemptKey]
+ 	answers    sparseCounts[answerKey]
+@@ -497,9 +498,15 @@
+ 	if b == nil {
+ 		return
+ 	}
++	b.mu.Lock()
++	drop := b.controlDropResetCreates
++	b.mu.Unlock()
++	if f := familyOf(subject); drop && (jetStreamAPIFamilies[f] == "CONSUMER.CREATE" || jetStreamAPIFamilies[f] == "CONSUMER.DURABLE.CREATE") { return }
+ 	b.countAttempt(subject, familyOf(subject), originSDK, callerNone)
+ }
+ 
++func ControlDropResetCreates(b *JetStreamAPIBank) { b.mu.Lock(); b.controlDropResetCreates = true; b.mu.Unlock() }
++
+ // SDKAnswer counts an answer to an SDK request on subject, as a JetStream context's trace reports
+ // it (ClientTrace.ResponseReceived), by its code (answerCode). A request that gets no answer, at a
+ // timeout, a no-responders, a denial or a closed connection, reaches no answer and no refusal.
+--- a/packages/envoy/cmd/listener/observation_api_control.go
++++ b/packages/envoy/cmd/listener/observation_api_control.go
+@@ -124,6 +124,7 @@
+ 			writeObservationJSON(w, http.StatusOK, map[string]any{"status": client.Conn.Status().String(), "subscription_closed": client.SubscriptionClosed(), "num_subscriptions": client.Conn.NumSubscriptions()})
+ 		case "close":
+ 			client.Conn.Close()
++			bus.ControlDropResetCreates(observationAPIBank.Load())
+ 			w.WriteHeader(http.StatusNoContent)
+ 		case "drain":
+ 			if err := client.Conn.Drain(); err != nil {

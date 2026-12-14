@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/request_record.go
++++ b/packages/envoy/cmd/listener/request_record.go
+@@ -183,7 +183,7 @@
+ // finishPublication counts the request's logical publish once, where it reached its producer's
+ // publish (publishing). Each route defers it once it hands the request its publication.
+ func (rec *requestRecord) finishPublication() {
+-	if rec.published {
++	if true {
+ 		rec.publication.Finish()
+ 	}
+ }

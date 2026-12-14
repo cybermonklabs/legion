@@ -1,0 +1,19 @@
+--- a/packages/envoy/cmd/listener/observation_api_control.go
++++ b/packages/envoy/cmd/listener/observation_api_control.go
+@@ -16,6 +16,7 @@
+ )
+ 
+ var observationAPIBank atomic.Pointer[bus.JetStreamAPIBank]
++var controlFirstResetGate atomic.Bool
+ var observationAPIClients = struct {
+ 	sync.Mutex
+ 	clients map[string]*bus.APIObservationClient
+@@ -37,7 +38,7 @@
+ 	switch api.Boundary {
+ 	case barrierAPIResetRequestParked:
+ 		listenerObservation.record(observationEvent{Kind: "api-reset-request-arrived", Barrier: barrierAPIResetRequestParked, observationPoint: point, API: &report})
+-		if reach := listenerObservation.reach(barrierAPIResetRequestParked, point, describe); reach != nil {
++		if reach := listenerObservation.reach(barrierAPIResetRequestParked, point, describe); reach != nil && controlFirstResetGate.CompareAndSwap(false, true) {
+ 			select {
+ 			case <-reach.released():
+ 			default:

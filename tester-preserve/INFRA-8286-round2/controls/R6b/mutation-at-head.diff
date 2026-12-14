@@ -1,0 +1,49 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -741,6 +741,7 @@
+ 			e.cfg.logger.Info("the census holds the count", slog.String("pin_id", pin),
+ 				slog.Uint64("frontier", e.at.Record.Frontier), slog.Int("awaited", len(e.at.Record.Awaited)), slog.Uint64("uncounted", e.at.Record.Uncounted))
+ 			e.listTick(ctx)
++			e.recountFromStart(ctx, pin)
+ 		}
+ 	}
+ 
+@@ -809,6 +810,28 @@
+ 	settle(end)
+ }
+ 
++var recountThrough uint64
++
++func (e *censusFrontier) recountFromStart(ctx context.Context, pin string) {
++	stored, err := e.storedIn(ctx, 0, recountThrough, int(^uint(0)>>1))
++	if err != nil || len(stored) == 0 {
++		return
++	}
++	replay := make([]bus.CensusMessage, 0, len(stored))
++	for _, sequence := range stored {
++		getCtx, cancel := e.within(ctx)
++		message, err := e.cfg.client.NextStoredMessage(getCtx, ">", sequence)
++		cancel()
++		if err != nil || message.Sequence != sequence {
++			continue
++		}
++		replay = append(replay, bus.CensusMessage{Sequence: sequence, Subject: message.Subject, PinID: pin, StoredSize: len(message.Subject) + len(message.Data), Data: message.Data})
++	}
++	if counts, err := e.cfg.judge(ctx, &e.durables, replay); err == nil {
++		e.series.observe(counts)
++	}
++}
++
+ // censusBatch is fetched in ascending stream sequence, each sequence once: a message a fetch
+ // handed over twice keeps its later delivery.
+ func censusBatch(fetched []bus.CensusMessage) []bus.CensusMessage {
+@@ -1084,6 +1107,9 @@
+ 	landed, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
+ 		return e.cfg.store.CommitFrontier(ctx, read, update)
+ 	})
++	if landed {
++		recountThrough = record.Frontier
++	}
+ 	return landed, err
+ }
+ 

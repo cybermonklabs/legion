@@ -1,0 +1,14 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -906,10 +906,7 @@
+ // delivered again once the durable's AckWait has passed, at or below the frontier and on no list,
+ // so it counts nothing then and is acknowledged again.
+ func (e *censusFrontier) acknowledge(message bus.CensusMessage) {
+-	if err := message.Ack(); err != nil {
+-		e.cfg.logger.Warn("the census could not acknowledge a message it had recorded; the server delivers it again and it counts nothing",
+-			slog.Uint64("sequence", message.Sequence), slog.String("error", err.Error()))
+-	}
++	return
+ }
+ 
+ // record commits a batch the engine has counted under pin, whose counted messages are sequences,

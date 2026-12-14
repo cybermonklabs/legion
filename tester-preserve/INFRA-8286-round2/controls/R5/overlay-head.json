@@ -1,0 +1,6 @@
+{
+ "Replace": {
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/stream_census.go": "/legion/scratch/tmp/tester8286/r2/controls/R5/stream_census.go",
+  "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/recipients.go": "/legion/scratch/tmp/tester8286/r2/controls/R5/recipients.go"
+ }
+}

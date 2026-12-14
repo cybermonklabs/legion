@@ -1,0 +1,50 @@
+--- a/packages/envoy/cmd/listener/stream_census.go
++++ b/packages/envoy/cmd/listener/stream_census.go
+@@ -87,6 +87,7 @@
+ // registerStreamCensusSeries registers only once the listener's NATS user is known to hold the
+ // session consumers' calls (censusStore.openOnceGranted). A nil streamCensusSeries records
+ // nothing.
++var publishOnlyCensus atomic.Pointer[streamCensusSeries]
+ type streamCensusSeries struct {
+ 	stored     *metrics.FixedCounter
+ 	recipients *metrics.FixedHistogram
+@@ -106,7 +107,7 @@
+ 	store.RegisterCensusSeries(met)
+ 	family := metrics.Label{Name: "family", Values: bus.SubjectFamilies()}
+ 	kind := metrics.Label{Name: "kind", Values: []string{censusKindSession, censusKindRole, censusKindServiceDurable}}
+-	return &streamCensusSeries{
++	s := &streamCensusSeries{
+ 		stored: met.NewFixedCounter(streamMessagesStoredMetric,
+ 			"Stored messages of the notification stream the census counted, once each, by the family of their subject", family),
+ 		recipients: met.NewFixedHistogramWithMax(streamMessageRecipientsMetric,
+@@ -120,6 +121,8 @@
+ 		listReads: met.NewFixedCounter(streamCensusListReadsMetric,
+ 			"Reads of the notification stream's consumer list the census made"),
+ 	}
++	publishOnlyCensus.Store(s)
++	return s
+ }
+ 
+ // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored
+@@ -132,9 +135,6 @@
+ 	}
+ 	for _, count := range counts {
+ 		s.stored.Inc(count.family)
+-		s.recipients.Observe(float64(count.sessions), count.family, censusKindSession)
+-		s.recipients.Observe(float64(count.roles), count.family, censusKindRole)
+-		s.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)
+ 		s.size.Observe(float64(count.size), count.family)
+ 	}
+ }
+--- a/packages/envoy/cmd/listener/recipients.go
++++ b/packages/envoy/cmd/listener/recipients.go
+@@ -131,6 +131,9 @@
+ 			*connected++
+ 		}
+ 	})
++	if s := publishOnlyCensus.Load(); s != nil {
++		s.recipients.Observe(float64(total), bus.SubjectFamily(topic), censusKindSession)
++	}
+ 	return &total, connected
+ }
+ 

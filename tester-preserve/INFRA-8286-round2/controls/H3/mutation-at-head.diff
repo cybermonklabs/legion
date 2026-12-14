@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -1134,7 +1134,6 @@
+ // countReset counts the new count record started, which this listener's write won after it found
+ // no record of this stream beside the durable, in envoy_stream_census_resets_total, and logs it.
+ func (e *censusFrontier) countReset(record censusstate.Frontier) {
+-	e.series.reset()
+ 	e.cfg.logger.Warn("the census found no record of this stream beside its durable and started a new count; what an earlier record counted is not in it",
+ 		slog.String("stream", record.Stream),
+ 		slog.Uint64("baseline_sequence", record.BaselineSequence),

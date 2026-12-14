@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -28,7 +28,7 @@
+ 	JetStreamAPIAnswersMetric        = "envoy_jetstream_api_answers_total"
+ 	JetStreamAPIRawRefusalsMetric    = "envoy_jetstream_api_raw_refusals_total"
+ 	JetStreamOperationOutcomesMetric = "envoy_jetstream_operation_outcomes_total"
+-	JetStreamAPIBalanceMetric        = "envoy_jetstream_api_unresolved_balance"
++	JetStreamAPIBalanceMetric        = "envoy_jetstream_api_requests_in_flight"
+ 	JetStreamAPICutTimestampMetric   = "envoy_jetstream_api_cut_timestamp_seconds"
+ 	JetStreamAPICutValidMetric       = "envoy_jetstream_api_cut_valid"
+ )

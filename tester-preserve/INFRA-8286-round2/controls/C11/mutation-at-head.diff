@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -123,7 +123,7 @@
+ 		slog.String("kind", kind),
+ 		slog.Uint64("record_seq", stamp.Sequence()),
+ 		slog.String("replica", c.replica),
+-		slog.String("lifetime_id", stamp.Lifetime()),
++		slog.String("lifetime_id", c.replica),
+ 		slog.String("lifetime_start", stamp.Start().Format(time.RFC3339Nano)),
+ 	}, attrs...)...)
+ }

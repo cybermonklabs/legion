@@ -1,0 +1,17 @@
+--- a/packages/envoy/cmd/listener/floor_checkpoint.go
++++ b/packages/envoy/cmd/listener/floor_checkpoint.go
+@@ -124,13 +124,7 @@
+ 
+ // addUncounted grows the uncounted total of value and reason by n.
+ func (s *floorState) addUncounted(value, reason string, n uint64) {
+-	if n == 0 {
+-		return
+-	}
+-	if s.Uncounted[value] == nil {
+-		s.Uncounted[value] = map[string]uint64{}
+-	}
+-	s.Uncounted[value][reason] += n
++	return
+ }
+ 
+ // addFloorPassed grows the floor-passed total of value by n.

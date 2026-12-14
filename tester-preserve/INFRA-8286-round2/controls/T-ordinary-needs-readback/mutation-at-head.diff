@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/publishes.go
++++ b/packages/envoy/internal/bus/publishes.go
+@@ -249,7 +249,7 @@
+ 	state := p.evidence[key]
+ 	switch {
+ 	case observation.Acknowledged && !observation.Ack.Duplicate:
+-		p.counts.records.Inc(p.producer)
++		if !p.readsBack { p.counts.records.Inc(p.producer) }
+ 		state.recorded = true
+ 		state.beforeRecord = state.beforeRecord || state.unknown
+ 	case observation.Acknowledged:

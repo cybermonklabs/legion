@@ -1,0 +1,69 @@
+[
+ {
+  "id": "P-records",
+  "check": "l-v-census-records",
+  "pkg": "./cmd/listener/",
+  "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$"
+ },
+ {
+  "id": "P-floor",
+  "check": "l-v-floor",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter$"
+ },
+ {
+  "id": "P-handover",
+  "check": "l-v-census-handover",
+  "pkg": "./cmd/listener/",
+  "run": "^TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord$"
+ },
+ {
+  "id": "P-fullreset",
+  "check": "l-v-census-full-reset",
+  "pkg": "./cmd/listener/",
+  "run": "^TestLosingBothCensusObjectsStartsANewVisibleBaseline$"
+ },
+ {
+  "id": "P-r3-cleanstop",
+  "check": "l-v-recipients (R3 clean stop)",
+  "pkg": "./cmd/listener/",
+  "run": "^(TestACleanStopCommitsItsBatch|TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce)$"
+ },
+ {
+  "id": "P-recipients",
+  "check": "l-v-recipients",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$"
+ },
+ {
+  "id": "P-acks",
+  "check": "l-v-acks",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEachAcknowledgementIsCountedWhereItIsSent$"
+ },
+ {
+  "id": "P-jsapi",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$"
+ },
+ {
+  "id": "P-jsapi-programs",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/dispatch/",
+  "tags": "multiprocess",
+  "run": "^(TestEveryCommandThatLinksTheBusIsCountedOrExempt|TestTheRedeliverySweepCountsEveryJetStreamAPIRequestTheServerSaw)$"
+ },
+ {
+  "id": "P-jsapi-bridge",
+  "check": "l-v-jsapi",
+  "pkg": "./cmd/mcp/",
+  "run": "^TestTheBridgeCountsEveryJetStreamAPIRequestTheServerSaw$"
+ },
+ {
+  "id": "P-traffic",
+  "check": "l-v-traffic",
+  "pkg": "./cmd/dispatch/",
+  "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$"
+ }
+]

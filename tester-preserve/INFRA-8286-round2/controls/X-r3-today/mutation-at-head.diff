@@ -1,0 +1,417 @@
+--- a/packages/envoy/cmd/listener/census_frontier.go
++++ b/packages/envoy/cmd/listener/census_frontier.go
+@@ -12,7 +12,6 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
+-	"maps"
+ 	"slices"
+ 	"sync"
+ 	"time"
+@@ -107,22 +106,17 @@
+ 	// engine runs beside it: the removal pass of the awaited sequences and the tail rule
+ 	// (classifyAtListRead).
+ 	atListRead func(ctx context.Context, list bus.ConsumerList)
+-	// atLoss runs each time the engine stops holding the count (lose), in the batch loop's
+-	// goroutine: the floor counting's release (floorCounter.release), so a listener whose pin
+-	// moved, lapsed or was given up serves no position sample from that moment.
+-	atLoss func()
+ 	// listClock is the clock of the list tick's schedule (censusListClock): the real one, or the
+ 	// observation build's controlled clock.
+ 	listClock clock.Clock
+ 
+ 	// stop is closed once the listener stops (stopPulling): the loop sends no fetch after it.
+-	// owed is held while the engine owes a record: from the count of a batch until every message
+-	// it observed is recorded, a batch whose commit could not be made included, or until its hold
+-	// of the count ends (owes, settleOwed). A stop waits for it (drain), and then keeps it, so the
+-	// loop counts no batch after the stop. done is closed once run has returned.
++	// counted is held while a batch is counted and neither recorded and acknowledged nor dropped,
++	// so a stop waits for that batch (drain), and then keeps it, so the loop counts no batch
++	// after the stop. done is closed once run has returned.
+ 	stop      chan struct{}
+ 	stopOnce  sync.Once
+-	owed      chan struct{}
++	counted   chan struct{}
+ 	drainOnce sync.Once
+ 	done      chan struct{}
+ 
+@@ -154,14 +148,10 @@
+ 	outstanding map[string]censusCandidate
+ 	// observed is each sequence the engine observed in its series in a batch it has not seen
+ 	// recorded: a batch whose commit could not be made is delivered again, and is then recorded
+-	// with no second observation, or is recorded by the stop (recordObserved). A sequence leaves
+-	// once a commit of the engine's records it, or once the record shows it classified: by a
+-	// start, a removal pass or the tail rule of this engine, or by another's commit
+-	// (forgetRecorded).
++	// with no second observation. A sequence leaves once its batch's commit records it, or once
++	// the record shows it classified: by a start, a removal pass or the tail rule of this engine,
++	// or by another's commit (forgetRecorded).
+ 	observed map[uint64]struct{}
+-	// owes says the loop holds owed: the engine owes the record of a batch it counted, or of a
+-	// message it observed and has not seen recorded, while it holds the count (settleOwed).
+-	owes bool
+ 	// warned is each step whose failure the engine has logged since it last settled a batch, so
+ 	// a failure that repeats at every fetch is logged once.
+ 	warned map[string]bool
+@@ -172,10 +162,9 @@
+ 	e := &censusFrontier{
+ 		cfg:         cfg,
+ 		observe:     observeCensus,
+-		atLoss:      func() {},
+ 		listClock:   censusListClock(),
+ 		stop:        make(chan struct{}),
+-		owed:        make(chan struct{}, 1),
++		counted:     make(chan struct{}, 1),
+ 		done:        make(chan struct{}),
+ 		outstanding: map[string]censusCandidate{},
+ 		observed:    map[uint64]struct{}{},
+@@ -193,8 +182,7 @@
+ // counts each batch it is handed (count), until a fetch says the census must be opened again. A
+ // fetch takes no context: it returns within a third of the durable's PinnedTTL and a second, and
+ // the loop checks for the stop when it has returned, so a batch fetched across the stop is left
+-// uncounted for the next holder. Once the listener stops, run records what the engine observed
+-// and has not seen recorded before it returns (recordObserved).
++// uncounted for the next holder.
+ func (e *censusFrontier) run(ctx context.Context, series *streamCensusSeries) {
+ 	defer close(e.done)
+ 	defer func() {
+@@ -206,13 +194,12 @@
+ 	for !e.stopping(ctx) {
+ 		if !e.open(ctx) {
+ 			if !e.pause(ctx, e.cfg.retryWait) {
+-				break
++				return
+ 			}
+ 			continue
+ 		}
+ 		e.pullBatches(ctx)
+ 	}
+-	e.recordObserved(ctx)
+ }
+ 
+ // stopPulling has the loop send no fetch from here on. It waits for nothing.
+@@ -220,22 +207,19 @@
+ 	e.stopOnce.Do(func() { close(e.stop) })
+ }
+ 
+-// drain stops the loop's pulling and waits until the engine owes no record (owed): a batch it
+-// counted before the stop is committed and acknowledged, and the messages of a batch whose commit
+-// could not be made, which the server has not delivered again, are recorded once the loop has
+-// stopped (recordObserved), so the next holder counts none of them. The wait has no deadline of its
+-// own: it ends once that record lands, once the engine's hold of the count ends by its pin rule,
+-// after which the next holder counts those messages again, or once run has returned; past that,
+-// only the end of the process ends it. Where the engine owes nothing it returns at once and waits
+-// for no fetch in flight, which holds nothing counted and whose messages the loop leaves
+-// unacknowledged; where it owes a record, the loop makes it once that fetch has returned. Only the
+-// first call waits.
+-func (e *censusFrontier) drain() {
++// drain stops the loop's pulling and waits, within ctx, until the engine holds no batch it has
++// counted: one it counted before the stop is committed and acknowledged first, so the next holder
++// counts none of it. It does not wait for a fetch in flight, which holds nothing counted, and
++// whose messages the loop leaves unacknowledged when it returns. It logs a WARN when ctx ends
++// first; the batch then counts again through the next holder. Only the first call waits.
++func (e *censusFrontier) drain(ctx context.Context) {
+ 	e.stopPulling()
+ 	e.drainOnce.Do(func() {
+ 		select {
+-		case e.owed <- struct{}{}:
++		case e.counted <- struct{}{}:
+ 		case <-e.done:
++		case <-ctx.Done():
++			e.cfg.logger.Warn("the census still holds a batch it counted at shutdown; the next holder counts that batch again")
+ 		}
+ 	})
+ }
+@@ -296,8 +280,7 @@
+ }
+ 
+ // open reads the census record and the census durable before it creates either, and opens the
+-// engine's pull. It first gives up any hold of the count (lose), since the pull it opens carries
+-// no pin id yet. A record that names another stream than the one the census reads is no record
++// engine's pull. A record that names another stream than the one the census reads is no record
+ // of this one (ofThisStream). With no record and no durable it writes a new baseline and only then
+ // makes the durable (newBaseline); with a record and no durable, as a start that ended between the
+ // two leaves them, it makes the durable, whose messages at or below the record's frontier then come
+@@ -305,7 +288,6 @@
+ // server pins starts a new count at its start rule, so nothing is written here. It reports false,
+ // having logged why, where a read, the baseline, the make or the pull's open failed.
+ func (e *censusFrontier) open(ctx context.Context) bool {
+-	e.lose("the census opens its durable again")
+ 	read, err := e.readRecord(ctx)
+ 	if err != nil {
+ 		e.warn("read the census record", err)
+@@ -343,7 +325,7 @@
+ 		e.warn("open the census durable's pull", err)
+ 		return false
+ 	}
+-	e.pull, e.reopen = pull, false
++	e.pull, e.reopen, e.pin, e.started = pull, false, "", false
+ 	return true
+ }
+ 
+@@ -501,17 +483,12 @@
+ 	}
+ }
+ 
+-// lose records that this listener no longer holds the count, logging why once for each hold. The
+-// floor counting forgets its hold at once (atLoss), so the listener serves no position sample from
+-// here on, though the totals of the committed checkpoint stay served; and the engine owes no record
+-// any more (settleOwed): a batch it observed and has not recorded is the next holder's to count.
++// lose records that this listener no longer holds the count, logging why once for each hold.
+ func (e *censusFrontier) lose(why string) {
+ 	if e.pin != "" {
+ 		e.cfg.logger.Info("the census no longer holds the count", slog.String("pin_id", e.pin), slog.String("reason", why))
+ 	}
+ 	e.pin, e.started = "", false
+-	e.atLoss()
+-	e.settleOwed()
+ }
+ 
+ // listDue reports whether a list tick is owed before the next fetch: the engine has read the
+@@ -535,9 +512,8 @@
+ // a durable the read leaves out stays until its own info answers that the server holds none. The
+ // read's entry of the census durable is that durable's info, so it sets
+ // envoy_stream_census_pending too. A read that answered arms the next one a list interval later on
+-// listClock, and runs atListRead with the selections it read, whose removal pass or tail rule can
+-// record the last message the engine owed (settleOwed). A read that failed leaves the durables as
+-// they were, counts no read, and is made again before the next fetch.
++// listClock, and runs atListRead with the selections it read. A read that failed leaves the
++// durables as they were, counts no read, and is made again before the next fetch.
+ func (e *censusFrontier) listTick(ctx context.Context) {
+ 	listCtx, cancel := e.within(ctx)
+ 	list, err := e.cfg.consumers.ListConsumers(listCtx)
+@@ -565,7 +541,6 @@
+ 	}
+ 	e.listed, e.listOwed, e.listTimer = true, false, e.listClock.NewTimer(e.cfg.listInterval)
+ 	e.atListRead(ctx, list)
+-	e.settleOwed()
+ }
+ 
+ // classifyAtListRead is what a listener that holds a pin id runs at each read of the consumer
+@@ -697,10 +672,8 @@
+ //     census-after-commit; and only then is the batch acknowledged.
+ //
+ // Each end is reported as census-batch-settled. A stop waits for a batch from its count to its
+-// acknowledgement, or, where its commit could not be made, until the stop records it (drain,
+-// recordObserved); a batch not yet counted when the stop comes is left.
++// acknowledgement (drain), and a batch not yet counted when the stop comes is left.
+ func (e *censusFrontier) count(ctx context.Context, fetched []bus.CensusMessage, began time.Time) {
+-	defer e.settleOwed()
+ 	batch := censusBatch(fetched)
+ 	pin := batch[len(batch)-1].PinID
+ 	report := observedCensus{FirstSeq: batch[0].Sequence, LastSeq: batch[len(batch)-1].Sequence}
+@@ -790,6 +763,7 @@
+ 		settle(censusEndLeft)
+ 		return
+ 	}
++	defer func() { <-e.counted }()
+ 	e.series.observe(fresh)
+ 	for _, sequence := range sequences {
+ 		e.observed[sequence] = struct{}{}
+@@ -824,19 +798,15 @@
+ 	return kept
+ }
+ 
+-// holdCounted takes owed, which a counted batch keeps until it is recorded and acknowledged or
+-// the hold of the count ends, and keeps holding it where the engine owes a record already; it
+-// reports false where the listener stops first: the batch is then not counted.
++// holdCounted takes the hold a counted batch keeps until it is acknowledged or dropped
++// (censusFrontier.counted), and reports false where the listener stops first: the batch is then
++// not counted.
+ func (e *censusFrontier) holdCounted(ctx context.Context) bool {
+ 	if e.stopping(ctx) {
+ 		return false
+ 	}
+-	if e.owes {
+-		return true
+-	}
+ 	select {
+-	case e.owed <- struct{}{}:
+-		e.owes = true
++	case e.counted <- struct{}{}:
+ 		return true
+ 	case <-e.stop:
+ 		return false
+@@ -845,63 +815,6 @@
+ 	}
+ }
+ 
+-// settleOwed has the loop hold owed while the engine owes a record, and only then: while it holds
+-// the count and a message it observed is unrecorded, as after a batch whose commit could not be
+-// made, or a pin gained again over such a batch. A drain waiting for owed returns once the loop lets
+-// it go. A drain that holds it already has returned, and the loop takes it no more.
+-func (e *censusFrontier) settleOwed() {
+-	owes := e.pin != "" && len(e.observed) > 0
+-	switch {
+-	case owes && !e.owes:
+-		select {
+-		case e.owed <- struct{}{}:
+-			e.owes = true
+-		default:
+-		}
+-	case !owes && e.owes:
+-		<-e.owed
+-		e.owes = false
+-	}
+-}
+-
+-// recordObserved records, once the loop has stopped (drain), every message the engine observed
+-// and has not seen recorded: those of a batch whose commit could not be made, which the server
+-// has not delivered again. It commits their sequences as one batch through record, on the record
+-// the engine holds, with the read back of a send whose answer was lost and the start rule where
+-// another writer moved the record, and observes none of them again; their messages stay
+-// unacknowledged and come again at or below the frontier, counting nothing. A try that could not
+-// be made is made again after the engine's retry wait, unless a read of the durable's info then
+-// finds another pinned client. It ends once that record lands, once the engine no longer holds
+-// the count by that pin rule or at a refused commit's (lose), once the durable is gone (reopen),
+-// or once ctx ends, which no step of the listener's stop before the drain returns does.
+-func (e *censusFrontier) recordObserved(ctx context.Context) {
+-	e.settleOwed()
+-	if !e.owes {
+-		return
+-	}
+-	for e.owes && !e.reopen && ctx.Err() == nil {
+-		sequences := slices.Sorted(maps.Keys(e.observed))
+-		switch e.record(ctx, e.pin, sequences) {
+-		case censusEndAcknowledged, censusEndRecordedInNewCount:
+-			for _, sequence := range sequences {
+-				delete(e.observed, sequence)
+-			}
+-			e.calm()
+-		case censusEndLeft:
+-			if clock.Real().Sleep(ctx, e.cfg.retryWait) == nil {
+-				if info, err := e.info(ctx); err == nil && info.PinnedClientID != e.pin {
+-					e.lose("the durable's pinned client was another while the stopping census recorded what it observed")
+-				}
+-			}
+-		}
+-		e.settleOwed()
+-	}
+-	if len(e.observed) > 0 {
+-		e.cfg.logger.Warn("the stopping census did not record every message it observed before its hold of the count ended; the next holder counts those messages again",
+-			slog.Int("messages", len(e.observed)))
+-	}
+-}
+-
+ // acknowledge acknowledges message on the census durable. One the server does not take is
+ // delivered again once the durable's AckWait has passed, at or below the frontier and on no list,
+ // so it counts nothing then and is acknowledged again.
+--- a/packages/envoy/cmd/listener/census_store.go
++++ b/packages/envoy/cmd/listener/census_store.go
+@@ -33,9 +33,8 @@
+ 	// carry its commit and its acknowledgements (drain).
+ 	frontier *censusFrontier
+ 	// floor is the floor counting (floor_count.go), which the engine runs at each of its reads of
+-	// the consumer list, after the census's own classification, and releases each time it stops
+-	// holding the count (censusFrontier.atLoss), and whose series openOnceGranted registers beside
+-	// the census's.
++	// the consumer list, after the census's own classification, and whose series openOnceGranted
++	// registers beside the census's.
+ 	floor *floorCounter
+ 	// delivery is the listener's session delivery, whose grant to the session consumers' calls the
+ 	// open waits for (openOnceGranted).
+@@ -121,7 +120,6 @@
+ 		classify(ctx, list)
+ 		c.floor.tick(ctx, c.frontier.pin, list)
+ 	}
+-	c.frontier.atLoss = c.floor.release
+ 	observeCensusStore(store)
+ 	client.AddDisconnectHook(store.Disconnected)
+ 	client.AddReconnectHook(censusStoreMoveHook(store, logger))
+@@ -218,19 +216,16 @@
+ 	c.frontier.stopPulling()
+ }
+ 
+-// drain waits for the census to record what it owes before the stop (censusFrontier.drain): a batch
+-// it counted, committed and acknowledged, and the messages of one whose commit could not be made,
+-// so the listener that takes the count next counts none of them. The wait has no deadline of its
+-// own and ends once that record lands, once the census no longer holds the count, or with the
+-// process. A shutdown calls it before it drains the session-consumer connection, which carries the
+-// batch's acknowledgements, and before the main client's drain and the store's retirement
+-// (stopWatch), which carry its commits and end the engine's context. A nil store, an edge
+-// listener's, drains nothing.
+-func (c *censusStore) drain() {
++// drain waits, within ctx, for the census to commit and acknowledge a batch it counted before
++// the stop (censusFrontier.drain), so the listener that takes the count next counts none of it.
++// A shutdown calls it before it drains the session-consumer connection, which carries the
++// batch's acknowledgements, and before the main client's drain, which carries its commit. A nil
++// store, an edge listener's, drains nothing.
++func (c *censusStore) drain(ctx context.Context) {
+ 	if c == nil {
+ 		return
+ 	}
+-	c.frontier.drain()
++	c.frontier.drain(ctx)
+ }
+ 
+ // stopWatch retires the store for a shutdown, before the main client's drain, whose drain hook
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -2869,17 +2869,15 @@
+ // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
+ // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
+ const (
+-	// stopHTTPGrace bounds the first part of the stop: eight waits run under the one context it
++	// stopHTTPGrace bounds the first part of the stop: nine waits run under the one context it
+ 	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
+ 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
+-	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain, the
++	// HTTP server's shutdown, the consumer deletes still in flight, the census's commit and
++	// acknowledgement of a batch it counted (censusStore.drain), the session-consumer drain, the
+ 	// wait for a self-health rebuild still running (loops.monitorDone), the wait for each KV
+ 	// bucket pass still running (loops.kvLoopsDone) and the wait for role handovers
+ 	// (roleKeepGuards.await). The last three are the ones that most plausibly spend it on a loaded
+-	// node, so whoever sizes this number reads them too. The census's wait for its record
+-	// (censusStore.drain), between the consumer deletes and the session-consumer drain, is not
+-	// bounded by it: it takes milliseconds where nothing fails, and stopListener names how else it
+-	// ends.
++	// node, so whoever sizes this number reads them too.
+ 	stopHTTPGrace = 10 * time.Second
+ 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
+ 	stopLaneDrain = 3 * time.Second
+@@ -2942,10 +2940,8 @@
+ 		parts.stopWakes()
+ 	}
+ 	// The census sends no fetch from here on. A fetch in flight takes no context and returns
+-	// within a third of the durable's PinnedTTL and a second: it holds nothing the census counted,
+-	// the batch it returns is left for the next holder, and nothing below waits for it unless the
+-	// census owes the record of a batch whose commit could not be made, which it makes once that
+-	// fetch has returned (censusStore.drain).
++	// within a third of the durable's PinnedTTL and a second, so nothing below waits for it: it
++	// holds nothing the census counted, and the batch it returns is left for the next holder.
+ 	parts.census.stopCounting()
+ 	parts.handovers.end()
+ 
+@@ -2982,16 +2978,11 @@
+ 	// consumer for the sweep, and one started after the drain below would reach a closed
+ 	// connection.
+ 	parts.delivery.awaitDeletes(shutdownCtx)
+-	// The census records what it owes before the connections that carry its acknowledgements and
+-	// its commits drain: a batch it counted before the stop is committed and acknowledged, and the
+-	// messages of a batch whose commit could not be made are recorded, so the listener that takes
+-	// the count next counts none of them. The wait is not bounded by the HTTP stop's budget. It
+-	// ends once that record lands; once the census no longer holds the count, by the pin rule it
+-	// already keeps, as after a pause longer than the pin or a move of the census consumer's
+-	// leader, where the next holder counts those messages again; or when the platform kills the
+-	// process. The steps after it share what is left of the budget, so a long wait leaves them
+-	// less.
+-	parts.census.drain()
++	// A batch the census counted before the stop is committed and acknowledged before the
++	// connections that carry its acknowledgements and its commit drain, so the listener that takes
++	// the count next counts none of it. It waits within what is left of the HTTP stop's budget;
++	// past it the stop goes on, and that batch counts again through the next holder.
++	parts.census.drain(shutdownCtx)
+ 	// The session-consumer connection carries the consumer calls registrations make, which the HTTP
+ 	// server has stopped serving, the relays' acks and the census's, which its drain lets reach the
+ 	// server, within what is left of the HTTP stop's budget.
+--- a/packages/envoy/cmd/listener/census_frontier_test.go
++++ b/packages/envoy/cmd/listener/census_frontier_test.go
+@@ -426,7 +426,7 @@
+ // recorded, and its goroutine ends.
+ func (h *censusHolder) stop(t *testing.T) {
+ 	t.Helper()
+-	h.engine.drain()
++	h.engine.drain(testwait.Context(t))
+ 	h.end(t)
+ }
+ 
