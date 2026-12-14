@@ -1448,6 +1448,9 @@ type doneByChecksGitHub struct {
 	pulls  map[int]*doneByChecksPullRequest
 	opened []int
 	runs   map[string][]map[string]any // check runs by head SHA
+	// pullReviews is the reviews of the pull requests, which the daemon's review submission lists
+	// and creates.
+	pullReviews githubReviews
 }
 
 type doneByChecksGitHubOptions struct {
@@ -1500,6 +1503,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/pulls/{number}", g.pullRequestRoute)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
+	routes.HandleFunc("POST "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
@@ -1710,17 +1714,13 @@ func (g *doneByChecksGitHub) pullCommits(w http.ResponseWriter, r *http.Request)
 	}}})
 }
 
+// reviews lists and creates the reviews of a pull request GitHub holds (githubReviews).
 func (g *doneByChecksGitHub) reviews(w http.ResponseWriter, r *http.Request) {
-	pull, held := g.thePullRequest(r)
-	if !held {
+	if _, held := g.thePullRequest(r); !held {
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	if pull.rigReview != nil {
-		g.write(w, http.StatusOK, []githubReview{*pull.rigReview})
-		return
-	}
-	g.write(w, http.StatusOK, []any{})
+	g.pullReviews.serve(w, r)
 }
 
 // commitPulls is the pull requests GitHub associates with a commit: each pull request whose head

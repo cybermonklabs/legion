@@ -20,33 +20,33 @@ import (
 )
 
 // roundNewsHead is the commit the reviewer's own deciding review read in these cases
-// (record.PhaseRow.ReviewedHead): a head as a Legion footer names one.
+// (record.PhaseRow.ReviewedHead): a full head, as the daemon records one.
 const roundNewsHead = "89abcdef0123456789abcdef0123456789abcdef"
 
 // wantRoundLast fails the test unless task is own (where own is not empty), a blank line, the news
-// of the spec from version 4 to 5, and then round: the two sentences of the reviewer's round once,
-// and last, where the reviewer's prompt reads them.
+// of the spec from version 4 to 5, and then round: the sentence of the reviewer's round once, and
+// last, where the reviewer's prompt reads it.
 func wantRoundLast(t *testing.T, what, task, own, round string) {
 	t.Helper()
-	body, sentences, named := reviewround.Split(task)
-	if !named || sentences != round || strings.Count(task, reviewround.CommitLabel) != 1 || strings.Count(task, reviewround.EntryLabel) != 1 {
-		t.Fatalf("%s = %q, want it to end with the round's two sentences %q, once", what, task, round)
+	body, sentence, named := reviewround.Split(task)
+	if !named || sentence != round || strings.Count(task, reviewround.CommitLabel) != 1 {
+		t.Fatalf("%s = %q, want it to end with the round's sentence %q, once", what, task, round)
 	}
 	if own != "" && !strings.HasPrefix(body, own+"\n\n") {
 		t.Fatalf("%s = %q, want the start's own text, then a blank line, before the news", what, task)
 	}
 	if !strings.Contains(body, "version 5, since version 4, which your phase last took") || !strings.Contains(body, `"Design" changed`) {
-		t.Fatalf("%s = %q, want the spec's news from version 4 to 5 before the round's two sentences", what, task)
+		t.Fatalf("%s = %q, want the spec's news from version 4 to 5 before the round's sentence", what, task)
 	}
 }
 
-// A reviewer's task ends with the daemon's two sentences of its review round, which its prompt
-// reads as the task's last two: the commit its own newest deciding review read and the entry of
-// its round (reviewround.Sentences). A reviewer's start that carries news of the approved design,
-// from a task the queue named (record.SuperviseRequest.RoundNamed), is rendered with the news
-// between the start's own text and those two sentences, at the start and at the send of the held
-// task again (renderNews), so the reviewer still reads its commit and its entry.
-func TestAReviewersStartThatCarriesNewsKeepsTheRoundsTwoSentencesLast(t *testing.T) {
+// A reviewer's task ends with the daemon's sentence of its review round, which its prompt reads as
+// the task's last: the commit its own newest deciding review read (reviewround.RoundSentence). A
+// reviewer's start that carries news of the approved design, from a task the queue named
+// (record.SuperviseRequest.RoundNamed), is rendered with the news between the start's own text and
+// that sentence, at the start and at the send of the held task again (renderNews), so the reviewer
+// still reads its commit.
+func TestAReviewersStartThatCarriesNewsKeepsTheRoundsSentenceLast(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	reviewed := r.member(reconcileChild, reconcileRoot, phase.Reviewing)
@@ -78,10 +78,10 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsTwoSentencesLast(t *testing
 }
 
 // A start of the reviewer queued for news alone carries no task, so no queue named its round, and
-// the claim's send would give it the two sentences naming no commit and no entry, though the record
-// holds both. The start executor reads the selected run instead (workflow.RoundTask): its reviewed
-// commit, or `none` where it holds none, and its entry. The delivery carries those sentences after
-// the news as already named, so its send adds no second pair (supervise's Delivery.message).
+// the claim's send would give it the sentence naming no commit, though the record holds one. The
+// start executor reads the selected run instead (workflow.RoundTask): its reviewed commit, or `none`
+// where it holds none. The delivery carries that sentence after the news as already named, so its
+// send adds no second one (supervise's Delivery.message).
 func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -121,8 +121,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 						run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 						return err
 					}
-					row.Decision = &record.ReviewDecision{State: "changes_requested", Head: tc.reviewed,
-						Body: "Changes needed." + legionEntryFooter("ses-reviewer", tc.reviewed, 2)}
+					row.Decision = &record.ReviewDecision{State: "changes_requested", Head: tc.reviewed, Body: "Changes needed."}
 				}
 				if err := r.records.PutPhase(r.ctx, tx, row); err != nil {
 					return err
@@ -218,11 +217,11 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 
 // wantCommitSentenceLast fails the test unless task is own (where own is not empty) and a blank
 // line, then the news of the spec from version 4 to 5, and then sentence, the review step's one
-// sentence of its commit, once and last, where the step's prompt reads it, with no entry named.
+// sentence of its commit, once and last, where the step's prompt reads it.
 func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	t.Helper()
-	if !strings.HasSuffix(task, sentence) || strings.Count(task, reviewround.CommitLabel) != 1 || strings.Contains(task, reviewround.EntryLabel) {
-		t.Fatalf("%s = %q, want it to end with the step's one sentence %q, once, after the news, and to name no entry", what, task, sentence)
+	if !strings.HasSuffix(task, sentence) || strings.Count(task, reviewround.CommitLabel) != 1 {
+		t.Fatalf("%s = %q, want it to end with the step's one sentence %q, once, after the news", what, task, sentence)
 	}
 	body := strings.TrimSuffix(task, sentence)
 	if own != "" && !strings.HasPrefix(body, own+"\n\n") {
@@ -240,9 +239,8 @@ func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 // start's own text and that sentence, at the start and at the send of the held task again
 // (renderNews), so the sentence stays last.
 //
-// Its control is Split reading the reviewer's two sentences alone, with its branch that reads the
-// one sentence removed: the render then keeps the task whole, the news comes after the sentence,
-// and the start's task fails wantCommitSentenceLast.
+// Its control is Split reading no sentence: the render then keeps the task whole, the news comes
+// after the sentence, and the start's task fails wantCommitSentenceLast.
 func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -278,10 +276,9 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 // so no line of it is that sentence standing alone; where the row holds no commit, the task is the
 // news alone. The delivery says the task is named either way, so its send adds nothing.
 //
-// Its control is Split reading the reviewer's two sentences alone, with its branch that reads the
-// one sentence removed: the render then keeps the named task, the sentence alone, whole, and the
-// task is that sentence on a line of its own, a blank line and the news, so the row with a reviewed
-// commit fails.
+// Its control is Split reading no sentence: the render then keeps the named task, the sentence
+// alone, whole, and the task is that sentence on a line of its own, a blank line and the news, so
+// the row with a reviewed commit fails.
 func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
