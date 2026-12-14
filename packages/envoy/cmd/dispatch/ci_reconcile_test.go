@@ -131,6 +131,29 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 			t.Fatalf("%s: CI verification = %s, want only the exact stored decimal strings", version, body)
 		}
 	}
+	// The process's own reader (busCIRecords) keeps a read that failed apart from an absent
+	// record: a record that does not decode answers 500, and a head with no record 404.
+	broken := strings.Repeat("b", 40)
+	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
+		t.Fatalf("seed a CI head record that does not decode: %v", err)
+	}
+	for _, row := range []struct {
+		sha    string
+		status int
+		code   string
+	}{
+		{broken, http.StatusInternalServerError, "INTERNAL"},
+		{strings.Repeat("c", 40), http.StatusNotFound, "NOT_FOUND"},
+	} {
+		path := "/api/v1/ci-verification?issue=" + issue + "&owner=acme&repo=widgets&number=17&sha=" + row.sha
+		body := process.call(t, http.MethodGet, path, "", row.status)
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(body, &refusal); err != nil || refusal.Code != row.code {
+			t.Fatalf("CI verification of head %s = %s, want %d %s", row.sha, body, row.status, row.code)
+		}
+	}
 }
 
 // ciStateBucket binds the CI state bucket on the test's NATS at natsURL.
