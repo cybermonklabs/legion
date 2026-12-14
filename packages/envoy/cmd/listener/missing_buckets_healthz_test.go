@@ -103,6 +103,11 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	if err := bustest.Provision(client.Conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
 	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 		t.Fatalf("delete the role bucket: %v", err)
 	}
@@ -111,7 +116,7 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	}
 	missing := &missingBuckets{}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, caches: []listenerCache{
+	state.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, sessions: sessions, caches: []listenerCache{
 		{name: "interest", cache: pingStreamGone{}, buckets: []string{bus.InterestBucket, bus.RoleClaimBucket}, missing: missing},
 	}})
 	recorder := httptest.NewRecorder()
@@ -154,6 +159,11 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 	if err := bustest.Provision(client.Conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
 	if err := client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
@@ -161,7 +171,7 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 	answer := func(bucket string) (int, string, []string) {
 		missing := &missingBuckets{}
 		var state atomic.Pointer[listenerDeps]
-		state.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, caches: []listenerCache{
+		state.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, sessions: sessions, caches: []listenerCache{
 			{name: "session", cache: watchEnded{err: ended}, buckets: []string{bucket}, missing: missing},
 		}})
 		recorder := httptest.NewRecorder()

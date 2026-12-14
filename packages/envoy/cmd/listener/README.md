@@ -265,6 +265,13 @@ The listener state bucket's grant refusal ends nothing either: the pod delivers 
   Once the pod has been ready, a later read of the copy (after a reconnect, a scan that timed out, or a copy past its stale bound) leaves it ready, and the routes that need the copy answer their own `503` `refilling` meanwhile:
   readiness that followed the copy at all times would turn a NATS blip, which makes every pod of the machine read its buckets again at once, into a Service with no endpoints, and every route would fail, not only the list.
 
+- `503 {"status":"waiting","missing_buckets":[…]}`:
+  While the start waits for a required copied bucket that a read found missing (`envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_ci_state` beside the GitHub webhook route; never `envoy_known_sessions`, which no start waits for).
+  No listener creates a bucket it copies, so the pod stays here, up, until the operator creates the bucket (`envoy-infra buckets create`, named in `error`); the same process then continues its start.
+  Every `/v1` route answers `503` meanwhile, and so does every webhook route, except while the start waits again because the interest or session registry's open found its bucket deleted after the first wait: the webhook routes are open by then (`openExisting`).
+  A wait again at the CI store's open, which comes before the webhook routes open, keeps them shut.
+  On ECS the container health check reads `/healthz` and replaces the task meanwhile; its replacement waits the same way.
+
 - `200 {"status":"healthy","role":"active",…}`:
   The pod receives the durable.
   The body carries the durable's lag, `num_pending` and `num_ack_pending`.
@@ -279,6 +286,11 @@ The listener state bucket's grant refusal ends nothing either: the pod delivers 
   `role` is `standby` and `receive` says what it waits for (`preparing the durable`, or `waiting for another subscriber's push binding to end`);
   when its reads, creations, corrections or subscribes of the durable fail, `error` is `durable consumer unavailable: <failure>` and `receive_failing_ms` how long it has failed.
   It stays `200`, as a standby does, so a readiness probe keeps it in service.
+
+- `200 {"status":"degraded","missing_buckets":[…]}`:
+  A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
+  The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
+  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing and no route answers `503` for it (`session.KnownSessions.RecordWithin`), but a registration is answered `200` with a warning that its principal is not recorded, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
