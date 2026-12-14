@@ -1964,7 +1964,7 @@ st_drive() {
   local server_binary_sha256=""
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
   local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites=""
-  local min_ms_per_block=0.687 min_blocks=1000
+  local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -2000,6 +2000,8 @@ st_drive() {
       --witness-sites) witness_sites=${2:-}; st_value "$1" "$witness_sites"; shift 2 ;;
       --min-ms-per-block) min_ms_per_block=${2:-}; st_value "$1" "$min_ms_per_block"; shift 2 ;;
       --min-blocks) min_blocks=${2:-}; st_value "$1" "$min_blocks"; shift 2 ;;
+      --main-server-binary) main_binary=${2:-}; st_value "$1" "$main_binary"; shift 2 ;;
+      --main-server-commit) main_commit=${2:-}; st_value "$1" "$main_commit"; shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
@@ -2023,6 +2025,13 @@ st_drive() {
   fi
   # A diagnostic drive counts for no check: it times the sites it names, each alone, under the load.
   [[ -z "$witness_sites" || -n "$diagnostic" ]] || st_refuse "--witness-sites needs --diagnostic"
+  # A diagnostic times the warm comment-list read at main's server too, after its window, from a
+  # build of main's commit (st_comment_list_speed).
+  if [[ -n "$main_binary$main_commit" ]]; then
+    [[ -n "$diagnostic" ]] || st_refuse "--main-server-binary and --main-server-commit need --diagnostic"
+    [[ -n "$main_binary" && -n "$main_commit" ]] ||
+      st_refuse "--main-server-binary and --main-server-commit go together"
+  fi
   # A run is compared with a run (--match-run) or, where none stands for one, with an expected
   # environment (--match-manifest, short-transactions.ts expected-environment); never both.
   [[ -z "$match" || -z "$match_manifest" ]] || st_refuse "--match-run and --match-manifest each name what the run must match: give one"
@@ -2041,6 +2050,8 @@ st_drive() {
   [[ -z "$listener" ]] || st_executable --listener-binary "$listener"
   [[ -z "$oidc_issuer" ]] || st_executable --oidc-issuer-binary "$oidc_issuer"
   [[ -z "$r3" ]] || st_executable --r3-reader "$r3"
+  [[ -z "$main_binary" ]] || st_executable --main-server-binary "$main_binary"
+  [[ -z "$main_commit" ]] || st_commit --main-server-commit "$main_commit"
   if [[ -z "$st_case" ]]; then
     [[ "$expect" == baseline || "$expect" == head || "$expect" == none ]] ||
       st_refuse "--expect must be baseline, head or none"
@@ -2691,6 +2702,7 @@ st_drive_window() {
   ST_CAPTURE_DATABASE="$admin_conninfo" bun "$st_ts" capture remove --database-env ST_CAPTURE_DATABASE \
     --record "$st_out/capture.json" >>"$st_out/logs/capture.log" 2>&1 ||
     st_log "the write capture was not removed whole (capture.json, logs/capture.log)"
+  [[ -z "$diagnostic" ]] || st_comment_list_speed
   st_copy_server_logs
   st_rollback_rows "$admin_conninfo"
   st_stop_pid "$st_stub_pid"
@@ -2814,6 +2826,44 @@ st_post_window_cases() {
     >"$st_out/logs/search-exclusion.log" 2>&1 ||
     st_log "the search-exclusion case ended in an error or at its ${search_s} s bound (logs/search-exclusion.log); the summary finds no search-exclusion.json"
   post_window_end_us="$(st_now_us)"
+}
+
+# st_comment_list_speed: a diagnostic's timing of the warm comment-list read at the head's server
+# and at main's, inside st_drive, whose locals it reads, once the measured server has stopped and
+# the write capture is off, so its reads and the comments it writes fall in no judged span and on
+# no capture (short-transactions.ts comment-list-speed, comment-list-speed.json). Both servers are
+# booted through the second boots' program on the run's database: this drive's binary and main's
+# (--main-server-binary, built from --main-server-commit). Their logs, comment-list-head.log and
+# comment-list-main.log, are neither R3 sources nor boots of the server under test. A drive given
+# no main build records nothing, and the summary names the measurement missing; the summary
+# reports it and counts it for nothing, so a failure here stops nothing.
+st_comment_list_speed() {
+  local limit name
+  if [[ -z "$main_binary" ]]; then
+    st_log "no --main-server-binary: the comment-list read is not timed against main (the summary names it missing)"
+    return 0
+  fi
+  limit="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" --key comment_list_s)" ||
+    st_die "could not read the comment-list measurement's bound"
+  [[ -f "$st_work/second-boot.sh" ]] || st_write_boot_script "$st_work/second-boot.sh"
+  st_log "the comment-list read is timed at the head's server and at main's (logs/comment-list-speed.log, comment-list-speed.json)"
+  ST_AGENT_TOKEN="$baseline_token" ST_SPEED_ADMIN="$admin_conninfo" ST_SPEED_STATS="$stats_conninfo" \
+    ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
+    ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
+    ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
+    ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
+    ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
+    timeout --signal=TERM --kill-after=60 "${limit}s" bun "$st_ts" comment-list-speed \
+    --boot-script "$st_work/second-boot.sh" --head-commit "$commit" \
+    --main-binary "$main_binary" --main-commit "$main_commit" --token-env ST_AGENT_TOKEN \
+    --admin-env ST_SPEED_ADMIN --stats-env ST_SPEED_STATS --database "$database" \
+    --fixture "$fixture_json" --out "$st_out/comment-list-speed.json" \
+    >"$st_out/logs/comment-list-speed.log" 2>&1 ||
+    st_log "the comment-list measurement fell short, failed or reached its ${limit} s bound (logs/comment-list-speed.log); the summary names what it lacks"
+  for name in comment-list-head comment-list-main; do
+    [[ ! -f "$baseline_work/logs/$name.log" ]] || cp "$baseline_work/logs/$name.log" "$st_out/logs/$name.log" ||
+      st_die "could not keep logs/$name.log"
+  done
 }
 
 # st_r3_drive_readings READER COLD_FROM COLD_TO FROM TO [POST_FROM POST_TO]: records every

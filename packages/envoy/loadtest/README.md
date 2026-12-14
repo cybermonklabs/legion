@@ -5621,6 +5621,33 @@ meaning by the analysis's own rule (its evidence line's initiating search or `ca
 missing or unusable catalog, or two transactions that could each be a search's own, leaves it
 unproven.
 
+A diagnostic also times the warm comment-list read at the head's server and at main's
+(`short-transactions.ts comment-list-speed`, `comment-list-speed.json`; `short-transactions.sh
+st_comment_list_speed`), once the measured server has stopped and the write capture is off, so
+nothing it reads or writes falls in a judged span. The launcher builds main's server from
+`--main-commit` (fa8e4e6e by default) in the same Job, and the drive takes it as
+`--main-server-binary` and `--main-server-commit`. Both servers boot a second time on the run's
+database, each checked to serve its own commit, and read the same rows under the same cache: main's
+build accepts the head's database, since its migration runner judges only the versions it has a
+file of (`pgmigrate.Reconcile`) and every migration the head holds past main's only widens the
+schema, the rule a rolling release already keeps (`cmd/dispatch/README.md`, "A migration must
+leave the release before it able to read and write the schema"). A second restored copy for main
+would read rows the measured window never wrote, under another cache. Once each boot's warm-up of
+its comment lists has logged its end (600 s at most), the issue with the most comments and the
+issue at the median are read as the web app sends the read (its session cookie,
+`Dispatch-Trees: 1`, gzip), once at each server to keep the list, then in three forms, the two
+servers in turn: the read after one comment written through the head's server (40 rounds), which
+builds the list from the one kept (`updateCommentList`), the path the fix changes; the web app's
+revalidation with the ETag it holds, a 304 (200 rounds); and a read without the tag, the kept
+answer (200 rounds). Each read's median, p90 and statements per read (each top-level statement's
+median calls in `pg_stat_statements` around the read, so a server loop's statement beside a few
+reads counts for none) are kept per list and server, with round trips per read (one a statement,
+since the read path sends no batch) and the head/main ratio. The summary reports them under
+`comment_list_speed`, the read after a write first, and flags each form whose median the head
+reads more than 1.2 times main's on the large list; it counts them for nothing. The timed reads
+have a bound of their own (1200 s), and the step's whole bound (`comment_list_s` of
+`post-window-bounds`) is in the diagnostic Job's deadline.
+
 The storage gate stops a drive in its first minutes: the embedding commit's time per block read,
 taken from `pg_stat_statements` alone as the analysis takes it, must be no faster than
 `--min-ms-per-block` (0.687) over at least `--min-blocks` (1000) blocks. The cold phase's pair
@@ -5639,7 +5666,8 @@ due passed its bound ...`), which is neither.
 Each boot of a drive must take `DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms` before any work: the
 first boot and the measured boot are checked as they listen (`transaction-evidence --log`), and
 the drive refuses at once; a second boot that listens without its `dispatch: transaction evidence
-threshold` line fails its site. The second boots that run under the test hooks hold the decisions
+threshold` line fails its site. Main's boot for the comment-list timing is no boot of the server
+under test, and main logs no such line. The second boots that run under the test hooks hold the decisions
 step (`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`), whose boot pass read four tables to their end for 70
 to 300 s a boot under the load; `lock-waits.json` names each of them (`decisions_step_held`). The
 measured server, its cold boots and every boot without the hooks (the intake, `backfill-asks`,

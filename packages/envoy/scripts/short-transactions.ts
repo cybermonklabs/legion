@@ -164,6 +164,7 @@ function main(argv: string[]): Promise<number> {
     "lock-wait-budget": runLockWaitBudget,
     "post-window-bounds": runPostWindowBounds,
     "post-window-storage": runPostWindowStorage,
+    "comment-list-speed": runCommentListSpeed,
     capture: runCapture,
     "rollback-rows": runRollbackRows,
     analyze: runAnalyze,
@@ -4293,6 +4294,9 @@ function quantiles(values: number[]): Record<string, number | null> {
  *   request's facts, the checks of one of its heads, or a merge group;
  * - merge-bot-judgement-row: a repository's merge bot judgement marker (merge_bot_judgements),
  *   held the same way;
+ * - watermark-row: an issue's comment-list watermark (comment_watermarks), held `for no key update`
+ *   the same way, the row every write of the list's comments, mentions and deliveries raises at
+ *   its commit (the deferred watermark triggers' upsert, comment_list_mark);
  * - merge-bot-outcome-claim: a repository's merge bot outcome claim key, the hashtext of
  *   `merge_bot_outcome_claims:<repo>` (mergebotstore.outcomeClaimKey), which a bot's claim of the
  *   repository's outcome step holds before its transaction (ClaimOutcomeStep).
@@ -4331,6 +4335,7 @@ type LockKind =
   | "window-checks-row"
   | "window-group-row"
   | "merge-bot-judgement-row"
+  | "watermark-row"
   | "merge-bot-outcome-claim";
 
 /**
@@ -4439,10 +4444,11 @@ const HOLDS: Record<Exclude<LockKind, "cursor" | "claim" | RowLockKind>, HoldSta
  * it, each keyed by its columns' values in order: a Legion project's cursor row
  * (legion_event_cursors), which every write of the project's position locks, and its setting row
  * (legion_settings), each keyed by the project; an issue's row; a merge window pull request's
- * facts and checks rows and a merge group's row; and a repository's merge bot judgement marker.
- * The head's writers take them without waiting and wait for them outside their transaction
- * (legion's lockPosition, writeSetting, awaitPosition; store.HoldStep.AwaitingRows, or a
- * rollback-only probe of a busy insert); the base's wait for them inside it.
+ * facts and checks rows and a merge group's row; a repository's merge bot judgement marker; and
+ * an issue's comment-list watermark, keyed by the issue. The head's writers take them without
+ * waiting and wait for them outside their transaction (legion's lockPosition, writeSetting,
+ * awaitPosition; store.HoldStep.AwaitingRows, or a rollback-only probe of a busy insert); the
+ * base's wait for them inside it.
  */
 type RowLockKind =
   | "legion-position"
@@ -4451,7 +4457,8 @@ type RowLockKind =
   | "window-facts-row"
   | "window-checks-row"
   | "window-group-row"
-  | "merge-bot-judgement-row";
+  | "merge-bot-judgement-row"
+  | "watermark-row";
 const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: string }> = {
   "legion-position": { table: "legion_event_cursors", columns: ["project"], mode: "update" },
   "legion-setting": { table: "legion_settings", columns: ["project"], mode: "update" },
@@ -4472,6 +4479,7 @@ const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: s
     mode: "update",
   },
   "merge-bot-judgement-row": { table: "merge_bot_judgements", columns: ["repo"], mode: "update" },
+  "watermark-row": { table: "comment_watermarks", columns: ["issue_key"], mode: "no key update" },
 };
 
 function isRowLock(lock: LockKind): lock is RowLockKind {
@@ -9909,9 +9917,9 @@ async function runLockWaitBudget(flags: Flags): Promise<number> {
  * (REQUEST_TIMEOUT_MS), each wait for a pass its census reach, each statement log's open and close
  * a reload's 10 s, and a minute's slack. The drive bounds each case by it, the post-window load's
  * reading of its storage by storage_s (it reads again until its pair proves a speed or the load
- * has run a load span's length, durationS) and the load's stop by load_stop_s
- * (short-transactions.sh st_post_window_cases); the launcher adds total_s to a diagnostic Job's
- * deadline.
+ * has run a load span's length, durationS), the load's stop by load_stop_s
+ * (short-transactions.sh st_post_window_cases) and the comment-list measurement by
+ * comment_list_s (st_comment_list_speed); the launcher adds total_s to a diagnostic Job's deadline.
  */
 export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT_DURATION_S) {
   const request = REQUEST_TIMEOUT_MS / 1000;
@@ -9934,13 +9942,22 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
   const storage = durationS + 30 + slack;
   // The load sends nothing once its until file exists and stops once its last request is answered.
   const loadStop = request + 10;
+  // The two boots, each a second boot's reach; the wait for each boot's warm-up of its comment
+  // lists; the timed reads under their own bound; the two stops together, each a second boot's.
+  const commentList =
+    2 * plan.boot_reach_limit_s +
+    COMMENT_LIST_WARM_LIMIT_S +
+    COMMENT_LIST_MEASURE_LIMIT_S +
+    SECOND_BOOT_STOP_S +
+    slack;
   return {
     small_cases_s: smallCases,
     window_row_s: windowRow,
     search_exclusion_s: searchExclusion,
     storage_s: storage,
     load_stop_s: loadStop,
-    total_s: smallCases + windowRow + searchExclusion + storage + loadStop,
+    comment_list_s: commentList,
+    total_s: smallCases + windowRow + searchExclusion + storage + loadStop + commentList,
   };
 }
 
@@ -15484,10 +15501,25 @@ function secondBootEnv(env: Record<string, string>): Record<string, string> {
 }
 
 /**
+ * The seconds a second boot's stop waits for its script after SIGTERM: the server's 30 s stop
+ * grace and 5 s more (stop_boot), and 10 s past that for the script itself.
+ */
+const SECOND_BOOT_STOP_S = 45;
+
+/**
+ * OtherBuild is a second boot of a build other than the server under test, on the run's database:
+ * its binary, booted through the same script in place of the drive's own (ST_BOOT_BINARY). Such a
+ * build need not log the evidence setting the server under test takes.
+ */
+interface OtherBuild {
+  binary: string;
+}
+
+/**
  * bootServer boots the server under test a second time on the run's database: `bash script
  * name NAME=VALUE...`, the program short-transactions.sh writes (st_write_boot_script), which
- * boots the drive's own binary through lib-baseline.sh's baseline_boot, with the harness's
- * settings, bearer and sign-in key and each pair of secondBootEnv(env) added, logs it as
+ * boots the drive's own binary, or other's, through lib-baseline.sh's baseline_boot, with the
+ * harness's settings, bearer and sign-in key and each pair of secondBootEnv(env) added, logs it as
  * `<name>.log` among the harness's logs, prints `listening <address>` once it listens, and on
  * SIGTERM stops it. Its answer gives the boot limitS seconds to listen.
  */
@@ -15495,14 +15527,19 @@ export function bootServer(
   script: string,
   name: string,
   env: Record<string, string>,
-  limitS: number
+  limitS: number,
+  other?: OtherBuild
 ): BootedServer {
   const startUs = nowMicros();
   const boot = secondBootEnv(env);
   if (boot !== env) DECISIONS_STEP_HELD.push(name);
   const child = Bun.spawn(
     ["bash", script, name, ...Object.entries(boot).map(([key, value]) => `${key}=${value}`)],
-    { stdout: "pipe", stderr: "pipe" }
+    {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: other === undefined ? undefined : { ...process.env, ST_BOOT_BINARY: other.binary },
+    }
   );
   const failed = async (why: string): Promise<Answer> => ({
     status: 0,
@@ -15530,10 +15567,11 @@ export function bootServer(
           `the second boot ended (exit ${code}) before it listened: ${said.join(" | ")}`
         );
       }
-      // Each boot must take the evidence setting before any work relies on its evidence lines.
+      // Each boot of the server under test must take the evidence setting before any work relies
+      // on its evidence lines.
       const log = `${process.env.ST_BOOT_WORK ?? ""}/logs/${name}.log`;
       const evidence = transactionEvidence([{ name: log, text: readIfPresent(log) ?? "" }]);
-      if (!evidence.accepted)
+      if (other === undefined && !evidence.accepted)
         return failed(
           `the second boot listened without taking DISPATCH_TRANSACTION_EVIDENCE_AFTER=${EVIDENCE_AFTER_MS}ms (${log} logs threshold ${evidence.boots[0]?.threshold_ms ?? "none"})`
         );
@@ -15543,21 +15581,19 @@ export function bootServer(
       failed(`the second boot did not listen within ${limitS} s`)
     ),
   ]);
-  // The boot script gives the server its 30 s stop grace and 5 s more (stop_boot); this waits
-  // 10 s past that for the script itself.
   const stop = async (): Promise<void> => {
     if (child.exitCode !== null) return;
     child.kill("SIGTERM");
     const ended = await Promise.race([
       child.exited.then(() => true),
-      Bun.sleep(45_000).then(() => false),
+      Bun.sleep(SECOND_BOOT_STOP_S * 1000).then(() => false),
     ]);
     if (!ended) {
       child.kill("SIGKILL");
       await child.exited;
       // A killed process writes no observer stop record; the coverage it leaves is not whole.
       throw new Error(
-        "it did not stop within 45 s of SIGTERM and was killed, so its observer wrote no stop record"
+        `it did not stop within ${SECOND_BOOT_STOP_S} s of SIGTERM and was killed, so its observer wrote no stop record`
       );
     }
   };
@@ -20028,8 +20064,9 @@ function diagnosticExemption(
  * counted for nothing and dropped from nothing. The summary also keeps the storage gates, the
  * lock-wait budget, the expected environment the drive was held to and the run's own check of it
  * (manifestCheck), the observation's failures by kind (observationHealth), each of
- * DIAGNOSTIC_PATHS's long transactions and the per-site times a schedule's --site-times reads. It
- * exits 0 on a pass, 1 on a fail.
+ * DIAGNOSTIC_PATHS's long transactions, the per-site times a schedule's --site-times reads, and the
+ * comment-list read's speed at the head's server and at main's, with its flags, counted for
+ * nothing (commentListSpeedSummary). It exits 0 on a pass, 1 on a fail.
  */
 async function runDiagnosticSummary(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--run", "--out"]);
@@ -20195,6 +20232,7 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
           ? []
           : postWindowTransactions(postReading?.verdict ?? null, windowEnd, caseSpans),
     },
+    comment_list_speed: commentListSpeedSummary(read("comment-list-speed.json")),
   };
   writeFileSync(required(flags, "--out"), canonical(summary));
   return reasons.length === 0 ? 0 : 1;
@@ -20320,6 +20358,610 @@ async function runPostWindowStorage(flags: Flags): Promise<number> {
     `post-window storage: ${gate.verdict}, ${gate.ms_per_block_read ?? "no"} ms a block over ${gate.shared_blks_read ?? "no"} blocks`
   );
   return 0;
+}
+
+// --- comment-list read speed -----------------------------------------------------------------------
+
+/**
+ * The three forms of a warm comment-list read a diagnostic times at the head's server and at
+ * main's, each as the web app sends it (GET /api/v1/issues/{key}/comments with its session cookie,
+ * Dispatch-Trees: 1 and gzip; web/src/api/client.ts answered): after-write, the read that follows
+ * one comment written since the build's last read, which builds the list from the one the server
+ * kept (api.updateCommentList), the path the fix changes, so it comes first; revalidate, the web
+ * app's read of an unchanged list with the ETag it holds, answered 304 from the list's basis alone
+ * (readCommentListBasis); and kept, a read without the tag, answered 200 from the answer the
+ * server kept (listAnswers).
+ */
+export const COMMENT_LIST_FORMS = ["after-write", "revalidate", "kept"] as const;
+export type CommentListForm = (typeof COMMENT_LIST_FORMS)[number];
+
+/** The status each form's read answers. */
+const COMMENT_LIST_STATUS: Record<CommentListForm, number> = {
+  "after-write": 200,
+  revalidate: 304,
+  kept: 200,
+};
+
+/**
+ * The reads of each form for each list and build: enough of the fast reads for a median and a p90
+ * that hold, and fewer of the read after a write, which writes a comment each time.
+ */
+export const COMMENT_LIST_REPEATS: Record<CommentListForm, number> = {
+  "after-write": 40,
+  revalidate: 200,
+  kept: 200,
+};
+
+/** The head/main ratio of a median past which the summary flags a form on the large list. */
+export const COMMENT_LIST_RATIO_FLAG = 1.2;
+
+/** How long the measurement waits for each boot's warm-up of its comment lists to end. */
+const COMMENT_LIST_WARM_LIMIT_S = 600;
+
+/** The bound on the timed reads and writes of both lists, past which the record is incomplete. */
+const COMMENT_LIST_MEASURE_LIMIT_S = 1200;
+
+/** One read's own bound. */
+const COMMENT_LIST_READ_TIMEOUT_MS = 60_000;
+
+/** The session the measurement's comments name as their actor. */
+const COMMENT_LIST_SESSION = "short-transactions-comment-list";
+
+/** The line each build logs when its boot's warm-up of comment lists ends (comment_list_warm.go). */
+const COMMENT_LIST_WARMED =
+  /msg="dispatch: (warmed comment lists|the comment lists to warm were not read)"/;
+
+/** A build the measurement reads: its name, its address and its reader's session cookie. */
+export interface CommentListBuild {
+  name: "head" | "main";
+  url: string;
+  cookie: string;
+}
+
+/** One answer to a comment-list read: its status, its time, its body's bytes and its ETag. */
+export interface CommentListAnswer {
+  status: number;
+  ms: number;
+  bytes: number;
+  etag: string | null;
+}
+
+/**
+ * One timed read: its answer, and the calls of each top-level statement of the run's database
+ * that pg_stat_statements counted around it, by queryid, or null where it read none.
+ */
+export interface CommentListRead {
+  status: number;
+  ms: number;
+  bytes: number;
+  statements: Record<string, number> | null;
+}
+
+/** pg_stat_statements' calls and text of each top-level statement of the run's database, by queryid. */
+export type StatementCalls = Map<string, { calls: number; query: string }>;
+
+/**
+ * CommentListIO is what the measurement does to the servers and the database, apart from its
+ * order, so a test can stand in for each: a read of key's list at build with the ETag it holds or
+ * none, a comment written to key (null once written, else why not), and a read of
+ * pg_stat_statements (null where it could not be read).
+ */
+export interface CommentListIO {
+  read: (build: CommentListBuild, key: string, etag: string | null) => Promise<CommentListAnswer>;
+  write: (key: string, index: number) => Promise<string | null>;
+  snapshot: () => Promise<StatementCalls | null>;
+}
+
+/** One list's timed reads of each form at each build, the statements' texts, and why it stopped. */
+export interface CommentListMeasured {
+  forms: Record<CommentListForm, Record<CommentListBuild["name"], CommentListRead[]>>;
+  queries: Map<string, string>;
+  writes: number;
+  stopped: string | null;
+}
+
+/**
+ * measureCommentList times key's list at each build. A first read at each, without a tag, builds
+ * the list and keeps it and its answer, as the web app's first read does. Then revalidate's reads,
+ * then kept's, then after-write's, which writes one comment before each round, so the forms with
+ * no write read an unchanged list; each round reads the builds in turn, the first build first in
+ * an even round and last in an odd one, so a drift in the database's state falls on both alike.
+ * A revalidating or after-write read sends the ETag the build last answered, as the browser
+ * revalidates with the body it holds. pg_stat_statements is read just before and just after each
+ * timed read, outside its time. It stops at deadlineMs (Date.now()), at a warm read that is not a
+ * 200, or at a failed write, and says why.
+ */
+export async function measureCommentList(
+  key: string,
+  builds: CommentListBuild[],
+  io: CommentListIO,
+  deadlineMs: number,
+  repeats: Record<CommentListForm, number> = COMMENT_LIST_REPEATS
+): Promise<CommentListMeasured> {
+  const empty = () =>
+    ({ head: [], main: [] }) as Record<CommentListBuild["name"], CommentListRead[]>;
+  const measured: CommentListMeasured = {
+    forms: { "after-write": empty(), revalidate: empty(), kept: empty() },
+    queries: new Map(),
+    writes: 0,
+    stopped: null,
+  };
+  const etags = new Map<CommentListBuild["name"], string | null>();
+  for (const build of builds) {
+    const warm = await io.read(build, key, null);
+    if (warm.status !== 200) {
+      measured.stopped = `the warm read of ${key} at ${build.name} answered ${warm.status}`;
+      return measured;
+    }
+    etags.set(build.name, warm.etag);
+  }
+  const timed = async (build: CommentListBuild, etag: string | null): Promise<CommentListRead> => {
+    const before = await io.snapshot();
+    const answer = await io.read(build, key, etag);
+    const after = await io.snapshot();
+    if (answer.etag !== null) etags.set(build.name, answer.etag);
+    let statements: Record<string, number> | null = null;
+    if (before !== null && after !== null) {
+      statements = {};
+      for (const [queryid, entry] of after) {
+        measured.queries.set(queryid, entry.query);
+        const calls = entry.calls - (before.get(queryid)?.calls ?? 0);
+        if (calls > 0) statements[queryid] = calls;
+      }
+    }
+    return { status: answer.status, ms: answer.ms, bytes: answer.bytes, statements };
+  };
+  for (const form of ["revalidate", "kept", "after-write"] as const) {
+    for (let index = 0; index < repeats[form]; index++) {
+      if (Date.now() > deadlineMs) {
+        measured.stopped = `the measurement's bound passed during ${form} of ${key}`;
+        return measured;
+      }
+      if (form === "after-write") {
+        const failed = await io.write(key, measured.writes);
+        measured.writes++;
+        if (failed !== null) {
+          measured.stopped = `a comment written to ${key} failed: ${failed}`;
+          return measured;
+        }
+      }
+      for (const build of index % 2 === 0 ? builds : [...builds].reverse()) {
+        const etag = form === "kept" ? null : (etags.get(build.name) ?? null);
+        measured.forms[form][build.name].push(await timed(build, etag));
+      }
+    }
+  }
+  return measured;
+}
+
+/** One form's reads of one list at one build, as the record keeps them. */
+export interface CommentListFormRecord {
+  expected_status: number;
+  reads: number;
+  /** The reads that answered another status, which no figure below counts. */
+  unexpected: number;
+  median_ms: number | null;
+  p90_ms: number | null;
+  median_bytes: number | null;
+  /**
+   * The statements a read runs: the sum, over each top-level statement, of the median of its calls
+   * across the reads, so a statement of the servers' own loops that ran beside a few reads counts
+   * for none.
+   */
+  statements_per_read: number | null;
+  /**
+   * The round trips a read makes: one for each statement, since the read path sends no batch and
+   * pgx sends each statement with its own sync (BEGIN and COMMIT among them); a statement a
+   * connection prepares for the first time costs a describe more, which a warm read does not pay.
+   */
+  round_trips_per_read: number | null;
+  statements: { queryid: string; query: string; per_read: number }[];
+}
+
+/** commentListFormRecord is one form's reads of one list at one build as the record keeps them. */
+export function commentListFormRecord(
+  form: CommentListForm,
+  reads: CommentListRead[],
+  queries: ReadonlyMap<string, string>
+): CommentListFormRecord {
+  const expected = COMMENT_LIST_STATUS[form];
+  const answered = reads.filter((read) => read.status === expected);
+  const times = quantiles(answered.map((read) => read.ms));
+  const counted = answered.filter((read) => read.statements !== null);
+  const ids = new Set(counted.flatMap((read) => Object.keys(read.statements ?? {})));
+  const statements = [...ids]
+    .map((queryid) => ({
+      queryid,
+      query: queries.get(queryid) ?? "",
+      per_read: quantiles(counted.map((read) => read.statements?.[queryid] ?? 0)).p50 ?? 0,
+    }))
+    .filter((one) => one.per_read >= 1)
+    .sort((a, b) => b.per_read - a.per_read || a.queryid.localeCompare(b.queryid));
+  const perRead =
+    counted.length === 0 ? null : statements.reduce((sum, one) => sum + one.per_read, 0);
+  return {
+    expected_status: expected,
+    reads: reads.length,
+    unexpected: reads.length - answered.length,
+    median_ms: times.p50 ?? null,
+    p90_ms: times.p90 ?? null,
+    median_bytes: quantiles(answered.map((read) => read.bytes)).p50 ?? null,
+    statements_per_read: perRead,
+    round_trips_per_read: perRead,
+    statements,
+  };
+}
+
+/** The head's figure over main's, to three places, or null where either is missing or main's is 0. */
+function headOverMain(head: number | null | undefined, main: number | null | undefined) {
+  return head === null || head === undefined || main === null || main === undefined || main <= 0
+    ? null
+    : Math.round((head / main) * 1000) / 1000;
+}
+
+/** One list as the record keeps it: which list, its issue and size, and each form at each build. */
+export interface CommentListRecord {
+  which: "large" | "median";
+  key: string;
+  comments: number;
+  writes: number;
+  stopped: string | null;
+  forms: Record<
+    CommentListForm,
+    {
+      head: CommentListFormRecord;
+      main: CommentListFormRecord;
+      ratio: { median: number | null; p90: number | null };
+    }
+  >;
+}
+
+/** commentListRecord is one list's measurement as the record keeps it, with each form's ratio. */
+export function commentListRecord(
+  list: { which: "large" | "median"; key: string; comments: number },
+  measured: CommentListMeasured
+): CommentListRecord {
+  const forms = Object.fromEntries(
+    COMMENT_LIST_FORMS.map((form) => {
+      const head = commentListFormRecord(form, measured.forms[form].head, measured.queries);
+      const main = commentListFormRecord(form, measured.forms[form].main, measured.queries);
+      return [
+        form,
+        {
+          head,
+          main,
+          ratio: {
+            median: headOverMain(head.median_ms, main.median_ms),
+            p90: headOverMain(head.p90_ms, main.p90_ms),
+          },
+        },
+      ];
+    })
+  ) as CommentListRecord["forms"];
+  return { ...list, writes: measured.writes, stopped: measured.stopped, forms };
+}
+
+/**
+ * commentListSpeedSummary is the comment-list read's speed as the diagnostic summary reports it,
+ * counted for nothing: each list's forms, the read after a write first, with each build's median,
+ * p90, statements and round trips per read and the head/main ratio; a flag for each form whose
+ * median the head reads more than COMMENT_LIST_RATIO_FLAG times main's on the large list; and each
+ * way the record falls short (none at all, a list missing, a stop, reads of another status).
+ */
+export function commentListSpeedSummary(record: unknown): {
+  counts_for: string;
+  lists: unknown[];
+  flags: string[];
+  problems: string[];
+} {
+  const counts_for = "nothing: after the window's close, outside every judged span";
+  if (record === null || record === undefined)
+    return {
+      counts_for,
+      lists: [],
+      flags: [],
+      problems: [
+        "the run holds no comment-list-speed.json: the comment-list read was not timed against main",
+      ],
+    };
+  const lists = (member(record, "lists") as CommentListRecord[] | undefined) ?? [];
+  const problems = [...((member(record, "problems") as string[] | undefined) ?? [])];
+  const unread = stringMember(record, "statements_unread");
+  if (unread !== undefined)
+    problems.push(
+      `pg_stat_statements was not read, so no read's statements are counted: ${unread}`
+    );
+  if (!lists.some((list) => list.which === "large"))
+    problems.push("comment-list-speed.json holds no large list");
+  const flags: string[] = [];
+  for (const list of lists) {
+    for (const form of COMMENT_LIST_FORMS) {
+      const entry = list.forms?.[form];
+      if (entry === undefined) {
+        problems.push(`the ${list.which} list (${list.key}) records no ${form} reads`);
+        continue;
+      }
+      for (const build of ["head", "main"] as const)
+        if (entry[build].unexpected > 0)
+          problems.push(
+            `${entry[build].unexpected} of the ${list.which} list's ${form} reads at ${build} answered another status than ${entry[build].expected_status}`
+          );
+      if (
+        list.which === "large" &&
+        entry.ratio.median !== null &&
+        entry.ratio.median > COMMENT_LIST_RATIO_FLAG
+      )
+        flags.push(
+          `the large list's ${form} read (${list.key}, ${list.comments} comments): the head's median ${entry.head.median_ms} ms is ${entry.ratio.median} times main's ${entry.main.median_ms} ms, over ${COMMENT_LIST_RATIO_FLAG}`
+        );
+    }
+  }
+  return {
+    counts_for,
+    lists: lists.map((list) => ({
+      which: list.which,
+      key: list.key,
+      comments: list.comments,
+      forms: Object.fromEntries(
+        COMMENT_LIST_FORMS.filter((form) => list.forms?.[form] !== undefined).map((form) => {
+          const entry = list.forms[form];
+          const figures = (one: CommentListFormRecord) => ({
+            median_ms: one.median_ms,
+            p90_ms: one.p90_ms,
+            statements_per_read: one.statements_per_read,
+            round_trips_per_read: one.round_trips_per_read,
+          });
+          return [
+            form,
+            { head: figures(entry.head), main: figures(entry.main), ratio: entry.ratio },
+          ];
+        })
+      ),
+    })),
+    flags,
+    problems,
+  };
+}
+
+/** commentListRead reads key's comment list at build as the web app sends the read. */
+export async function commentListRead(
+  build: CommentListBuild,
+  key: string,
+  etag: string | null
+): Promise<CommentListAnswer> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Accept-Encoding": "gzip",
+    "Dispatch-Trees": "1",
+    Cookie: build.cookie,
+  };
+  if (etag !== null) headers["If-None-Match"] = etag;
+  const started = performance.now();
+  try {
+    const response = await fetch(`${build.url}/api/v1/issues/${encodeURIComponent(key)}/comments`, {
+      headers,
+      signal: AbortSignal.timeout(COMMENT_LIST_READ_TIMEOUT_MS),
+      redirect: "manual",
+    });
+    const body = await response.arrayBuffer();
+    return {
+      status: response.status,
+      ms: Math.round((performance.now() - started) * 100) / 100,
+      bytes: body.byteLength,
+      etag: response.headers.get("etag"),
+    };
+  } catch {
+    return {
+      status: 0,
+      ms: Math.round((performance.now() - started) * 100) / 100,
+      bytes: 0,
+      etag: null,
+    };
+  }
+}
+
+/**
+ * statementCalls reads pg_stat_statements' calls of each top-level statement of database, by
+ * queryid across its users, leaving out its own reads of the view.
+ */
+async function statementCalls(stats: SQL, database: string): Promise<StatementCalls> {
+  const rows: { id: string; calls: number; query: string }[] = await stats`
+    select queryid::text as id, sum(calls)::float8 as calls, min(left(query, 200)) as query
+    from pg_stat_statements
+    where toplevel and dbid = (select oid from pg_database where datname = ${database})
+      and query not like '%pg_stat_statements%'
+    group by queryid`;
+  return new Map(rows.map((row) => [row.id, { calls: Number(row.calls), query: row.query }]));
+}
+
+/**
+ * commentListsToTime is the lists the measurement times: the issue with the most comments, and the
+ * median of the issues with any, by count.
+ */
+async function commentListsToTime(
+  admin: SQL
+): Promise<{ which: "large" | "median"; key: string; comments: number }[]> {
+  const rows: { key: string; comments: number }[] = await admin`
+    select issue_key as key, count(*)::int as comments from comments
+    where issue_key is not null group by issue_key order by count(*) desc, issue_key`;
+  const large = rows[0];
+  const median = rows[Math.floor(rows.length / 2)];
+  return [
+    ...(large === undefined ? [] : [{ which: "large" as const, ...large }]),
+    ...(rows.length < 2 || median === undefined ? [] : [{ which: "median" as const, ...median }]),
+  ];
+}
+
+/**
+ * awaitCommentListWarmUp waits, at most limitS, for log to hold the line that ends the boot's
+ * warm-up of its comment lists, so no build's warm-up runs beside the timed reads, and answers the
+ * line, or null where none came, and how long it waited.
+ */
+async function awaitCommentListWarmUp(
+  log: string,
+  limitS: number
+): Promise<{ line: string | null; waited_ms: number }> {
+  const started = Date.now();
+  for (;;) {
+    const line = (readIfPresent(log) ?? "")
+      .split("\n")
+      .find((one) => COMMENT_LIST_WARMED.test(one));
+    if (line !== undefined) return { line, waited_ms: Date.now() - started };
+    if (Date.now() - started >= limitS * 1000)
+      return { line: null, waited_ms: Date.now() - started };
+    await Bun.sleep(1000);
+  }
+}
+
+/**
+ * runCommentListSpeed is a diagnostic's measurement of the warm comment-list read, after the
+ * measured window has closed and every other server has stopped: the head's server and main's
+ * (--main-binary, built from --main-commit) are each booted a second time on the run's database
+ * (bootServer), each checked to serve its commit; both read the same rows under the same cache,
+ * which main's build accepts, since its migration runner judges only the versions it has a file
+ * of and the head's every migration past main's only widens the schema (cmd/dispatch/README.md,
+ * "A migration must leave the release before it able to read and write the schema"). Once each
+ * boot's warm-up of its lists has ended (awaitCommentListWarmUp), it times the largest list and
+ * the median one (commentListsToTime) in each form (measureCommentList), writing each comment
+ * through the head's server as the agent, and writes comment-list-speed.json (--out). It exits 0
+ * only where both lists were timed whole.
+ */
+async function runCommentListSpeed(flags: Flags): Promise<number> {
+  refuseUnknown(flags, [
+    "--boot-script",
+    "--head-commit",
+    "--main-binary",
+    "--main-commit",
+    "--token-env",
+    "--admin-env",
+    "--stats-env",
+    "--database",
+    "--fixture",
+    "--out",
+  ]);
+  const script = required(flags, "--boot-script");
+  const commits = {
+    head: required(flags, "--head-commit"),
+    main: required(flags, "--main-commit"),
+  };
+  const mainBinary = required(flags, "--main-binary");
+  const bearer = { bearer: secretFrom(flags, "--token-env") };
+  const admin = connect(parseConninfo(secretFrom(flags, "--admin-env")));
+  const stats = connect(parseConninfo(secretFrom(flags, "--stats-env")));
+  const database = required(flags, "--database");
+  const fixture = readJSON<Fixture>(required(flags, "--fixture"));
+  const out = required(flags, "--out");
+  const logOf = (name: CommentListBuild["name"]) =>
+    `${process.env.ST_BOOT_WORK ?? ""}/logs/comment-list-${name}.log`;
+  const record = {
+    head: { commit: commits.head, warm_up: null as unknown },
+    main: {
+      commit: commits.main,
+      binary_sha256: createHash("sha256").update(readFileSync(mainBinary)).digest("hex"),
+      warm_up: null as unknown,
+    },
+    lists: [] as CommentListRecord[],
+    /** Why pg_stat_statements could not be read around a read, the first time it could not. */
+    statements_unread: null as string | null,
+    problems: [] as string[],
+    complete: false,
+  };
+  const boots = {
+    head: bootServer(script, "comment-list-head", {}, LOCK_PLAN.boot_reach_limit_s),
+    main: bootServer(script, "comment-list-main", {}, LOCK_PLAN.boot_reach_limit_s, {
+      binary: mainBinary,
+    }),
+  };
+  const stopBoth = () => Promise.allSettled([boots.head.stop(), boots.main.stop()]);
+  // The drive's bound ends this program with SIGTERM: the servers it booted go with it.
+  process.once("SIGTERM", () => {
+    void stopBoth().then(() => process.exit(1));
+  });
+  try {
+    const builds: CommentListBuild[] = [];
+    for (const name of ["head", "main"] as const) {
+      const answer = await boots[name].answer;
+      if (answer.status !== 200) {
+        record.problems.push(`${name}'s server did not boot: ${answer.error ?? answer.status}`);
+        continue;
+      }
+      const url = stringMember(parseJSON(answer.text), "address") ?? "";
+      const health = await call(url, "GET", "/healthz", bearer);
+      const served = stringMember(parseJSON(health.text), "commit") ?? "";
+      if (served !== commits[name]) {
+        record.problems.push(
+          `${name}'s server serves commit '${served || "none"}', not ${commits[name]}`
+        );
+        continue;
+      }
+      builds.push({ name, url, cookie: "" });
+    }
+    if (builds.length === 2) {
+      const [headWarm, mainWarm] = await Promise.all(
+        (["head", "main"] as const).map((name) =>
+          awaitCommentListWarmUp(logOf(name), COMMENT_LIST_WARM_LIMIT_S)
+        )
+      );
+      record.head.warm_up = headWarm;
+      record.main.warm_up = mainWarm;
+      for (const build of builds) build.cookie = await signIn(build.url, fixture.person);
+      const lists = await commentListsToTime(admin);
+      if (lists.length < 2)
+        record.problems.push(
+          `the run's database holds ${lists.length} issues with comments, not two`
+        );
+      const head = builds[0] as CommentListBuild;
+      const io: CommentListIO = {
+        read: commentListRead,
+        write: async (key, index) => {
+          const answer = await call(
+            head.url,
+            "POST",
+            `/api/v1/issues/${encodeURIComponent(key)}/comments`,
+            bearer,
+            {
+              body: `A comment the comment-list measurement writes, ${index + 1}.`,
+              actor: actor(COMMENT_LIST_SESSION),
+            }
+          );
+          return answer.status >= 200 && answer.status < 300
+            ? null
+            : `${answer.status} ${answer.error ?? answer.text.slice(0, 300)}`;
+        },
+        snapshot: () =>
+          statementCalls(stats, database).catch((error: unknown) => {
+            record.statements_unread ??= messageOf(error);
+            return null;
+          }),
+      };
+      const deadline = Date.now() + COMMENT_LIST_MEASURE_LIMIT_S * 1000;
+      for (const list of lists) {
+        const measured = await measureCommentList(list.key, builds, io, deadline);
+        record.lists.push(commentListRecord(list, measured));
+        if (measured.stopped !== null) {
+          record.problems.push(measured.stopped);
+          break;
+        }
+      }
+    }
+  } catch (error) {
+    record.problems.push(`the measurement failed: ${messageOf(error)}`);
+  } finally {
+    const [headStop, mainStop] = await stopBoth();
+    for (const [name, stopped] of [
+      ["head", headStop],
+      ["main", mainStop],
+    ] as const)
+      if (stopped?.status === "rejected")
+        record.problems.push(`${name}'s server: ${messageOf(stopped.reason)}`);
+    await Promise.all([admin.close(), stats.close()]);
+  }
+  record.complete = record.problems.length === 0;
+  writeFileSync(out, canonical(record));
+  const summary = commentListSpeedSummary(record);
+  for (const line of [...summary.flags, ...summary.problems])
+    console.log(`comment-list speed: ${line}`);
+  return record.complete ? 0 : 1;
 }
 
 /** The span of a diagnostic's case after the measured window: its statement log's open to close. */

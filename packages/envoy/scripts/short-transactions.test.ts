@@ -34,10 +34,16 @@ import {
   boundedShutdownEvidence,
   browserDeleteUpdate,
   browserParagraphUpdate,
+  type CommentListBuild,
+  type CommentListIO,
+  type CommentListRead,
   type ContentionRecord,
   catalogIndex,
   changedWindowMarkdown,
   claimCommitCase,
+  commentListRead,
+  commentListRecord,
+  commentListSpeedSummary,
   DECISIONS_STEP_HELD,
   type DrainPoll,
   drainSettled,
@@ -54,6 +60,7 @@ import {
   loggedReadTies,
   loggedTransactions,
   type MeaningCatalog,
+  measureCommentList,
   type NodePauseInput,
   newLockWaitsFile,
   notApplicableAtBase,
@@ -61,6 +68,7 @@ import {
   observationHealth,
   pickProtectedRead,
   postgresScramVerifier,
+  postWindowBounds,
   postWindowLoadStopped,
   postWindowStorage,
   prepareQuietOwners,
@@ -812,6 +820,7 @@ const ROW_TABLES: Record<string, string> = {
   "window-checks-row": "pull_request_window_checks",
   "window-group-row": "merge_window_merge_groups",
   "merge-bot-judgement-row": "merge_bot_judgements",
+  "watermark-row": "comment_watermarks",
 };
 
 /**
@@ -3798,6 +3807,7 @@ function fakeBootScript(dir: string): string {
     script,
     [
       `printf '%s\\n' "$@" >"${dir}/$1.args"`,
+      `printf '%s\\n' "\${ST_BOOT_BINARY:-}" >"${dir}/$1.binary"`,
       `log="${dir}/logs/$1.log"`,
       `[[ "$1" == *-untaken ]] || echo 'time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=2500' >"$log"`,
       `echo 'time=2026-12-14T05:00:01Z level=INFO msg="dispatch: listening" addr=127.0.0.1:9' >>"$log"`,
@@ -3862,22 +3872,30 @@ test("S1: a second boot under the test hooks holds the decisions step and is nam
   expect(request.env?.DISPATCH_TEST_HOOKS).toBeUndefined();
 });
 
-test("R6: a second boot that listens without taking the evidence setting is refused before its site's work", async () => {
+test("R6: a second boot that listens without taking the evidence setting is refused before its site's work; a boot of another build, which logs no such line, is not", async () => {
   const dir = join(work, `evidence-boots-${runs++}`);
   const script = fakeBootScript(dir);
   await withBootWork(dir, async () => {
     const taken = bootServer(script, "boot-taken", {}, 10);
     const untaken = bootServer(script, "boot-untaken", {}, 10);
+    const other = bootServer(script, "main-untaken", {}, 10, { binary: "/x/dispatch-main" });
     try {
       expect((await taken.answer).status).toBe(200);
       const refused = await untaken.answer;
       expect(refused.status).toBe(0);
       expect(refused.error).toContain("without taking DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms");
+      expect((await other.answer).status).toBe(200);
     } finally {
       await taken.stop();
       await untaken.stop();
+      await other.stop();
     }
   });
+  // The other build's boot runs its own binary in place of the drive's.
+  expect(readFileSync(join(dir, "main-untaken.binary"), "utf8")).toBe("/x/dispatch-main\n");
+  expect(readFileSync(join(dir, "boot-taken.binary"), "utf8")).toBe(
+    `${process.env.ST_BOOT_BINARY ?? ""}\n`
+  );
   expect(
     Bun.spawnSync([
       process.execPath,
@@ -13370,6 +13388,48 @@ test("F9: the diagnostic's cases after the window are judged by no window analys
   expect(summary.reasons.join("\n")).not.toContain("#13/70");
   expect(summary.analysis_failures.join("\n")).not.toContain("#13/70");
   expect(summary.analysis_failures).toContainEqual(expect.stringContaining("#13/902"));
+  // The comment-list read's speed counts for nothing either: missing, it is named; flagged, the
+  // verdict's reasons stay as they were.
+  expect(summary.comment_list_speed.problems).toEqual([
+    "the run holds no comment-list-speed.json: the comment-list read was not timed against main",
+  ]);
+  const slower = (ms: number): CommentListRead[] =>
+    [ms, ms, ms].map((one) => ({ status: 200, ms: one, bytes: 1, statements: null }));
+  const timed = commentListRecord(
+    { which: "large", key: "LWP-1", comments: 4000 },
+    {
+      forms: {
+        "after-write": { head: slower(30), main: slower(20) },
+        revalidate: {
+          head: slower(1).map((read) => ({ ...read, status: 304 })),
+          main: slower(1).map((read) => ({ ...read, status: 304 })),
+        },
+        kept: { head: slower(4), main: slower(4) },
+      },
+      queries: new Map(),
+      writes: 3,
+      stopped: null,
+    }
+  );
+  writeFileSync(
+    join(dir, "comment-list-speed.json"),
+    JSON.stringify({ lists: [timed], problems: [] })
+  );
+  Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "diagnostic-summary",
+    "--run",
+    dir,
+    "--out",
+    join(dir, "diagnostic-summary.json"),
+  ]);
+  const flagged = JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8"));
+  expect(flagged.comment_list_speed.flags).toEqual([
+    "the large list's after-write read (LWP-1, 4000 comments): the head's median 30 ms is 1.5 times main's 20 ms, over 1.2",
+  ]);
+  expect(flagged.reasons).toEqual(summary.reasons);
+  rmSync(join(dir, "comment-list-speed.json"));
   // A reading that was not run is named, not passed over.
   rmSync(join(dir, "r3-post-window.status"));
   Bun.spawnSync([
@@ -14174,3 +14234,378 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
     "the run holds no analysis.json"
   );
 }, 20_000);
+
+/**
+ * commentListStandIns stands in for the head's server and main's over one database: each answers a
+ * list read 304 to the ETag of the database's present version and 200 otherwise, logs each read's
+ * headers, and counts the statements each read runs (1 for a 304, 3 for a 200); a write moves the
+ * version. snapshot answers those counts as pg_stat_statements would, with a server loop's
+ * statement that runs beside every third read.
+ */
+function commentListStandIns(warmStatus = 200) {
+  const database = { version: 0, statements: 0, loop: 0, snapshots: 0 };
+  const log: {
+    build: string;
+    path: string;
+    etag: string | null;
+    trees: string | null;
+    cookie: string | null;
+    gzip: boolean;
+    version: number;
+  }[] = [];
+  const serve = (name: "head" | "main") =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const etag = `"${name}-${database.version}"`;
+        const sent = request.headers.get("if-none-match");
+        log.push({
+          build: name,
+          path: new URL(request.url).pathname,
+          etag: sent,
+          trees: request.headers.get("dispatch-trees"),
+          cookie: request.headers.get("cookie"),
+          gzip: (request.headers.get("accept-encoding") ?? "").includes("gzip"),
+          version: database.version,
+        });
+        if (log.length <= 2 && warmStatus !== 200)
+          return new Response("no", { status: warmStatus });
+        if (sent === etag) {
+          database.statements += 1;
+          return new Response(null, { status: 304, headers: { ETag: etag } });
+        }
+        database.statements += 3;
+        return Response.json([{ id: "c", version: database.version }], { headers: { ETag: etag } });
+      },
+    });
+  const servers = { head: serve("head"), main: serve("main") };
+  const builds: CommentListBuild[] = (["head", "main"] as const).map((name) => ({
+    name,
+    url: servers[name].url.origin,
+    cookie: `dsession=${name}`,
+  }));
+  const writes: string[] = [];
+  const io: CommentListIO = {
+    read: commentListRead,
+    write: async (key) => {
+      writes.push(key);
+      database.version++;
+      return null;
+    },
+    snapshot: async () => {
+      if (++database.snapshots % 6 === 0) database.loop++;
+      return new Map([
+        ["11", { calls: database.statements, query: "select ... from comments" }],
+        ["22", { calls: database.loop, query: "select ... from embeddings" }],
+      ]);
+    },
+  };
+  const stop = () => {
+    servers.head.stop(true);
+    servers.main.stop(true);
+  };
+  return { database, log, builds, writes, io, stop };
+}
+
+test("G1: the comment-list measurement reads each list as the web app does, the two builds in turn, in each form, with one comment written before each read after a write, and counts each read's statements", async () => {
+  const stand = commentListStandIns();
+  let measured: Awaited<ReturnType<typeof measureCommentList>>;
+  try {
+    measured = await measureCommentList("LWP-7", stand.builds, stand.io, Date.now() + 60_000, {
+      "after-write": 3,
+      revalidate: 4,
+      kept: 4,
+    });
+  } finally {
+    stand.stop();
+  }
+  expect(measured.stopped).toBeNull();
+  expect(measured.writes).toBe(3);
+  expect(stand.writes).toEqual(["LWP-7", "LWP-7", "LWP-7"]);
+  // Every read is the web app's: its cookie, the trees and gzip, on the issue's list.
+  for (const read of stand.log) {
+    expect(read).toMatchObject({
+      path: "/api/v1/issues/LWP-7/comments",
+      trees: "1",
+      cookie: `dsession=${read.build}`,
+      gzip: true,
+    });
+  }
+  const order = stand.log.map((read) => `${read.build} ${read.etag ?? "-"} ${read.version}`);
+  expect(order).toEqual([
+    // The warm reads keep each build's list and answer.
+    "head - 0",
+    "main - 0",
+    // Revalidation with the ETag each build gave, the first build first in even rounds.
+    'head "head-0" 0',
+    'main "main-0" 0',
+    'main "main-0" 0',
+    'head "head-0" 0',
+    'head "head-0" 0',
+    'main "main-0" 0',
+    'main "main-0" 0',
+    'head "head-0" 0',
+    // The kept answer, read with no tag.
+    "head - 0",
+    "main - 0",
+    "main - 0",
+    "head - 0",
+    "head - 0",
+    "main - 0",
+    "main - 0",
+    "head - 0",
+    // After each write, each build revalidates with the ETag it last gave, which the write made old.
+    'head "head-0" 1',
+    'main "main-0" 1',
+    'main "main-1" 2',
+    'head "head-1" 2',
+    'head "head-2" 3',
+    'main "main-2" 3',
+  ]);
+  for (const build of ["head", "main"] as const) {
+    expect(measured.forms.revalidate[build].map((read) => read.status)).toEqual([
+      304, 304, 304, 304,
+    ]);
+    expect(measured.forms.kept[build].map((read) => read.status)).toEqual([200, 200, 200, 200]);
+    expect(measured.forms["after-write"][build].map((read) => read.status)).toEqual([
+      200, 200, 200,
+    ]);
+  }
+  // The statements of each read, from the counts around it; the loop's statement, beside a few
+  // reads, counts for none.
+  const record = commentListRecord({ which: "large", key: "LWP-7", comments: 9 }, measured);
+  expect(record.forms.revalidate.head).toMatchObject({
+    expected_status: 304,
+    reads: 4,
+    unexpected: 0,
+    statements_per_read: 1,
+    round_trips_per_read: 1,
+    statements: [{ queryid: "11", query: "select ... from comments", per_read: 1 }],
+  });
+  expect(record.forms.kept.main.statements_per_read).toBe(3);
+  expect(record.forms["after-write"].head.statements_per_read).toBe(3);
+  expect(Object.keys(record.forms)).toEqual(["after-write", "revalidate", "kept"]);
+});
+
+test("G1: the comment-list measurement stops, saying why, at its bound, at a warm read that is not a 200 and at a write that fails", async () => {
+  const late = commentListStandIns();
+  try {
+    const stopped = await measureCommentList("LWP-7", late.builds, late.io, Date.now() - 1);
+    expect(stopped.stopped).toBe("the measurement's bound passed during revalidate of LWP-7");
+    expect(stopped.forms.revalidate.head).toEqual([]);
+  } finally {
+    late.stop();
+  }
+  const refused = commentListStandIns(500);
+  try {
+    const stopped = await measureCommentList(
+      "LWP-7",
+      refused.builds,
+      refused.io,
+      Date.now() + 60_000
+    );
+    expect(stopped.stopped).toBe("the warm read of LWP-7 at head answered 500");
+  } finally {
+    refused.stop();
+  }
+  const failing = commentListStandIns();
+  try {
+    const stopped = await measureCommentList(
+      "LWP-7",
+      failing.builds,
+      { ...failing.io, write: async () => "500 the write failed" },
+      Date.now() + 60_000,
+      { "after-write": 2, revalidate: 1, kept: 1 }
+    );
+    expect(stopped.stopped).toBe("a comment written to LWP-7 failed: 500 the write failed");
+    expect(stopped.forms.kept.head).toHaveLength(1);
+    expect(stopped.forms["after-write"].head).toEqual([]);
+  } finally {
+    failing.stop();
+  }
+});
+
+test("G2: the summary reports each list's forms with the head/main ratio, the read after a write first, flags a ratio over 1.2 on the large list alone, and names what the record lacks, counted for nothing", () => {
+  const reads = (status: number, times: number[]): CommentListRead[] =>
+    times.map((ms) => ({ status, ms, bytes: 100, statements: { "11": 2 } }));
+  const measured = (headMs: number[], mainMs: number[]) => ({
+    forms: {
+      "after-write": { head: reads(200, headMs), main: reads(200, mainMs) },
+      revalidate: { head: reads(304, [1, 1, 1]), main: reads(304, [1, 1, 1]) },
+      kept: {
+        head: [...reads(200, [4, 4, 4]), { status: 500, ms: 1, bytes: 0, statements: null }],
+        main: reads(200, [4, 4, 4]),
+      },
+    },
+    queries: new Map([["11", "select ... from comment_list_marks"]]),
+    writes: 3,
+    stopped: null,
+  });
+  const large = commentListRecord(
+    { which: "large", key: "LWP-1", comments: 4000 },
+    measured([30, 31, 32, 33, 40], [20, 20, 21, 22, 30])
+  );
+  expect(large.forms["after-write"]).toMatchObject({
+    head: { median_ms: 32, p90_ms: 40, statements_per_read: 2 },
+    main: { median_ms: 21, p90_ms: 30 },
+    ratio: { median: 1.524, p90: 1.333 },
+  });
+  // A read that answered another status counts in no figure.
+  expect(large.forms.kept.head).toMatchObject({ reads: 4, unexpected: 1, median_ms: 4 });
+  const median = commentListRecord(
+    { which: "median", key: "LWP-2", comments: 3 },
+    measured([30, 30, 30], [10, 10, 10])
+  );
+  const summary = commentListSpeedSummary({ lists: [large, median], problems: [] });
+  expect(summary.counts_for).toContain("nothing");
+  expect(summary.flags).toEqual([
+    "the large list's after-write read (LWP-1, 4000 comments): the head's median 32 ms is 1.524 times main's 21 ms, over 1.2",
+  ]);
+  expect(summary.problems).toEqual([
+    "1 of the large list's kept reads at head answered another status than 200",
+    "1 of the median list's kept reads at head answered another status than 200",
+  ]);
+  expect(Object.keys((summary.lists[0] as { forms: object }).forms)).toEqual([
+    "after-write",
+    "revalidate",
+    "kept",
+  ]);
+  expect(commentListSpeedSummary(null).problems).toEqual([
+    "the run holds no comment-list-speed.json: the comment-list read was not timed against main",
+  ]);
+  expect(
+    commentListSpeedSummary({
+      lists: [median],
+      problems: ["main's server did not boot: x"],
+      statements_unread: "pg_stat_statements must be loaded via shared_preload_libraries",
+    }).problems
+  ).toEqual([
+    "main's server did not boot: x",
+    "pg_stat_statements was not read, so no read's statements are counted: pg_stat_statements must be loaded via shared_preload_libraries",
+    "comment-list-speed.json holds no large list",
+    "1 of the median list's kept reads at head answered another status than 200",
+  ]);
+});
+
+test("G3: the post-window bounds count the comment-list step, two boots, the warm-ups, the timed reads and the stops, in the diagnostic's total", () => {
+  const bounds = JSON.parse(
+    Bun.spawnSync([process.execPath, SCRIPT, "post-window-bounds"]).stdout.toString()
+  );
+  // Two boots of 300 s, the warm-ups' 600 s, the reads' 1200 s, the stops' 45 s and a minute.
+  expect(bounds.comment_list_s).toBe(2505);
+  expect(bounds.total_s).toBe(
+    bounds.small_cases_s +
+      bounds.window_row_s +
+      bounds.search_exclusion_s +
+      bounds.storage_s +
+      bounds.load_stop_s +
+      bounds.comment_list_s
+  );
+  expect(postWindowBounds().comment_list_s).toBe(2505);
+});
+
+test("G4: the drive times the comment-list read under its bound with both builds' boots, keeps their logs, and records nothing without main's build", () => {
+  const root = join(work, `comment-list-step-${runs++}`);
+  for (const dir of ["out/logs", "work", "boot-work/logs"])
+    mkdirSync(join(root, dir), { recursive: true });
+  for (const name of ["comment-list-head", "comment-list-main"])
+    writeFileSync(join(root, "boot-work", "logs", `${name}.log`), `${name}\n`);
+  const record = join(root, "record");
+  const body = String.raw`
+st_ts=ts st_out=$ST_ROOT/out st_work=$ST_ROOT/work st_root=/repo commit=headsha database=st_run
+baseline_token=t baseline_workspace=/repo baseline_work=$ST_ROOT/boot-work baseline_signin_key=k
+baseline_listen_limit=60 BASELINE_EXTRA_ENV=X=1 baseline_binary=/bin/head baseline_database_url=db
+admin_conninfo=admin stats_conninfo=stats fixture_json=f main_binary=$MAIN_BINARY main_commit=mainsha
+st_log() { printf 'log %s\n' "$*" >>"$ST_RECORD"; }
+st_die() { printf 'died: %s\n' "$*" >>"$ST_RECORD"; exit 1; }
+st_write_boot_script() { printf 'boot script %s\n' "$1" >>"$ST_RECORD"; : >"$1"; }
+timeout() { printf 'timeout %s\n' "$3" >>"$ST_RECORD"; shift 3; "$@"; }
+bun() {
+  case "$2" in
+    get) printf '2505\n' ;;
+    comment-list-speed)
+      printf 'run %s\n' "${"$"}{*:2}" >>"$ST_RECORD"
+      printf 'env %s %s %s %s\n' "$ST_BOOT_BINARY" "$ST_SPEED_ADMIN" "$ST_SPEED_STATS" "$ST_BOOT_WORK" >>"$ST_RECORD"
+      ;;
+  esac
+}
+st_comment_list_speed
+`;
+  const step = (mainBinary: string) => {
+    writeFileSync(record, "");
+    const ran = recipeShell(["st_comment_list_speed"], body, [], {
+      ST_ROOT: root,
+      ST_RECORD: record,
+      MAIN_BINARY: mainBinary,
+    });
+    expect(ran.stderr.toString()).toBe("");
+    expect(ran.exitCode).toBe(0);
+    return readFileSync(record, "utf8").split("\n").filter(Boolean);
+  };
+  expect(step("/bin/main")).toEqual([
+    `boot script ${root}/work/second-boot.sh`,
+    "log the comment-list read is timed at the head's server and at main's (logs/comment-list-speed.log, comment-list-speed.json)",
+    "timeout 2505s",
+    `run comment-list-speed --boot-script ${root}/work/second-boot.sh --head-commit headsha --main-binary /bin/main --main-commit mainsha --token-env ST_AGENT_TOKEN --admin-env ST_SPEED_ADMIN --stats-env ST_SPEED_STATS --database st_run --fixture f --out ${root}/out/comment-list-speed.json`,
+    `env /bin/head admin stats ${root}/boot-work`,
+  ]);
+  for (const name of ["comment-list-head", "comment-list-main"])
+    expect(readFileSync(join(root, "out", "logs", `${name}.log`), "utf8")).toBe(`${name}\n`);
+  expect(step("")).toEqual([
+    "log no --main-server-binary: the comment-list read is not timed against main (the summary names it missing)",
+  ]);
+});
+
+test("G5: a drive takes main's build only for a diagnostic, and its binary and commit together", () => {
+  const root = join(work, `main-flags-${runs++}`);
+  const fixture = join(root, "fixture");
+  mkdirSync(fixture, { recursive: true });
+  const record = join(root, "record");
+  writeFileSync(record, "");
+  const drive = (...extra: string[]) => {
+    const ran = recipeShell(
+      ["st_drive", "st_value"],
+      FIRST_BOOT_SHELL,
+      [
+        record,
+        root,
+        "st_drive",
+        "--admin-dsn-env",
+        "ST_ADMIN",
+        "--app-dsn-env",
+        "ST_APP",
+        "--fixture-dir",
+        fixture,
+        "--database",
+        "st_run",
+        "--server-commit",
+        "0".repeat(40),
+        "--loadgen-binary",
+        process.execPath,
+        "--lock-waits",
+        "none",
+        ...extra,
+        "--out",
+        join(root, `out-${runs++}`),
+      ],
+      { TMPDIR: root }
+    );
+    return { exit: ran.exitCode, stderr: ran.stderr.toString() };
+  };
+  expect(
+    drive("--main-server-binary", process.execPath, "--main-server-commit", "1".repeat(40))
+  ).toEqual({
+    exit: 2,
+    stderr:
+      "short-transactions.sh: --main-server-binary and --main-server-commit need --diagnostic\n",
+  });
+  expect(drive("--diagnostic", "--main-server-binary", process.execPath)).toEqual({
+    exit: 2,
+    stderr: "short-transactions.sh: --main-server-binary and --main-server-commit go together\n",
+  });
+  expect(drive("--diagnostic", "--main-server-commit", "1".repeat(40))).toEqual({
+    exit: 2,
+    stderr: "short-transactions.sh: --main-server-binary and --main-server-commit go together\n",
+  });
+});
