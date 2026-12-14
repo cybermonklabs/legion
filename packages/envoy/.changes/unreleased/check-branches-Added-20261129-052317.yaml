@@ -21,6 +21,10 @@ body: |-
   A `before_merge` check with no `branches` is not yet due while a pull request in another check's
   combined repository-and-branch scope is open.
   A check that names `ci_repo` waits only for such a part in that repository.
+  On an issue whose checks name branches, the merge bot's gate at a pull request's head requires
+  a check that names branches only where that head is one of its subjects, and a check of the
+  whole issue that is not yet due only at a head that is not a part's; a check whose ordinary
+  answer is not known for `read_failed` fails there.
   Where the block schema lets a document write add or change `branches`, the write is refused
   with `400 INVALID_CHECK_BRANCHES` if the list is empty or an entry has an invalid Git branch
   name or GitHub owner or repository name.

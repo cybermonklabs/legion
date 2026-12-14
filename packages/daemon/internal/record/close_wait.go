@@ -230,10 +230,9 @@ type CheckWait struct {
 // before_merge check that names no branch, proves the recorded merge and has no subject at that
 // head (checkAtMergeHead). Children is each child of the issue as Dispatch's read of its children
 // lists it (dispatch.Client.IssueChildren). Approval is the Verification document's newest
-// approval and what it approved, nil where the issue has no Verification document. Every field
-// uses Dispatch's own names, so a stored read decodes as the read did. MergeAncestry is positive
-// directed evidence collected by the daemon, bound to the recorded merge and the selected
-// after_merge basis.
+// approval and what it approved, nil where the issue has no Verification document. MergeAncestry
+// is positive directed evidence collected by the daemon, bound to the recorded merge and the
+// selected after_merge basis.
 type CheckReadAnswer struct {
 	Results       dispatch.IssueResults  `json:"results"`
 	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
@@ -510,8 +509,11 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 // it proves (CheckMerge), in that merge's repository: the recorded merge for a check that carries
 // no ci_repo, and its repository's newest merge for one that does. An ordinary-read not_yet_due
 // answer keeps its wait reason: a diagnostic read at one commit ignores that deferral and cannot
-// decide the check. A check that names branches is fresh only once every subject has merged
-// (Basis.Merged), even if an open subject shares that final head.
+// decide the check. So does an ordinary-read answer that is not known for read_failed, whatever
+// its subjects answer: Dispatch could not learn which pull requests carry a result's commit, and
+// the pull request it missed may be a head of the check, so no subject's pass, and no read at one
+// commit, confirms the check. A check that names branches is fresh only once every subject has
+// merged (Basis.Merged), even if an open subject shares that final head.
 //
 // Otherwise the close uses the subject whose basis is that head in that repository, with its
 // answer, reason, results and commit. A branch-scoped check with no subject there uses its first
@@ -533,7 +535,8 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	if !known || merge.Head == "" {
 		return CheckWait{}, false
 	}
-	if check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue {
+	if check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue ||
+		check.PassStands.Answer == dispatch.PassStandsUnknown && check.PassStands.Reason == dispatch.PassStandsReasonReadFailed {
 		return CloseCheckOf(check), true
 	}
 	subjects := check.PassStands.Subjects

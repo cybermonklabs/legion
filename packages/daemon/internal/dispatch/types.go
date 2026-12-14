@@ -531,8 +531,10 @@ type CheckBasis struct {
 // values). Results is the ids of the results that decide the answer, where the rule that answers
 // names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
 // commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
-// must stand at: each open pull request's head, or, where none is open, the newest merged one's
-// final head. Deploy is the current deploy of the program a live check reads (subject
+// must stand at, within its scope (its ci_repo repository and its branches, where it names
+// them): each open pull request's head there, or, where none is open there, the final head of the
+// one that merged last. A check that is not yet due, or whose branches match no pull request,
+// carries none. Deploy is the current deploy of the program a live check reads (subject
 // production or graph), nil for a check of code and for a live check whose program Dispatch holds
 // no deploy of.
 type PassStands struct {

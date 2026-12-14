@@ -1,10 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -47,6 +50,21 @@ func (r gateRig) pass(t *testing.T, check, commit string) string {
 		t.Fatalf("record a pass of %s at %s: status=%d body=%s", check, commit, response.Code, response.Body.String())
 	}
 	return decodeBody[recordedResult](t, response).Result.ID
+}
+
+// head stores the pull request number of the rig's repository on branch at commit, attributed to
+// the rig's issue: open, or merged at mergedAt.
+func (r gateRig) head(t *testing.T, number int, branch, commit string, mergedAt *time.Time) {
+	t.Helper()
+	head := delivery.PullRequestHead{Repo: r.repo, Number: number, HeadRef: branch, HeadSHA: commit, BaseRef: "main",
+		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", r.repo, number)}
+	if mergedAt != nil {
+		head.State, head.MergedAt = "merged", mergedAt
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.served.deps.Store.Pool, nil, head); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", r.repo, number, err)
+	}
 }
 
 func (r gateRig) readinessAt(t *testing.T, head string) (mergebot.IssueResults, mergebot.Readiness) {
@@ -119,4 +137,34 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
+}
+
+// TestTheGateAtAHeadReadsTheChecksOfItsBranches holds the gate to the ordinary read's branch
+// scope on an issue whose checks name branches: pull request 70 is a part, on p1's branch, and
+// pull request 71 is on the whole issue's branch. At the part's head only p1 is required. At the
+// whole issue's head, while the part is open, w1 is not yet due, so no pass of it stands, and p1
+// is no check of that head. Once the part merges, w1 is due and its pass at the whole issue's head
+// stands, and p1, compared with the part's final head, is still no check of that head.
+func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
+	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
+		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
+	r.head(t, 70, partBranch, headCommit, nil)
+	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	r.pass(t, "p1", headCommit)
+	r.pass(t, "w1", newHeadCommit)
+
+	if results, readiness := r.readinessAt(t, headCommit); !readiness.Ready || len(results.Failing) != 0 {
+		t.Errorf("at the part's head the gate answers %+v and the bot reads %+v; want only p1 required, and passing", results, readiness)
+	}
+	if results, _ := r.readinessAt(t, newHeadCommit); !slices.Equal(results.Failing, []string{"w1"}) {
+		t.Errorf("at the whole issue's head while the part is open the gate answers %+v; want w1 failing, as not yet due, and p1 not required", results)
+	}
+	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	r.head(t, 70, partBranch, headCommit, &merged)
+	if results, readiness := r.readinessAt(t, newHeadCommit); !readiness.Ready || len(results.Failing) != 0 {
+		t.Errorf("at the whole issue's head after the part merged the gate answers %+v and the bot reads %+v; want w1 passing and p1 not required", results, readiness)
+	}
 }

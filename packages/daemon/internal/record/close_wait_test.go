@@ -281,6 +281,17 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	atPrimaryHead := cwResults(cwCheck("c-before", dispatch.CheckBeforeMerge, cwNoResult, dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: cwMergeHead}))
 	repaired := CheckReadAnswer{Results: cwResults(cwBeforeMerge("c-before", cwSubject(cwRepairHead, 12, true, dispatch.PassStandsYes, "", "r-repair"))),
 		AtMergeHead: &atPrimaryHead}
+	// unconfirmed is check as Dispatch answers it where its read could not learn which pull
+	// requests carry a result's commit: the pass is not known for read_failed, whatever each
+	// subject's own state, since the pull request the read missed may be a head of the check.
+	unconfirmed := func(check dispatch.CheckBlock) dispatch.CheckBlock {
+		check.PassStands.Answer, check.PassStands.Reason = dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed
+		return check
+	}
+	notKnown := func(id string) CloseWait {
+		return CloseWait{Checks: []CheckWait{{Check: id, State: CheckStateUnknown, Answer: dispatch.PassStandsUnknown,
+			Reason: dispatch.PassStandsReasonReadFailed}}}
+	}
 
 	for _, tc := range []struct {
 		name  string
@@ -480,6 +491,16 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			facts: passing(oneCheck(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed)))),
 			want: CloseWait{Checks: []CheckWait{{Check: "c-part", State: CheckStateUnknown, Answer: dispatch.PassStandsUnknown,
 				Reason: dispatch.PassStandsReasonReadFailed}}}},
+		{name: "a part's check whose part merged with a pass at its head, in a read that could not confirm the pass",
+			facts: passing(oneCheck(unconfirmed(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsYes, "", "r-part"))))),
+			want:  notKnown("c-part")},
+		{name: "a before_merge check with a pass at the newest merge's head, in a read that could not confirm the pass",
+			facts: passing(oneCheck(unconfirmed(cwBeforeMerge("c-before", cwSubject(cwMergeHead, 7, true, dispatch.PassStandsYes, "", "r-head"))))),
+			want:  notKnown("c-before")},
+		{name: "a before_merge check whose read at the newest merge's head passes, in a live read that could not confirm a pass",
+			facts: passing(CheckReadAnswer{Results: cwResults(unconfirmed(cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "r-other")))),
+				AtMergeHead: cwAtHead("c-before", dispatch.PassStands{Answer: dispatch.PassStandsYes, Results: []string{"r-head"}, Commit: cwMergeHead})}),
+			want: notKnown("c-before")},
 		{name: "a part's check whose part is still open, beside a read at the newest merge's head that passes",
 			facts: passing(CheckReadAnswer{Results: cwResults(cwPart("c-part", cwSubject(cwPartHead, 8, false, dispatch.PassStandsYes, "", "r-part"))),
 				AtMergeHead: cwAtHead("c-part", dispatch.PassStands{Answer: dispatch.PassStandsYes, Results: []string{"r-head"}, Commit: cwMergeHead})}),

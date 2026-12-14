@@ -39,7 +39,10 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 
 // ResultsAt reads issueKey's owner acceptance and before_merge checks at head, a full lowercase
 // commit SHA. The check answer is the results route's readIssueChecks at that exact head: a
-// retracted pass, another head's pass or a pass whose check's words moved does not stand.
+// retracted pass, another head's pass or a pass whose check's words moved does not stand. Where a
+// check of the issue names branches, the read at one commit ignores them and "not yet due", so the
+// gate also reads the ordinary read and requires at head only the checks that read places there
+// (gateResultsOf).
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
 // or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
@@ -59,11 +62,19 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
+	var live []displaymodel.CheckBlock
+	if slices.ContainsFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
+		read, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil)
+		if err != nil {
+			return mergebot.IssueResults{}, err
+		}
+		live = read.Checks
+	}
 	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results := gateResultsOf(body.Checks)
+	results := gateResultsOf(body.Checks, live, head)
 	results.AcceptanceRequired, results.AcceptancePassed = required, passed
 	return results, nil
 }
@@ -132,13 +143,63 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 }
 
 // gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
-// answered them: the block id of each before_merge check whose pass does not stand.
-func gateResultsOf(checks []displaymodel.CheckBlock) mergebot.IssueResults {
+// answered them at head: the block id of each before_merge check whose pass does not stand there.
+//
+// live is the ordinary read of the same checks, nil where none names branches. With it, the gate
+// decides each check as that read places it, since R3 is the ordinary read's: a check that names
+// branches is required at head only where head is one of its subjects, a head on its branches,
+// and stands where that subject's pass does. A check of the whole issue that is not yet due is
+// not required at a part's head, a head some branch check names as a subject, and at any other
+// head no pass of it stands. A due check of the whole issue stands at its subject at head, and is
+// read at head where it has none. A check whose ordinary answer is not known for read_failed
+// fails at every head that requires it: the pull request the read missed may be a head of it.
+func gateResultsOf(atHead, live []displaymodel.CheckBlock, head string) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
-	for _, check := range checks {
-		if check.When == docs.CheckWhenBeforeMerge && check.PassStands.Answer != model.PassStandsYes {
+	byID := make(map[string]displaymodel.CheckBlock, len(live))
+	partHead := false
+	for _, check := range live {
+		byID[check.BlockID] = check
+		if _, ok := gateSubjectAt(check, head); ok && len(check.Branches) > 0 {
+			partHead = true
+		}
+	}
+	for _, check := range atHead {
+		if check.When != docs.CheckWhenBeforeMerge {
+			continue
+		}
+		stands := check.PassStands.Answer == model.PassStandsYes
+		if current, ok := byID[check.BlockID]; ok {
+			subject, atSubject := gateSubjectAt(current, head)
+			switch {
+			case current.PassStands.Answer == model.PassStandsUnknown && current.PassStands.Reason == model.PassStandsReasonReadFailed:
+				stands = false
+			case len(current.Branches) > 0:
+				if !atSubject {
+					continue
+				}
+				stands = subject.Answer == model.PassStandsYes
+			case current.PassStands.Reason == model.ReasonNotYetDue:
+				if partHead {
+					continue
+				}
+				stands = false
+			case atSubject:
+				stands = subject.Answer == model.PassStandsYes
+			}
+		}
+		if !stands {
 			results.Failing = append(results.Failing, check.BlockID)
 		}
 	}
 	return results
+}
+
+// gateSubjectAt is check's subject whose basis is head, and false where it has none.
+func gateSubjectAt(check displaymodel.CheckBlock, head string) (model.PassStandsSubject, bool) {
+	for _, subject := range check.PassStands.Subjects {
+		if strings.EqualFold(subject.Basis.Commit, head) {
+			return subject, true
+		}
+	}
+	return model.PassStandsSubject{}, false
 }
