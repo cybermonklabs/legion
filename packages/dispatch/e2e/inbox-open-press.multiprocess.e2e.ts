@@ -284,6 +284,8 @@ function instrument(measureJson: boolean): void {
     identifier: string;
     intersectionRect: DOMRectReadOnly;
     loadTime: number;
+    paintTime?: number;
+    presentationTime?: number | null;
     renderTime: number;
   };
   const describeEntry = (entry: ElementEntry, at: number) => {
@@ -303,6 +305,8 @@ function instrument(measureJson: boolean): void {
       id: entry.identifier,
       loadTime: entry.loadTime,
       rect: [Math.round(entry.intersectionRect.width), Math.round(entry.intersectionRect.height)],
+      paintTime: entry.paintTime ?? null,
+      presentationTime: entry.presentationTime ?? null,
       renderTime: entry.renderTime,
     };
   };
@@ -878,6 +882,28 @@ async function press(
     )
     .then((handle) => handle.jsonValue() as Promise<{ index: number; inputAt: number }>)
     .catch(() => null);
+  // Diagnostic only: after a mark that is not the result's own paint, the page draws one more
+  // frame outside the result, and its entries are read for three seconds more, so an entry whose
+  // frame's presentation was held shows up with its paint and presentation times.
+  const estimated =
+    found !== null &&
+    (await page.evaluate(
+      (index) => window.__press.marks[index]?.context.render_source !== "element",
+      found.index
+    ));
+  if (estimated) {
+    await page.evaluate(() => {
+      const frame = document.createElement("div");
+      frame.id = "inbox-open-diag-frame";
+      frame.style.cssText =
+        "position:fixed;left:0;top:0;width:2px;height:2px;background:#000;z-index:2147483647";
+      document.body.append(frame);
+      (window as unknown as { __diag: { forcedAt?: number } }).__diag.forcedAt =
+        performance.now();
+    });
+    await page.waitForTimeout(3_000);
+    await page.evaluate(() => document.getElementById("inbox-open-diag-frame")?.remove());
+  }
   const state = await page.evaluate(() => {
     const { inputs, longTasks, marks, resources, jsonReads } = window.__press;
     return {
@@ -886,7 +912,12 @@ async function press(
       longTasks,
       diag: (
         window as unknown as {
-          __diag: { app: { at: number }[]; entries: { at: number }[]; mutations: { at: number }[] };
+          __diag: {
+            app: { at: number }[];
+            entries: { at: number }[];
+            forcedAt?: number;
+            mutations: { at: number }[];
+          };
         }
       )
         .__diag,
@@ -1026,6 +1057,7 @@ async function press(
     ...({
       diag: {
         app: state.diag.app.filter((entry) => inputAt !== null && entry.at >= inputAt - 1),
+        forcedAt: estimated ? (state.diag.forcedAt ?? null) : null,
         entries: state.diag.entries.filter((entry) => inputAt !== null && entry.at >= inputAt - 1),
         mutations: state.diag.mutations.filter(
           (entry) => inputAt !== null && entry.at >= inputAt - 1
