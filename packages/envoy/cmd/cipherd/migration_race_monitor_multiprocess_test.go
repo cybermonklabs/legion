@@ -34,7 +34,8 @@ const (
 // build takes at its start and keeps to its end. Advisory locks are read by key in this database:
 // the runner class, and the old boot's version-table key 8330001 (classid 0, objid 8330001,
 // objsubid 1). For the statement's end it reads whether the backend that last ran it ($4) is still
-// connected and whether the probe index is valid.
+// connected and whether the probe index is valid. The monitor ends its select list with
+// serverStalls.sampleColumns.
 const raceSampleQuery = `with runner as (
 	select pid from pg_stat_activity where datname = current_database() and application_name = $1
 ), old as (
@@ -126,26 +127,29 @@ type lockWait struct {
 // raceLocks is what the monitor saw: counts, the largest gap and booleans, no raw rows.
 // StatementEnd is how the concurrent statement ended (statementRunning and the others), and Ended
 // why the monitor did: a sample saw the version record, the sample after the builder's exit, or a
-// stop.
+// stop. GapsOverBound records each gap that leaves the observation UNKNOWN, and decides nothing.
 type raceLocks struct {
-	Samples                        int        `json:"samples"`
-	QueryErrors                    int        `json:"query_errors"`
-	MaxGapMS                       float64    `json:"max_sample_gap_ms"`
-	StatementSamples               int        `json:"statement_samples"`
-	StatementSeconds               float64    `json:"statement_seconds"`
-	StatementEnd                   string     `json:"statement_end"`
-	ScanPhaseSeen                  bool       `json:"scan_phase_seen"`
-	RunnerClassMissing             int        `json:"runner_class_missing_samples"`
-	BuilderBootKeyDuringStatement  int        `json:"builder_boot_key_samples_during_statement"`
-	OldBootWaitDuringStatement     int        `json:"old_boot_wait_samples_during_statement"`
-	BuilderBootKeyOutsideStatement int        `json:"builder_boot_key_samples_outside_statement"`
-	OldBackendsSeen                bool       `json:"old_boot_backends_seen"`
-	Waits                          []lockWait `json:"boot_key_waits"`
-	Ended                          string     `json:"ended"`
+	Samples                        int          `json:"samples"`
+	QueryErrors                    int          `json:"query_errors"`
+	MaxGapMS                       float64      `json:"max_sample_gap_ms"`
+	StatementSamples               int          `json:"statement_samples"`
+	StatementSeconds               float64      `json:"statement_seconds"`
+	StatementEnd                   string       `json:"statement_end"`
+	ScanPhaseSeen                  bool         `json:"scan_phase_seen"`
+	RunnerClassMissing             int          `json:"runner_class_missing_samples"`
+	BuilderBootKeyDuringStatement  int          `json:"builder_boot_key_samples_during_statement"`
+	OldBootWaitDuringStatement     int          `json:"old_boot_wait_samples_during_statement"`
+	BuilderBootKeyOutsideStatement int          `json:"builder_boot_key_samples_outside_statement"`
+	OldBackendsSeen                bool         `json:"old_boot_backends_seen"`
+	Waits                          []lockWait   `json:"boot_key_waits"`
+	Ended                          string       `json:"ended"`
+	GapsOverBound                  answeredGaps `json:"gaps_over_bound"`
 	builderPID                     int32
 	firstStatement, lastStatement  time.Time
 	last                           time.Time
 	oldWait, runnerWait            *lockWait
+	// phase is the last answered sample's, as observe names it.
+	phase string
 }
 
 // observe adds one successful sample taken at at, and reports whether it is the first that shows
@@ -198,6 +202,7 @@ func (w *raceLocks) observe(s raceSample, at time.Time) (scanStarted bool) {
 	}
 	w.track(&w.oldWait, "old-boot", s.oldBootWaiting > 0, phase, at)
 	w.track(&w.runnerWait, "runner", s.runnerBootWaiting > 0, phase, at)
+	w.phase = phase
 	return scanStarted
 }
 
@@ -212,7 +217,23 @@ func (w *raceLocks) track(open **lockWait, who string, waiting bool, phase strin
 	}
 }
 
-// finish closes the waits the last sample still saw and names why the monitor ended.
+// answer adds a sample answered at c.read, as observe does, and records the gap it closes when that
+// gap leaves the observation UNKNOWN.
+func (w *raceLocks) answer(s raceSample, c sampleClock) (scanStarted bool) {
+	scanStarted = w.observe(s, c.read)
+	c.phase = w.phase
+	w.GapsOverBound.answer(c)
+	return scanStarted
+}
+
+// fail counts a sample whose query failed, and keeps it for the gap it leaves.
+func (w *raceLocks) fail(c sampleClock) {
+	w.QueryErrors++
+	w.GapsOverBound.fail(c)
+}
+
+// finish closes the waits the last sample still saw, names why the monitor ended, and records the
+// gap it ended inside.
 func (w *raceLocks) finish(ended string) raceLocks {
 	for _, open := range []**lockWait{&w.oldWait, &w.runnerWait} {
 		if *open != nil {
@@ -222,6 +243,11 @@ func (w *raceLocks) finish(ended string) raceLocks {
 		}
 	}
 	w.Ended = ended
+	running := ""
+	if w.StatementEnd == statementRunning {
+		running = "the monitor ended (" + ended + ") while the concurrent statement still ran"
+	}
+	w.GapsOverBound.end(running)
 	return *w
 }
 
@@ -230,10 +256,16 @@ func milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Mi
 // raceMonitor samples the race on a connection of its own from before the builder starts.
 type raceMonitor struct {
 	scan chan struct{}
-	// scanPID is the backend whose progress row first showed the scan phase, read after scan closes.
+	// scanPID is the backend whose progress row first showed the scan phase, and scanAt when that
+	// sample was read, both read after scan closes.
 	scanPID int32
+	scanAt  time.Time
 	exited  chan struct{}
-	done    chan raceLocks
+	// exitedAt is when the builder's exit was seen, read after exited closes.
+	exitedAt time.Time
+	done     chan raceLocks
+	// inject takes the self-test's stall for the next sample; no scenario sends one.
+	inject chan sampleInjection
 }
 
 // startRaceMonitor returns once the first sample has been taken, so the caller starts the builder
@@ -241,7 +273,7 @@ type raceMonitor struct {
 func startRaceMonitor(t *testing.T, conn *pgx.Conn, app string, excluded []int32) *raceMonitor {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &raceMonitor{scan: make(chan struct{}), exited: make(chan struct{}), done: make(chan raceLocks, 1)}
+	m := &raceMonitor{scan: make(chan struct{}), exited: make(chan struct{}), done: make(chan raceLocks, 1), inject: make(chan sampleInjection)}
 	ready, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -259,6 +291,7 @@ func startRaceMonitor(t *testing.T, conn *pgx.Conn, app string, excluded []int32
 func (m *raceMonitor) follow(exited <-chan struct{}) {
 	go func() {
 		<-exited
+		m.exitedAt = time.Now()
 		close(m.exited)
 	}()
 }
@@ -267,15 +300,23 @@ func (m *raceMonitor) follow(exited <-chan struct{}) {
 // ctx ends. A failed query is counted, never skipped: any makes the observation UNKNOWN. Whichever
 // ends it, the statement's end is the one its samples saw (raceLocks.StatementEnd).
 func (m *raceMonitor) watch(ctx context.Context, conn *pgx.Conn, app string, excluded []int32, ready chan<- struct{}) raceLocks {
-	var w raceLocks
+	w := raceLocks{GapsOverBound: answeredGaps{monitor: "locks", scenario: app}}
+	stalls, server := newDriverStalls(cgroupDir), serverStallsOf(ctx, conn)
+	query := raceSampleQuery + server.sampleColumns()
 	ticker := time.NewTicker(raceSamplePeriod)
 	defer ticker.Stop()
 	exited := (<-chan struct{})(m.exited)
 	afterExit := false
 	for first := true; ; first = false {
+		stall := injected(m.inject)
+		time.Sleep(stall.delay)
 		var s raceSample
-		err := conn.QueryRow(ctx, raceSampleQuery, app, excluded, int64(runnerIndexVersion), w.builderPID).Scan(&s.statementPID, &s.phase, &s.runnerClass, &s.runnerBootHeld, &s.runnerBootWaiting, &s.oldBootWaiting, &s.oldBackends, &s.builderBackend, &s.indexValid, &s.recorded)
-		at := time.Now()
+		var files serverFiles
+		c := sampleClock{txStatus: conn.PgConn().TxStatus(), sent: time.Now()}
+		err := conn.QueryRow(ctx, stall.statement(query), app, excluded, int64(runnerIndexVersion), w.builderPID).Scan(&s.statementPID, &s.phase, &s.runnerClass, &s.runnerBootHeld, &s.runnerBootWaiting, &s.oldBootWaiting, &s.oldBackends, &s.builderBackend, &s.indexValid, &s.recorded,
+			&files[0], &files[1], &files[2], &files[3], &c.bound, &c.statementStart, &c.statementEnd)
+		c.read = time.Now()
+		stalls.read(&c.driver)
 		if first {
 			close(ready)
 		}
@@ -283,10 +324,12 @@ func (m *raceMonitor) watch(ctx context.Context, conn *pgx.Conn, app string, exc
 		case err != nil && ctx.Err() != nil:
 			return w.finish("stopped")
 		case err != nil:
-			w.QueryErrors++
+			c.failure = err.Error()
+			w.fail(c)
 		default:
-			if w.observe(s, at) {
-				m.scanPID = s.statementPID
+			c.server = server.reading(files)
+			if w.answer(s, c) {
+				m.scanPID, m.scanAt = s.statementPID, c.read
 				close(m.scan)
 			}
 			if s.recorded {
@@ -364,6 +407,8 @@ func versionTableRetry(line string) bool {
 	return false
 }
 
+// Samples split into phases and waits and give the largest gap, and the one gap over the bound has
+// a record in the phase it fell in; the others leave none.
 func TestRaceLocksSeparatePhasesGapsAndWaits(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -382,7 +427,7 @@ func TestRaceLocksSeparatePhasesGapsAndWaits(t *testing.T) {
 		{230, raceSample{runnerBootWaiting: 1, builderBackend: true, indexValid: true}, false},
 	}
 	for _, sample := range samples {
-		if got := w.observe(sample.s, at(sample.ms)); got != sample.scan {
+		if got := w.answer(sample.s, clockAt(at(sample.ms))); got != sample.scan {
 			t.Fatalf("sample at %d ms reports scan start %t, want %t", sample.ms, got, sample.scan)
 		}
 	}
@@ -398,6 +443,10 @@ func TestRaceLocksSeparatePhasesGapsAndWaits(t *testing.T) {
 			t.Errorf("wait %d = %+v, want %+v", i, got.Waits[i], want[i])
 		}
 	}
+	if gaps := got.GapsOverBound; len(gaps.Records) != 1 || gaps.Unkept != 0 || gaps.Open != nil || gaps.NearMisses != 1 ||
+		gaps.Records[0].Milliseconds != got.MaxGapMS || !gaps.Records[0].Start.Equal(at(40)) || gaps.Records[0].PhaseAtStart != "build" || gaps.Records[0].PhaseAtEnd != "build" {
+		t.Errorf("gap records %+v; want only the 150 ms gap, in the build phase, and no other interval over 50 ms", gaps)
+	}
 }
 
 // The first sample without the concurrent statement names how it ended, and a later one only adds
@@ -405,7 +454,8 @@ func TestRaceLocksSeparatePhasesGapsAndWaits(t *testing.T) {
 // valid index while the builder's backend stays connected; a build whose backend left with it
 // leaves none either; a retried statement runs again until a sample no longer shows it. A sample
 // after a statement that left a valid index is in the version-record phase, and one after a
-// statement that ended without it is after-statement-end, never version-record.
+// statement that ended without it is after-statement-end, never version-record. A monitor whose
+// last sample still showed the statement records the gap it ended inside.
 func TestRaceLocksNameHowTheConcurrentStatementEnded(t *testing.T) {
 	t.Parallel()
 	statement := raceSample{statementPID: 7, phase: scanPhase, runnerClass: 1}
@@ -442,6 +492,9 @@ func TestRaceLocksNameHowTheConcurrentStatementEnded(t *testing.T) {
 		}
 		if len(got.Waits) != 1 || got.Waits[0].Phase != c.phase {
 			t.Errorf("%s: the last sample's wait is %+v, want one in phase %q", c.name, got.Waits, c.phase)
+		}
+		if open := got.GapsOverBound.Open; (open != nil) != (c.want == statementRunning) {
+			t.Errorf("%s: the gap the monitor ended inside is %+v; want one only while the statement still ran", c.name, open)
 		}
 	}
 }

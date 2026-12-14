@@ -312,7 +312,8 @@ func runClosedSetBootLock(t *testing.T, module, binary string, e *auditEvidence,
 	o := closedBootObservation{FirstStatement: first, LastRecord: last, Health: health, Samples: samples, RecordedBootAttempts: closedMixedAttempts(secondStatements),
 		RecordedBootVersionStatements: closedVersionTableStatements(secondStatements), RecordedBootServed: complete && !secondHealth.IsZero()}
 	observed := map[string]any{"held_builders": builders, "statements": statements, "first_closed_statement_at": first, "last_closed_record_at": last,
-		"health_200_at": health, "max_gap_ms": closedMaxGap(samples, first, o.postHealth()), "samples": samples, "closed_set_complete_timestamp_pending": complete,
+		"health_200_at": health, "max_gap_ms": closedMaxGap(samples, first, o.postHealth()), "sample_gaps": closedGapRecords(samples, first, o.postHealth()),
+		"samples": samples, "closed_set_complete_timestamp_pending": complete,
 		"fully_recorded_boot_8330002_attempts": o.RecordedBootAttempts, "fully_recorded_boot_version_table_statements": o.RecordedBootVersionStatements,
 		"fully_recorded_boot_statements": secondStatements, "fully_recorded_boot_health_200_at": secondHealth,
 		"held_head_boot_loader": pendingLoader, "fully_recorded_boot_loader": recordedLoader}

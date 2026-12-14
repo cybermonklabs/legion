@@ -102,6 +102,34 @@ boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a repo
 a `55P03` other than a retried version-table step that later succeeds.
 A gap, a failed sample query or no sample of the concurrent statement makes both race properties
 UNKNOWN, even beside such a failure, so that run never catches a control.
+Beside its counts, each monitor records every gap that leaves its observation UNKNOWN, measured as
+its verdict measures it (`gaps_over_bound`, and `sample_gaps` from `closedGapRecords` over each
+closed-set property's window): a gap above 100 ms, a gap holding a failed sample with that sample's
+error, and a gap the monitor ended inside with why.
+It keeps its 16 largest by start, counts the rest and the intervals above 50 ms, and decides no
+verdict.
+A record splits its gap into tick to send, send to the server's `transaction_timestamp()`, the
+server's time from `transaction_timestamp()` to the query's last `clock_timestamp()`, and the
+return, with the residual.
+The server's time starts at `transaction_timestamp()` because PostgreSQL sets
+`statement_timestamp()` again at Execute, after Bind has waited for the plan's locks, so
+`statement_timestamp()` would put a server lock wait on the way to the server;
+`bind_to_statement_start_ms` measures that wait inside the server's time.
+A split whose connection was in a transaction before the send, whose `transaction_timestamp()` is
+more than 1 ms before the send, or whose server times run out of order keeps its values with
+`split_known` false.
+The record gives how the test container's and the PostgreSQL container's `cpu.stat`
+(`nr_throttled`, `throttled_usec`, `usage_usec`) and CPU, memory and I/O pressure totals rose over
+the gap, and the driver's GC pauses and scheduling latency; PostgreSQL reads its files with
+`pg_read_file` only when the monitor's role may, and a counter that could not be read is named
+missing with its error, never 0.
+The race's evidence holds `driver_events` (the sampled scan phase, the old broker's start, listen,
+health 200 and authenticated route, and the explicit runner's exit), and the mixed-key observation
+holds `predecessor_events`.
+`TestEachInjectedStallLandsInItsPartOfTheGapRecord` stalls the monitors before a send, in the
+server's statement, behind a lock on `broker_schema_migrations` and, where `cpu.max` has a quota,
+with busy processes, and requires each stall in its own part, an UNKNOWN verdict, and no record for
+a run with no stall.
 The disposal target is a compiled test executable of the actual command source.
 It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
 cannot hide a backend incorrectly returned to a pool.

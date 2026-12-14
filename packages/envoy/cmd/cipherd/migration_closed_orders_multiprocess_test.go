@@ -157,7 +157,8 @@ func runClosedBuilderOrder(t *testing.T, module, binary string, prior mixedPrede
 	observed["idle_retry"] = map[string]any{"refused_tries_during_hold": refused, "waiting_8330002_samples": waiting, "busy_between_tries_samples": busy,
 		"explicit_blocked_by_predecessor_samples": blocked, "explicit_0061_statements_during_hold_or_after_old_record": changes,
 		"explicit_version_inserts_of_unknown_file_during_hold_or_after_old_record": unnamed, "old_0061_record": oldRecord,
-		"held_0061_indexes_oauth_access_tokens": tableCorrect, "predecessor_holds_no_lock_the_transactional_prefix_needs": reached, "max_gap_ms": closedMaxGap(samples, start, holdEnd)}
+		"held_0061_indexes_oauth_access_tokens": tableCorrect, "predecessor_holds_no_lock_the_transactional_prefix_needs": reached, "max_gap_ms": closedMaxGap(samples, start, holdEnd),
+		"sample_gaps": closedGapRecords(samples, start, holdEnd)}
 	judgeObservation(e, "closed-set-idle-retry", order, "through the predecessor's database-held 0061 build, sampled at most every 100 ms, explicit migrate records refused idle tries of 8330002, never an ungranted 8330002, no open statement or transaction between tries and no 0061 build or cleanup of the in-progress INVALID index; after the predecessor records 0061 explicit builds nothing for it", failed, unknown, observed)
 	return exclusion
 }
