@@ -4,6 +4,27 @@ The derivations and the history of `.github/workflows/ci-job-daemon-go.yaml`, wh
 this file. Each `# why:` line of that workflow names the section below that holds the derivation
 or the record its job or step rests on. A value's own arithmetic stays beside the value.
 
+## Why the push recorder is built before Bazel setup
+
+`daemon-go-legs` installs the leak guard's pinned strace recorder through [the install-strace action](../actions/install-strace/action.yml).
+The installer builds the verified original strace 6.8 archive with only the upstream `next_event` C correction.
+The action exports its absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
+It must precede `setup-bazel`: the runtime-input census includes `strace` and hashes that binary and its resolved shared libraries into `LEGION_RUNNER_TOOLS`.
+The explicit path and the census must identify the same recorder.
+The race jobs do not consume the recording harness and keep their setup unchanged.
+
+The action restores an exact source/recipe/platform key and checks `install-identity.json` against the actual binary on a hit.
+A miss builds before the tests, so a pull request works before main has filled a new key.
+The platform is in the key ([its fields](ci-caches.md#the-prepush-strace-recorder)), and the build is reproducible within one platform, so every cold leg of one image puts the same binary hash into `LEGION_RUNNER_TOOLS`.
+Each image rollout therefore builds from source until main's fill saves that platform's key.
+There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
+See [the cache fill](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
+
+The action runs once per selected plain leg and adds no test job.
+Pull-request placement admits plain leg 2, while merge-group, scheduled and full dispatch runs can request all three plain legs.
+Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
+Standard `ubuntu-24.04` runners on this public repository bill $0/day.
+
 ## Why tmux setup checks the runner first
 
 In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/runs/47004148876/job/143906756850),
