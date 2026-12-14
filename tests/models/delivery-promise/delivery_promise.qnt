@@ -30,7 +30,8 @@ module promise {
   // stands; "retire" ctx and the position of the context record its writer read (named); "pass"
   // is a repository-authority pass record, ok when it names project P as read. term is the
   // fan-out term that wrote it under the copy fence, 0 for a record the catch-up service stores.
-  // at is the retention-clock epoch it was stored in. lost marks a record a restore of the stream
+  // at is the retention-clock epoch a repository source or a pass record was stored in, which
+  // freshness reads, and 0 on any other record. lost marks a record a restore of the stream
   // lost: it keeps its position, which names the publication, and no reader finds it.
   type Src = { kind: str, ctx: str, topic: str, topics: Set[str], rev: int, named: int, ok: bool, term: int, at: int, lost: bool }
   // One message of ENVOY_MAILBOXES at a mailbox sequence, its list index plus one: a "copy" of
@@ -39,7 +40,8 @@ module promise {
   // unhandled sources whose record a restore lost together with every copy of them in its
   // session's mailboxes; its first sequence, restored_through + 1 in every mailbox, is left out)
   // or "rebuild_complete" (the rebuild after a restore passed the restore boundary). term is the
-  // fan-out term that wrote it under the mailbox fence; at is the epoch it was stored in.
+  // fan-out term that wrote it under the mailbox fence; at is the epoch a copy was stored in,
+  // which expiry reads, and 0 on a marker.
   type Item = { ctx: str, kind: str, src: int, cover: Set[int], term: int, at: int, expired: bool }
   // A fence: the term it holds and the stream length when that term installed it.
   type Fence = { term: int, at: int }
@@ -97,7 +99,7 @@ module promise {
   pure def msg(topic: str): Src = { ...NO_SRC, kind: "msg", topic: topic }
   pure def follow(c: str, topic: str): Src = { ...NO_SRC, kind: "follow", ctx: c, topic: topic }
   pure def newItem(c: str, kind: str, i: int, cover: Set[int], term: int, at: int): Item =
-    { ctx: c, kind: kind, src: i, cover: cover, term: term, at: at, expired: false }
+    { ctx: c, kind: kind, src: i, cover: cover, term: term, at: if (kind == "copy") at else 0, expired: false }
   pure def max2(a: int, b: int): int = if (a > b) a else b
   // The fence of a stream that holds none: no process's writes name it.
   pure val NO_FENCE: Fence = { term: 0, at: -1 }
@@ -148,9 +150,9 @@ module promise {
   pure def budgetsOf(p: str): str -> int =
     if (p == "window") Map("publish" -> 2, "lose" -> 1, "stall" -> 1)
     else if (p == "takeover") Map("publish" -> 2, "takeover" -> 1, "pass" -> 1)
-    else if (p == "move") Map("publish" -> 2, "register" -> 1, "retire" -> 1)
-    else if (p == "restore" or p == "notificationsRestore") Map("publish" -> 1, "register" -> 1, "restore" -> 1)
-    else if (restoreProfile(p)) Map("publish" -> 1, "register" -> 1, "restart" -> 1, "restore" -> 1)
+    else if (p == "move") Map("publish" -> 2, "register" -> 1, "retire" -> 1, "tick" -> 1, "expire" -> 1)
+    else if (p == "restore" or p == "notificationsRestore") Map("publish" -> 1, "register" -> 1, "restore" -> 1, "tick" -> 1, "expire" -> 1)
+    else if (restoreProfile(p)) Map("publish" -> 1, "register" -> 1, "restart" -> 1, "restore" -> 1, "tick" -> 1, "expire" -> 1)
     else if (p == "authority") Map("publish" -> 2, "tick" -> 1, "pass" -> 1)
     else Map("publish" -> 2, "off" -> 1, "tick" -> 1, "expire" -> 1, "retire" -> 1)
 
@@ -602,7 +604,7 @@ module promise {
     val r = inForce(everything, c, g)._2
     val missed = (r + 1).to(g - 1).filter(j => src(j).kind == "msg" and acceptsMsg(everything, c, j))
     (
-      { ...NO_SRC, kind: "register", ctx: c, topics: topicsOf(everything, c, g), rev: g, at: now },
+      { ...NO_SRC, kind: "register", ctx: c, topics: topicsOf(everything, c, g), rev: g },
       { ...startRead(k), reg: g, rseq: 0 },
       markGap(fate, sessionOf(c), missed, "context_retired"),
     )
@@ -664,7 +666,7 @@ module promise {
 
   action publish(e: Src): bool = all {
     allowed("publish"), menu(profile).contains(e),
-    stream' = stream.append({ ...e, at: now }),
+    stream' = stream.append({ ...e, at: if (e.topic == "G") now else 0 }),
     env' = spend("publish"), mailbox' = mailbox, fanout' = fanout, clients' = clients, fate' = fate,
   }
 
@@ -746,7 +748,7 @@ module promise {
     val acc = if (o.sid == mailbox.sid) min2(now, o.accAt) else -1
     all {
       allowed("register"),
-      stream' = stream.append({ ...NO_SRC, kind: "register", ctx: "N", topics: Set("A", "B"), rev: stream.length() + 1, at: now }),
+      stream' = stream.append({ ...NO_SRC, kind: "register", ctx: "N", topics: Set("A", "B"), rev: stream.length() + 1 }),
       clients' = clients.set("N", {
         ...client("N"), sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, reg: stream.length() + 1, accAt: acc,
       }),
@@ -756,7 +758,7 @@ module promise {
   // Step 4: the library retires O on O's connection.
   action retireO: bool = all {
     allowed("retire"), profile == "move", client("O").st == "stopped",
-    stream' = stream.append({ ...NO_SRC, kind: "retire", ctx: "O", named: inForce(everything, "O", stream.length() + 1)._2, at: now }),
+    stream' = stream.append({ ...NO_SRC, kind: "retire", ctx: "O", named: inForce(everything, "O", stream.length() + 1)._2 }),
     env' = spend("retire"), mailbox' = mailbox, fanout' = fanout, clients' = clients, fate' = fate,
   }
 
@@ -769,7 +771,7 @@ module promise {
     // src(named) only behind an if, never as the second operand of an or.
     if (named == 0) true else (named <= stream.length() and src(named).ctx == c and isContextRecord(src(named))),
     if (fanout.copyFence.term == t) all {
-      stream' = stream.append({ ...NO_SRC, kind: "retire", ctx: c, named: named, term: t, at: now }),
+      stream' = stream.append({ ...NO_SRC, kind: "retire", ctx: c, named: named, term: t }),
       fanout' = fanout,
     } else all {
       stream' = stream, fanout' = setProc(t, { ...proc(t), role: "stopped" }),
@@ -862,7 +864,7 @@ module promise {
     all {
       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
       stream' = stream.slice(j, stream.length()).foldl(restoredStream(j), (acc, e) =>
-        if (isContextRecord(e)) acc.append({ ...e, at: now }) else acc),
+        if (isContextRecord(e)) acc.append(e) else acc),
       mailbox' = { ...mailbox, items: out._1 },
       clients' = out._2,
       fanout' = { ...fanout, rebuildAt: rebuildFrom(items), rebuildTo: boundary(p), contextRecordsThrough: stream.length() },
@@ -957,11 +959,13 @@ module promise {
   action traceStep(reached: bool): bool = any { all { not(reached), systemStep }, all { reached, stutter } }
 }
 
-// The model the manifest checks: its initial states, its step and its properties.
+// The model of the manifest's row delivery-promise: its initial states over the profiles without
+// a restore, its step, its properties and the scenario tests. Each other row below checks these
+// properties over the profiles of one restore form (README.md, "Rows").
 module deliveryPromise {
   import promise.*
 
-  action init = nondet p = PROFILES.oneOf() initProfile(p)
+  action init = nondet p = Set("window", "takeover", "move", "authority", "absence").oneOf() initProfile(p)
   action step = systemStep
 
   // Under the fairness of promise's fanoutBusy and clientBusy, each eligible message is
@@ -1274,6 +1278,103 @@ module deliveryPromise {
     .then(connect("O")).then(readNext("O")).then(copyStep(1)).then(commitStep(1))
     .then(handleLive("O")).then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 1)) == "retention" and fate.get(("s1", 3)) == "context_retired")
+
+  // A copy of O's expired unread before N registered: N's first watermark is the older of its
+  // registration's and O's, so N's first read reports the retention gap its merged view passes.
+  run scopeWatermarkTest = initProfile("move")
+    .then(publish(msg("A"))).then(copyStep(1)).then(commitStep(1)).then(tick).then(expire(1))
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(startN)
+    .then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 1)) == "retention")
+
+  // O's copy of D3 expired unread, and a restore keeps it and loses D3's record, so no marker
+  // covers D3. The new mailbox_stream_id voids O's watermark, so O's first read under it reports
+  // the retention gap of the kept copy.
+  run restoredWatermarkTest = initProfile("restore")
+    .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1)).then(tick).then(expire(3))
+    .then(restore(3, 2)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .then(readNext("O"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention")
+}
+
+// The rows delivery-promise-restore, delivery-promise-notifications-restore,
+// delivery-promise-restart-restore and delivery-promise-restart-fanout-restore: each declares
+// deliveryPromise's properties over one restore profile, with the witnesses that profile reaches.
+module restoreRow {
+  import promise.*
+  import deliveryPromise as base
+
+  action init = initProfile("restore")
+  action step = systemStep
+
+  invariant deliveredOrGap = base::deliveredOrGap
+  invariant othersUndelayed = base::othersUndelayed
+  invariant windowNoLoss = base::windowNoLoss
+  invariant quietFollowApplies = base::quietFollowApplies
+  invariant formerOwnerRefused = base::formerOwnerRefused
+  invariant ackAfterDurable = base::ackAfterDurable
+  invariant sourceOrder = base::sourceOrder
+  observation deliveredSeen = base::deliveredSeen
+  observation retentionGapSeen = base::retentionGapSeen
+  observation storeLossGapSeen = base::storeLossGapSeen
+}
+
+module notificationsRestoreRow {
+  import promise.*
+  import deliveryPromise as base
+
+  action init = initProfile("notificationsRestore")
+  action step = systemStep
+
+  invariant deliveredOrGap = base::deliveredOrGap
+  invariant othersUndelayed = base::othersUndelayed
+  invariant windowNoLoss = base::windowNoLoss
+  invariant quietFollowApplies = base::quietFollowApplies
+  invariant formerOwnerRefused = base::formerOwnerRefused
+  invariant ackAfterDurable = base::ackAfterDurable
+  invariant sourceOrder = base::sourceOrder
+  observation deliveredSeen = base::deliveredSeen
+  observation retentionGapSeen = base::retentionGapSeen
+  observation storeLossGapSeen = base::storeLossGapSeen
+}
+
+module restartRestoreRow {
+  import promise.*
+  import deliveryPromise as base
+
+  action init = initProfile("restartRestore")
+  action step = systemStep
+
+  invariant deliveredOrGap = base::deliveredOrGap
+  invariant othersUndelayed = base::othersUndelayed
+  invariant windowNoLoss = base::windowNoLoss
+  invariant quietFollowApplies = base::quietFollowApplies
+  invariant formerOwnerRefused = base::formerOwnerRefused
+  invariant ackAfterDurable = base::ackAfterDurable
+  invariant sourceOrder = base::sourceOrder
+  observation deliveredSeen = base::deliveredSeen
+  observation retentionGapSeen = base::retentionGapSeen
+  observation storeLossGapSeen = base::storeLossGapSeen
+}
+
+// A restore of envoy_fanout loses no record, so this row reaches no store_loss gap.
+module restartFanoutRestoreRow {
+  import promise.*
+  import deliveryPromise as base
+
+  action init = initProfile("restartFanoutRestore")
+  action step = systemStep
+
+  invariant deliveredOrGap = base::deliveredOrGap
+  invariant othersUndelayed = base::othersUndelayed
+  invariant windowNoLoss = base::windowNoLoss
+  invariant quietFollowApplies = base::quietFollowApplies
+  invariant formerOwnerRefused = base::formerOwnerRefused
+  invariant ackAfterDurable = base::ackAfterDurable
+  invariant sourceOrder = base::sourceOrder
+  observation deliveredSeen = base::deliveredSeen
+  observation retentionGapSeen = base::retentionGapSeen
 }
 
 // The trace modules of the Go test in packages/envoy/modelreplay/deliverypromise. Each starts

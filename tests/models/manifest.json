@@ -253,7 +253,7 @@
     {
       "id": "delivery-promise",
       "kind": "quint",
-      "protocol": "This model specifies the delivery promise of Envoy's native delivery: fan-out's fenced, checkpointed copies into session mailboxes, and each session's catch-up, live delivery, change of scope and explicit gaps.",
+      "protocol": "This model specifies the delivery promise of Envoy's native delivery: fan-out's fenced, checkpointed copies into session mailboxes, and each session's catch-up, live delivery, change of scope and explicit gaps; this row checks its profiles without a restore.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
@@ -272,7 +272,6 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
-        { "name": "storeLossGapSeen", "kind": "witness" },
         { "name": "contextRetiredGapSeen", "kind": "witness" },
         { "name": "repositoryWithheldGapSeen", "kind": "witness" },
         { "name": "quietFollowAfterTakeoverSeen", "kind": "witness" },
@@ -329,6 +328,50 @@
           "violates": "deliveredOrGap"
         },
         {
+          "name": "watermark-of-registration-alone",
+          "patch": "tests/models/delivery-promise/faults/watermark-of-registration-alone.patch",
+          "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams or envoy_fanout, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restoreRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
           "name": "floor-under-old-stream-id",
           "patch": "tests/models/delivery-promise/faults/floor-under-old-stream-id.patch",
           "violates": "deliveredOrGap"
@@ -347,17 +390,46 @@
           "name": "activation-at-kept-marker",
           "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
           "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "2G" }
         },
-        {
-          "name": "restart-keeps-pre-restart-position",
-          "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
-          "violates": "deliveredOrGap"
-        },
-        {
-          "name": "forced-restart-keeps-pre-stop-position",
-          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
-          "violates": "deliveredOrGap"
-        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-notifications-restore",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "notificationsRestoreRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
         {
           "name": "marks-only-applied-contexts",
           "patch": "tests/models/delivery-promise/faults/marks-only-applied-contexts.patch",
@@ -371,6 +443,93 @@
         {
           "name": "registration-not-landed-again",
           "patch": "tests/models/delivery-promise/faults/registration-not-landed-again.patch",
+          "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores both streams, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "forced-restart-keeps-pre-stop-position",
+          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
+          "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-fanout-restore",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores envoy_fanout, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartFanoutRestoreRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "restart-keeps-pre-restart-position",
+          "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
         }
       ],

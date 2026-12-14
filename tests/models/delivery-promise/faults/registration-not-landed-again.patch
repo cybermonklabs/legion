@@ -1,12 +1,12 @@
 # registration-not-landed-again: after a restore of ENVOY_NOTIFICATIONS alone, the source does not land a lost context record again, so fan-out never applies a registration committed before the restore and copies nothing to its context, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -861,8 +861,7 @@
+@@ -863,8 +863,7 @@
      val out = appendItems(replacedMarkers(t, p.applied, boundary(p), items, (j + 1).to(stream.length())))
      all {
        restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
 -      stream' = stream.slice(j, stream.length()).foldl(restoredStream(j), (acc, e) =>
--        if (isContextRecord(e)) acc.append({ ...e, at: now }) else acc),
+-        if (isContextRecord(e)) acc.append(e) else acc),
 +      stream' = restoredStream(j),
        mailbox' = { ...mailbox, items: out._1 },
        clients' = out._2,

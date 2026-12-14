@@ -1,0 +1,12 @@
+# watermark-of-registration-alone: at a change of scope N's first watermark is its registration's alone, not the older of its registration's and O's, so N's merged view passes a copy of O's that expired unread with no retention gap, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -745,7 +745,7 @@
+   // when O's names an old stream.
+   action registerN: bool =
+     val o = client("O")
+-    val acc = if (o.sid == mailbox.sid) min2(now, o.accAt) else -1
++    val acc = now
+     all {
+       allowed("register"),
+       stream' = stream.append({ ...NO_SRC, kind: "register", ctx: "N", topics: Set("A", "B"), rev: stream.length() + 1 }),
