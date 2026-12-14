@@ -966,11 +966,13 @@ func owedPinOf(ctx context.Context, q store.Queryer, texts *refs.VersionTexts, w
 // rows behind it do not record yet: the block then answers as that version holds it, as the
 // unpinned read answers it (blockWithText), so the read never reports an earlier change than the
 // block-index reconciliation records when it indexes that version. A block that version does not
-// hold is removed in it, and gone, as the pass that indexes the deletion states it; a block it
-// holds takes its text there and the last change refs.KeepUnchangedVersion gives it, which is the
-// owed version unless every version since the one the index holds kept the block's bytes. A block
-// the index no longer holds and that version holds again is built as RemovedBlockNode builds a
-// block, live, last changed by that version and part of it.
+// hold is removed in the version after the latest one that holds it, read as the reconciliation
+// reads the versions it indexes in order (refs.LatestHolder), part of that one, and gone, as the
+// pass that indexes the deletion states it; a block it holds takes its text there and the last
+// change refs.KeepUnchangedVersion gives it, which is the owed version unless every version since
+// the one the index holds kept the block's bytes. A block the index no longer holds and that
+// version holds again is built as RemovedBlockNode builds a block, live, last changed by that
+// version and part of it.
 func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref, owed *owedPin) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
@@ -978,8 +980,17 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	removedVersion := at.RemovedVersion
 	readded := owed != nil && !current && owed.held
-	if owed != nil && current && !owed.held {
+	owedRemoval := owed != nil && current && !owed.held
+	var partOf *int
+	if owedRemoval {
 		current, removedVersion = false, owed.version
+		holder, recorded, err := refs.LatestHolder(ctx, q, owed.texts, document.ID, ref.Block, owed.version)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if recorded {
+			removedVersion, partOf = holder+1, &holder
+		}
 	}
 	// refs.Node answers a block reserved for another author exactly as it answers one no current
 	// version holds, so such a block reaches the branch below as removed, and BlockTextAt reads a
@@ -1018,8 +1029,11 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		if owed != nil && removedVersion == owed.version {
+		if owedRemoval {
 			removed.State = graphstore.StateGone
+			if partOf != nil {
+				removed.ParentVersion = partOf
+			}
 		}
 		removed.Pin = pin
 		return removed, nil

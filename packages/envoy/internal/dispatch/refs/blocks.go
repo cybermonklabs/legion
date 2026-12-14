@@ -786,6 +786,61 @@ func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, a
 	return true, nil
 }
 
+// LatestHolder is, for block blockID of document artifactID, which the block index holds and its
+// owed version does not, the latest version below owed that holds it: so the block-index
+// reconciliation, which indexes each owed version in order, records the block deleted in the
+// version after that one, and the block part of that one. It reads the versions between the one
+// the index holds and owed from the newest down, each by its write's listing
+// (document_version_listings) where it recorded one and otherwise by its stored markdown (texts),
+// as the reconciliation reads a version with no listing, and stops at the first that holds the
+// block; where none does, it is the version the index holds. Where the index records no version
+// it holds (IndexedThrough), the reconciliation compares the owed version with the rows directly,
+// so there is no history to read, and recorded is false.
+func LatestHolder(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID string, owed int) (holder int, recorded bool, err error) {
+	var indexed *int
+	var listed []byte
+	if err := q.QueryRow(ctx, `
+		with held as (
+			select max(i.version) as version from document_indexed_versions i where i.artifact_id = $1::uuid
+		)
+		select held.version, coalesce((
+			select jsonb_agg(jsonb_build_array(l.version, jsonb_path_exists(l.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', $2::text))))
+			from document_version_listings l
+			where l.artifact_id = $1::uuid and l.version > held.version and l.version < $3
+		), '[]'::jsonb)
+		from held`, artifactID, blockID, owed).Scan(&indexed, &listed); err != nil {
+		return 0, false, fmt.Errorf("read the versions of %s that may hold block %s: %w", artifactID, blockID, err)
+	}
+	if indexed == nil {
+		return 0, false, nil
+	}
+	var rows [][2]json.RawMessage
+	if err := json.Unmarshal(listed, &rows); err != nil {
+		return 0, false, fmt.Errorf("decode the listings of %s after version %d: %w", artifactID, *indexed, err)
+	}
+	holds := make(map[int]bool, len(rows))
+	for _, row := range rows {
+		var version int
+		var held bool
+		if err := errors.Join(json.Unmarshal(row[0], &version), json.Unmarshal(row[1], &held)); err != nil {
+			return 0, false, fmt.Errorf("decode a listing of %s: %w", artifactID, err)
+		}
+		holds[version] = held
+	}
+	for version := owed - 1; version > *indexed; version-- {
+		held, known := holds[version]
+		if !known {
+			if _, held, err = texts.BlockText(ctx, q, artifactID, version, blockID); err != nil {
+				return 0, false, err
+			}
+		}
+		if held {
+			return version, true, nil
+		}
+	}
+	return *indexed, true, nil
+}
+
 // planTextSince is the step of a pass that dates the texts planBlockTexts recorded: a changed
 // block's row and its text are recorded at the version its text stands since (textSince), and a
 // deleted block's text at this version, so the text a reader reads at an indexed version is the
@@ -2158,10 +2213,9 @@ func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
 // which no current version holds since version removedVersion deleted it, built as loadBlockNodes
 // builds a current block's but with no text or changed version: made as a current block is
 // (blockFirstVersion), last changed by that deletion, with its version's authors and time, part of
-// the document at the latest version below removedVersion known to hold it (null when none is):
-// one a block-aware build indexed, or one whose write's listing holds it while the block index
-// owes that version (document_version_listings), and at the state and visibility the store holds
-// for it (storedNode), which the index pass that deleted it stated gone. The caller adds its pin.
+// the document at the latest version a block-aware build indexed below removedVersion, the last
+// one known to hold it (null when none is), and at the state and visibility the store holds for
+// it (storedNode), which the index pass that deleted it stated gone. The caller adds its pin.
 // Authors that do not decode (storedActors) fail the read.
 func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.GraphNode, nodeID, blockID string, removedVersion int) (model.GraphNode, error) {
 	var first blockFirst
@@ -2173,10 +2227,7 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 	storedJoin, storedColumns := storedNode(BlockNodeKind, "$4")
 	if err := q.QueryRow(ctx, `
 		select `+blockFirstColumns("first")+`, removed.authors, removed.created_at,
-		       greatest(`+indexedBelowSQL("b.artifact_id", "$3")+`, (
-		           select max(listing.version) from document_version_listings listing
-		           where listing.artifact_id = b.artifact_id and listing.version < $3
-		             and jsonb_path_exists(listing.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', b.block_id)))),
+		       `+indexedBelowSQL("b.artifact_id", "$3")+`,
 		       `+storedColumns+`
 		from (select $1::uuid as artifact_id, $2::text as block_id) b
 		`+blockFirstVersion("first", "b.artifact_id", "b.block_id")+`
