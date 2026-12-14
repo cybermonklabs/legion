@@ -342,7 +342,8 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.waits.provided || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
+		fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
@@ -1173,10 +1174,11 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 // a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireSeenIssue(w, r, key) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
+	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
@@ -1191,14 +1193,15 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
-	if !s.requireSeenIssue(w, r, key) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
 	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
 	if !ok {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
 // requireResultV2 answers whether the check result id names exists, and where it does not writes

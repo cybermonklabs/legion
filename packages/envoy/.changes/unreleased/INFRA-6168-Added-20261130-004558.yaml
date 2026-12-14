@@ -20,6 +20,8 @@ body: |-
   CI-results refusal reasons that can name projects are rebuilt at read time from the code and
   the reader's visible projects, including refusals stored earlier; an open viewer with no
   private project keeps the exact stored response.
+  Legion board and history settings keep deployment model names while continuing to filter
+  Dispatch project and issue references by the reader's visibility.
   While a project is private or the reader is a limited member, an issue's comment list, a
   document's comment list and an issue's activity feed are read whole on every request and kept
   by no server, since what they show of a session's deliveries and an ask's backlinks follows what
@@ -97,12 +99,19 @@ body: |-
   `authored_by` and the session's `alias_of` that owner. These attribution rows use the existing
   owner-write path. The new nodes, their content and their other relations stay under the
   caller's request role.
+  Limited members can edit a document after a retained decision's or reading's recorded person
+  author loses their last shared project, without the answer naming that hidden person.
+  Typed-document updates take graph-node locks in one order across request-role content and
+  owner-role attribution, preserving each node's permission boundary when concurrent writers
+  retain one another's authors. Document deletion settles visible and hidden dependent asks'
+  copies together before either repair writes a pending row or appends an event.
   Reads at a past time find a document's retirement events through owner-run lookups keyed by
   the document and retirement rows the viewer can read. They keep the role before the first
   retirement, null roles after it, and each cut's retirement time and version mark across rollback
   edits and repeated retirements. The first-retirement lookup keeps the bounded owner-index read
   for both issue-owned and project-owned documents. The blocked-by candidate lookup gives its
   JSON containment parameter an explicit text type, so its body plans independently too.
+  Search deletion-mark reads and decision and ask document lookups stay keyed under row security.
   Pre-mortem conversion creates the destination lens before it appends the document-to-lens
   `moved_to` relation.
   While any project is private, a person's new Going question of a missing project and one of a

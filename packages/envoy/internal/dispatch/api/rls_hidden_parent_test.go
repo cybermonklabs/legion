@@ -2012,7 +2012,7 @@ func TestLegionHistoryDeclarationCoversEveryWriterKind(t *testing.T) {
 func TestLegionSettingsUseTheSameVisibleProjectionOnBoardAndHistory(t *testing.T) {
 	t.Parallel()
 	w, now := legionPopulationWorld(t)
-	value := `{"project":"PUBA","runtime":{"kubernetes":{"sandbox":{"type":"gvisor","canary_issues":["PUBA-1","PRIV-1","MISSING-1"],"future":"PRIV-1"}}},"projects":{"PUBA":{"production_check":"tester"},"PRIV":{"production_check":"off"}},"worker_backends":{"security":"omp"},"future":"PRIV-1"}`
+	value := `{"project":"PUBA","runtime":{"kubernetes":{"sandbox":{"type":"gvisor","canary_issues":["PUBA-1","PRIV-1","MISSING-1"],"future":"PRIV-1"}}},"projects":{"PUBA":{"production_check":"tester"},"PRIV":{"production_check":"off"}},"worker_backends":{"security":"omp"},"models":["checker-model","PRIV-1"],"future":"PRIV-1"}`
 	seedLegionObservation(t, w.database, "PUBA", "", legion.FieldSettings, value, now)
 	check := func(t *testing.T, raw []byte, owner bool) {
 		t.Helper()
@@ -2027,6 +2027,7 @@ func TestLegionSettingsUseTheSameVisibleProjectionOnBoardAndHistory(t *testing.T
 			} `json:"runtime"`
 			Projects       map[string]json.RawMessage `json:"projects"`
 			WorkerBackends map[string]string          `json:"worker_backends"`
+			Models         []string                   `json:"models"`
 		}
 		if err := json.Unmarshal(raw, &settings); err != nil {
 			t.Fatal(err)
@@ -2046,6 +2047,9 @@ func TestLegionSettingsUseTheSameVisibleProjectionOnBoardAndHistory(t *testing.T
 		}
 		if settings.WorkerBackends["security"] != "omp" || settings.Runtime.Kubernetes.Sandbox.Type != "gvisor" {
 			t.Errorf("settings lost declared non-reference values: %s", raw)
+		}
+		if want := []string{"checker-model", "PRIV-1"}; !slices.Equal(settings.Models, want) {
+			t.Errorf("deployment model names = %v, want %v", settings.Models, want)
 		}
 	}
 	// Capture the board before the history helper makes the project private.

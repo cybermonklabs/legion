@@ -92,6 +92,9 @@ var bucketInventory = map[config.NATSServiceKind]bucketRow{
 		reaches: stateReads, denies: privateProjectsStreamDenies,
 		why: "its metadata wildcards stay available for other streams, but the private-projects stream must be denied",
 	},
+	config.NATSProofFrontier: {
+		entry: "proof-frontier/-/PRIV=" + proofFrontierAccount, inbox: natsgrant.ProofFrontierInbox,
+	},
 	config.NATSStepDown: {entry: "stepdown/-/*=" + stepdownAccount, inbox: natsgrant.StepDownInbox},
 	config.NATSOSSVFind: {
 		entry: "ossv-find/-/*=system:serviceaccount:ossv-find:ossv-find-builder", inbox: natsgrant.OSSVFindInbox,

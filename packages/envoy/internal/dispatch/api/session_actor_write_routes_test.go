@@ -443,8 +443,10 @@ func actorWriteIssueEdit(t *testing.T, w *actorAnswerWorld, login string, site s
 	if strings.HasPrefix(site.path, "$.issue.") || strings.HasPrefix(site.path, "$.changed[]") {
 		return actorWriteStatus(t, w, login, site)
 	}
-	issue := actorWriteNewIssue(t, w, "")
-	return actorWriteAsSession(t, w, login, site, map[string]string{"key": issue.Key}, map[string]any{"title": "The renamed write-answer issue"})
+	issue, blocker := actorWriteNewIssue(t, w, ""), actorWriteNewIssue(t, w, "")
+	return actorWriteAsSession(t, w, login, site, map[string]string{"key": issue.Key}, map[string]any{
+		"title": "The renamed write-answer issue", "needs_add": []string{blocker.Key}, "needs_remove": []string{},
+	})
 }
 
 func actorWritePriorityBody() map[string]any {

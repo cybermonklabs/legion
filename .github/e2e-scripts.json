@@ -245,6 +245,18 @@
       "jj": true
     },
     {
+      "script": "composed-workflows.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "jj": true,
+      "dispatch_only": true,
+      "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The reader proof builds real Dispatch and daemon code, drives the real CLI and uses local Git, NATS and isolated PostgreSQL databases with pgvector. It needs Go, Bun after bun install, git, jj, jq, tar, awk, python3 and the runner's libpq. The default runs readers only and needs no pg_dump. Later unavailable cases fail. The previous producer is fetched into scratch if this checkout lacks it. Manual writer captures also need pg_dump. Its dispatch_only route intentionally requires workflow_dispatch on the exact branch head instead of a synthetic merge. Label and nightly runs exclude it. No model, OMP process, live session database, cluster or external GitHub service is used."
+    },
+    {
       "script": "owner-steps-client.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -749,6 +761,10 @@
     {
       "script": "dispatch-search-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
+    },
+    {
+      "script": "whole-text-input-production.sh",
+      "needs": "the full production commit SHA chosen by the tester, an absolute writable TMPDIR, and DISPATCH_E2E_PG_BIN naming a local Postgres installation with pgvector; a non-root user, bash, git, the commit's pinned bun, bunx, node, go supporting packages/envoy/go.mod, psql, python3, openssl, flock and standard coreutils; the commit's Playwright Chromium already downloaded and its system libraries installed, plus network access for the shallow public fetch, frozen Bun dependencies and uncached Go modules. It runs the existing browser suite locally and reads no production state"
     },
     {
       "script": "version-line-feeds-reads.sh",

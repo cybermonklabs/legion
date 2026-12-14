@@ -133,12 +133,15 @@ func checkAdvanceBusCopies(t *testing.T, publisher *recordingPublisher, event mo
 	for _, arm := range []struct {
 		keep   func(string) bool
 		shared bool
-	}{{onTheSubjectOf(reader), false}, {onTheTopic, shortened}} {
+		want   int
+	}{{onTheSubjectOf(reader), false, 1}, {onTheTopic, shortened, 2}} {
 		copies := carried(t, publisher, event, arm.keep)
-		if len(copies) != 1 {
-			t.Fatalf("event %d has %d copies, want one", event.ID, len(copies))
+		if len(copies) != arm.want {
+			t.Fatalf("event %d has %d copies, want %d", event.ID, len(copies), arm.want)
 		}
-		requireBusAdvances(t, copies[0], ids, arm.shared)
+		for _, copy := range copies {
+			requireBusAdvances(t, copy, ids, arm.shared)
+		}
 	}
 }
 
@@ -160,10 +163,12 @@ func TestBusAdvancesStopAtAHiddenIssue(t *testing.T) {
 		}
 		requireBusSessionAdvances(t, own[0], ids)
 		topic := carried(t, publisher, event, onTheTopic)
-		if len(topic) != 1 {
-			t.Fatalf("the topic got %d copies, want one", len(topic))
+		if len(topic) != 2 {
+			t.Fatalf("the topic got %d copies, want both issue subjects", len(topic))
 		}
-		requireBusAdvances(t, topic[0], nil, true)
+		for _, copy := range topic {
+			requireBusAdvances(t, copy, nil, true)
+		}
 	}
 }
 
@@ -185,10 +190,12 @@ func TestBusAdvancesKeepTheVisibleSource(t *testing.T) {
 		}
 		requireBusSessionAdvances(t, own[0], ids)
 		topic := carried(t, publisher, event, onTheTopic)
-		if len(topic) != 1 {
-			t.Fatalf("the topic got %d copies, want one", len(topic))
+		if len(topic) != 2 {
+			t.Fatalf("the topic got %d copies, want both issue subjects", len(topic))
 		}
-		requireBusAdvances(t, topic[0], []string{"visible-goal"}, true)
+		for _, copy := range topic {
+			requireBusAdvances(t, copy, []string{"visible-goal"}, true)
+		}
 	}
 }
 
@@ -223,10 +230,12 @@ func TestBusAdvancesClimbFromASubjectInAProjectNoReferenceShares(t *testing.T) {
 		}
 		requireBusSessionAdvances(t, own[0], ids)
 		topic := carried(t, publisher, event, onTheTopic)
-		if len(topic) != 1 {
-			t.Fatalf("the topic got %d copies, want one", len(topic))
+		if len(topic) != 2 {
+			t.Fatalf("the topic got %d copies, want both issue subjects", len(topic))
 		}
-		requireBusAdvances(t, topic[0], visible, true)
+		for _, copy := range topic {
+			requireBusAdvances(t, copy, visible, true)
+		}
 	}
 }
 
@@ -304,7 +313,11 @@ func TestDelayedBusAdvancesUseTheEventTime(t *testing.T) {
 		if published, backedOff := eventOutcome(t, rig.database, first.ID); published || !backedOff {
 			t.Fatalf("the unsent event is published %t, backed off %t, want false and true", published, backedOff)
 		}
-		for _, subject := range []string{contracts.LegacyAgentSubject(advancesBob), "notifications.dispatch.issue.PUBA-5.issue.updated"} {
+		for _, subject := range []string{
+			contracts.LegacyAgentSubject(advancesBob),
+			"notifications.dispatch.issue.PUBA-5.issue.updated",
+			"notifications.dispatch.issue.PUBA.PUBA-5.issue.updated",
+		} {
 			if got := len(storedOn(t, rig.client, subject)); got != 0 {
 				t.Fatalf("%s stored %d copies before the source changed", subject, got)
 			}
@@ -315,7 +328,11 @@ func TestDelayedBusAdvancesUseTheEventTime(t *testing.T) {
 		for _, arm := range []struct {
 			subject string
 			shared  bool
-		}{{contracts.LegacyAgentSubject(advancesBob), false}, {"notifications.dispatch.issue.PUBA-5.issue.updated", true}} {
+		}{
+			{contracts.LegacyAgentSubject(advancesBob), false},
+			{"notifications.dispatch.issue.PUBA-5.issue.updated", true},
+			{"notifications.dispatch.issue.PUBA.PUBA-5.issue.updated", true},
+		} {
 			copies := storedOn(t, rig.client, arm.subject)
 			if len(copies) != 1 {
 				t.Fatalf("%s has %d copies, want one", arm.subject, len(copies))

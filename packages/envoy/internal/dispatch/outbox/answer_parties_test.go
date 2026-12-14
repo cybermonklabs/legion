@@ -122,6 +122,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
 		"notifications.role.answer-reviewer",
+		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
 	// The copies of the answer's own event; the ask's opening publishes on the issue's topic too.
@@ -164,6 +165,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
 				"notifications.role.answer-reviewer",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 		{
@@ -172,6 +174,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.dispatch.issue.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 	} {

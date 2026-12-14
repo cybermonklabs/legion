@@ -56,25 +56,29 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			original = append(original, '\n')
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/array-write", nil)
 			canonical := &keyedAnswer{w: httptest.NewRecorder(), request: request}
 			(&server{}).nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) { WriteJSON(w, http.StatusOK, value) })(canonical, request)
 			stored := bytes.Clone(canonical.body.Bytes())
+			if canonical.finalStatus() != http.StatusOK || !bytes.Equal(stored, original) {
+				t.Fatalf("old SQL reader would receive %d %q, want 200 %q", canonical.finalStatus(), stored, original)
+			}
 			for _, preference := range []bool{false, true, false, true} {
 				request.Header.Del("Prefer")
 				if preference {
 					request.Header.Set("Prefer", recipientPreference)
 				}
 				response := httptest.NewRecorder()
-				if err := deliverWriteAnswer(response, request, canonical.finalStatus(), canonical.Header().Clone(), stored); err != nil {
+				if err := deliverWriteAnswer(response, request, canonical.finalStatus(), canonical.Header(), stored, canonical.recipients); err != nil {
 					t.Fatal(err)
 				}
 				if response.Header().Get(canonicalWriteValueHeader) != "" {
 					t.Fatal("internal canonical marker reached a client")
 				}
 				if !preference {
-					if !bytes.Equal(bytes.TrimSpace(response.Body.Bytes()), original) {
-						t.Fatal("old reader received a representation envelope")
+					if !bytes.Equal(response.Body.Bytes(), original) || response.Header().Get("Preference-Applied") != "" {
+						t.Fatalf("unpreferred answer: %q %v, want %q", response.Body.Bytes(), response.Header(), original)
 					}
 				} else {
 					var answer struct {
@@ -892,5 +896,389 @@ func TestWriteRecipientsDirectThreadRootAuthorReplay(t *testing.T) {
 	})
 	if named {
 		t.Errorf("row %s, recipient %s: replayed items name root author %s, whom only an event the viewer may not read reached, want it left out: %#v", rowName, rootAuthor, rootAuthor, replayed)
+	}
+}
+
+func TestWriteRecipientsCanonical204Negotiation(t *testing.T) {
+	t.Parallel()
+	for _, firstPrefers := range []bool{false, true} {
+		request := httptest.NewRequest(http.MethodDelete, "/api/v2/follower", nil)
+		if firstPrefers {
+			request.Header.Set("Prefer", recipientPreference)
+		}
+		canonical := &keyedAnswer{w: httptest.NewRecorder(), request: request}
+		(&server{}).nameWriteRecipients(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})(canonical, request)
+		if canonical.finalStatus() != http.StatusNoContent || canonical.body.Len() != 0 || canonical.Header().Get("Content-Type") != "" {
+			t.Fatalf("old SQL reader would receive %d %q %v", canonical.finalStatus(), canonical.body.Bytes(), canonical.Header())
+		}
+		for _, preferred := range []bool{false, true} {
+			request.Header.Del("Prefer")
+			if preferred {
+				request.Header.Set("Prefer", recipientPreference)
+			}
+			response := httptest.NewRecorder()
+			if err := deliverWriteAnswer(response, request, canonical.finalStatus(), canonical.Header(), canonical.body.Bytes(), canonical.recipients); err != nil {
+				t.Fatal(err)
+			}
+			if !preferred {
+				if response.Code != http.StatusNoContent || response.Body.Len() != 0 || response.Header().Get("Content-Type") != "" {
+					t.Fatalf("unpreferred 204: %d %q %v", response.Code, response.Body.Bytes(), response.Header())
+				}
+			} else {
+				var answer struct {
+					Value      json.RawMessage        `json:"value"`
+					Recipients *model.WriteRecipients `json:"write_recipients"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||
+					string(answer.Value) != "null" || answer.Recipients == nil || !answer.Recipients.Known {
+					t.Fatalf("preferred 204: %d %q (%v)", response.Code, response.Body.Bytes(), err)
+				}
+			}
+		}
+	}
+}
+
+func TestWriteAnswerMergesVaryWithoutLeakingMetadata(t *testing.T) {
+	t.Parallel()
+	for _, preferred := range []bool{false, true} {
+		request := httptest.NewRequest(http.MethodPost, "/", nil)
+		if preferred {
+			request.Header.Set("Prefer", recipientPreference)
+		}
+		response := httptest.NewRecorder()
+		response.Header().Add("Vary", "Accept-Encoding")
+		response.Header().Add("Vary", "Dispatch-Trees, X-Outer")
+		headers := http.Header{
+			"Vary":                    {"X-Handler, prefer", "Prefer"},
+			canonicalWriteValueHeader: {"OK"},
+		}
+		if err := deliverWriteAnswer(response, request, http.StatusOK, headers, []byte("[]\n"), &model.WriteRecipients{Known: true}); err != nil {
+			t.Fatal(err)
+		}
+		counts := map[string]int{}
+		for _, line := range response.Header().Values("Vary") {
+			for _, name := range strings.Split(line, ",") {
+				counts[strings.ToLower(strings.TrimSpace(name))]++
+			}
+		}
+		for _, name := range []string{"accept-encoding", "dispatch-trees", "x-outer", "x-handler", "prefer"} {
+			if counts[name] != 1 {
+				t.Errorf("Vary %s occurs %d times: %v", name, counts[name], response.Header().Values("Vary"))
+			}
+		}
+		if response.Header().Get(canonicalWriteValueHeader) != "" {
+			t.Fatal("internal canonical marker reached a client")
+		}
+	}
+}
+
+func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+		body   any
+		want   string
+	}{
+		{"204", http.StatusNoContent, nil, ""},
+		{"array", http.StatusOK, []string{"<>&", "séance 雪"}, "[\"\\u003c\\u003e\\u0026\",\"séance 雪\"]\n"},
+	} {
+		for _, firstPrefers := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/firstPrefers=%t", row.name, firstPrefers), func(t *testing.T) {
+				var rig *keyedRig
+				rig = newKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+					rig.server.nameWriteRecipients(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Add("Vary", "X-Handler")
+						if row.status == http.StatusNoContent {
+							w.WriteHeader(row.status)
+						} else {
+							WriteJSON(w, row.status, row.body)
+						}
+					})(w, r)
+				})
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Add("Vary", "Accept-Encoding")
+					w.Header().Add("Vary", "Dispatch-Trees")
+					rig.handler.ServeHTTP(w, r)
+				})
+				for attempt, preferred := range []bool{firstPrefers, !firstPrefers, firstPrefers} {
+					request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
+					request.Header.Set("X-Dispatch-User", "alice")
+					request.Header.Set("Idempotency-Key", "wire-shape")
+					if preferred {
+						request.Header.Set("Prefer", recipientPreference)
+					}
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					if !preferred {
+						if response.Code != row.status || response.Body.String() != row.want {
+							t.Fatalf("unpreferred answer: %d %q; want %d %q", response.Code, response.Body.String(), row.status, row.want)
+						}
+					} else {
+						var envelope struct {
+							Value      json.RawMessage        `json:"value"`
+							Recipients *model.WriteRecipients `json:"write_recipients"`
+						}
+						if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || response.Code != http.StatusOK ||
+							envelope.Recipients == nil || !envelope.Recipients.Known {
+							t.Fatalf("preferred answer: %d %q (%v)", response.Code, response.Body.String(), err)
+						}
+					}
+					if replayed(response) != (attempt > 0) || rig.runs.Load() != 1 {
+						t.Fatalf("attempt %d: replayed=%t runs=%d", attempt, replayed(response), rig.runs.Load())
+					}
+					var status int
+					var headers http.Header
+					var body []byte
+					if err := rig.database.Pool.QueryRow(t.Context(), `
+						select status, headers, response from request_keys where login = 'alice' and idempotency_key = 'wire-shape'
+					`).Scan(&status, &headers, &body); err != nil {
+						t.Fatal(err)
+					}
+					if status != row.status || string(body) != row.want {
+						t.Fatalf("rollback SQL reader: %d %q; want %d %q", status, body, row.status, row.want)
+					}
+					takeSuccessorValues(headers)
+					takeFilePickerUpload(headers)
+					for name := range headers {
+						if strings.Contains(name, " ") || strings.EqualFold(name, canonicalWriteValueHeader) {
+							t.Fatalf("rollback reader exposes private metadata: %q", name)
+						}
+					}
+					for _, name := range []string{"Accept-Encoding", "Dispatch-Trees", "X-Handler", "Prefer"} {
+						if !strings.Contains(strings.Join(headers.Values("Vary"), ","), name) {
+							t.Fatalf("rollback reader loses Vary %s: %v", name, headers)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestWriteRecipientsDeliverAnArrayPastTheKeptLimit(t *testing.T) {
+	t.Parallel()
+	value := []string{strings.Repeat("x", keyedAnswerKept)}
+	for _, preferred := range []bool{false, true} {
+		request := httptest.NewRequest(http.MethodPost, "/array", nil)
+		if preferred {
+			request.Header.Set("Prefer", recipientPreference)
+		}
+		response := httptest.NewRecorder()
+		answer := &keyedAnswer{w: response, request: request}
+		(&server{}).nameWriteRecipients(func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, http.StatusOK, value)
+		})(answer, request)
+		answer.deliver()
+		if !answer.passed || answer.body.Len() != 0 || response.Code != http.StatusOK {
+			t.Fatalf("large answer: passed=%t kept=%d status=%d", answer.passed, answer.body.Len(), response.Code)
+		}
+		if !preferred {
+			want := "[\"" + value[0] + "\"]\n"
+			if response.Body.String() != want {
+				t.Fatal("large unpreferred array lost its bytes")
+			}
+		} else {
+			var envelope struct {
+				Value      []string               `json:"value"`
+				Recipients *model.WriteRecipients `json:"write_recipients"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil ||
+				!slices.Equal(envelope.Value, value) || envelope.Recipients == nil || !envelope.Recipients.Known {
+				t.Fatalf("large preferred answer lost its value or recipients (%v)", err)
+			}
+		}
+	}
+}
+
+func TestKeyedNonObjectAnswersKeepWholeRecipientsAndMaskEachReader(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			world := newActorSightWorld(t)
+			var open, hushed int64
+			if err := world.database.Pool.QueryRow(t.Context(), `
+				select (select min(id) from events where issue_key = $1),
+				       (select min(id) from events where project_key = $2)
+			`, world.issue, rlsHush).Scan(&open, &hushed); err != nil {
+				t.Fatal(err)
+			}
+			world.served.deps.ResolveWriteDestinations = func(_ context.Context, _ *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+				var selected []model.WriteEventDestinations
+				for _, id := range ids {
+					item := model.WriteRecipient{Kind: "session", ID: sightHidden, State: "routed"}
+					if id == hushed {
+						item = model.WriteRecipient{Kind: "person", ID: rlsOwner, State: "inbox"}
+					}
+					selected = append(selected, model.WriteEventDestinations{Event: model.Event{ID: id}, Items: []model.WriteRecipient{item}})
+				}
+				return selected, nil
+			}
+			actor := model.Actor{Kind: "session", ID: sightHidden, Origin: &model.ActorOrigin{SessionTitle: sightHiddenTitle}}
+			value := []model.Actor{actor}
+			canonical, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			canonical = append(canonical, '\n')
+			if status == http.StatusNoContent {
+				canonical = []byte{}
+			}
+			const pattern, path = "/test/{thing}/recipient-wire", "/test/thing/recipient-wire"
+			route := v1Route(world.served, routeDecl{Method: http.MethodPost, Pattern: pattern,
+				Shape: routeShape{Status: status, Response: value}}, nil)
+			var runs int
+			handler := routeContext(viewed(world.served, world.served.sightedAnswers(world.served.keyedWrites(route,
+				world.served.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
+					runs++
+					events.ObserveCommitted(r.Context(), model.Event{ID: open}, model.Event{ID: hushed})
+					w.Header().Set("Content-Length", fmt.Sprint(len(canonical)))
+					if status == http.StatusNoContent {
+						w.WriteHeader(status)
+					} else {
+						WriteJSON(w, status, value)
+					}
+				}),
+			))))
+			mux := http.NewServeMux()
+			mux.HandleFunc(http.MethodPost+" "+pattern, withMountedRoute(route, loneCRWarner{}, handler))
+			send := func(key string, preferred, hidden bool) {
+				t.Helper()
+				request := withPerson(brokerRequest(t, http.MethodPost, path, map[string]string{}, "", ""), rlsMember)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				if preferred {
+					request.Header.Set("Prefer", recipientPreference)
+				}
+				response := httptest.NewRecorder()
+				mux.ServeHTTP(response, request)
+				wantStatus := status
+				if preferred {
+					wantStatus = http.StatusOK
+				}
+				if response.Code != wantStatus {
+					t.Fatalf("%s preferred=%t: %d %s, want %d", key, preferred, response.Code, response.Body, wantStatus)
+				}
+				var answered []model.Actor
+				if preferred {
+					var envelope struct {
+						Value      []model.Actor          `json:"value"`
+						Recipients *model.WriteRecipients `json:"write_recipients"`
+					}
+					if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || envelope.Recipients == nil {
+						t.Fatalf("decode preferred answer %s: %v", response.Body, err)
+					}
+					answered = envelope.Value
+					audience := envelope.Recipients
+					if hidden {
+						if audience.Known || len(audience.Items) != 0 || !slices.Equal(audience.EventIDs, []int64{open}) {
+							t.Errorf("hidden reader's audience = %+v, want nobody, only event %d and known false", audience, open)
+						}
+					} else if !audience.Known || len(audience.Items) != 2 || !slices.Equal(audience.EventIDs, []int64{open, hushed}) {
+						t.Errorf("visible reader's audience = %+v, want the complete record", audience)
+					}
+				} else if status != http.StatusNoContent {
+					if err := json.Unmarshal(response.Body.Bytes(), &answered); err != nil {
+						t.Fatal(err)
+					}
+				} else if response.Body.Len() != 0 {
+					t.Errorf("unpreferred 204 has a body: %s", response.Body)
+				}
+				if status != http.StatusNoContent {
+					want := value
+					if hidden {
+						want = []model.Actor{{Kind: "session", ID: sightHidden}}
+					}
+					if !reflect.DeepEqual(answered, want) {
+						t.Errorf("array's actors = %+v, want %+v", answered, want)
+					}
+				}
+				var kept []byte
+				var headers http.Header
+				var keptStatus int
+				if err := world.database.Pool.QueryRow(t.Context(), `
+					select status, headers, response from request_keys where login = $1 and idempotency_key = $2
+				`, rlsMember, key).Scan(&keptStatus, &headers, &kept); err != nil {
+					t.Fatal(err)
+				}
+				record := takeStoredWriteRecipients(headers)
+				if keptStatus != status || !bytes.Equal(kept, canonical) || record == nil || !record.Known ||
+					len(record.Items) != 2 || !slices.Equal(record.EventIDs, []int64{open, hushed}) {
+					t.Errorf("key keeps status=%d body=%s audience=%+v, want the canonical status, whole array and whole audience", keptStatus, kept, record)
+				}
+				for name := range response.Header() {
+					if strings.Contains(name, " ") || strings.EqualFold(name, canonicalWriteValueHeader) {
+						t.Errorf("private metadata reached the reader: %q", name)
+					}
+				}
+			}
+			send("before", false, false)
+			world.hush(t)
+			for _, key := range []string{"before", "after"} {
+				for _, preferred := range []bool{true, false} {
+					send(key, preferred, true)
+				}
+			}
+			listOnProject(t, world.database, rlsHush, "person", rlsMember)
+			for _, key := range []string{"before", "after"} {
+				send(key, true, false)
+			}
+			if runs != 2 {
+				t.Errorf("handler ran %d times, want once for each key", runs)
+			}
+		})
+	}
+}
+
+func TestWriteRecipientsReduceAnArrayBeforeStreamingPastTheKeptLimit(t *testing.T) {
+	t.Parallel()
+	world := newActorSightWorld(t)
+	world.hush(t)
+	value := []struct {
+		Actor   model.Actor `json:"actor"`
+		Padding string      `json:"padding"`
+	}{{Actor: model.Actor{Kind: "session", ID: sightHidden, Origin: &model.ActorOrigin{SessionTitle: sightHiddenTitle}},
+		Padding: strings.Repeat("x", keyedAnswerKept)}}
+	for _, preferred := range []bool{false, true} {
+		request := httptest.NewRequest(http.MethodPost, "/array", nil)
+		request = request.WithContext(store.WithViewer(t.Context(), personViewer(t, world.database, rlsMember)))
+		if preferred {
+			request.Header.Set("Prefer", recipientPreference)
+		}
+		response := httptest.NewRecorder()
+		answer := &keyedAnswer{w: response, request: request, sight: &answerSight{server: world.served, request: request}}
+		world.served.nameWriteRecipients(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1")
+			WriteJSON(w, http.StatusOK, value)
+		})(answer, request)
+		answer.deliver()
+		if !answer.passed || !answer.streamed || answer.body.Len() != 0 || len(answer.sent) != 0 {
+			t.Errorf("large reduced answer retains bytes: passed=%t streamed=%t kept=%d sent=%d",
+				answer.passed, answer.streamed, answer.body.Len(), len(answer.sent))
+		}
+		body := response.Body.Bytes()
+		if preferred {
+			var envelope struct {
+				Value      json.RawMessage        `json:"value"`
+				Recipients *model.WriteRecipients `json:"write_recipients"`
+			}
+			if err := json.Unmarshal(body, &envelope); err != nil || envelope.Recipients == nil || !envelope.Recipients.Known {
+				t.Fatalf("decode large preferred answer: %v", err)
+			}
+			body = envelope.Value
+		}
+		var shown []struct {
+			Actor   model.Actor `json:"actor"`
+			Padding string      `json:"padding"`
+		}
+		if err := json.Unmarshal(body, &shown); err != nil || len(shown) != 1 ||
+			!reflect.DeepEqual(shown[0].Actor, model.Actor{Kind: "session", ID: sightHidden}) || shown[0].Padding != value[0].Padding {
+			t.Fatalf("large array lost its value or disclosed the hidden actor: %v", err)
+		}
+		if response.Header().Get("Content-Length") != "" || strings.Contains(response.Body.String(), sightHiddenTitle) {
+			t.Error("large reduced answer kept a stale length or hidden actor metadata")
+		}
 	}
 }

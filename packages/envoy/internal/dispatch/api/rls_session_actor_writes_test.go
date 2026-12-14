@@ -426,6 +426,162 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 			}
 		})
 	}
+	t.Run("a retained reading by a hidden person", func(t *testing.T) {
+		trace := &refusedStatements{}
+		tour := newRouteTourTraced(t, trace)
+		ctx := t.Context()
+		const earlier, later = rlsListed, rlsGrouped
+		const follower = "ses_retained_person_follower"
+		seedRLSPeople(t, tour.database)
+		created(t, "create the shared project", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/projects",
+			map[string]any{"key": rlsList, "name": rlsList, "default_assignee": rlsOwner}, rlsOwner))
+		for _, principal := range []string{"people/" + earlier, "groups/" + rlsGroup} {
+			listed := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+rlsList+"/access/"+principal, nil, rlsOwner)
+			if listed.Code != http.StatusOK {
+				t.Fatalf("grant the shared project to %s: %d %s, want 200", principal, listed.Code, listed.Body)
+			}
+		}
+		issue := decodeBody[tourIssue](t, created(t, "create the shared issue", dispatchRequest(t, tour.handler,
+			http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": rlsList, "title": "The retained person's reading", "force": true,
+				"spec": "# Spec\n\nA shared document.\n",
+			}, rlsOwner)))
+		awaitSettled(t, tour.database, issue.Document)
+		uploaded := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			"name": "retained-person-author.md",
+			"content": "::::decision{#a1}\nWe chose the store.\n\n" +
+				":::reading{#g1}\nUse Postgres.\n:::\n::::\n\nA later choice.\n",
+		}, earlier)
+		document := decodeBody[artifactUploadResponse](t, created(t, "upload the earlier person's blocks", uploaded)).Artifact
+		awaitSettled(t, tour.database, document.ID)
+		paragraph := blockIDsByText(t, tour.handler, document.ID)["A later choice."]
+		if paragraph == "" {
+			t.Fatal("the uploaded document holds no paragraph to retype")
+		}
+		caller := newBrokerCaller(t)
+		const token = "the-earlier-persons-follower-token"
+		credential := liveNamedToken(caller.jkt)
+		credential.Session, credential.Person, credential.Projects = follower, earlier, []string{rlsList}
+		tour.brokerTokens.Says(token, credential)
+		who := tour.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		if who.Code != http.StatusOK {
+			t.Fatalf("register the earlier person's real session: %d %s, want 200", who.Code, who.Body)
+		}
+		identity := decodeBody[whoamiAnswer](t, who)
+		if identity.Owner == nil || *identity.Owner != earlier || identity.Session == nil || *identity.Session != follower {
+			t.Fatalf("the follower's proved identity is %+v, want session %s owned by %s", identity, follower, earlier)
+		}
+		tour.listener.mu.Lock()
+		tour.listener.interests[follower] = []string{issueSubscriberBase(issue.Key) + ".>"}
+		tour.listener.mu.Unlock()
+		tour.served.deps.ResolveWriteDestinations = func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: system}, ids)
+		}
+		viewer, err := access.Resolve(ctx, tour.database.Pool, model.Actor{
+			Kind: "user", ID: later, Credential: &model.Credential{},
+		})
+		if err != nil || !viewer.Restricted || !slices.Contains(viewer.Sees, rlsList) {
+			t.Fatalf("resolve the limited later writer on the shared project: %+v, %v", viewer, err)
+		}
+		viewed := store.WithViewer(ctx, viewer)
+		const personNode = `select count(*) from graph_nodes where kind = 'person' and id = $1`
+		var nodes int
+		if err := tour.served.deps.Store.Pool.QueryRow(viewed, personNode, earlier).Scan(&nodes); err != nil || nodes != 1 {
+			t.Fatalf("the later writer reads %d nodes of the earlier person before grant removal (%v), want 1", nodes, err)
+		}
+		removed := dispatchRequest(t, tour.handler, http.MethodDelete,
+			"/api/v1/projects/"+rlsList+"/access/people/"+earlier, nil, rlsOwner)
+		if removed.Code != http.StatusOK {
+			t.Fatalf("remove the earlier person's last shared grant: %d %s, want 200", removed.Code, removed.Body)
+		}
+		if err := tour.served.deps.Store.Pool.QueryRow(viewed, personNode, earlier).Scan(&nodes); err != nil || nodes != 0 {
+			t.Fatalf("the later writer reads %d nodes of the earlier person after grant removal (%v), want none", nodes, err)
+		}
+		var visible bool
+		if err := tour.served.deps.Store.Pool.QueryRow(viewed, `select dispatch_session_visible($1)`, follower).Scan(&visible); err != nil || visible {
+			t.Fatalf("the later writer sees the earlier person's follower session: %t (%v), want false", visible, err)
+		}
+		retained := []struct {
+			block, kind string
+			fresh       int
+		}{{"a1", graphstore.TupleDecidedBy, 0}, {"g1", graphstore.TupleAuthoredBy, 1}}
+		const blockAuthor = `select count(*) from graph_tuples
+			where from_kind = 'block' and from_id = $1 and kind = $2
+			and to_kind = 'person' and to_id = $3 and asserted`
+		for _, held := range retained {
+			var recorded model.Actor
+			if err := tour.database.Pool.QueryRow(ctx, `
+				select actor from doc_ask_block_authors where artifact_id = $1 and block_id = $2
+			`, document.ID, held.block).Scan(&recorded); err != nil {
+				t.Fatalf("read block %s's recorded author: %v", held.block, err)
+			}
+			if recorded.Kind != "user" || recorded.ID != earlier {
+				t.Fatalf("block %s's recorded author is %+v, want person %s", held.block, recorded, earlier)
+			}
+			var prior int
+			if err := tour.database.Pool.QueryRow(ctx, blockAuthor, document.RefKey+"#"+held.block, held.kind, earlier).Scan(&prior); err != nil || prior != 1 {
+				t.Fatalf("block %s holds %d stored %s facts (%v), want 1", held.block, prior, held.kind, err)
+			}
+			if err := tour.served.deps.Store.Pool.QueryRow(viewed, blockAuthor, document.RefKey+"#"+held.block, held.kind, earlier).Scan(&prior); err != nil || prior != 0 {
+				t.Fatalf("the later writer reads %d of block %s's %s facts (%v), want none", prior, held.block, held.kind, err)
+			}
+		}
+		var priorSeq int64
+		if err := tour.database.Pool.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&priorSeq); err != nil {
+			t.Fatalf("read the tuple sequence before the edit: %v", err)
+		}
+		before := trace.count()
+		edited := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+			"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "decision"}},
+		}, later)
+		if edited.Code != http.StatusOK {
+			t.Fatalf("retype a paragraph beside the hidden person's retained blocks: %d %s, want 200; refused:\n\t%s",
+				edited.Code, edited.Body.String(), trace.since(before))
+		}
+		for _, hidden := range []string{earlier, follower} {
+			if strings.Contains(edited.Body.String(), hidden) {
+				t.Errorf("the edit answer names the hidden earlier person or their session %q: %s", hidden, edited.Body.String())
+			}
+		}
+		answer := decodeBody[struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}](t, edited).Recipients
+		if answer == nil || answer.Known || len(answer.EventIDs) == 0 {
+			t.Fatalf("the edit answers no masked, incomplete audience with event ids: %+v", answer)
+		}
+		unmasked, _ := tour.served.writeRecipients(ctx, answer.EventIDs)
+		if !unmasked.Known || !slices.ContainsFunc(unmasked.Items, func(item model.WriteRecipient) bool {
+			return item.Kind == "session" && item.ID == follower && item.State == "subscribed"
+		}) {
+			t.Fatalf("the real edit event does not reach the hidden person's issue follower: %+v", unmasked)
+		}
+		const stated = `select count(*) filter (where seq <= $4),
+			count(*) filter (where seq > $4),
+			count(*) filter (where seq > $4 and source_event = any($5::bigint[]) and who->>'kind' = 'user' and who->>'id' = $3)
+			from graph_tuples where from_kind = 'block' and from_id = $1 and kind = $2
+			and to_kind = 'person' and to_id = $3 and asserted`
+		var prior, fresh, caused int
+		if err := tour.database.Pool.QueryRow(ctx, stated, document.RefKey+"#"+paragraph, graphstore.TupleDecidedBy, later, priorSeq, answer.EventIDs).Scan(&prior, &fresh, &caused); err != nil ||
+			prior != 0 || fresh != 1 || caused != 1 {
+			t.Errorf("the retyped paragraph holds %d prior, %d new and %d new caused by the edit decided_by facts to %s (%v), want 0, 1 and 1",
+				prior, fresh, caused, later, err)
+		}
+		for _, held := range retained {
+			if err := tour.database.Pool.QueryRow(ctx, stated, document.RefKey+"#"+held.block, held.kind, earlier, priorSeq, answer.EventIDs).Scan(&prior, &fresh, &caused); err != nil ||
+				prior != 1 || fresh != held.fresh || caused != held.fresh {
+				t.Errorf("retained block %s holds %d prior, %d new and %d new caused by the edit %s facts to %s (%v), want 1, %d and %d",
+					held.block, prior, fresh, caused, held.kind, earlier, err, held.fresh, held.fresh)
+			}
+			var seen int
+			if err := tour.served.deps.Store.Pool.QueryRow(viewed, blockAuthor, document.RefKey+"#"+held.block, held.kind, earlier).Scan(&seen); err != nil || seen != 0 {
+				t.Errorf("the later writer reads %d %s facts of %s to the hidden person after the edit (%v), want none",
+					seen, held.kind, held.block, err)
+			}
+		}
+		if err := tour.served.deps.Store.Pool.QueryRow(viewed, personNode, earlier).Scan(&nodes); err != nil || nodes != 0 {
+			t.Errorf("the later writer reads %d nodes of the earlier person after the edit (%v), want none", nodes, err)
+		}
+	})
 }
 
 // sessionActorWrite is how TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic makes one
@@ -1466,9 +1622,24 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodPost, "/issues", sessionActorWrite{setup: func(_ *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{body: map[string]any{"project": sweep.project, "title": fmt.Sprintf("An issue the sweep's session files %d", sweep.next()), "force": true}}
 	}})
-	both(http.MethodPatch, "/issues/{key}", onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
-		return map[string]any{"title": "The sweep's session renamed this issue"}
-	}))
+	both(http.MethodPatch, "/issues/{key}", sessionActorWrite{
+		setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+			issue, removed, added := sweep.issue(t), sweep.issue(t), sweep.issue(t)
+			sweep.as(t, session, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+				map[string]any{"blocked_by": []string{removed.Key}}, http.StatusOK)
+			return actorRequest{path: map[string]string{"key": issue.Key}, body: map[string]any{
+				"title": "The sweep's session renamed this issue", "needs_add": []string{added.Key}, "needs_remove": []string{removed.Key},
+			}, made: map[string]string{"added": added.Key, "removed": removed.Key}}
+		},
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			added, removed := sent.request.made["added"], sent.request.made["removed"]
+			requireBlockerChange(t, "the caller's blocker merge", decodeBody[blockerChangeAnswer](t, sent.response),
+				[]string{added}, []string{added}, []string{removed})
+			if stored := readTestIssue(t, sweep.handler, sent.request.path["key"]); !slices.Equal(stored.BlockedBy, []string{added}) {
+				t.Errorf("the caller's blocker merge stored %v, want [%s]", stored.BlockedBy, added)
+			}
+		},
+	})
 	claim := onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any { return map[string]any{} })
 	v1(http.MethodPost, "/issues/{key}/claim", claim)
 	v2(http.MethodPut, "/issues/{key}/claim", claim)

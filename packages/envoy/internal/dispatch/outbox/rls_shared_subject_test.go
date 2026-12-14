@@ -519,8 +519,8 @@ func TestBusCopiesNameOnlyIssuesTheirReaderSees(t *testing.T) {
 		scanOnce(t, Deps{Store: database, Publisher: publisher})
 		topic := carried(t, publisher, event, onTheTopic)
 		own := carried(t, publisher, event, onTheSubjectOf(reader))
-		if len(topic) == 0 || len(own) != 1 {
-			t.Fatalf("topic copies %d, session copies %d, want topic copies and one session copy", len(topic), len(own))
+		if len(topic) != 2 || len(own) != 1 {
+			t.Fatalf("topic copies %d, session copies %d, want both issue subjects and one session copy", len(topic), len(own))
 		}
 		for _, payload := range topic {
 			fields := requireBusIssueMask(t, payload, "PRIV-", []string{"ancestors", "blocked_by", "parent", "priority_from", "resolved_priority"})
@@ -557,22 +557,26 @@ func TestAPrivateIssueTopicKeepsPublicReferencesAndWithholdsOtherPrivateReferenc
 		Payload: map[string]any{"key": "PRIV-3", "blocked_by": []string{"PRIX-1", "PUBA-1"}},
 	})
 	scanOnce(t, rig.deps())
-	subject := "notifications.dispatch.issue.PRIV-3.issue.updated"
-	stored := storedOn(t, rig.client, "private.PRIV."+subject)
-	if len(stored) != 1 {
-		t.Fatalf("the private topic holds %d copies, want one", len(stored))
-	}
-	item := envelopeOf(t, stored[0])
-	copied, ok := readEnvelopeEvent(item)
-	if !ok || copied.ID != event.ID {
-		t.Fatalf("the private topic holds no copy of event %d: %+v", event.ID, item)
-	}
-	fields := requireBusIssueMask(t, copied.Payload, "PRIX-", []string{"blocked_by"})
-	if string(fields["blocked_by"]) != `["PUBA-1"]` {
-		t.Errorf("the private topic's blockers = %s, want PUBA-1 alone", fields["blocked_by"])
-	}
-	if plain := storedOn(t, rig.client, subject); len(plain) != 0 {
-		t.Errorf("the plain topic holds %d copies of a private event", len(plain))
+	for _, subject := range []string{
+		"notifications.dispatch.issue.PRIV-3.issue.updated",
+		"notifications.dispatch.issue.PRIV.PRIV-3.issue.updated",
+	} {
+		stored := storedOn(t, rig.client, "private.PRIV."+subject)
+		if len(stored) != 1 {
+			t.Fatalf("the private topic holds %d copies on %s, want one", len(stored), subject)
+		}
+		item := envelopeOf(t, stored[0])
+		copied, ok := readEnvelopeEvent(item)
+		if !ok || copied.ID != event.ID {
+			t.Fatalf("the private topic holds no copy of event %d: %+v", event.ID, item)
+		}
+		fields := requireBusIssueMask(t, copied.Payload, "PRIX-", []string{"blocked_by"})
+		if string(fields["blocked_by"]) != `["PUBA-1"]` {
+			t.Errorf("the private topic's blockers = %s, want PUBA-1 alone", fields["blocked_by"])
+		}
+		if plain := storedOn(t, rig.client, subject); len(plain) != 0 {
+			t.Errorf("the plain topic holds %d copies of a private event on %s", len(plain), subject)
+		}
 	}
 }
 
@@ -652,8 +656,8 @@ func TestAllPublicBusCopiesKeepTheirBytesAndStatementCount(t *testing.T) {
 		}
 	}
 	copies := carried(t, publisher, event, func(string) bool { return true })
-	if len(copies) != 2 {
-		t.Fatalf("the all-public event produced %d copies, want its topic and session copies", len(copies))
+	if len(copies) != 3 {
+		t.Fatalf("the all-public event produced %d copies, want both topic copies and the session copy", len(copies))
 	}
 	for _, copy := range copies {
 		if !bytes.Equal(copy, want) {

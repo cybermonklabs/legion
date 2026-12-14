@@ -184,6 +184,7 @@ var legionObservationKinds = []legionObservationKind{
 
 // legionSettingsMembers follows the daemon's typed api.Settings. "*" is an array entry and "#"
 // a value of a declared name-keyed map; only projects is a Dispatch-project-keyed map.
+// Deployment model names are not Dispatch references, even when they look like issue keys.
 func legionSettingsMembers() []legionObservationMember {
 	var members []legionObservationMember
 	add := func(shape, paths string) {
@@ -216,7 +217,7 @@ func legionSettingsMembers() []legionObservationMember {
 		projects.#.deploys.*.repo projects.#.deploys.*.workflow projects.#.deploys.*.step
 		gates.design.* github_apps.implement.app_id github_apps.implement.installations.#
 		github_apps.review.app_id github_apps.review.installations.# capabilities.decided.#
-		worker_backends.# role_config_files.#.* role_prompt_files.#
+		worker_backends.# role_config_files.#.* role_prompt_files.# models.*
 		repository_renames.*.from repository_renames.*.to
 		hooks.*.name hooks.*.on hooks.*.moves.* hooks.*.roles.* hooks.*.prompt_file
 		roles.*.name roles.*.type roles.*.model roles.*.github_app roles.*.prompt_file role_types.*`)

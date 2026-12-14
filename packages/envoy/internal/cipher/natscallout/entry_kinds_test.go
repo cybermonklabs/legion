@@ -147,8 +147,11 @@ func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 		"daemon/-/-": admitted(func(e config.NATSService) natsgrant.Permissions {
 			return must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, e.Account.Address))
 		}),
-		"measure/-/*":             admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.MeasureAnswer() }),
-		"jsread/-/*":              admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.JSReadAnswer() }),
+		"measure/-/*": admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.MeasureAnswer() }),
+		"jsread/-/*":  admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.JSReadAnswer() }),
+		"proof-frontier/-/PRIV": admitted(func(e config.NATSService) natsgrant.Permissions {
+			return must(natsgrant.ProofFrontier(e.Projects))
+		}),
 		"stepdown/-/*":            admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.StepDown() }),
 		"ossv-find/-/*":           admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.OSSVFind() }),
 		"ossv-find-consumers/-/*": admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.OSSVFindConsumers() }),

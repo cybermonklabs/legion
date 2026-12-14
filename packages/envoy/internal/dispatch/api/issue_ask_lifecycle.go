@@ -30,11 +30,13 @@ const documentDeletedAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` 
 // of an approval request the one it asks approval of (approval->>'artifact_id'), the two kinds of
 // ask the delete of a document withdraws (withdrawDocumentAsks); every other ask holds it, an ask
 // on a passage of a deleted document among them. The mark is the document's row of
-// artifact_deletions, read alone: the row stands only beside the document's own.
+// artifact_deletions, read alone: the row stands only beside the document's own. Computing the
+// document id apart keeps the deletion's primary-key comparison leakproof under row security.
 const askOfLiveDocument = `not exists (
-		select from artifact_deletions d
-		where d.deleted_at is not null and d.artifact_id = coalesce(a.block_artifact_id,
-			case when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end))`
+		select from (select coalesce(a.block_artifact_id,
+			case when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end) as id offset 0) document_address
+		join artifact_deletions d on d.artifact_id = document_address.id
+		where d.deleted_at is not null)`
 
 // restorableAsk is the SQL predicate, on asks a, that holds for an ask a close withdrew whose
 // document is not deleted: the asks the reopen restores (prepareRestoration) and the ask repair's
@@ -536,15 +538,6 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 	if err := s.repairHiddenDocumentAsks(ctx, ledger, artifact, actor, false, closing); err != nil {
 		return nil, err
 	}
-	var copied []model.Ask
-	for _, read := range closing {
-		if read.ask.State == "open" && read.ask.BlockID != nil {
-			copied = append(copied, read.ask)
-		}
-	}
-	if err := s.deps.Docs.SettleCopiesOfWithdrawn(ctx, copied...); err != nil {
-		return nil, err
-	}
 	reason := deleteWithdrawnReason(artifact.Name)
 	appended := make([]*model.Event, 0, len(closing))
 	for _, read := range closing {
@@ -691,9 +684,17 @@ func (s *server) restoreDocumentAskRows(ctx context.Context, tx pgx.Tx, ledger *
 // beginDocumentMarkWrite holds every dependent owner before this fresh read. The real actor stays
 // on the resolution; hidden events use the established settlement actor so neither event append
 // nor FillSessionProjects attributes hidden-project work to the caller's session.
+// Visible and hidden block asks share one copy batch before either partition writes: a second
+// batch could take a project copy lock after a pending row or an event.
 func (s *server) repairHiddenDocumentAsks(ctx context.Context, ledger *docs.Ledger, artifact model.Artifact, actor model.Actor, restoring bool, requestRead []askWithScope) error {
+	var copied []model.Ask
+	for _, read := range requestRead {
+		if !restoring && read.ask.State == "open" && read.ask.BlockID != nil {
+			copied = append(copied, read.ask)
+		}
+	}
 	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.ReadsEveryRow() {
-		return nil
+		return s.deps.Docs.SettleCopiesOfWithdrawn(ctx, copied...)
 	}
 	seen := make([]string, len(requestRead))
 	for index, readable := range requestRead {
@@ -708,10 +709,9 @@ func (s *server) repairHiddenDocumentAsks(ctx context.Context, ledger *docs.Ledg
 			and a.id <> all($2::uuid[])
 			order by a.id
 		`, artifact.ID, seen)
-		if err != nil || len(hidden) == 0 {
+		if err != nil {
 			return err
 		}
-		var copied []model.Ask
 		for _, read := range hidden {
 			if !restoring && read.ask.State == "open" && read.ask.BlockID != nil {
 				copied = append(copied, read.ask)

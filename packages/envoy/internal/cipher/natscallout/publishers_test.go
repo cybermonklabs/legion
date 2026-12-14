@@ -130,31 +130,26 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-// admittedServiceGrants are the grants this service answers a connection of an entry of kind with,
-// as decideService builds them for the widest entry of that kind (every project, or, for an edge
-// listener, one project it lists), less those scopeGrant and guard refuse, every edge listener's
-// among them: the kind's one grant (serviceGrant), or, for the operator, natsgrant.OperatorAnswer
-// of each of phases (decideOperator), since one operator entry is answered under whichever phase
-// the hold row holds when it connects. Neither entry is held to its exchange projects, so
-// scopeGrant reads no Deps.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", Account: inCluster(daemonAccount), AllProjects: true}
 	if kind == config.NATSEdgeListener {
 		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
-	}
-	grants := []natsgrant.Permissions{serviceGrant(entry)}
-	if kind == config.NATSOperator {
-		grants = nil
-		for _, phase := range phases {
-			grants = append(grants, natsgrant.OperatorAnswer(phase))
-		}
+	} else if kind == config.NATSProofFrontier {
+		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{"EXAMPLE"}
 	}
 	var admitted []natsgrant.Permissions
-	for _, grant := range grants {
+	admit := func(grant natsgrant.Permissions) {
 		if scoped, err := scopeGrant(Deps{}, entry, grant); err == nil && guard(scoped) == nil {
 			admitted = append(admitted, scoped)
 		}
 	}
+	if kind == config.NATSOperator {
+		for _, phase := range phases {
+			admit(natsgrant.OperatorAnswer(phase))
+		}
+		return admitted
+	}
+	admit(serviceGrant(entry))
 	return admitted
 }
 
@@ -198,7 +193,7 @@ type calloutPublishers struct {
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
 	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSTopology, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
+	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSProofFrontier, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSTopology, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
 		require.Contains(t, kinds, known, "the read of config's source found the kinds %q, and not %s", kinds, known)
 	}
 	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)

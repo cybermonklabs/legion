@@ -336,7 +336,7 @@ func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 	const text = "Orrery calibration"
 	issue := createInteractionIssue(t, handler, "RRECALL", text, "")
 	srv := directServer(deps)
-	ctx := t.Context()
+	ctx := store.WithViewer(t.Context(), personViewer(t, deps.System, "alice"))
 	undrained, err := recallOldKeywordSearch(ctx, srv, "RRECALL", text)
 	if err != nil {
 		t.Fatalf("control: the keyword search with no preparation: %v", err)

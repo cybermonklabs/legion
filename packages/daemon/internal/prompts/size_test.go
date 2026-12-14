@@ -23,7 +23,7 @@ var ceilings = map[string]int{
 	"sub-owner of a planner's task":         56712,
 	"sub-owner of an implementer's task":    61422,
 	"sub-owner of a tester's task":          60091,
-	"sub-owner of a reviewer's task":        66555,
+	"sub-owner of a reviewer's task":        66599,
 	"controller in the operator's terminal": 18155,
 	"controller launched by the daemon":     18271,
 }

@@ -193,6 +193,7 @@ type consumerRun struct {
 	names        *issueNames
 	remade       *remadeFailures
 	dropped      *droppedSettlements
+	applied      *appliedEvents
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with

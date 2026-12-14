@@ -2330,17 +2330,17 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("alice's personal token that lists no project reads %d rows of HUSH and VEIL, her own private projects, under dispatch_app, want none", read)
 		}
 	})
-	t.Run("a_document_cited_only_from_a_hidden_project_is_still_refused_removal", func(t *testing.T) {
+	t.Run("a_document_cited_only_from_a_hidden_project_can_be_deleted_without_changing_the_citation", func(t *testing.T) {
 		cited := emptyDocument(t, w.handler, open.issue, "Cited from a hidden project")
 		uncited := emptyDocument(t, w.handler, open.issue, "Cited from nowhere")
-		createThreadComment(t, w.handler, hush.issue, map[string]any{
+		comment := createThreadComment(t, w.handler, hush.issue, map[string]any{
 			"body": "The " + hush.word + " " + rlsCommonWord + " cites dispatch://" + open.issue + "/artifact/" + cited.Slug + ".",
 		}, rlsOwner)
-		refused := bob(t, http.MethodDelete, "/api/v1/artifacts/"+cited.ID, nil)
-		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ARTIFACT_NOT_UNTOUCHED" {
-			t.Errorf("bob's removal of a document HUSH's remark cites: status=%d body=%s, want 409 ARTIFACT_NOT_UNTOUCHED", refused.Code, refused.Body.String())
+		removed := bob(t, http.MethodDelete, "/api/v1/artifacts/"+cited.ID, nil)
+		if removed.Code != http.StatusNoContent || removed.Body.Len() != 0 {
+			t.Errorf("bob's deletion of a document HUSH's remark cites: status=%d body=%s, want empty 204", removed.Code, removed.Body.String())
 		}
-		requireNothingHidden(t, "the refusal", refused.Body.String(), append(slices.Clone(hidden), rlsHush+"-"))
+		requireNothingHidden(t, "the delete's answer", removed.Body.String(), append(slices.Clone(hidden), rlsHush+"-"))
 		if removed := bob(t, http.MethodDelete, "/api/v1/artifacts/"+uncited.ID, nil); removed.Code != http.StatusNoContent {
 			t.Errorf("bob's removal of a document nothing cites: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 		}
@@ -2350,6 +2350,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		if !still {
 			t.Errorf("the cited document %s is gone", cited.ID)
+		}
+		var body string
+		if err := w.database.Pool.QueryRow(context.Background(), `select body from comments where id = $1::uuid`, comment.ID).Scan(&body); err != nil {
+			t.Fatalf("read the hidden citation after the delete: %v", err)
+		}
+		if body != comment.Body {
+			t.Errorf("the hidden citation changed after the delete: got %q, want %q", body, comment.Body)
 		}
 	})
 	t.Run("a_missing_grant_is_a_500_not_a_404", func(t *testing.T) {

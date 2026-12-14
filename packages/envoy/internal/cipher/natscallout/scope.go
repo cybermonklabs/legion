@@ -15,47 +15,15 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// scopeGrant is grant, entry's kind's grant (serviceGrant, or the operator's answer of the hold's
-// phase), held to the projects entry may reach. In this order:
-//
-// An edge listener's entry is refused: no grant serves an edge listener. Its grant kept the
-// listener's consumer calls, which take any filter, so no hold could narrow it.
-//
-// An entry written with "*" takes its grant whole: its kind's answer, held to no project.
-//
-// A daemon entry written with "-" is held to the projects the broker's own exchange list gives its
-// account (Deps.Exchange), the one list that also decides the projects of a token minted for that
-// account, and to what the token exchange holds that token to: the person its exchange entry acts
-// for must see each project, as projectaccess.Visible requires before a mint. A connection and that
-// account's token agree because both read that list and the Dispatch client's answers about it, and
-// because the service counts an answer as none once it is projectaccess.KeptAnswerTTL old, the
-// bound past which the token exchange serves no answer the client kept while Dispatch cannot be
-// asked, and reckons an answer's age as never less than it is (heldAccess): through an outage of
-// Dispatch the connection is refused no later than the token.
-// The grant is natsgrant.WithinProjects of the daemon's grant (natsgrant.Daemon) for those projects
-// and the account: exactly the consumers of each project's table, the private form of each project
-// and no other's, and the account's own reply prefix. It is refused, each cause under its own label
-// and naming it, in this order: no Exchange, Access or MemberKind wired (held_to_projects); an
-// account no exchange entry lists (no_exchange_entry); an entry that names no project
-// (no_exchange_projects); an entry that names no person, a job account's (no_exchange_person);
-// Dispatch refusing the broker's own account token, with which every member kind and project
-// answer is asked, until Dispatch answers a question asked after the refusal was seen
-// (project_access_refused); a person whose member kind no refresh has answered, whose answer is
-// projectaccess.KeptAnswerTTL old or more, or answered as a kind the broker does not know
-// (member_kind_unknown); a limited member, projectaccess.MemberRestricted, since the table's public
-// filters carry every public project's events (limited_member); a project no refresh has answered
-// yet, or whose answer is projectaccess.KeptAnswerTTL old or more (project_access_unknown); one
-// Dispatch does not hold (project_not_found); one the person cannot see (project_not_visible); and
-// a grant WithinProjects cannot hold (grant_not_holdable). Each answer is the one Dispatch last
-// gave (heldAccess): Dispatch is never asked inside a decision, which reads only the answers the
-// service holds.
-//
-// Any other entry written with "-", Dispatch's or a listener's, is refused held_to_projects.
+// A listener's consumer administration accepts arbitrary filters, so an edge entry cannot be
+// confined to its named projects. Proof-frontier instead grants only existing consumers named
+// for its projects. Held daemons use cached access answers because a Dispatch call can exceed the
+// connection decision budget.
 func scopeGrant(deps Deps, entry config.NATSService, grant natsgrant.Permissions) (natsgrant.Permissions, error) {
 	switch {
 	case entry.Kind == config.NATSEdgeListener:
 		return natsgrant.Permissions{}, refuse(labelEdgeListener, "edge listener refused: no grant serves an edge listener: service "+entry.Name())
-	case entry.AllProjects:
+	case entry.AllProjects || entry.Kind == config.NATSProofFrontier:
 		return grant, nil
 	case entry.Kind != config.NATSDaemon, deps.Exchange == nil, deps.Access == nil, deps.MemberKind == nil:
 		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "held to exchange projects, which this broker cannot read: service "+entry.Name())

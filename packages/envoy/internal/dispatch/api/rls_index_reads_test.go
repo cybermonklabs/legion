@@ -967,7 +967,7 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/anchors.go var issueAnchorArtifactQuery", form: indexFormLeakproof, keptBy: "artifacts_issue_key",
 			explain: groupCStatement(issueAnchorArtifactQuery, fmt.Sprintf("%s-%d", groupCProject, groupCRead), groupCArtifact)},
 		{at: "api/write_advice.go movedApprovalArtifacts", form: indexFormLeakproof, keptBy: "artifacts_pkey",
-			explain: groupCRecorded("from artifacts where id = any", func(ctx context.Context, q store.Queryer) error {
+			explain: groupCRecorded("where id = any($1::text[]::uuid[])", func(ctx context.Context, q store.Queryer) error {
 				_, err := movedApprovalArtifacts(ctx, q, []model.AskApprovalDocument{{ArtifactID: groupCArtifact}})
 				return err
 			})},
@@ -2710,8 +2710,10 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		} {
 			t.Run(read.name, func(t *testing.T) {
 				explain := groupDStatement(read.statement, read.project, "alice")
+				// A session-only index covers every open ask when all session asks stay open.
+				// Leave one open among both author kinds so asks_open has a selective predicate.
 				explain.fixture = append(slices.Clone(explain.fixture),
-					`update asks set state = 'answered', answer = jsonb_build_object('text', 'Done', 'user', 'alice', 'at', now()) where author->>'kind' = 'user'`,
+					`update asks set state = 'answered', answer = jsonb_build_object('text', 'Done', 'user', 'alice', 'at', now()) where author->>'id' <> '`+groupDSession+`'`,
 					"analyze asks", "set local enable_seqscan = off")
 				requireIndexKept(t, database, "asks_open", sensitiveIndex{table: "asks"}, read.name, indexFormKept, explain, "")
 			})
@@ -2994,9 +2996,18 @@ func requireKeyedRead(t testing.TB, subject string, part *indexPlanNode, name, i
 // one by the kind alone has an Index Cond and still reads every row of that kind.
 var searchAtACutKindFirst = []string{"graph_nodes", "search_text_versions"}
 
+// searchAtACutMarkedFixture is groupISearchAtACutFixture with a deleted mark on each of its
+// documents and no artifact.removed event, so artifact_deletions holds groupCRows rows while its
+// shadow still answers every document live at the cut. The document arm's test probes that shadow
+// for each window it checks, and over an empty table a plan reads it whole whatever the test's key.
+var searchAtACutMarkedFixture = append(slices.Clone(groupISearchAtACutFixture),
+	groupCRowsOf(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		select %[2]s, now(), '{"kind":"user","id":"alice"}', 1 from generate_series(1, %[3]d) n`, "b"),
+	`analyze artifact_deletions`)
+
 // requireSearchAtACutWindowTestsKeyed holds each window test of search's meaning statement at a
 // cut (searchAsOfWindows) to a key on every table it reads, under dispatch_app with groupCViewer,
-// over groupISearchAtACutFixture, for a search that ranks each post kind first and for one that
+// over searchAtACutMarkedFixture, for a search that ranks each post kind first and for one that
 // reads them whole (form F1). A window test is a non-hashed SubPlan of a Subquery Scan
 // whose own subquery reads embeddings through no Subquery Scan of its own: five a statement.
 // Every per-window table read but projects and the fill's mark must be keyed on the item, not its kind alone.
@@ -3014,6 +3025,7 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 	catalog := newPlanIndexCatalog(database)
 	for _, ranksFirst := range []bool{true, false} {
 		explain := *groupISearchAtACut
+		explain.fixture = searchAtACutMarkedFixture
 		explain.statement = groupISearchAtACutStatement(ranksFirst)
 		explain.options = "analyze, verbose, format json"
 		explained := explainUnderRequestRole(t, database, "", &explain)
@@ -3567,6 +3579,22 @@ var coalesceWitness = computedKeyRead{at: "the coalesce witness, a planted read 
 	fixed: coalesceWitnessJoin,
 	old:   "\n\tleft join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)"}
 
+var groupIDocumentMarksFixture = append(slices.Clone(groupCFixture),
+	groupCRowsOf(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		select %[2]s, now(), '{"kind":"user","id":"alice"}', 1 from generate_series(1, %[3]d) n`, "b"),
+	`update asks set block_artifact_id = '`+groupCArtifact+`', block_id = 'marked_q' where id = '`+groupCAsk+`'`,
+	`analyze asks, artifact_deletions`)
+
+var groupILiveDocumentRead = &indexExplain{
+	fixture: groupIDocumentMarksFixture, viewer: groupCViewer, arguments: []any{[]string{groupCAsk}},
+	statement: `select a.id from asks a where a.id = any($1::uuid[]) and ` + askOfLiveDocument,
+}
+
+var groupIDecisionReadings = &indexExplain{
+	fixture: groupIDocumentMarksFixture, viewer: groupCViewer,
+	statement: decisionEntriesRead(), arguments: []any{groupCIssue, refs.VisibilityArg(groupCActor), entryFactKinds, pmdoc.WaitingTypes()},
+}
+
 // computedKeyReads are the request reads that compare a table's key with an expression of another
 // relation's column - the fixed reads, which compute it apart, and the kept reads of shownRead and
 // textVersionsDeletedAtRead - and the coalesce witness. askRowFrom's row explains a document's ask
@@ -3583,6 +3611,14 @@ var computedKeyReads = []computedKeyRead{
 		old:   "\n\tjoin public.asks r on r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)"},
 	anchorRefreshRead("docs/anchor_refresh.go var AnchorRefreshedAsksStatement", docs.AnchorRefreshedAsksStatement, "a", "a"),
 	anchorRefreshRead("docs/anchor_refresh.go var AnchorRefreshedCommentsStatement", docs.AnchorRefreshedCommentsStatement, "c", "c"),
+	{at: "api/issue_ask_lifecycle.go const askOfLiveDocument", explain: groupILiveDocumentRead,
+		table: "artifact_deletions", index: "artifact_deletions_pkey", aliases: []string{"d"},
+		fixed: "from (select coalesce(a.block_artifact_id,\n\t\t\tcase when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end) as id offset 0) document_address\n\t\tjoin artifact_deletions d on d.artifact_id = document_address.id\n\t\twhere d.deleted_at is not null",
+		old:   "from artifact_deletions d\n\t\twhere d.deleted_at is not null and d.artifact_id = coalesce(a.block_artifact_id,\n\t\t\tcase when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end)"},
+	{at: "api/decision_entries.go decisionEntriesRead, its reading's document delete mark", explain: groupIDecisionReadings,
+		table: "artifacts", index: "artifacts_ref_key_key", aliases: []string{"reading_document"},
+		fixed: "from (select split_part(r.id, '#', 1) as ref_key offset 0) reading_address\n\t\t                          join artifacts reading_document on reading_document.ref_key = reading_address.ref_key\n\t\t                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id\n\t\t                          where reading_deletion.deleted_at is not null",
+		old:   "from artifacts reading_document\n\t\t                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id\n\t\t                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null"},
 	shownRead("api/search_as_of.go var searchAsOfShown, its lateral probe of an ask hit (shown_ask)", "ask", "asks", "k", shownAskColumns, shownAskJoins),
 	shownRead("api/search_as_of.go var searchAsOfShown, its lateral probe of a comment hit (shown_comment)", "comment", "comments", "c",
 		"select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) as artifact_id", ""),

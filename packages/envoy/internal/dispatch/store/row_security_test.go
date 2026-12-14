@@ -391,6 +391,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// sees every review the copy can name.
 	"asks_approved_review_identity_readable":  invoker,
 	"asks_normalize_approved_carries_version": invoker,
+	// The keyed-answer trigger rewrites NEW alone, with no table read or cross-scope write.
+	"request_keys_wire_answer": invoker,
 	// The relay reads only the deleted sources; insert triggers owe their transition rows.
 	// Their queues are class N and none needs owner privileges.
 	"refs_decisions_forms_relay":                           invoker,

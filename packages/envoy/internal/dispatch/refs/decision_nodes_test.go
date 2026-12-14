@@ -687,7 +687,7 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 	}
 }
 
-func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
+func TestBothTypedPlansOwnOnlyTrustedAuthorFacts(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
 	ctx := context.Background()
@@ -704,6 +704,7 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 		{"an earlier session", session, model.Actor{Kind: "session", ID: "ses_earlier"}, []string{"authored_by", "decided_by"}},
 		{"an earlier proved session", model.Actor{Kind: "session", ID: "ses_later"}, proved, []string{"alias_of", "authored_by", "decided_by"}},
 		{"a person", model.Actor{Kind: "user", ID: owner}, model.Actor{Kind: "user", ID: owner}, nil},
+		{"an earlier person on a new block", session, model.Actor{Kind: "user", ID: owner}, nil},
 		{"a person's proved session is not its author", session, model.Actor{Kind: "user", ID: owner, Act: &model.ActorAct{Session: session.ID}}, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -755,23 +756,34 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 	}
 	// A retained decision whose author the writer does not see: the request role reads none of its
 	// decided_by, so the pass restates its author, while the decision's block_refs row already
-	// holds the tie and the reconcile states no decided_by naming the session's node.
+	// holds the tie and the reconcile states no decided_by naming the author's node.
 	for index, entry := range []struct {
-		name string
-		pass func(ctx context.Context, tx pgx.Tx, document parentDocument, version typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error)
+		name   string
+		person bool
+		pass   func(ctx context.Context, tx pgx.Tx, document parentDocument, version typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error)
 	}{
-		{"the block index", func(ctx context.Context, tx pgx.Tx, document parentDocument, version typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
+		{"the block index", false, func(ctx context.Context, tx pgx.Tx, document parentDocument, version typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
 			_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 2, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 			if err == nil && !won {
 				err = fmt.Errorf("version 2 lost the revision fence")
 			}
 			return write, err
 		}},
-		{"the deferred typed pass", func(ctx context.Context, tx pgx.Tx, document parentDocument, _ typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
+		{"the deferred typed pass", false, func(ctx context.Context, tx pgx.Tx, document parentDocument, _ typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
+			return indexTypedAlone(ctx, tx, document.artifact, 2, record.at, facts)
+		}},
+		{"the block index", true, func(ctx context.Context, tx pgx.Tx, document parentDocument, version typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
+			_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 2, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+			if err == nil && !won {
+				err = fmt.Errorf("version 2 lost the revision fence")
+			}
+			return write, err
+		}},
+		{"the deferred typed pass", true, func(ctx context.Context, tx pgx.Tx, document parentDocument, _ typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
 			return indexTypedAlone(ctx, tx, document.artifact, 2, record.at, facts)
 		}},
 	} {
-		t.Run("a retained decision's hidden session author, by "+entry.name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("a retained decision's hidden author, person=%t, by %s", entry.person, entry.name), func(t *testing.T) {
 			retained := parentDatabase(t)
 			name := fmt.Sprintf("RET%d", index)
 			document := newParentDocument(t, retained, name, "notes")
@@ -783,6 +795,19 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 				t.Fatalf("write the document's node: %v", err)
 			}
 			hidden := model.Actor{Kind: "session", ID: "ses_retained"}
+			authorKind := graphstore.KindSession
+			writer := model.Actor{Kind: "session", ID: "ses_later"}
+			if entry.person {
+				authorKind = graphstore.KindPerson
+				hidden = model.Actor{Kind: "user", ID: "retained-author"}
+				writer = model.Actor{Kind: "user", ID: "later-writer"}
+				if _, err := retained.Pool.Exec(ctx, `
+					insert into people (email, member_kind) values
+						('retained-author', 'restricted'), ('later-writer', 'restricted')
+				`); err != nil {
+					t.Fatalf("record the two limited people: %v", err)
+				}
+			}
 			version := renderTypedVersion(t, ":::decision{#d1}\nWe chose Postgres.\n:::\n")
 			indexWhole(t, retained, document, 1, version, document.writeVersion(t, 1, version.markdown, hidden))
 			for _, statement := range []string{
@@ -795,6 +820,9 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 				}
 			}
 			viewed := store.WithViewer(ctx, model.Viewer{Open: true, Sees: []string{parentProject(name)}, AnyPrivate: true})
+			if entry.person {
+				viewed = store.WithViewer(ctx, model.Viewer{Person: writer.ID, Restricted: true, Sees: []string{parentProject(name)}, AnyPrivate: true})
+			}
 			request := storetest.Request(t, retained)
 			count := func(ctx context.Context, q store.Queryer, sql string, args ...any) int {
 				t.Helper()
@@ -804,22 +832,22 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 				}
 				return n
 			}
-			const sessionNode = `select count(*) from graph_nodes where kind = 'session' and id = 'ses_retained'`
+			const authorNode = `select count(*) from graph_nodes where kind = $1 and id = $2`
 			const decidedBy = `select count(*) from graph_tuples
 				where from_kind = 'block' and from_id = $1 and kind = 'decided_by'
-				and to_kind = 'session' and to_id = 'ses_retained' and asserted`
+				and to_kind = $2 and to_id = $3 and asserted`
 			const decidedRow = `select count(*) from block_refs
 				where artifact_id = $1 and block_id = 'd1' and kind = 'decided_by'
-				and to_kind = 'session' and to_id = 'ses_retained' and node_kind is not null`
+				and to_kind = $2 and to_id = $3 and node_kind is not null`
 			d1 := document.address("d1")
 			if got := []int{
-				count(ctx, retained.Pool, sessionNode), count(viewed, request.Pool, sessionNode),
-				count(ctx, retained.Pool, decidedBy, d1), count(viewed, request.Pool, decidedBy, d1),
-				count(viewed, request.Pool, decidedRow, document.artifact),
+				count(ctx, retained.Pool, authorNode, authorKind, hidden.ID), count(viewed, request.Pool, authorNode, authorKind, hidden.ID),
+				count(ctx, retained.Pool, decidedBy, d1, authorKind, hidden.ID), count(viewed, request.Pool, decidedBy, d1, authorKind, hidden.ID),
+				count(viewed, request.Pool, decidedRow, document.artifact, authorKind, hidden.ID),
 			}; !slices.Equal(got, []int{1, 0, 1, 0, 1}) {
 				t.Fatalf("before version 2 [the author's node, as the owner and as the writer; d1's decided_by, the same; d1's row, as the writer] = %v, want [1 0 1 0 1]", got)
 			}
-			record := document.writeVersion(t, 2, version.markdown, model.Actor{Kind: "session", ID: "ses_later"})
+			record := document.writeVersion(t, 2, version.markdown, writer)
 			tx, err := request.Pool.Begin(viewed)
 			if err != nil {
 				t.Fatalf("begin version 2's index as the writer: %v", err)
@@ -834,7 +862,7 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 				t.Fatalf("index version 2 as a writer who does not see %s: %v", hidden.ID, err)
 			}
 			if slices.ContainsFunc(write.Tuples, func(tuple graphstore.UncausedTuple) bool { return tuple.Kind == graphstore.TupleDecidedBy }) ||
-				!slices.ContainsFunc(write.Nodes, func(node graphstore.Node) bool { return node.Kind == graphstore.KindSession && node.ID == hidden.ID }) {
+				!slices.ContainsFunc(write.Nodes, func(node graphstore.Node) bool { return node.Kind == authorKind && node.ID == hidden.ID }) {
 				t.Fatalf("version 2 states %+v of the nodes %+v, want the author's node and no decided_by", write.Tuples, write.Nodes)
 			}
 			if err := graphstore.Caused(viewed, tx, write, record.event); err != nil {
@@ -844,8 +872,8 @@ func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
 				t.Fatalf("commit version 2's index: %v", err)
 			}
 			if got := []int{
-				count(ctx, retained.Pool, sessionNode), count(viewed, request.Pool, sessionNode),
-				count(ctx, retained.Pool, decidedBy, d1), count(viewed, request.Pool, decidedBy, d1),
+				count(ctx, retained.Pool, authorNode, authorKind, hidden.ID), count(viewed, request.Pool, authorNode, authorKind, hidden.ID),
+				count(ctx, retained.Pool, decidedBy, d1, authorKind, hidden.ID), count(viewed, request.Pool, decidedBy, d1, authorKind, hidden.ID),
 			}; !slices.Equal(got, []int{1, 0, 1, 0}) {
 				t.Errorf("after version 2 [the author's node, as the owner and as the writer; d1's decided_by, the same] = %v, want [1 0 1 0]", got)
 			}

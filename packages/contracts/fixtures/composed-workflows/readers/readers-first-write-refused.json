@@ -1,0 +1,9 @@
+{
+  "body": {
+    "code": "INVALID_MARKDOWN",
+    "error": "markdown is not a Proof document: outside Proof schema: this Dispatch build reads attribute \"issue\" of typed block \"plan_task\" but cannot write it yet. Remove it from your markdown, or write it again after the next release"
+  },
+  "method": "POST",
+  "path": "/api/v1/issues/ACME-1/artifacts",
+  "status": 400
+}

@@ -107,7 +107,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
-			if dest.subject == item.item.Topic {
+			if destinationKey(dest.subject) == ownerTopicKey {
 				answer.Subjects = append(answer.Subjects, dest.subject)
 				continue
 			}
