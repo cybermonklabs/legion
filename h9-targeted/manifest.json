@@ -1,0 +1,95 @@
+{
+  "tested_head": "f33fb75ca8fa347987befe13a466c7394148d9d9",
+  "input_overlay_sha256": "d580e8d22065b3dd19c3e9bc488d39f5faae63e17314406540155bad140681bd",
+  "run": "20261214T035509Z-f33fb75ca8fa-44e7",
+  "archive_generation": "1797220806040051",
+  "archive_sha256": "3319fc6fced5150d693892970726b62ea6f93beaf3f51bc3947b88d45585c052",
+  "recording_result": "outputs unchanged after round 2; exit 0",
+  "capture_invocation_result": "exit 1: subtest filter omitted all 19 in-memory rows, tripping the whole-harness completeness assertion; no capture pass claimed",
+  "answers_before": 245,
+  "answers_after": 253,
+  "existing_answers_changed": 0,
+  "existing_answers_removed": 0,
+  "new_decode_answers": [
+    {
+      "fixtures": [
+        "generated-indented-code-g22-g1471-round6"
+      ],
+      "go_update_sha256": "b06d095c9ff00b1da9e16267fe2f039338a705e16eec60c29e34a325b6610048",
+      "go_update_base64_sha256": "882452c1bbf6ba80f4b1c5928ba0f14f1888366b660aeab3770fc30dec9bf8c8",
+      "browser_answer_sha256": "1cbf37873c02fe3c4d203c5a8b4e1c5e5dadee2033ea20f419e60a3510665ed3"
+    },
+    {
+      "fixtures": [
+        "empty-items-in-a-quote-after-indented-code"
+      ],
+      "go_update_sha256": "55d6c52b6ca4ab8b05529c4cb5c28ccf4f83aabbe8c31de1ce291109545b6d51",
+      "go_update_base64_sha256": "f2e3aa40d4cbb3a4b1eb3957979b8480dba8445f67d5872ed78342c2e5a088d2",
+      "browser_answer_sha256": "a6a0522cc0ddbb88a0919dfaa9f30e6919381b09b3ea85473e7d9d3520c996fc"
+    },
+    {
+      "fixtures": [
+        "generated-indented-code-g21-g7991-round6"
+      ],
+      "go_update_sha256": "c2a9c30813b241c6292ee3650085868e41cdb3fa8a79c9a82a60b8c40afa5902",
+      "go_update_base64_sha256": "6751675df284895d1078b75d5ba225022ba1fb5d2a92048a3b7eafb69609d24b",
+      "browser_answer_sha256": "cb9d1baf8b9209ca1580ac4278d82eb6340828780224a68f921e31abcc328283"
+    },
+    {
+      "fixtures": [
+        "callout"
+      ],
+      "go_update_sha256": "158f866f0338c54c34fc000960d795a1d846156dfe0ea785ffd917c97cba6df3",
+      "go_update_base64_sha256": "9d952c917ccf188e25d1106b36e0e4f2ae7d22f680e93d2112703a0671d3619b",
+      "browser_answer_sha256": "d02ab6eb89e81c77100915882f4837338007e2eb1eb1a52be9c07cdff82e32c8"
+    },
+    {
+      "fixtures": [
+        "lists-after-code-after-a-quote"
+      ],
+      "go_update_sha256": "21f98c84a52af57a8648c55fcf222ae3031a2278a85bd61d91bd0dbf13231def",
+      "go_update_base64_sha256": "26eef28c6c2bb42815f40d431d6a60f8bdc9fc7fdc021ebf910d9833432af6a8",
+      "browser_answer_sha256": "41a60fb8afb3068b7fbbd1ff0e430962ee3e217fafb0876c820382ba08136c7c"
+    },
+    {
+      "fixtures": [
+        "lists-after-code-after-a-list"
+      ],
+      "go_update_sha256": "fb66a41b97b6b87f0d588df82da4c5902daedfc8706b5e17780f8258e9872346",
+      "go_update_base64_sha256": "bed02de158772bb8ac336fe3fd348f3f7fd823c6333ac7d86760aaec7dddce8e",
+      "browser_answer_sha256": "76d756bb75de4cd3c34d9f81b857c43739bb76ee3b55c9913f932894e53117c7"
+    },
+    {
+      "fixtures": [
+        "lists-opening-in-a-container-after-code"
+      ],
+      "go_update_sha256": "294101b867c1322096c3b9008293b82fc575150245d54a383609846d6a0ea007",
+      "go_update_base64_sha256": "7d018e3bec1cd2c462f54cd9f87a96f55202cf92965d79fd1d7bb1d13cb8d95e",
+      "browser_answer_sha256": "4ce0b725afd151ccc3b02944f20056217c59d77ecc7942ba336b083000a44529"
+    },
+    {
+      "fixtures": [
+        "tab-indented-list-markers"
+      ],
+      "go_update_sha256": "89f0af47f98a4809dab6b41bc5c27dab592a63beebf07c589d4d4640434ef00d",
+      "go_update_base64_sha256": "bae9068401b1fd298dbbcd95fd252e329740a98fa9fb20dddd74bdfa1fe45b23",
+      "browser_answer_sha256": "89564ec8054a617ac93a178e6d80923ab69040df259a3bb82dbcfe8d8617638c"
+    }
+  ],
+  "answer_fixture_sha256": "128ec36712dd9bcddad36b23fe28ba75b0e5e0cf5a1dfe74dc8da417bed5774f",
+  "files": {
+    "SHA256SUMS": "ceb58225be018c0ab0511ff42b54b4a5ee7d004e0f9dcfd4671eb53c66338f60",
+    "answers.log": "1df602a457bb44cfe05d10adfcac0b9808baa9df3332d628c231011ad17fcd8b",
+    "candidate.patch": "c2b2b903436be3d377df792e2bd6584258ccff0b5b6f47461d6652eb5041408b",
+    "candidate.stat": "b3e3e6e182a1d4ecd89907c00cda48d2005b53d295b18940ea3e5c58b1b0c5e1",
+    "corrected-capture.log": "ec411901cb26a249d18e91eb7e1820137c68b94a9b5c51da2d5ea7230bb65b20",
+    "correction-tests.log": "e2d615e1c639ac4a762ab6f322c7f09eaeb8afb64b3b1b6ba14eed284150388c",
+    "engine.log": "cf16c3728e6419c92e9a7e7c3f51f8c69e99b2eec14ff2e3a87315e4fc1ddd4d",
+    "gen-check.log": "9f86e968d51ba3eabaf3047ba739671d9c22064c4c0668a03cff7bdada46c240",
+    "inputs.sha256": "6e1b75e80dd5e4293771aa17a9ff04181c180c81d920955fd8741bcd1f621421",
+    "install.log": "a49e6856227db07ab34fa024b53ab214d131da300f1e378227785725dd259160",
+    "live-fixtures.log": "3a44c5d4542678613f5955e0039410a3e0b5165cf14631b1772adba0c2f102d9",
+    "llvm.log": "1f25c001c20aec95fafee84774911fab58039cddf4a5692c1fc32f6bbc06b31d",
+    "status.txt": "14f39d4a5e109704e22a3d8e4ab137dbde496d34783febe1952ea803e1004275"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "head": "bd820770ac4475b2a67483b2efa509722a8e97ec",
+  "run": "20261214T035550Z-bd820770ac44-b666",
+  "archive_generation": "1797220886498046",
+  "archive_sha256": "ba233fb5ccd063549ce13707ad4882ae63333a49459c0a14d586f3793d43a3f5",
+  "files": {
+    "SHA256SUMS": "2cf0c997439663f760ba6ec7347f72ae5ac48ad3562687c4fe85aaa46092d913",
+    "docs.log": "a59d6bcc16c5bcadbf1e2df53f3e70e40e073e8c826765321ffdc67ff64325e5",
+    "engine.log": "e673d9cd7c1ec48ca7ae0229e044620215ea8affc00bd2cff24b90f3752930e9",
+    "install.log": "efd9d5692993026000a052f539131f65f8bb944cb1db85c7e9105ac034ff1255",
+    "llvm.log": "1f25c001c20aec95fafee84774911fab58039cddf4a5692c1fc32f6bbc06b31d",
+    "pmdoc.log": "4bd7753dc57d399412d41720e58ff50449877eed06761023790c06ae7fb7d53e",
+    "status.txt": "841e449a9e967a7edffa57643c517acf6cfbcbdc418f203133ece090b3105daa"
+  },
+  "pmdoc_failing_tests": [
+    "TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten",
+    "TestASearchSnippetDrawsAsCodeOnlyTheBytesItsSourceDrawsAsCode",
+    "TestASearchSnippetDrawsCodeOnlyWhereItsSourceDrawsCode",
+    "TestASearchSnippetKeepsALaterParagraphsLeadingUFEFF",
+    "TestASearchSnippetsMatchInAnImagesAltTextAsksNothingOfTheAnswer",
+    "TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph",
+    "TestDirectiveLikeTextReadsBackFromEitherWriter",
+    "TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent",
+    "TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise",
+    "TestRenderParseRoundTrip",
+    "TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs",
+    "TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference",
+    "TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem",
+    "TestSpanEscapeReadsAProofMarkInsideAnAsk",
+    "TestSpanEscapeReadsBackNestedShapesUnderEachMark",
+    "TestSpanEscapeReadsBackUnderEachMark",
+    "TestSpanSpaceStartKeepsBothSpacesFromEachWriterInBothReaders",
+    "TestTheServerReadsAndWritesEveryRowOfTheHardBreakGrid",
+    "TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses",
+    "TestTheWriterSpellsEveryTreeItReadsAsTheEngine",
+    "TestTypedBlockDirectiveErrorsNameTheProblem",
+    "TestUpdateFromEmptyEqualsAuthoredByBrowser"
+  ],
+  "docs_failing_tests": [
+    "TestABatchChangesNoBlockItsOperationsDoNotName",
+    "TestAMovedListItemJoinsItsAnchorsList",
+    "TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold",
+    "TestAnInsertBesideABlockALaterOperationDeletesKeepsItsBlocks",
+    "TestApplyOperationReplaceRefusalQuotesTheBlocksRealMarker",
+    "TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell",
+    "TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands",
+    "TestAskedTextOfAResidentRoomMatchesTheBase",
+    "TestEditRefusalsKeepTheirWords"
+  ]
+}
