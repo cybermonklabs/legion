@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "repository": "cybermonklabs/legion",
+  "profile": "ci-reading-v18",
+  "options": {},
+  "reading": {
+    "end": "2026-12-05T08:40:17Z",
+    "days": 7
+  },
+  "binding": {
+    "consumer": "legionfacts leg 5, before window",
+    "population": "every merge into main and every CI run that ci-reading.py version 18 reads in the 7 days ending 2026-12-05T08:40:17Z, the merge of pull request 7108 (merge commit 600918f74c58ded2a1a087812bc1ab1ac8c289af), the envoy-go leg 5 merge-group runs among them"
+  }
+}

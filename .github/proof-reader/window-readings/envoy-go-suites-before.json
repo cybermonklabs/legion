@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "repository": "cybermonklabs/legion",
+  "profile": "ci-reading-v18",
+  "options": {},
+  "reading": {
+    "end": "2026-12-05T16:31:23Z",
+    "days": 7
+  },
+  "binding": {
+    "consumer": "envoy-go-race-api, envoy-go-race-docs and envoy-go merge-group suites, before window",
+    "population": "every merge into main and every CI run that ci-reading.py version 18 reads in the 7 days ending 2026-12-05T16:31:23Z, the merge of pull request 7130 (merge commit 60db419008bc0c1b48a32e94538e2b0062a7474c), the envoy-go-race-api, envoy-go-race-docs and envoy-go merge-group suite runs among them"
+  }
+}
