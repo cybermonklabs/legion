@@ -896,15 +896,18 @@ func TestTheCensusMeasuresTheStoredSizeByFamily(t *testing.T) {
 
 // startGrantedServer starts a NATS server with JetStream whose user listener may publish only to
 // the subjects grant names, as a per-client grant makes it, beside a user admin that may do
-// anything; each user's password is its name (asUser). It answers the server, whose own record of
-// the publishes it refused a row reads (testnats.Server.PermissionViolations), and its URL.
+// anything; each user's password is its name (asUser). The admin provisions it with the buckets a
+// listener copies (listenertest.Provision), since no grant reaches the fixture's marker stream, so
+// a listener connecting as the user listener starts on it as the admin left it (Unprovisioned). It
+// answers the server, whose own record of the publishes it refused a row reads
+// (testnats.Server.PermissionViolations), and its URL.
 func startGrantedServer(t *testing.T, grant natsgrant.Permissions) (*testnats.Server, string) {
 	t.Helper()
 	allowed := make([]string, len(grant.Publish))
 	for i, subject := range grant.Publish {
 		allowed[i] = strconv.Quote(subject)
 	}
-	return testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
+	server, uri := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [
     { user: admin, password: admin },
@@ -912,6 +915,8 @@ authorization {
   ]
 }
 `, strings.Join(allowed, ", ")), []string{"-js"}, false)
+	listenertest.Provision(t, asUser(t, uri, "admin"), nil)
+	return server, uri
 }
 
 // censusRefusals is each publish server refused whose subject names the census durable or the
@@ -948,7 +953,7 @@ func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 	t.Run("a host's grant", func(t *testing.T) {
 		t.Parallel()
 		server, uri := startGrantedServer(t, natsgrant.Host(machineID))
-		listener := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Token: listenerTestToken})
+		listener := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Token: listenerTestToken, Unprovisioned: true})
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("listener %s:\n%s", machineID, listener.Output.String())
@@ -975,7 +980,7 @@ func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 	t.Run("control: the listener's grant", func(t *testing.T) {
 		t.Parallel()
 		_, uri := startGrantedServer(t, natsgrant.Listener(machineID))
-		listener := startCensusListener(t, asUser(t, uri, "listener"), machineID)
+		listener := startCensusListenerAs(t, listenertest.Options{NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Unprovisioned: true})
 		testwait.Until(t, "the listener to serve every census series", func() ([]string, bool) {
 			body := scrape(t, listener.Port)
 			missing := slices.DeleteFunc(slices.Clone(censusSeriesNames), func(name string) bool { return strings.Contains(body, "# TYPE "+name+" ") })
@@ -998,7 +1003,7 @@ func TestTheCensusRunsUnderTheListenerGrant(t *testing.T) {
 	t.Parallel()
 	const machineID = "census-under-grant"
 	server, uri := startGrantedServer(t, natsgrant.Listener(machineID))
-	listener := startCensusListener(t, asUser(t, uri, "listener"), machineID)
+	listener := startCensusListenerAs(t, listenertest.Options{NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Unprovisioned: true})
 	wire := newCensusWire(t, asUser(t, uri, "admin"), nil)
 	wire.caughtUp(t)
 	hold := listener.Control.Arm(t, listenertest.BarrierCensusBeforeFetch, listenertest.Selector{})

@@ -17,10 +17,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -111,8 +113,11 @@ func (s *sessionUser) refusals() []string {
 
 // startSessionGrantHub starts a NATS server whose listener user holds the real listener grant
 // (natsgrant.Listener), whose sessions each hold their own grant (sessionUser), and whose admin
-// user is for the test's publishes and observations alone. The listener binary connects as machineID
-// with inboxPrefix as ENVOY_INBOX_PREFIX. It returns the server's URL, its admin URL and the listener.
+// user is for the test's publishes and observations alone. The admin provisions the buckets a
+// listener copies (listenertest.Provision), since the listener's grant does not reach the
+// fixture's marker stream, and the listener binary then connects as machineID on the server as
+// the admin left it, with inboxPrefix as ENVOY_INBOX_PREFIX. It returns the server's URL, its admin
+// URL and the listener.
 func startSessionGrantHub(t *testing.T, machineID, inboxPrefix string, sessions ...*sessionUser) (string, string, *listenerProcess) {
 	t.Helper()
 	entries := make([]string, len(sessions))
@@ -130,7 +135,8 @@ authorization {
 `, grantPermissions(natsgrant.Listener(machineID)), strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	adminURI := asUser(t, uri, "admin")
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), asListenerUser(t, uri), machineID, "ENVOY_INBOX_PREFIX="+inboxPrefix)
+	listenertest.Provision(t, adminURI, nil)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), asListenerUser(t, uri), machineID, "ENVOY_INBOX_PREFIX="+inboxPrefix)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -826,7 +832,9 @@ func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
 }
 
 // openOwningStreamRegistry connects an owning-stream client and opens a session registry on it,
-// both closed when the test ends. name labels the pair in any failure.
+// both closed when the test ends. name labels the pair in any failure. The connection is a
+// fixture's (bustest.Fixture), so the registry creates the session bucket it finds missing on the
+// test's own server, since no listener creates one.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -834,6 +842,7 @@ func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.
 		t.Fatalf("connect %s: %v", name, err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)

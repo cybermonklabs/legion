@@ -158,7 +158,6 @@ go_test(
         "consumer_leader_test.go",
         "consumerstate_test.go",
         "delete_streams_test.go",
-        "gate_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
         "handshake_hold_test.go",

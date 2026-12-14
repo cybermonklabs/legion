@@ -4,11 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -1546,21 +1546,23 @@ test("a comment card names its agent by its current title and state, without a s
     replies: [],
   };
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/work",
-      host: "m1",
-      last_activity: null,
-      last_seen: Date.now(),
-      machine_id: "m1",
-      open_asks: 0,
-      roles: [],
-      session_id: "ses-hover",
-      state: "live",
-      title: "Current title",
-    },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/work",
+        host: "m1",
+        last_activity: null,
+        last_seen: Date.now(),
+        machine_id: "m1",
+        open_asks: 0,
+        roles: [],
+        session_id: "ses-hover",
+        state: "live",
+        title: "Current title",
+      },
+    ])
+  );
   jest.useFakeTimers();
   const view = render(
     <Harness>
@@ -1591,7 +1593,7 @@ test("a comment card names its agent by its current title and state, without a s
     expect(card.querySelectorAll("a")).toHaveLength(1);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }
@@ -1885,6 +1887,42 @@ test("a reference to a block of a deleted post keeps its link and its card says 
     expect(drawn.view.container.querySelector("[data-dispatch-missing]")).toBeNull();
   } finally {
     drawn.restore();
+  }
+});
+
+test("a link and its hover card mark the block of a deleted document as deleted", async () => {
+  const reference = "dispatch://CORE-1/artifact/notes-md#b-p1";
+  const payload = {
+    code: "ARTIFACT_DELETED",
+    deleted_at: "2026-09-09T02:00:00Z",
+    deleted_by: { id: "alice", kind: "user" as const },
+    error: "artifact notes-md was deleted",
+  };
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    ...summaryWithSpec(),
+    documents: [],
+  });
+  const getReferences = spyOn(api, "getReferences").mockRejectedValue(new ApiError(410, payload));
+  const view = render(
+    <Harness>
+      <MarkdownBody markdown={`See ${reference} first, then [the second step](${reference}).`} />
+    </Harness>
+  );
+  try {
+    const link = await screen.findByRole("link", { name: "Deleted by alice" });
+    expect(link.querySelector("[data-post-deleted]")).not.toBeNull();
+    const worded = screen.getByRole("link", { name: "Deleted by alice · the second step" });
+    expect(worded.querySelector("[data-post-deleted]")).not.toBeNull();
+    expect(view.container.querySelector("[data-dispatch-missing]")).toBeNull();
+    act(() => {
+      link.focus();
+    });
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Deleted by alice"));
+    expect(link).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    getIssueSummary.mockRestore();
   }
 });
 
