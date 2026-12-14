@@ -17,7 +17,17 @@
  * left a box (`moveTheBox`, `features/doc/readers-place.ts`), so the document's own landing
  * correction, which watches the same column, reads it as the page holding the reader still
  * rather than as the reader taking the column over.
+ *
+ * A scroll of the column that nothing on the page wrote lets it go as well: a find-in-page jump,
+ * a link to a block, an assistive tool or a script's `scrollIntoView` moves the column with no
+ * press, wheel, touch or key in it, and the next drawing pass would put back what it moved. The
+ * page's own scroll is the one that leaves the column where `moveTheBox` recorded it
+ * (`thePageLeftItThere`). The browser's own is the one that answers a change of what the column
+ * holds - its scroll anchoring, and its clamp of a column that got shorter - which it makes in
+ * the layout after that change and reports a frame later, so a scroll within two frames of such a
+ * change is read as that answer, as the landing correction reads one (`refocus-when-settled.ts`).
  */
+import { thePageLeftItThere } from "../doc/readers-place";
 import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 
@@ -38,7 +48,8 @@ export interface SectionHold {
 
 /**
  * Holds `column` at its section until its drawing settles, the limit passes, the reader presses,
- * scrolls, touches or types in it, or the hold is released.
+ * scrolls, touches or types in it, something other than the page scrolls it, or the hold is
+ * released.
  *
  * `bounds` is there for a row that proves the limit without waiting the column's bound out, as
  * `resetMermaidDiagrams(limitMs)` is for the worker's own.
@@ -52,6 +63,18 @@ export function holdSection(
   let writes = true;
   let quiet: number | undefined;
   let limit: number | undefined;
+  // Set from a change of what the column holds until two frames have passed with none (above).
+  let relaid: number | undefined;
+  const relaying = () => {
+    if (relaid !== undefined) window.cancelAnimationFrame(relaid);
+    relaid = window.requestAnimationFrame(() => {
+      relaid = window.requestAnimationFrame(() => {
+        relaid = undefined;
+      });
+    });
+  };
+  const changes = new MutationObserver(relaying);
+  const sizes = new ResizeObserver(relaying);
   const release = () => {
     if (!writes) {
       return;
@@ -59,8 +82,19 @@ export function holdSection(
     writes = false;
     window.clearTimeout(quiet);
     window.clearTimeout(limit);
+    if (relaid !== undefined) window.cancelAnimationFrame(relaid);
+    changes.disconnect();
+    sizes.disconnect();
+    column.removeEventListener("scroll", scrolled);
     for (const type of READER_ACTIONS) {
       column.removeEventListener(type, release, true);
+    }
+  };
+  // A box inside the column that scrolls - a wide table, a code block - moves nothing of the
+  // column's.
+  const scrolled = (event: Event) => {
+    if (event.target === column && relaid === undefined && !thePageLeftItThere(column)) {
+      release();
     }
   };
   // The drawing has been quiet for `quietMs`. A diagram still waiting will move the text above
@@ -86,6 +120,12 @@ export function holdSection(
   };
   for (const type of READER_ACTIONS) {
     column.addEventListener(type, release, { capture: true, passive: true });
+  }
+  column.addEventListener("scroll", scrolled, { passive: true });
+  changes.observe(column, { attributes: true, characterData: true, childList: true, subtree: true });
+  sizes.observe(column);
+  for (const child of column.children) {
+    sizes.observe(child);
   }
   return { drawing, release, writes: () => writes };
 }

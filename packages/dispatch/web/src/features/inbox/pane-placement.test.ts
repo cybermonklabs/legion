@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
+import { nextFrame } from "../../__tests__/frames";
+import { moveTheBox } from "../doc/readers-place";
 import { holdSection } from "./pane-placement";
 
 // The hold's two clocks are timers of the test's own process, so every row runs them on Bun's
@@ -169,6 +171,63 @@ test("an event of another kind leaves the column written until the bound", () =>
     jest.advanceTimersByTime(QUIET_MS - 1);
     expect(hold.writes()).toBe(true);
     jest.advanceTimersByTime(1);
+    expect(hold.writes()).toBe(false);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+// happy-dom scrolls nothing and reports no scroll, so each row writes the offset and reports the
+// scroll as a browser would.
+function scrolledTo(box: HTMLElement, top: number): void {
+  box.scrollTop = top;
+  box.dispatchEvent(new Event("scroll"));
+}
+
+// A find-in-page jump, a link to a block, an assistive tool or a script's `scrollIntoView`: none
+// is a press, wheel, touch or key in the column, and the next drawing pass would undo it.
+test("a scroll of the column nothing on the page wrote lets it go", () => {
+  const { box } = column();
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    scrolledTo(box, 120);
+    expect(hold.writes()).toBe(false);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+test("a scroll the page's own place-keeping wrote leaves the column held", () => {
+  const { box } = column();
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    moveTheBox(box, 120);
+    box.dispatchEvent(new Event("scroll"));
+    expect(hold.writes()).toBe(true);
+  } finally {
+    hold.release();
+    box.remove();
+  }
+});
+
+// The browser anchors or clamps the column's scroll in the layout after what it holds changed,
+// and reports that scroll a frame later: that is the page re-laid, not somebody taking the column.
+test("a scroll as what the column holds changes leaves it held, and one two quiet frames later lets it go", async () => {
+  const { box, inside } = column();
+  const hold = holdSection(box, BOUNDS);
+  try {
+    hold.drawing();
+    inside.append("A block drawn above the reader.");
+    await Promise.resolve();
+    scrolledTo(box, 140);
+    expect(hold.writes()).toBe(true);
+    await nextFrame();
+    await nextFrame();
+    scrolledTo(box, 160);
     expect(hold.writes()).toBe(false);
   } finally {
     hold.release();

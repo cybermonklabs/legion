@@ -132,9 +132,9 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
  * Neither stage draws the quote: it is the document's own words, which come with the document,
  * highlighted where they stand. Under its block the thread opens at no unread message of its
  * own: the column is the document's, which places it, and an early stage the reader read keeps
- * the turn they read where it stood (`DocumentPane`). The early stage opens at its first unread
- * message as a thread the pane shows on its own does, the scroll made by the column's one owner
- * of it.
+ * the turn they read in the column, with the comment's mark brought into view beside it until the
+ * reader acts (`DocumentPane`). The early stage opens at its first unread message as a thread the
+ * pane shows on its own does, the scroll made by the column's one owner of it.
  *
  * It falls back to the thread alone, with its quote, when the document cannot be opened - and,
  * for a thread the column must place itself, when the document holds no such block: an orphaned

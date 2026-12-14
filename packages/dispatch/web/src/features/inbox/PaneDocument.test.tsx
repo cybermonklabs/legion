@@ -631,6 +631,230 @@ test("bringing the mark into view moves no focus", async () => {
   }
 });
 
+/** Where each turn of `THREAD_READ` stands down the column's content, each `TURN_HEIGHT` tall:
+ *  alone above the document while it is read and built (the early stage), the reply being the
+ *  thread's first unread message, and under the block holding the comment's mark once the
+ *  document places the thread. */
+const TURN_HEIGHT = 80;
+const EARLY_TURNS: Record<string, number> = { "comment-1": 40, "comment-2": 200 };
+const PLACED_TURNS: Record<string, number> = {
+  "comment-1": MARK_AT + 60,
+  "comment-2": MARK_AT + 160,
+};
+const PLACED_REPLY_AT = MARK_AT + 160;
+
+/** Draws the section's heading and under it the thread's block, `budget`, as the editor draws a
+ *  thread's block (`drawAnchoredBlock`), with the comment's mark in its text. */
+function drawMarkedSection(inner: CreateEditor): CreateEditor {
+  const anchored = drawAnchoredBlock(inner);
+  return async (root, options) => {
+    const handle = await anchored(root, options);
+    const block = root.querySelector('[data-block-id="budget"]');
+    if (block === null) throw new Error("the editor drew no block");
+    block.innerHTML = 'Each lease gets <span data-id="mark-1">three attempts</span>.';
+    const heading = document.createElement("h2");
+    heading.dataset.blockId = "rollout";
+    heading.textContent = "Rollout";
+    root.prepend(heading);
+    return handle;
+  };
+}
+
+/**
+ * Lays the column out as happy-dom does not: a box that scrolls (`whatScrolls`, which the early
+ * stage's scroll to its first unread message walks), `height` tall at the top of the window, with
+ * the heading `HEADING_AT` and the mark `MARK_AT` down its content and each turn where
+ * `EARLY_TURNS` or `PLACED_TURNS` says, all moved up by the column's `scrollTop` and down by what
+ * `grow` says grew above them. A wrapper the thread draws around one turn stands where the turn
+ * does. Every other element keeps happy-dom's own box, which `restore` gives back.
+ */
+function layOutThread(height: number): { grow: (by: number) => void; restore: () => void } {
+  const scroller = screen.getByTestId("inbox-pane-scroller");
+  scroller.style.overflowY = "auto";
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => height });
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 10_000 });
+  let grown = 0;
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const at = (top: number, tall: number) =>
+      new DOMRect(0, top + grown - scroller.scrollTop, 400, tall);
+    if (this === scroller) {
+      return new DOMRect(0, 0, 400, height);
+    }
+    if (this.matches('[data-block-id="rollout"]')) {
+      return at(HEADING_AT, 24);
+    }
+    if (this.matches('[data-id="mark-1"]')) {
+      return at(MARK_AT, MARK_HEIGHT);
+    }
+    const turns = this.matches("[data-inbox-thread-turn]")
+      ? [this]
+      : [...this.querySelectorAll("[data-inbox-thread-turn]")];
+    const turn = turns.length === 1 ? turns[0]?.getAttribute("data-inbox-thread-turn") : null;
+    if (turn !== null && turn !== undefined) {
+      const placed = this.closest("[data-dispatch-thread-slot]") !== null;
+      return at((placed ? PLACED_TURNS : EARLY_TURNS)[turn] ?? 0, TURN_HEIGHT);
+    }
+    return real.call(this);
+  });
+  return {
+    grow: (by) => {
+      grown += by;
+    },
+    restore: () => rect.mockRestore(),
+  };
+}
+
+/** Builds the document, waits on real turns - moving no clock - until it has placed the thread
+ *  under its block, and lets the drawing passes that placement starts run. */
+async function placeThread(
+  runtime: ReturnType<typeof renderPane>["runtime"],
+  container: HTMLElement
+): Promise<void> {
+  await waitFor(() => expect(runtime.connections).toHaveLength(1));
+  act(() => runtime.sync());
+  await onRealTurns(
+    () => container.querySelector("[data-inbox-placed]") !== null,
+    "the thread placed under its block"
+  );
+  for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+}
+
+/** Where the element holding `text`, or the comment's mark, stands on the screen. */
+function boxOf(container: HTMLElement, what: "mark" | "reply" | "root"): DOMRect {
+  const element =
+    what === "mark"
+      ? container.querySelector('[data-id="mark-1"]')
+      : container.querySelector(
+          `[data-inbox-thread-turn="${what === "root" ? "comment-1" : "comment-2"}"]`
+        );
+  if (element === null) throw new Error(`the column drew no ${what}`);
+  return element.getBoundingClientRect();
+}
+
+test("a thread placed under its block brings the comment's mark into view with its first unread reply where both fit", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    // The early stage opens at the first unread reply, at the column's top.
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    // The mark stood above the column once the reply was kept at its top: it comes to the top,
+    // the least move that brings it in, with the root and the reply under it.
+    expect(scroller.scrollTop).toBe(MARK_AT);
+    const mark = boxOf(view.container, "mark");
+    expect(mark.top).toBeGreaterThanOrEqual(0);
+    expect(mark.bottom).toBeLessThanOrEqual(COLUMN_HEIGHT);
+    expect(boxOf(view.container, "root").top).toBeGreaterThanOrEqual(0);
+    const reply = boxOf(view.container, "reply").top;
+    expect(reply).toBeGreaterThanOrEqual(0);
+    expect(reply).toBeLessThan(COLUMN_HEIGHT);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("a column too short for the mark and the first unread reply keeps the reply's start inside it, with the mark as near as that allows", async () => {
+  // The reply's start stands 160 px under the mark's top: no column this short shows both.
+  const short = 120;
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(short);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    // The reply's start on the column's last line, one move further would put it at the foot.
+    expect(scroller.scrollTop).toBe(PLACED_REPLY_AT - (short - 1));
+    expect(boxOf(view.container, "reply").top).toBe(short - 1);
+    expect(boxOf(view.container, "mark").bottom).toBeLessThan(0);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("a wheel in the early stage leaves the reply where the reader left it once placed, with no mark brought in", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    const reply = screen.getByText("Agreed; keep the lease.");
+    act(() => {
+      reply.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 40 }));
+    });
+    await placeThread(runtime, view.container);
+    expect(scroller.scrollTop).toBe(PLACED_REPLY_AT);
+    expect(boxOf(view.container, "reply").top).toBe(0);
+    expect(boxOf(view.container, "mark").bottom).toBeLessThan(0);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("after the reader's key in the column, a drawing pass that moves the thread scrolls nothing", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    const placedAt = scroller.scrollTop;
+    act(() => {
+      scroller.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowDown" }));
+    });
+    const writes = recordScrollWrites(scroller);
+    scroller.scrollTop = placedAt;
+    // A block above the section grows, which a pass of the placement would answer.
+    layout.grow(100);
+    act(() => {
+      view.container.querySelector('[data-block-id="rollout"]')?.setAttribute("data-grown", "");
+    });
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(writes).toEqual([placedAt]);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+test("a scroll of the column nothing on the page wrote stays where it was set through the next drawing pass", async () => {
+  // On the fake clock, so the hold's quiet cannot end it while the row runs: only the scroll can.
+  jest.useFakeTimers();
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    // A find-in-page jump, a link to a block or a script's `scrollIntoView`, reported as a
+    // browser reports it; happy-dom reports no scroll itself.
+    act(() => {
+      scroller.scrollTop = 1500;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    act(() => {
+      view.container.querySelector('[data-block-id="rollout"]')?.setAttribute("data-grown", "");
+    });
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(scroller.scrollTop).toBe(1500);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});
+
 /** The document where a fold of `plan` hides its section, as the editor draws it: each hidden
  *  block carries the fold's attribute, the section's heading `rollout` stands inside a hidden
  *  quote, and `budget`, the block the column is opened at, inside a hidden list. */
