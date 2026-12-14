@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -241,6 +242,56 @@ func TestARunsAPIEvidenceAssemblesASectionTheReadersJudge(t *testing.T) {
 			t.Errorf("%s reads %s (%s) on the assembled section, and %s (%s) on the committed fixture", id, got[id].Status, got[id].Detail, committed[id].Status, committed[id].Detail)
 		}
 	}
+}
+
+// The section writes its cuts' answers to the store together, at most apiStoreConcurrency at a
+// time: one at a time, a run's hundreds of answers outlast the finalization's bound. Each insert
+// here waits until another runs beside it, which one at a time never happens.
+func TestTheAPISectionStoresItsCutsTogether(t *testing.T) {
+	t.Parallel()
+	in, store := apiAssemblyInput(t)
+	together := &overlapStore{memoryStore: store}
+	together.reached = make(chan struct{})
+	together.reach = sync.OnceFunc(func() { close(together.reached) })
+	in.Store = together
+	_, reasons := AssembleAPIEvidence(context.Background(), in)
+	if slices.ContainsFunc(reasons, func(r string) bool { return strings.Contains(r, "storing its answer") }) {
+		t.Errorf("an answer was not stored: %q", reasons)
+	}
+	if together.most < 2 || together.most > apiStoreConcurrency {
+		t.Errorf("at most %d inserts ran at once, want 2 to %d", together.most, apiStoreConcurrency)
+	}
+}
+
+// overlapStore is a store each insert of which waits, at most 2 s, until another insert runs beside
+// it, and records the most that ran at once.
+type overlapStore struct {
+	memoryStore
+	mu             sync.Mutex
+	inFlight, most int
+	reached        chan struct{}
+	reach          func()
+}
+
+func (s *overlapStore) InsertOnce(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+	s.mu.Lock()
+	s.inFlight++
+	s.most = max(s.most, s.inFlight)
+	if s.inFlight >= 2 {
+		s.reach()
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.inFlight--
+		s.mu.Unlock()
+	}()
+	select {
+	case <-s.reached:
+	case <-time.After(2 * time.Second):
+		return ObjectRef{}, fmt.Errorf("insert %s: no other insert ran beside it", object)
+	}
+	return s.memoryStore.InsertOnce(ctx, object, contentType, data)
 }
 
 // Each kind of missing or invalid evidence leaves the section incomplete with a reason of its own,

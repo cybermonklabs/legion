@@ -20,6 +20,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/jsapitap"
@@ -137,9 +138,10 @@ func AssembleAPIEvidence(ctx context.Context, in APIAssemblyInput) (APIEvidence,
 		ev.Denials = denials.section
 		records := a.records()
 		reads := a.reads()
+		stored := a.store(ctx, reads)
 		for _, g := range in.Lifetimes.Generations() {
 			if slices.Contains(bankPrograms, g.Program) {
-				ev.Lifetimes = append(ev.Lifetimes, a.lifetime(ctx, g, reads[g.InstanceID], denials, records, j9))
+				ev.Lifetimes = append(ev.Lifetimes, a.lifetime(g, reads[g.InstanceID], stored[g.InstanceID], denials, records, j9))
 			}
 		}
 		a.distinct(ev.Lifetimes)
@@ -385,15 +387,66 @@ func (a *apiAssembly) reads() map[string][]apiRead {
 	return out
 }
 
-// lifetime is the lifetime of generation g from its reads.
-func (a *apiAssembly) lifetime(ctx context.Context, g ProgramLifetime, reads []apiRead, d apiDenialEvidence, r apiRecords, j9 bool) APILifetime {
+// storedAnswer is the store's answer to one /metrics read's body: its reference, or why it was not
+// stored.
+type storedAnswer struct {
+	ref ObjectRef
+	err error
+}
+
+// apiStoreConcurrency bounds the inserts store makes at once. Each answer is an object of its own
+// and a run's reads have hundreds; one at a time they outlast the finalization's bound.
+const apiStoreConcurrency = 8
+
+// store writes the answer of each read of reads of a bank program's generation to the store,
+// apiStoreConcurrency at a time, by instance and index; a read with no answer, and every read where
+// there is no store, has none.
+func (a *apiAssembly) store(ctx context.Context, reads map[string][]apiRead) map[string][]storedAnswer {
+	type insert struct {
+		object string
+		body   []byte
+		answer *storedAnswer
+	}
+	out := map[string][]storedAnswer{}
+	var inserts []insert
+	for instance, rs := range reads {
+		if a.in.Store == nil || !slices.Contains(bankPrograms, a.generations[instance].Program) {
+			continue
+		}
+		answers := make([]storedAnswer, len(rs))
+		out[instance] = answers
+		for i, rd := range rs {
+			if rd.metrics.Body != nil {
+				inserts = append(inserts, insert{object: fmt.Sprintf("api-cuts/%s-%d.prom", instance, i), body: rd.metrics.Body, answer: &answers[i]})
+			}
+		}
+	}
+	work := make(chan insert)
+	var wg sync.WaitGroup
+	for range min(apiStoreConcurrency, len(inserts)) {
+		wg.Go(func() {
+			for w := range work {
+				w.answer.ref, w.answer.err = a.in.Store.InsertOnce(ctx, w.object, octetStream, w.body)
+			}
+		})
+	}
+	for _, w := range inserts {
+		work <- w
+	}
+	close(work)
+	wg.Wait()
+	return out
+}
+
+// lifetime is the lifetime of generation g from its reads, whose answers store kept in stored.
+func (a *apiAssembly) lifetime(g ProgramLifetime, reads []apiRead, stored []storedAnswer, d apiDenialEvidence, r apiRecords, j9 bool) APILifetime {
 	name := g.Program + " " + g.InstanceID
 	if len(reads) == 0 {
 		a.missing("%s has no /metrics read: every generation the run starts needs its cuts", name)
 	}
 	cuts := make([]APICut, len(reads))
 	for i, rd := range reads {
-		cuts[i] = a.cut(ctx, name, g, i, rd.metrics)
+		cuts[i] = a.cut(name, g, i, rd.metrics, stored)
 	}
 	install, why := a.installation(g, r, j9)
 	var intervals []APIInterval
@@ -423,10 +476,10 @@ func (a *apiAssembly) lifetime(ctx context.Context, g ProgramLifetime, reads []a
 	return l
 }
 
-// cut is the cut of g's read m, of index in its lifetime: its answer is written to the store and
-// read whole. A read with no host reading before its request or after its answer has no bracket to
-// hold its cut time in, so its cut is incomplete, never read as inside one.
-func (a *apiAssembly) cut(ctx context.Context, name string, g ProgramLifetime, index int, m ProgramMetrics) APICut {
+// cut is the cut of g's read m, of index in its lifetime: its answer, which store wrote to the
+// store (stored), is read whole. A read with no host reading before its request or after its answer
+// has no bracket to hold its cut time in, so its cut is incomplete, never read as inside one.
+func (a *apiAssembly) cut(name string, g ProgramLifetime, index int, m ProgramMetrics, stored []storedAnswer) APICut {
 	read := APICutRead{Index: index, RequestStartedAt: m.StartedAt, HostBefore: m.StartedAt}
 	if !m.CompletedAt.IsZero() {
 		read.ResponseCompletedAt, read.HostAfter = new(m.CompletedAt), new(m.CompletedAt)
@@ -440,11 +493,10 @@ func (a *apiAssembly) cut(ctx context.Context, name string, g ProgramLifetime, i
 	case a.in.Store == nil:
 		a.missing("%s's /metrics read %d: no store keeps the answer its cut is read from", name, index)
 	default:
-		ref, err := a.in.Store.InsertOnce(ctx, fmt.Sprintf("api-cuts/%s-%d.prom", g.InstanceID, index), octetStream, m.Body)
-		if err != nil {
+		if err := stored[index].err; err != nil {
 			a.missing("%s's /metrics read %d: storing its answer: %v", name, index, err)
 		} else {
-			read.Body, read.Response = m.Body, &ref
+			read.Body, read.Response = m.Body, &stored[index].ref
 		}
 	}
 	c := ReadAPICut(read)
