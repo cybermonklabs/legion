@@ -241,6 +241,7 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 		{name: "a request for changes and then a tester's fail", tester: "fail", review: "changes_requested", rounds: 1, back: phase.Implementing},
 		{name: "a tester's fail and an approval", tester: "fail", review: "approved", testerFirst: true, rounds: 0, back: phase.Implementing},
 		{name: "a tester's pass and a request for changes", tester: "pass", review: "changes_requested", testerFirst: true, rounds: 1, back: phase.Implementing},
+		{name: "a request for changes and then a tester's pass", tester: "pass", review: "changes_requested", rounds: 1, back: phase.Implementing},
 		{name: "a request for changes and then a tester's fail naming the planner", tester: "fail", review: "changes_requested", returnTo: 1, rounds: 1,
 			back: phase.Planning},
 		{name: "later tester names the planner before the reviewer reports", tester: "fail", review: "changes_requested", testerFirst: true,
@@ -278,7 +279,7 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 			}
 			starts := roleStartsOf(t, pool, root.Key, phase.RoleFor(tc.back))
 			if len(starts) != 1 {
-				t.Fatalf("the %s's starts after both reports = %+v, want one return", phase.RoleFor(tc.back), starts)
+				t.Fatalf("the %s's pending starts after both reports = %+v, want one (the outbox keeps one pending start of an issue: one return is the moves back below)", phase.RoleFor(tc.back), starts)
 			}
 			task := starts[0].Task
 			for _, want := range []string{
@@ -293,8 +294,12 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 			if wantReason := reasonLabel + ": " + said; strings.Contains(task, wantReason) != (tc.review == "changes_requested") {
 				t.Fatalf("the returned task = %q, want the review's reason %q there exactly where the review requested changes", task, wantReason)
 			}
-			if got := taskOf(t, pool, engine, root.Key).Counts; got.Rounds != tc.rounds || got.Pass != 1 {
-				t.Fatalf("the counts after the return = %+v, want %d review round(s) and one pass", got, tc.rounds)
+			counts := taskOf(t, pool, engine, root.Key).Counts
+			if back := phase.Pair(at, tc.back); len(counts.BackwardMoves) != 1 || counts.BackwardMoves[back] != 1 {
+				t.Fatalf("the moves back after both reports = %v, want one, %s, once: the join returns once", counts.BackwardMoves, back)
+			}
+			if counts.Rounds != tc.rounds || counts.Pass != 1 {
+				t.Fatalf("the counts after the return = %+v, want %d review round(s) and one pass", counts, tc.rounds)
 			}
 			want := []string{"tester testing " + tc.tester, "reviewer reviewing "}
 			if tc.reviewerFirst {
