@@ -504,7 +504,9 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // session (a /api/v1 or role-holder-set body maps to it with asSetInput, naming no claim). It reads
 // the request's credential as optionalActor resolved it (requestWriter), and refuses what
 // requireActor refuses. An actor that is not a daemon that writes the issue's records
-// (isIssueDaemon) is refused 403 ROLE_HOLDER_FORBIDDEN (this file's comment).
+// (isIssueDaemon) is refused 403 ROLE_HOLDER_FORBIDDEN (this file's comment), and so is a body
+// actor.id that holds a lone carriage return, which is no daemon's session either, as the warning
+// build refused it.
 //
 // The write reaches both tables, and does every read before its first write, so the transaction
 // takes its transaction id only at that write and holds it across no read: route_xid_window_test.go
@@ -539,19 +541,15 @@ func putIssueRoleHoldersFrom[A any](
 	shape roleHolderShape[A],
 	checkUnchanged bool,
 ) {
-	key := r.PathValue("key")
 	writer, err := s.requestWriter(r, input.Actor)
-	if err != nil {
-		if errors.Is(err, errLoneCRActorID) {
-			writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
-				"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
-				key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
-			return
-		}
+	if err != nil && !errors.Is(err, errLoneCRActorID) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if !s.isIssueDaemon(r, writer.actor, key) {
+	key := r.PathValue("key")
+	// Whether the actor is a daemon that writes the issue's records: the issue's project's daemon,
+	// or another project's daemon whose broker token proves its session and names its project.
+	if err != nil || !s.isIssueDaemon(r, writer.actor, key) {
 		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))

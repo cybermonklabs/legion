@@ -390,41 +390,13 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		return s.actingPerson(w, r)
 	}
 	sessionID := r.PathValue("session_id")
-	if credentialProvesSession(caller) && caller.ID != sessionID && caller.Credential.Holds(model.ScopePerson) &&
-		(lonecr.HoldsALoneCR(requestSessionSent(r)) || (named != nil && lonecr.HoldsALoneCR(named.ID))) {
-		// Refuse a lone-CR acting session on the other-session person branch before
-		// bearerSessionActor notes the broker session in the access log.
-		acting, ok := s.actingPerson(w, r)
-		if !ok {
-			return model.Actor{}, false
-		}
-		return actSessionFromBody(w, r, acting, named)
-	}
-	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
-	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
-	case errors.Is(sessionErr, errLoneCRActorID) && named != nil && named.ID == sessionID:
-		s.writeHandlerError(w, r, sessionErr)
-		return model.Actor{}, false
-	case caller.Credential.Holds(model.ScopePerson):
-		// actingPerson cannot refuse the scope here, which the caller has just been read to
-		// hold; it still refuses a `session` parameter naming a session other than the one a
-		// broker-issued token proved.
-		acting, ok := s.actingPerson(w, r)
-		if !ok {
-			return model.Actor{}, false
-		}
-		return actSessionFromBody(w, r, acting, named)
-	case sessionErr != nil && !errors.Is(sessionErr, errLoneCRActorID):
-		s.writeHandlerError(w, r, sessionErr)
-		return model.Actor{}, false
-	default:
+	resolved, ok, denied := s.sessionOrPersonActor(w, r, caller, caller.Credential.Holds(model.ScopePerson), sessionID, named)
+	if denied {
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"a session may remove only its own subscription; removing session %s's needs the %s scope",
 			sessionID, model.ScopePerson))
-		return model.Actor{}, false
 	}
+	return resolved, ok
 }
 
 // subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read

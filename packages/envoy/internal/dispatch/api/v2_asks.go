@@ -856,12 +856,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
-			if actor.Act != nil {
-				noOpActor := actor
-				act := *actor.Act
-				act.Session = ""
-				noOpActor.Act = &act
-				if _, ok := actSessionFromBody(w, r, noOpActor, body.Actor); !ok {
+			if actor.Act != nil && body.Actor != nil && body.Actor.Kind == "session" {
+				if err := loneCRActSessionRefusal("actor.id", body.Actor.ID, ""); err != nil {
+					s.writeHandlerError(w, r, err)
 					return
 				}
 			}
@@ -917,12 +914,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
-			if actor.Act != nil {
-				noOpActor := actor
-				act := *actor.Act
-				act.Session = ""
-				noOpActor.Act = &act
-				if _, ok := actSessionFromBody(w, r, noOpActor, body.Actor); !ok {
+			if actor.Act != nil && body.Actor != nil && body.Actor.Kind == "session" {
+				if err := loneCRActSessionRefusal("actor.id", body.Actor.ID, ""); err != nil {
+					s.writeHandlerError(w, r, err)
 					return
 				}
 			}

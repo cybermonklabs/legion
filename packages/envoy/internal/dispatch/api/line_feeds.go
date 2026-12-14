@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
+// lineFeedsOf is text with line feeds alone (pmdoc.LineFeeds), as a write stores an optional text:
+// nil for nil, text itself where it holds no carriage return, and otherwise a new string, so the
+// text the caller decoded is left as it was.
 func lineFeedsOf(text *string) *string {
 	if text == nil {
 		return nil
@@ -41,11 +45,17 @@ func newLoneCRFieldError(code apicode.Code, field string) *apiError {
 	return errorf(code, "%s holds a lone carriage return; remove the lone carriage return", field)
 }
 
+// writeAPIError answers err for a helper that holds no server: a refusal (*apiError) under its
+// own code, and anything else as writeHandlerError answers an error it does not know, 500
+// INTERNAL_ERROR with the fault logged.
 func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
 		writeError(w, r, apiErr.code, apiErr.message)
+		return
 	}
+	writeError(w, r, apicode.InternalError, "internal server error")
+	logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 }
 
 func loneCRActorIDRefusal(supplied *model.Actor) error {
@@ -58,6 +68,11 @@ func loneCRActorIDRefusal(supplied *model.Actor) error {
 	return loneCRActorIDError{api: newLoneCRFieldError(apicode.ActorKind, "actor.id")}
 }
 
+// loneCRActSessionRefusal refuses value, the acting session a write names in field, where it holds
+// a lone carriage return, unless it names a session other than provenSession, the one the
+// credential proved, whose existing refusal is ACTOR_SESSION_MISMATCH. An empty provenSession
+// refuses every lone-CR value: a write that never compares the named session with the
+// credential's, such as an ask answer or decline that changes nothing.
 func loneCRActSessionRefusal(field, value, provenSession string) error {
 	if !lonecr.HoldsALoneCR(value) {
 		return nil

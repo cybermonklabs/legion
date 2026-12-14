@@ -394,15 +394,10 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 // in the body answer gives.
 func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
 	actor, err := s.actorFrom(r, input.supplied)
-	if err != nil {
-		if errors.Is(err, errLoneCRActorID) && target.Session != "" && !input.file {
-			if input.name == "" {
-				writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
-				return
-			}
-			writeError(w, r, apicode.ArtifactInput, agentOwnsFilesOnly)
-			return
-		}
+	// An agent's JSON upload is always a document, which the checks below refuse whatever its
+	// actor (a session owns files alone), so a lone-CR actor.id there keeps that existing answer
+	// (Decision 5) and never reaches storeArtifact.
+	if err != nil && !(errors.Is(err, errLoneCRActorID) && target.Session != "" && !input.file) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
