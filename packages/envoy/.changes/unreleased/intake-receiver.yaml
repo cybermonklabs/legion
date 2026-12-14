@@ -11,6 +11,8 @@ body: |-
   bad_request, with its body token in refusal logs. Supplied-ID receipt bytes and storage caps
   remain unchanged.
   Slack decoding validates every JSON value without allocating a nested object tree.
+  A request line and headers above 48 KiB get 431 headers_too_large, counted and logged like every
+  other refusal, so every request the receiver reads fits the header block nats-server stores.
   Native image checks also reject a disposable receiver image containing the actual Bazel-built
   listener, retaining normal and negative-control evidence separately for each native architecture
   without publishing either image.

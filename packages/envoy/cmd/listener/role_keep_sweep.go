@@ -629,8 +629,10 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	defer cancel()
 	if runTakeoverPasses(handoverCtx, cfg, records) {
 		discovered, err := keptRoleLanes(handoverCtx, cfg, role)
-		if !handoverShutDown(handoverCtx) {
-			reportKeptRoleDrain(cfg, role, err)
+		if err != nil && !handoverShutDown(handoverCtx) {
+			failure := endedKeptRoleDrain(handoverCtx)
+			failure.discovery = err
+			reportKeptRoleDrain(cfg, role, failure)
 		}
 		if err == nil || len(lanes) == 0 {
 			lanes = discovered

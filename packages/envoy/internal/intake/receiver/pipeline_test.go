@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/stretchr/testify/require"
@@ -18,12 +19,12 @@ import (
 
 func TestABufferedPipelinedRequestKeepsItsOriginalTimeBudget(t *testing.T) {
 	// Not parallel: the two requests must exceed their shared 300 ms first-byte bound.
-	server, address := openReceiverServer(t)
+	server, address := openReceiverServer(t, clock.Real())
 	rig := newRouteRig(t, func(c *receiver.Config) {
 		c.GitHubBound = 300 * time.Millisecond
 		c.Store = &recordingStore{publish: func(context.Context, *nats.Msg) (bool, error) { time.Sleep(200 * time.Millisecond); return false, nil }}
 	})
-	server.Ready(rig.handler, func() bool { return true }, nil)
+	server.Ready(rig.handler, rig.receiver.RefusedHeaders, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()

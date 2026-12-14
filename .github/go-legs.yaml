@@ -317,7 +317,7 @@ packages/envoy:
       - loadtest/envoyload
       - internal/stallrelay
       - internal/envconf
-      - internal/tlsalert
+      - tlsalert
       - listenfd
       - internal/explaintest
       - internal/ghrename
@@ -370,7 +370,7 @@ packages/envoy:
       - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
-      - internal/tlsalert/tlsalerttest
+      - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
       - testnatsimages

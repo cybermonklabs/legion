@@ -3,13 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/url"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipherclient"
 
@@ -20,44 +16,16 @@ import (
 func TestASuccessorThatWouldNotEndLaterInsertsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newGrantProtocolRig(t, false)
-	var schema string
-	var fixed time.Time
-	if err := rig.db.QueryRow(t.Context(), `select current_schema(), clock_timestamp()`).Scan(&schema, &fixed); err != nil {
-		t.Fatal(err)
-	}
-	setClock := func(at time.Time) {
-		t.Helper()
-		statement := fmt.Sprintf(`create or replace function %s.now() returns timestamptz language sql stable as $$ select '%s'::timestamptz $$`, pgx.Identifier{schema}.Sanitize(), at.UTC().Format(time.RFC3339Nano))
-		if _, err := rig.db.Exec(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setClock(fixed)
-	database, err := url.Parse(rig.db.Config().ConnString())
-	if err != nil {
-		t.Fatal("the isolated database URL could not be parsed")
-	}
-	query := database.Query()
-	query.Set("search_path", schema+",pg_catalog")
-	database.RawQuery = query.Encode()
-	broker := startBroker(t, brokerOptions{Env: append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String())})
-	rig.pods.Base = "http://" + broker.Addr
+	fixed, setClock, pods := protocolHoldClock(t, rig)
+	rig.pods = pods
 	first := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")
 	_, end, _ := protocolGrantTimes(t, rig.db, first.GrantID)
 	if !end.Equal(fixed.Add(time.Hour)) {
 		t.Fatalf("predecessor expiry = %s, want held clock plus lifetime %s", end, fixed.Add(time.Hour))
 	}
-	counts := func() [3]int {
-		t.Helper()
-		var n [3]int
-		if err := rig.db.QueryRow(t.Context(), `select (select count(*) from requests), (select count(*) from grants), (select count(*) from audit)`).Scan(&n[0], &n[1], &n[2]); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	before := counts()
+	before := protocolCounts(t, rig)
 	ctx := testwait.Context(t)
-	tx := protocolHoldNames(t, ctx, rig)
+	tx := protocolHoldNames(t, ctx, rig, "CONCURRENT_KEY")
 	request := podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600), Replaces: first.GrantID}
 	a, b := protocolStartRequest(t, ctx, rig, request), protocolStartRequest(t, ctx, rig, request)
 	protocolAwaitLocked(t, ctx, tx, 2)
@@ -81,7 +49,7 @@ func TestASuccessorThatWouldNotEndLaterInsertsNothing(t *testing.T) {
 			t.Fatalf("non-advancing successor = %d %s; want 409 SUCCESSOR_NOT_LATER naming %s", answer.status, answer.body, end)
 		}
 	}
-	if after := counts(); after != before {
+	if after := protocolCounts(t, rig); after != before {
 		t.Fatalf("non-advancing successors changed request/grant/audit counts: before=%v after=%v", before, after)
 	}
 	if status, body := rig.pods.Signed(rig.pod, http.MethodPost, "/v1/grants/"+first.GrantID+"/values", nil); status != http.StatusOK {

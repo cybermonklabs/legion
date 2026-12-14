@@ -179,7 +179,9 @@ const (
 )
 
 // Message is the stream message d is stored as: its Subject, its headers, its message id and its
-// body, the sender's id within it, with the body inline where it is small.
+// body, the sender's id within it, with the body inline where it is small. Its headers are every
+// header the publish sends, the stream it expects (Nats-Expected-Stream) included, so the header
+// block Message counts is the one nats-server receives.
 //
 // The message's content is the sender's id after its length in decimal and a colon, then the body
 // where it is inline: a header holds no id a sender may send whole, since nats.go trims a header
@@ -196,6 +198,7 @@ func (d Delivery) Message() (*nats.Msg, error) {
 	}
 	header := nats.Header{}
 	header.Set(nats.MsgIdHdr, MessageID(identity))
+	header.Set(nats.ExpectedStreamHdr, bus.IntakeDeliveriesStream)
 	if d.Hook != "" {
 		header.Set(hookHeader, d.Hook)
 	}

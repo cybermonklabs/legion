@@ -80,7 +80,6 @@ COPY packages/envoy/internal/redact ./internal/redact
 COPY packages/envoy/internal/redirects ./internal/redirects
 COPY packages/envoy/internal/serverwait ./internal/serverwait
 COPY packages/envoy/internal/serviceboot ./internal/serviceboot
-COPY packages/envoy/internal/tlsalert ./internal/tlsalert
 COPY packages/envoy/legiontasks ./legiontasks
 COPY packages/envoy/listenerwire ./listenerwire
 COPY packages/envoy/natsconn ./natsconn
@@ -88,6 +87,7 @@ COPY packages/envoy/natscred ./natscred
 COPY packages/envoy/natsurl ./natsurl
 COPY packages/envoy/natsversion ./natsversion
 COPY packages/envoy/servicedurables/*.go ./servicedurables/
+COPY packages/envoy/tlsalert/*.go ./tlsalert/
 COPY packages/envoy/topology ./topology
 
 # /out/THIRD_PARTY_NOTICES: the licenses of what envoy-intake-processor compiles in, the Go standard

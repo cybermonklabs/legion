@@ -407,7 +407,7 @@ func TestARefusedProcReadReachesTheNextReportThoughItsSweepPanicsAfterIt(t *test
 		if len(sent) != 1 {
 			t.Fatalf("the trimmer sent %d reports from the sweep after the one that panicked, want one", len(sent))
 		}
-		if named := strings.Join(sent[0].RefusedReads, "; "); !strings.Contains(named, "process "+refused+":") {
+		if named := strings.Join(sent[0].RefusedReads, "; "); !strings.Contains(named, "process "+refused+" \"") {
 			t.Errorf("the report names the refused reads %q and counts %d more, want the refusal of process %s the sweep before met: the panic after it lost it",
 				sent[0].RefusedReads, sent[0].RefusedReadsOmitted, refused)
 		}

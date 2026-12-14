@@ -1,12 +1,15 @@
-// Package cipherclient is a public re-export of internal/cipherclient's token client and of
-// internal/cipherclient/brokercall's session routes, existing so a module outside
-// github.com/sjawhar/envoy — packages/daemon's `legion controller start`, which mints its own
-// Dispatch token, and its daemon's own Dispatch client — can use them, and so webhook intake's
-// processor, whose own packages import no internal package of Cipher's (R13 of
-// dispatch://INFRA-8421), asks for its grants through it: Go's internal-package rule refuses to let
-// any package whose own import path does not start with github.com/sjawhar/envoy import a package
-// under github.com/sjawhar/envoy/internal/..., however workspace-linked the two modules are.
-// packages/envoy/ciphertest is the same facade for the broker's test rig, and says the same.
+// Package cipherclient is a public re-export of internal/cipherclient's token client, of its
+// readers of the broker's secret-request refusals (LifetimeBound, GrantNeverEnds and
+// SuccessorNotLater, with their error types and codes), and of internal/cipherclient/brokercall's
+// session routes, existing solely so a module outside github.com/sjawhar/envoy — packages/daemon's
+// `legion controller start`, which mints its own Dispatch token, its daemon's own Dispatch client,
+// and a service that asks the broker for a grant and its successor — can use them, and so webhook
+// intake's processor, whose own packages import no internal package of Cipher's, asks for its
+// grants through it:
+// Go's internal-package rule refuses to let any package whose own import path does not start with
+// github.com/sjawhar/envoy import a package under github.com/sjawhar/envoy/internal/..., however
+// workspace-linked the two modules are. packages/envoy/ciphertest is the same facade for the
+// broker's test rig, and says the same.
 //
 // This changes no behaviour — every type here is an alias for the internal package's own, and
 // every function forwards to it — so internal/cipherclient and its brokercall remain the one place

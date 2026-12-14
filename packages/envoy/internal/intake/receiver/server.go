@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -18,6 +19,17 @@ import (
 // DrainLimit includes five seconds out of readiness, seven seconds for requests
 // already admitted, and one second for the connection drain.
 const DrainLimit = 13 * time.Second
+
+// maxRequestHeaderBytes bounds the request line and headers the public server reads
+// (http.Server.MaxHeaderBytes): net/http answers a request above it 431 before any handler runs,
+// and Server records that refusal (Ready). GitHub's X-GitHub-Event, X-GitHub-Hook-ID and
+// X-GitHub-Hook-Installation-Target-Type become headers of the stored delivery, whose block
+// nats-server refuses above 65,535 bytes. net/http reads up to 8 KiB past the bound: 4,096 bytes
+// of its own slop (initialReadLimitSize), and on a kept-alive connection up to 4,096 bytes of the
+// next request that it reads ahead before it arms the bound. A stored delivery's headers that copy
+// nothing from the request take under 1 KiB (delivery.Message), so every request net/http reads
+// gives a block within 57 KiB. GitHub's and Slack's own request heads take under 1 KiB.
+const maxRequestHeaderBytes = 48 << 10
 
 // Server owns the receiver's listeners and service-specific stop order. The
 // program bounds Stop with serviceboot.Run; this type installs no signal handler.
@@ -29,6 +41,7 @@ type Server struct {
 	mu                   sync.RWMutex
 	health               listenerwire.Health
 	handler              http.Handler
+	refusedHeaders       func(delivery.Route)
 	connected            func() bool
 	drain                func() error
 	stopping             bool
@@ -49,9 +62,11 @@ func NewServer(public, observations string, registry *metrics.Registry, logger *
 		registry = metrics.New()
 	}
 	s := &Server{clock: c, logger: logger, registry: registry, health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "waiting for NATS, intake stores and processor durables"}, stopHeartbeat: make(chan struct{}), heartbeatDone: make(chan struct{}), errors: make(chan error, 2)}
-	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: 60 * time.Second}
+	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: maxRequestHeaderBytes}
 	s.public.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-		return context.WithValue(ctx, firstByteKey{}, conn.(*requestConnection))
+		c := conn.(*requestConnection)
+		c.refusedHeaders = s.recordRefusedHeaders
+		return context.WithValue(ctx, firstByteKey{}, c)
 	}
 	s.public.ConnState = func(conn net.Conn, state http.ConnState) {
 		if state == http.StateIdle {
@@ -113,6 +128,9 @@ func (s *Server) heartbeat() {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if conn, ok := r.Context().Value(firstByteKey{}).(*requestConnection); ok {
+		conn.handling()
+	}
 	s.mu.RLock()
 	handler := s.handler
 	s.mu.RUnlock()
@@ -121,6 +139,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handler.ServeHTTP(w, r)
+}
+
+// recordRefusedHeaders records net/http's 431 for a request above maxRequestHeaderBytes, which no
+// handler sees: through the refusal Ready installed, and before Ready, when no receiver counts yet,
+// as a refusal line alone.
+func (s *Server) recordRefusedHeaders(route delivery.Route) {
+	s.mu.RLock()
+	refused := s.refusedHeaders
+	s.mu.RUnlock()
+	if refused != nil {
+		refused(route)
+		return
+	}
+	s.logger.Warn(RefusedLine, "sender_id", "", "route", route, "hook", UnverifiedHook, "reason", HeadersTooLarge)
 }
 
 // Waiting names the dependency currently being opened without declaring readiness.
@@ -132,16 +164,18 @@ func (s *Server) Waiting(reason string) {
 	}
 }
 
-// Ready installs the routes only after startup checks succeed. A stop that won a
-// race with boot cannot become ready again. connected is read without network I/O.
-func (s *Server) Ready(handler http.Handler, connected func() bool, drain func() error) {
+// Ready installs the routes only after startup checks succeed, with refusedHeaders, which records
+// net/http's 431 for a request whose line and headers pass maxRequestHeaderBytes
+// (Receiver.RefusedHeaders). A stop that won a race with boot cannot become ready again.
+// connected is read without network I/O.
+func (s *Server) Ready(handler http.Handler, refusedHeaders func(delivery.Route), connected func() bool, drain func() error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.drain = drain
 	if s.stopping {
 		return
 	}
-	s.handler, s.connected = handler, connected
+	s.handler, s.refusedHeaders, s.connected = handler, refusedHeaders, connected
 	s.health = listenerwire.Health{Status: listenerwire.HealthHealthy}
 }
 

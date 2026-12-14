@@ -943,7 +943,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	if !fresh {
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
-	req, err := m.createReplacing(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces)
+	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces)
 	if narrowing != nil && err == nil {
 		profile := names[0]
 		if len(req.Secrets) > 0 {
@@ -961,14 +961,9 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // test can write through it the request a broker from before one of them would have stored.
 // With narrowing, a body's github_app field, the request is served as the profile
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
-// judge is refused before it is written.
-func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (Request, error) {
-	return m.createReplacing(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, "")
-}
-
-// createReplacing is createChecked, and with replaces, the grant a successor request replaces
-// (CreateReplacing), whose reuse it reads for as that method says.
-func (m *Machine) createReplacing(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
+// judge is refused before it is written. With replaces, the grant a successor request replaces
+// (CreateReplacing), it reads for its reuse as that method says.
+func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
@@ -1079,7 +1074,7 @@ func (m *Machine) createReplacing(ctx context.Context, enr enrollmentRow, enroll
 		if attempt > maxReplaceReads {
 			return Request{}, fmt.Errorf("replace grant %s: a grant it could reuse appeared under its locks on each of %d reads", replaces, maxReplaceReads)
 		}
-		existing, ok, read, err := m.reuseFor(ctx, enr, sorted, lifetime, set, target, facts, narrowing, replaces)
+		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing, replaces)
 		if err != nil {
 			return Request{}, err
 		} else if ok {
@@ -1101,7 +1096,7 @@ func (m *Machine) createReplacing(ctx context.Context, enr enrollmentRow, enroll
 			}
 			assignee = m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
 		}
-		if tx, err = m.lockForInsert(ctx, enrollmentID, sorted, lifetime, replaces, read); err != nil {
+		if tx, err = m.lockForInsert(ctx, enrollmentID, sorted, lifetime, target, narrowing, replaces, read); err != nil {
 			return Request{}, err
 		}
 	}

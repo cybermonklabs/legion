@@ -38,6 +38,7 @@ go_library(
         "replicating_write.go",
         "reply_hold_relay.go",
         "responsetimer.go",
+        "routed_subscription.go",
         "serverwrite.go",
         "snapshot.go",
         "socketqueues.go",

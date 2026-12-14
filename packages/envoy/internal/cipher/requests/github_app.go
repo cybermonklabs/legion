@@ -110,14 +110,9 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 // names a profile of another name than its source is refused ErrGitHubAppFieldRefused before
 // anything is written. A request the profile would put to a person or the judge is refused the
 // same way, since the record a person decides holds the signed object, which names neither the
-// profile nor the target.
-func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing) (Request, error) {
-	return m.CreateNarrowedReplacing(ctx, enrollmentID, compactRequest, sessionID, narrowing, "")
-}
-
-// CreateNarrowedReplacing is CreateNarrowed with a grant to replace (CreateReplacing), or an
-// ordinary narrowed request when replaces is empty.
-func (m *Machine) CreateNarrowedReplacing(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing, replaces string) (Request, error) {
+// profile nor the target. With replaces, it is a successor request of that grant
+// (CreateReplacing).
+func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing, replaces string) (Request, error) {
 	if m.GitHubAppFieldOff {
 		return Request{}, ErrGitHubAppFieldRefused
 	}

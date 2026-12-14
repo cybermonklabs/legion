@@ -156,6 +156,93 @@ run_check "$root"
 check "fails once the .dockerignore keeps dist" "$(is "$status" 1)"
 check "names the file" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/dist/out.js is built")"
 
+echo "case: repeated sources and builds scan the effective ignore rules once"
+root=$(fixture context-ignore-reuse)
+# Count the real predicate's calls without replacing it; keep the report outside the walked tree.
+cat > "$root/.github/scripts/sitecustomize.py" <<'PY'
+import atexit
+import json
+import os
+import sys
+
+calls = {}
+
+
+def profile(frame, event, arg):
+    if (
+        event == "call"
+        and frame.f_code.co_name == "ignored"
+        and frame.f_globals.get("__name__") == "workflow_paths"
+    ):
+        relative = frame.f_locals["relative"]
+        calls[relative] = calls.get(relative, 0) + 1
+
+
+def report():
+    sys.setprofile(None)
+    with open(os.environ["IMAGE_IGNORE_PROFILE"], "w") as output:
+        json.dump(calls, output)
+
+
+atexit.register(report)
+sys.setprofile(profile)
+PY
+cat >> "$root/docker/Dockerfile" <<'DOCKERFILE'
+COPY packages/app /repeat
+ADD packages/app/src/*.ts /src/
+RUN --mount=type=bind,source=packages/other,target=/other cat /other/readme.md
+DOCKERFILE
+cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+IMAGE_IGNORE_PROFILE="$work/context-ignore-reuse.json" run_check "$root"
+check "the uncovered bind source still fails" "$(is "$status" 1)"
+check "names the uncovered bind source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}9): packages/other/readme.md is built")"
+ignore_scan_max=$(python3 - "$work/context-ignore-reuse.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1]) as report:
+        calls = json.load(report)
+except FileNotFoundError:
+    print("no report")
+else:
+    print(max(calls.values(), default=0))
+PY
+)
+check "each file reaches the real ignore predicate only once" "$(is "$ignore_scan_max" 1)"
+
+echo "case: one context keeps general, absent and Dockerfile-specific ignore rules separate"
+for ignore in general none; do
+  root=$(fixture "context-ignore-$ignore")
+  printf 'FROM scratch\nCOPY packages /packages\n' > "$root/docker/Dockerfile"
+  cp "$root/docker/Dockerfile" "$root/docker/Secondfile"
+  if [ "$ignore" = general ]; then
+    printf '**/dist\npackages/other\n' > "$root/.dockerignore"
+    printf '**/dist\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Secondfile
+  else
+    rm "$root/.dockerignore"
+    printf '**/dist\npackages/other\n' > "$root/docker/Secondfile.dockerignore"
+    uncovered_dockerfile=Dockerfile
+  fi
+  cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Secondfile
+YAML
+  run_check "$root"
+  check "$ignore and specific rules leave exactly one build uncovered" "$(is "$status" 1)"
+  check "only that build owes the file its own rules keep" \
+    "$(has_line "$out" "::error file=.github/workflows/image.yaml::.github/workflows/image.yaml on.push.paths does not cover packages (docker/$uncovered_dockerfile${colon}2): packages/other/readme.md is built into the image, so a commit touching only that builds no image; add a path covering it to that trigger")"
+  check "the other build uses its own ignore rules" "$(has_line "$out" '::error::1 image trigger problem(s)')"
+done
+
 echo "case: a path filter removed"
 root=$(fixture dropped-source)
 drop_path "$root" "packages/app/**"

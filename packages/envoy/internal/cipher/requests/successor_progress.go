@@ -22,12 +22,6 @@ func (e *SuccessorNotLaterError) Error() string {
 
 func (e *SuccessorNotLaterError) Unwrap() error { return ErrSuccessorNotLater }
 
-// grantExpiry is shared by insertGrant and its successor precondition.
-// Both statements run on one transaction, so now() is identical in both.
-func grantExpiry(lifetimeParameter string) string {
-	return "now() + make_interval(secs => " + lifetimeParameter + ")"
-}
-
 var successorProgressQuery = `select expires_at, coalesce(` + grantExpiry("$2") + `, 'infinity'::timestamptz) > expires_at from grants where id=$1`
 
 func checkSuccessorProgress(ctx context.Context, tx pgx.Tx, replaces string, lifetime *int) error {

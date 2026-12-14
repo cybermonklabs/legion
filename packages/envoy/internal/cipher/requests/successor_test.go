@@ -1,13 +1,19 @@
 package requests
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
@@ -90,16 +96,7 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 		})
 	}
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 600, "")
-	signDefault := func() string {
-		t.Helper()
-		compact, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{
-			{Type: record.KindAgentSecret, Identifier: "DEEL_API_KEY", Actions: []string{"inject"}},
-		}, "INFRA-1353 wants it", "", nil, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return compact
-	}
+	signDefault := func() string { return signRequest(t, m, key, "INFRA-1353 wants it", "DEEL_API_KEY") }
 	ordinary, err := m.Create(t.Context(), enrollment, signDefault(), "")
 	if err != nil || ordinary.GrantID == nil || *ordinary.GrantID != first || ordinary.LifetimeSeconds == nil || *ordinary.LifetimeSeconds != 600 {
 		t.Fatalf("ordinary request with no ttl = %+v, %v; want grant %s for 600 seconds", ordinary, err, first)
@@ -124,6 +121,132 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	again, err := m.CreateReplacing(t.Context(), enrollment, signDefault(), "", first)
 	if err != nil || again.GrantID == nil || *again.GrantID != decision.GrantID || again.LifetimeSeconds == nil || *again.LifetimeSeconds != 600 {
 		t.Fatalf("successor retry with no ttl = %+v, %v; want grant %s for 600 seconds", again, err, decision.GrantID)
+	}
+}
+
+// collateNamesUnlikeGo serves DB_PASS and DBT_TOKEN at tier and gives request_secrets.name m's
+// database an ICU collation, under which DB_PASS sorts before DBT_TOKEN, where Go's byte order
+// puts it after.
+func collateNamesUnlikeGo(t *testing.T, m *Machine, tier string) {
+	t.Helper()
+	retag(t, m,
+		requestTypeSecret("DB_PASS", policy.TypeGoogleLogin, tier, ""),
+		requestTypeSecret("DBT_TOKEN", policy.TypeGoogleLogin, tier, ""),
+	)
+	if _, err := m.Store.Pool.Exec(t.Context(), `alter table request_secrets alter column name type text collate "en-x-icu"`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireNamesUnlikeGo fails t unless the database orders requestID's names otherwise than Go
+// does, since a test of the comparison proves nothing where the two orders agree.
+func requireNamesUnlikeGo(t *testing.T, m *Machine, requestID string) {
+	t.Helper()
+	var stored []string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(name order by name) from request_secrets where request_id=$1`, requestID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if slices.IsSorted(stored) {
+		t.Fatalf("the database orders the names %v as Go does, so this test proves nothing", stored)
+	}
+}
+
+func TestASuccessorMatchesItsGrantsNamesWhateverTheDatabaseOrder(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	collateNamesUnlikeGo(t, m, policy.TierAgent)
+	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	if err != nil || first.GrantID == nil {
+		t.Fatalf("initial grant = %+v, %v", first, err)
+	}
+	requireNamesUnlikeGo(t, m, first.ID)
+	age(t, m, *first.GrantID, time.Minute)
+	next, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "", *first.GrantID)
+	if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID {
+		t.Fatalf("successor of the same names = %+v, %v; want a new grant", next, err)
+	}
+}
+
+func TestAnIdenticalRequestJoinsThePendingOneWhateverTheDatabaseOrder(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	collateNamesUnlikeGo(t, m, policy.TierHuman)
+	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	if err != nil || first.State != "pending" || first.RecordID == nil {
+		t.Fatalf("first request = %+v, %v; want it pending", first, err)
+	}
+	requireNamesUnlikeGo(t, m, first.ID)
+	again, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	if err != nil || !again.Coalesced || again.ID != first.ID {
+		t.Fatalf("the identical request = %+v, %v; want it joined to %s", again, err, first.ID)
+	}
+}
+
+// Successors of grants for other targets queue on one names lock, since it is keyed on the
+// enrollment and the name alone; a grant one of them writes is no grant another could reuse.
+func TestConcurrentSuccessorsOfOtherTargetsEachGetAGrant(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key := targetFixture(t, policy.TierAgent, "")
+	const callers = 5
+	// Each caller holds a connection while it waits on the lock, beside the one holding it.
+	config := m.Store.Pool.Config()
+	config.MaxConns = 2 * callers
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Store.Pool.Close()
+	m.Store.Pool = pool
+	target := func(i int) string { return fmt.Sprintf("https://github.com/ada/r%d", i) }
+	predecessors := make([]string, callers)
+	for i := range callers {
+		first, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target(i)), "")
+		if err != nil || first.GrantID == nil {
+			t.Fatalf("grant for %s = %+v, %v", target(i), first, err)
+		}
+		predecessors[i] = *first.GrantID
+	}
+	ctx := testwait.Context(t)
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	lock, err := json.Marshal([]string{enrollment, "APP_KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, string(lock)); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		request Request
+		err     error
+	}
+	answers := make(chan answer, callers)
+	for i := range callers {
+		compact := signTargetRequest(t, m, key, "APP_KEY", target(i))
+		go func() {
+			request, err := m.CreateReplacing(ctx, enrollment, compact, "", predecessors[i])
+			answers <- answer{request, err}
+		}()
+	}
+	testwait.Until(t, "successors waiting on the names lock", func() (string, bool) {
+		var waiting int
+		err := hold.QueryRow(ctx, `select count(*) from pg_locks where locktype='advisory' and not granted and database=(select oid from pg_database where datname=current_database())`).Scan(&waiting)
+		return fmt.Sprintf("waiting=%d, read failed=%t", waiting, err != nil), err == nil && waiting == callers
+	})
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	granted := map[string]bool{}
+	for range callers {
+		a := <-answers
+		if a.err != nil || a.request.GrantID == nil || slices.Contains(predecessors, *a.request.GrantID) || granted[*a.request.GrantID] {
+			t.Errorf("successor = %+v, %v; want a grant of its own", a.request, a.err)
+			continue
+		}
+		granted[*a.request.GrantID] = true
 	}
 }
 

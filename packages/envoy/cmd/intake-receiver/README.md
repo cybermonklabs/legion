@@ -42,6 +42,10 @@ The receiver uses the pure NATS dial path, not the notification bus client's str
 - Signed malformed JSON and top-level null, arrays, strings, numbers or booleans get 400 `bad_request` and store nothing.
 - Another method on either route gets 405 with `Allow: POST`; a bad or absent signature gets 401; an oversized body gets 413.
 - A full or failed store, an expired read/store bound, or exhausted body room gets 503. No room also sets `Retry-After: 1`.
+- A request line and headers above 48 KiB (49,152 bytes), or above 500 header values, get 431 `headers_too_large` before either route runs.
+  net/http reads up to 8 KiB past that bound (4,096 bytes of its own slop, and up to 4,096 bytes it reads ahead on a kept-alive connection), and a stored delivery's headers that copy nothing from the request take under 1 KiB, so the hook and event headers of every request the receiver reads fit the 65,535-byte header block nats-server stores.
+  GitHub's and Slack's own request heads take under 1 KiB.
+- A Slack `type` too long for that header block is stored without its event header.
 
 Bodies are charged while buffered, including during store calls.
 The receiver reserves up to 2 MiB (one eighth of a smaller configured budget) for Slack inside the total bound.
@@ -99,7 +103,7 @@ There are no admin routes.
 | Metric | Labels |
 | --- | --- |
 | `envoy_intake_deliveries_total` | `route`, `hook`, `outcome` (`stored`, `duplicate`, `refused`) |
-| `envoy_intake_refusals_total` | `route`, `hook`, `reason` (`full_store`, `store_timeout`, `store_error`, `no_room`, `bad_signature`, `bad_request`, `too_large`, `method`) |
+| `envoy_intake_refusals_total` | `route`, `hook`, `reason` (`full_store`, `store_timeout`, `store_error`, `no_room`, `bad_signature`, `bad_request`, `too_large`, `method`, `headers_too_large`) |
 | `envoy_intake_answer_seconds` | `route` |
 | `envoy_intake_store_differences_total` | `store`, `setting` |
 
@@ -108,6 +112,7 @@ Each refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason`
 Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID` and `X-GitHub-Hook-Installation-Target-Type` exactly as received.
 The metric/stored-delivery hook label is the bare `X-GitHub-Hook-ID`, never an App id or a target-type prefix.
 An unverified request uses only `unverified`, not its supplied hook headers.
+A 431 counts under the route its request line names with the hook `unverified`, or under `none` for any other path and for a request sent before the answer to the one before it.
 For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.
 No raw request body is logged.
 Pre-body and signature failures have no validated Slack receipt identity and do not invent a token.
