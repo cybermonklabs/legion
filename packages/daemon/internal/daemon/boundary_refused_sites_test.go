@@ -164,10 +164,7 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 			case "issue workspace":
 				provision = func() error { return r.ensureWorkspace(ctx, issue, repo, "main") }
 			case "review objects":
-				git, err := exec.LookPath("git")
-				if err != nil {
-					t.Fatal(err)
-				}
+				git := r.acts.(ownActs).tools["git"]
 				located, err := workspace.Location(r.stateDir, repo, issue)
 				if err != nil {
 					t.Fatal(err)
@@ -356,7 +353,7 @@ func TestARefusedOtherAppIdentityTellsNobodyAndTheLaunchsOwnStopTellsOnce(t *tes
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
-		identity: workflow.identity}
+		identity: workflow.identityAs}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -371,7 +368,7 @@ func TestARefusedOtherAppIdentityTellsNobodyAndTheLaunchsOwnStopTellsOnce(t *tes
 
 	own := appIdentities[appauth.Implement]
 	for range 2 {
-		identities, err := s.roleIdentities(ctx, c, repo, own)
+		identities, err := s.roleIdentities(ctx, c, repo, appauth.Implement, own)
 		if err != nil {
 			t.Fatalf("roleIdentities with the review App's mint refused = %v, want no error: the launch goes on", err)
 		}
@@ -628,7 +625,7 @@ func TestARefusedProjectListingOnATickTellsNobodyAndTheBootsStopTellsOnce(t *tes
 		keys[i] = fmt.Sprintf("LEGION-%d", i+1)
 	}
 	for range 2 {
-		if observed := workflow.readWaited(t.Context(), keys, nil); len(observed) != 0 {
+		if observed := workflow.readWaited(t.Context(), keys, nil, nil); len(observed) != 0 {
 			t.Fatalf("readWaited over a refused listing = %v, want nothing read", observed)
 		}
 	}

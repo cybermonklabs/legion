@@ -424,9 +424,9 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 		{"REST call waits out an outage", fault.GitHubREST, 503, nil, `{}`, fault.Transient},
 		{"REST call ends on a 404", fault.GitHubREST, 404, nil, `{"message":"Not Found"}`, fault.Permanent},
 		{"role file read finds no file in a 404", fault.GitHubRoleFile, 404, nil, `{"message":"Not Found"}`, fault.Gone},
-		{"role file read ends on a 403", fault.GitHubRoleFile, 403, nil, `{}`, fault.Permanent},
-		{"role file read leaves a rate-limited 403 to its retry", fault.GitHubRoleFile, 403, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{}`, fault.Transient},
-		{"role file read waits out an outage", fault.GitHubRoleFile, 502, nil, `{}`, fault.Transient},
+		{"role file read keeps its copy on a 403", fault.GitHubRoleFile, 403, nil, `{}`, fault.Permanent},
+		{"role file read keeps its copy on a rate-limited 403", fault.GitHubRoleFile, 403, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{}`, fault.Transient},
+		{"role file read keeps its copy on an outage", fault.GitHubRoleFile, 502, nil, `{}`, fault.Transient},
 		{"role file read takes the file", fault.GitHubRoleFile, 200, nil, `{}`, fault.NoFault},
 	} {
 		t.Run(row.name, func(t *testing.T) {

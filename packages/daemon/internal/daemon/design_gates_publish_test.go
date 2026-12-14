@@ -597,7 +597,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 // router writes that refusal under the code NOT_FOUND, so a rule reading the status alone, or
 // reading every coded 4xx as final, would drop every publication of a deployment whose daemon came
 // up first, which is exactly what the retry lets happen in either order. The route's own 400
-// INVALID_ISSUE, a coded refusal the shared Dispatch write rule (dispatchWriteClass) calls final, keeps
+// INVALID_ISSUE, a coded refusal the shared Dispatch write rule (dispatchWriteFinal) calls final, keeps
 // the row too: an operator repairs it by changing the gate whose document is missing.
 func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	t.Parallel()
