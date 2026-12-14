@@ -295,7 +295,7 @@ module stall_notice_test {
   /// Copies of a synchronize may arrive behind the newer head. The lifecycle clock/head fence
   /// keeps the record at head 1, but even a repeated synchronize still owes the code's read.
   run duplicateAndReorderedSynchronizeTest =
-    initScenario(Map("A" -> TESTING), Map("A" -> true), required, freeLimits(3), LINE, Map("A" -> false), true, 2)
+    initScenario(Map("A" -> TESTING), Map("A" -> true), required, freeLimits(3), LINE, Map("A" -> false), true, 2, true)
       .then(pushHeadWith("A", true, false))
       .then(applyHeadEventAt("A", 3)).then(applyHeadEventAt("A", 0))
       .then(applyHeadEventAt("A", 1)).then(applyHeadEventAt("A", 0))
@@ -304,7 +304,7 @@ module stall_notice_test {
   /// BaseMoved fences equal deliveries, not older commits. An old base push after a newer one
   /// really does owe a read in the code; it still cannot create a second notice for this head.
   run duplicateAndReorderedBasePushTest =
-    initScenario(Map("A" -> TESTING), Map("A" -> true), required, freeLimits(3), LINE, Map("A" -> false), true, 2)
+    initScenario(Map("A" -> TESTING), Map("A" -> true), required, freeLimits(3), LINE, Map("A" -> false), true, 2, true)
       .then(applyHeadEvent("A")).then(applyHeadEvent("A")).then(compute("A"))
       .then(readWith("A", false)).then(applyRead("A", 0))
       .then(tick).then(tick).then(confirmRowWith("A", false, false)).then(applyRead("A", 0))
@@ -330,21 +330,21 @@ module stall_notice_test {
       .expect(and { safe, toldInAwaitingChildren })
 
   run plannerBeforeImplementerTest =
-    initScenario(Map("A" -> PLANNING), Map("A" -> true), required, freeLimits(3), List(PLANNING, IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, RETRO, MERGING), Map("A" -> false), false, 2)
+    initScenario(Map("A" -> PLANNING), Map("A" -> true), required, freeLimits(3), List(PLANNING, IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, RETRO, MERGING), Map("A" -> false), false, 2, true)
       .then(applyHeadEvent("A")).then(compute("A")).then(readWith("A", false)).then(applyRead("A", 0))
       .then(tick).then(tick).then(confirmRowWith("A", false, false)).then(applyRead("A", 0))
       .then(deliver({ ...testerNotice, role: PLANNER, phase: PLANNING }))
       .expect(and { safe, toldInPlanning, rows(ASK) == Set() })
 
   run plannerAfterImplementerTest =
-    initScenario(Map("A" -> PLANNING), Map("A" -> true), required, freeLimits(3), List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2)
+    initScenario(Map("A" -> PLANNING), Map("A" -> true), required, freeLimits(3), List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2, true)
       .then(applyHeadEvent("A")).then(compute("A")).then(readWith("A", false)).then(applyRead("A", 0))
       .then(tick).then(tick).then(confirmRowWith("A", false, false)).then(applyRead("A", 0))
       .expect(and { safe, rows(ASK) == Set((IMPLEMENTER, 0)), rows(HOLD) == Set((PLANNER, 0)), rows(NOTICE) == Set() })
 
   /// Before a later planner, the architect's conflict-bearing checks-red notice is its receipt.
   run checksRedTellsNonfinalAcceptanceArchitectTest =
-    initScenario(Map("A" -> ACCEPTING), Map("A" -> true), required, freeLimits(3), List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2)
+    initScenario(Map("A" -> ACCEPTING), Map("A" -> true), required, freeLimits(3), List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2, true)
       .then(applyHeadEvent("A")).then(compute("A")).then(readWith("A", false)).then(applyRead("A", 0))
       .then(tick).then(tick).then(confirmRowWith("A", false, false)).then(applyRead("A", 0))
       .expect(and { safe, rows(NOTICE) == Set(), rows(HOLD) == Set(), rows(CONFLICT_NOTICE) == Set((ARCHITECT, 0)), not(ownerTold("A", 0)) })
@@ -626,9 +626,21 @@ module stall_notice_test {
     confirmedIn(TESTING, required)
       .then(stopAccepting)
       .then(refuseWith(testerNotice, "delivery-failed"))
-      .expect(and { safe, outbox.contains(testerNotice), not(ownerTold("A", 0)) })
+      .expect(and { safe, outbox.contains(testerNotice), not(ownerTold("A", 0)), watch.refused == Set(testerNotice) })
       .then(acceptForwards).then(deliver(testerNotice))
-      .expect(and { safe, ownerTold("A", 0), not(toldInTimeWithoutAcceptance) })
+      .expect(and { safe, ownerTold("A", 0), not(toldInTimeWithoutAcceptance), watch.refused == Set() })
+
+  /// A scenario outside INTERRUPTIONS starts with its one stretch of refusals and its one pause
+  /// spent: the listener accepts every forward, and the project never pauses.
+  run aScenarioWithoutInterruptionsAcceptsEveryForwardTest =
+    initScenario(Map("A" -> TESTING), Map("A" -> true), required, freeLimits(3), LINE, Map("A" -> false), false, 2, false)
+      .then(stopAccepting)
+      .fail()
+
+  run aScenarioWithoutInterruptionsNeverPausesTest =
+    initScenario(Map("A" -> TESTING), Map("A" -> true), required, freeLimits(3), LINE, Map("A" -> false), false, 2, false)
+      .then(pauseProject)
+      .fail()
 
   /// A push to the base of an issue in merging owes one read. Its `unknown` answer hands the head
   /// to the base's follow reads, so the conflict GitHub computes afterwards is read, confirmed and
@@ -653,7 +665,7 @@ module stall_notice_test {
   /// takes it again; the implementer's ask, delivered meanwhile, leaves the conflict owed.
   run aRefusedArchitectConflictNoticeIsKeptWhileItsConflictIsOwedTest =
     initScenario(Map("A" -> ACCEPTING), Map("A" -> true), required, freeLimits(3),
-      List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2)
+      List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2, true)
       .then(applyHeadEvent("A")).then(compute("A")).then(readWith("A", false)).then(applyRead("A", 0))
       .then(tick).then(tick).then(confirmRowWith("A", false, false)).then(applyRead("A", 0))
       .then(stopAccepting)
@@ -668,7 +680,7 @@ module stall_notice_test {
   /// The kept notice ends unread once a new head leaves the conflict it tells unowed.
   run aKeptArchitectConflictNoticeEndsOnceANewHeadLeavesItUnowedTest =
     initScenario(Map("A" -> ACCEPTING), Map("A" -> true), required, freeLimits(3),
-      List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2)
+      List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2, true)
       .then(applyHeadEvent("A")).then(compute("A")).then(readWith("A", false)).then(applyRead("A", 0))
       .then(tick).then(tick).then(confirmRowWith("A", false, false)).then(applyRead("A", 0))
       .then(stopAccepting)
