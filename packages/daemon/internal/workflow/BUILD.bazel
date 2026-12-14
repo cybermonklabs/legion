@@ -349,6 +349,7 @@ go_test(
         "retro_hold_test.go",
         "retro_lingering_tree_test.go",
         "retro_task_test.go",
+        "return_carry_guard_test.go",
         "return_counts_test.go",
         "review_partial_read_test.go",
         "review_range_deployment_test.go",

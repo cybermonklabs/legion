@@ -1,0 +1,48 @@
+package workflow
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// A next change's carry names no task: a reported defect that a return of generation 2 carried for
+// task a, a generation that never merged, is carried by the next change after the merge of
+// generation 3, and the first start of that change's task a names it once, in the change's list of
+// its reasons, and not a second time as a defect a return of a carries.
+func TestANextChangeNamesADefectAnEarlierReturnCarriedOnce(t *testing.T) {
+	t.Parallel()
+	const text = "The retry never stops past its budget."
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	var id int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		id, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration - 1, Kind: record.DefectKindDefect,
+			Text: text, Role: claim.RoleImplementer, Head: headOne, ReportedAt: rig.now, CarriedBy: waitGeneration - 1, CarriedTask: "a"})
+		return err
+	})
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+	if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[0].id != id || rows[0].carriedBy != changeGeneration {
+		t.Fatalf("the reasons of the change = %+v, want defect %d carried by generation %d beside the check's reason", rows, id, changeGeneration)
+	}
+	seedTasks(t, rig.pool, waitRoot, changeGeneration,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting})
+
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+
+	starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+	if len(starts) != 1 || starts[0].Generation != changeGeneration {
+		t.Fatalf("a's implementer starts at the change's first step = %+v, want one at generation %d", starts, changeGeneration)
+	}
+	listed := fmt.Sprintf("This next change carries these reasons, which its work takes:\n- %d (defect) %s", id, text)
+	if got := strings.Count(starts[0].Task, text); got != 1 || !strings.Contains(starts[0].Task, listed) {
+		t.Fatalf("a's first start of the change = %q names defect %d %d times, want once, in the change's list of its reasons", starts[0].Task, id, got)
+	}
+}

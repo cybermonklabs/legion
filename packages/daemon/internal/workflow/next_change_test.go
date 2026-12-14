@@ -1062,44 +1062,242 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) reco
 	return row
 }
 
-// A defect reported in retro, then the retro's return to implementing for a cause that stays: the
-// return carries the defect, so the start task of implementing names it and the defect is carried
-// by the generation. That generation's merge marks it merged, so it holds nothing: no next change
-// starts for it, and the issue closes when the rest of the close passes.
+// A return carries each open defect reported in its generation for the task it returns, and each
+// start of that task's work names it until the generation's merge, which marks it merged. On a root
+// with no plan rows, the retro's return names the defect in the implementer's start, and the merge
+// marks it merged, so no next change starts and the issue closes when the rest of the close passes.
+// On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
+// a version that changes it restart a, and that restart's start names the defect again; a version
+// that instead removes a and keeps b gives the carry back, so the defect stands open and uncarried,
+// the merge leaves it open, and the change after the merge carries it. On that plan with a stopped
+// at its merge, the restart carries the merger's first report for a, and the return out of a's next
+// merge names that report beside the merger's second. No start of another task names a defect
+// carried for a.
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."
+	t.Run("a root with no plan rows", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Retro, "retro")
+		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+		if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text,
+			Head: headOne}); result.Refusal != nil || result.Defect == nil {
+			t.Fatalf("the report in retro = %+v, want it recorded", result)
+		}
+
+		if result := rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
+			Reason: "check c-after has no pass at the head"}); result.Refusal != nil {
+			t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
+		}
+		rig.stands(waitRoot, phase.Implementing, "in_progress")
+		rows := rig.defectRows(waitRoot)
+		if len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
+			t.Fatalf("the defects after the return = %+v, want the one carried by generation %d", rows, waitGeneration)
+		}
+		_, start, ok := rig.workerStart(waitRoot, waitGeneration)
+		if !ok || start.Role != claim.RoleImplementer || !strings.Contains(start.Task, text) {
+			t.Fatalf("the implementer's start after the return = %+v (%t), want its task to name the defect %q", start, ok, text)
+		}
+
+		rig.standIn(waitRoot, phase.Merging, "retro")
+		rig.mergeRoot()
+		rows = rig.defectRows(waitRoot)
+		if len(rows) != 1 || rows[0].carriedBy != waitGeneration || !rows[0].merged {
+			t.Fatalf("the defects after the merge = %+v, want the one carried by generation %d and merged", rows, waitGeneration)
+		}
+		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+		rig.noChange(waitRoot, waitGeneration)
+		closedOnChecks(t, rig, waitRoot)
+	})
+
+	// named is the line a start task gives defect id, which says text (reasonLines).
+	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
+	// planOfAB is the plan of task a, standing at at, which needs task b, done.
+	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
+		t.Helper()
+		seedTasks(t, rig.pool, waitRoot, waitGeneration,
+			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
+		// b took a branch of its own, so the root's pull request #42, on the issue's branch, is the
+		// merging task's (record.StoredPlan.TaskOfBranch).
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, waitRoot, waitGeneration, "b")
+			return err
+		})
+	}
+	// returnedFromRetro is the root whose task a, on planOfAB, returns out of its retro carrying
+	// the defect its implementer reported there and is then stopped by its owner, with the
+	// defect's id and the entry of the return's start.
+	returnedFromRetro := func(t *testing.T) (*waitRig, int64, int64) {
+		t.Helper()
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Retro, "retro")
+		planOfAB(t, rig, record.TaskPlace{Kind: record.PlaceRetro})
+		reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headOne})
+		if reported.Refusal != nil || reported.Defect == nil {
+			t.Fatalf("the report in a's retro = %+v, want it recorded", reported)
+		}
+		mustTake(t, "the retro's return of a", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
+			Task: "a", Reason: "check c-after has no pass at the head"}))
+		rig.stands(waitRoot, phase.Implementing, "in_progress")
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
+			t.Fatalf("the defects after the return = %+v, want the one carried by generation %d", rows, waitGeneration)
+		}
+		id := reported.Defect.Defect
+		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		if len(starts) != 1 || !strings.Contains(starts[0].Task, named(id, text)) {
+			t.Fatalf("a's implementer starts after the return = %+v, want one that names defect %d", starts, id)
+		}
+		mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
+		return rig, id, starts[0].Entry
+	}
+
+	t.Run("the retro's return, then the owner's stop and a version that restarts its task", func(t *testing.T) {
+		t.Parallel()
+		rig, id, returned := returnedFromRetro(t)
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b"), block("b", ""), block("x", "", "a"))))
+
+		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		if len(starts) != 1 || starts[0].Entry <= returned || starts[0].Generation != waitGeneration || starts[0].Phase != phase.Implementing {
+			t.Fatalf("a's implementer starts after version 2 = %+v, want the restart's alone, past the return's entry %d, at generation %d",
+				starts, returned, waitGeneration)
+		}
+		if !strings.Contains(starts[0].Task, named(id, text)) {
+			t.Fatalf("the restart's start of a = %q, want it to name defect %d, which the retro's return carries for a", starts[0].Task, id)
+		}
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
+			t.Fatalf("the defects after the restart = %+v, want the one carried by generation %d", rows, waitGeneration)
+		}
+
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerImplementationReady, "")
+		siblings := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "x")
+		if len(siblings) != 1 {
+			t.Fatalf("x's implementer starts once a is done = %+v, want one", siblings)
+		}
+		lacks(t, "x's implementer", siblings[0].Task, text)
+	})
+
+	t.Run("the retro's return, then a version that removes its task and keeps another", func(t *testing.T) {
+		t.Parallel()
+		rig, id, _ := returnedFromRetro(t)
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), block("c", "", "b"))))
+
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].id != id || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
+			t.Fatalf("the defects after version 2 = %+v, want defect %d open and uncarried before the merge: no start of the version names it", rows, id)
+		}
+		added := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "c")
+		if len(added) != 1 {
+			t.Fatalf("c's implementer starts after version 2 = %+v, want one", added)
+		}
+		lacks(t, "c's implementer", added[0].Task, text)
+
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
+		rig.stands(waitRoot, phase.Merging, "retro")
+		merged := rig.now
+		rig.pullRequestMerges(waitRoot, waitRootNumber, waitRootMerge, headOne)
+		rig.stands(waitRoot, phase.Verifying, "testing")
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
+			t.Fatalf("the defects after the merge = %+v, want defect %d open and uncarried: no start named it, so the merge leaves it open", rows, id)
+		}
+		// The merger's completion is owed, which holds the change until an hour after the merge.
+		rig.now = merged.Add(time.Hour)
+		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+		rig.started(waitRoot, changeGeneration, 1)
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != changeGeneration || rows[0].merged {
+			t.Fatalf("the defects after the read = %+v, want defect %d carried by the change after the merge, generation %d", rows, id, changeGeneration)
+		}
+	})
+
+	t.Run("a restart's carry, then a return out of the merge", func(t *testing.T) {
+		t.Parallel()
+		const second = "The retry logs no attempt."
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Merging, "retro")
+		planOfAB(t, rig, record.TaskPlace{Kind: record.PlaceMerge})
+		report := func(text string) int64 {
+			t.Helper()
+			result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleMerger, By: mergerClaim, Text: text, Head: headOne})
+			if result.Refusal != nil || result.Defect == nil {
+				t.Fatalf("the merger's report %q = %+v, want it recorded", text, result)
+			}
+			return result.Defect.Defect
+		}
+		first := report(text)
+		mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b", "s"), block("b", ""), block("s", ""))))
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
+			t.Fatalf("the defects after the restart = %+v, want defect %d carried by generation %d", rows, first, waitGeneration)
+		}
+		siblings := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "s")
+		if len(siblings) != 1 {
+			t.Fatalf("s's implementer starts after version 2 = %+v, want one", siblings)
+		}
+		lacks(t, "s's implementer", siblings[0].Task, text)
+
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "s", TriggerImplementationReady, "")
+		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		if len(starts) != 1 || !strings.Contains(starts[0].Task, named(first, text)) {
+			t.Fatalf("a's implementer starts once s is done = %+v, want one that names defect %d", starts, first)
+		}
+		restarted := starts[0].Entry
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerImplementationReady, "")
+		rig.stands(waitRoot, phase.Merging, "retro")
+		next := report(second)
+		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
+			Task: "a", Reason: "the head GitHub shows is not the head this merger read"}))
+
+		starts = startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		if len(starts) != 1 || starts[0].Entry <= restarted {
+			t.Fatalf("a's implementer starts after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
+		}
+		if !strings.Contains(starts[0].Task, named(first, text)) {
+			t.Fatalf("the return's start of a = %q, want it to name defect %d, which the restart carries for a", starts[0].Task, first)
+		}
+		if !strings.Contains(starts[0].Task, named(next, second)) {
+			t.Fatalf("the return's start of a = %q, want it to name defect %d, which the return carries", starts[0].Task, next)
+		}
+		if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[0].carriedBy != waitGeneration || rows[1].carriedBy != waitGeneration {
+			t.Fatalf("the defects after the return = %+v, want both carried by generation %d", rows, waitGeneration)
+		}
+	})
+}
+
+// A carry that names no task is never given back: the next change's opening carries the failed
+// check's reason and a reported defect no change carried, naming no task, and a version of the
+// change's plan that removes task b, which waits for task a, leaves both open and carried by the
+// change.
+func TestAVersionThatRemovesATaskKeepsTheCarryOfTheChangesOpening(t *testing.T) {
+	t.Parallel()
 	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text,
-		Head: headOne}); result.Refusal != nil || result.Defect == nil {
-		t.Fatalf("the report in retro = %+v, want it recorded", result)
+	mergedRoot(t, rig)
+	reported := rig.seedDefect(waitRoot, "The page is blank after a save.")
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+	seedTasks(t, rig.pool, waitRoot, changeGeneration,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	carried := func(when string) {
+		t.Helper()
+		rows := rig.defectRows(waitRoot)
+		if len(rows) != 2 || rows[0].id != reported || rows[1].kind != record.DefectKindCheck {
+			t.Fatalf("the reasons %s = %+v, want the reported defect %d and the check's reason", when, rows, reported)
+		}
+		for _, row := range rows {
+			if row.carriedBy != changeGeneration || row.merged || row.withdrawn {
+				t.Fatalf("the reasons %s = %+v, want each open and carried by the change, generation %d", when, rows, changeGeneration)
+			}
+		}
 	}
+	carried("at the change's first step")
 
-	if result := rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "check c-after has no pass at the head"}); result.Refusal != nil {
-		t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
-	}
-	rig.stands(waitRoot, phase.Implementing, "in_progress")
-	rows := rig.defectRows(waitRoot)
-	if len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
-		t.Fatalf("the defects after the return = %+v, want the one carried by generation %d", rows, waitGeneration)
-	}
-	_, start, ok := rig.workerStart(waitRoot, waitGeneration)
-	if !ok || start.Role != claim.RoleImplementer || !strings.Contains(start.Task, text) {
-		t.Fatalf("the implementer's start after the return = %+v (%t), want its task to name the defect %q", start, ok, text)
-	}
+	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("a", ""))))
 
-	rig.standIn(waitRoot, phase.Merging, "retro")
-	rig.mergeRoot()
-	rows = rig.defectRows(waitRoot)
-	if len(rows) != 1 || rows[0].carriedBy != waitGeneration || !rows[0].merged {
-		t.Fatalf("the defects after the merge = %+v, want the one carried by generation %d and merged", rows, waitGeneration)
+	if tasks := tasksOf(t, rig.pool, rig.engine, waitRoot); len(tasks) != 1 {
+		t.Fatalf("the change's tasks after version 2 = %+v, want a alone", tasks)
 	}
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	rig.noChange(waitRoot, waitGeneration)
-	closedOnChecks(t, rig, waitRoot)
+	carried("after version 2 removed b")
 }
 
 // A second fail of the check that started the open change, while that change has not passed its
