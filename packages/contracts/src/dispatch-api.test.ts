@@ -263,6 +263,7 @@ test("models Agent activity and open-ask aggregates", () => {
   const agent = {
     capabilities: ["btw"],
     dir: "/workspaces/planner",
+    held_reason: null,
     host: "example-host-a",
     last_activity: "2026-09-13T13:00:00Z",
     last_seen: 1_726_231_200_000,
@@ -287,6 +288,7 @@ test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],
     dir: "/workspaces/planner",
+    held_reason: null,
     host: "example-host-a",
     last_activity: null,
     last_seen: 1_726_231_200_000,
@@ -2082,7 +2084,7 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
 });
 
 test("delivery event readers retain held reasons and their clear", () => {
-  for (const held_reason of ["record_unsaved", "behind_undecided", null]) {
+  for (const held_reason of ["record_unsaved", "behind_undecided", null] as const) {
     const row = { held_reason, held_at: held_reason === null ? null : "2026-12-13T00:00:00Z" };
     expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
   }
