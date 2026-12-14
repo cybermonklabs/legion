@@ -10,13 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func reportAttemptHeld(t *testing.T, world *writeReceiptWorld, reason string) {
+func reportAttemptHeld(t *testing.T, world *writeReceiptWorld, attempt int, reason string) {
 	t.Helper()
 	input := map[string]any{"actor": map[string]any{"kind": "session", "id": world.message.Deliveries[0].SessionID}, "held": reason != ""}
 	if reason != "" {
 		input["reason"] = reason
 	}
-	path := fmt.Sprintf("/api/v1/messages/%s/deliveries/1/held-reports", world.message.ID)
+	path := fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/held-reports", world.message.ID, attempt)
 	response := bearerRequest(t, world.handler, http.MethodPost, path, input)
 	if response.Code != http.StatusOK {
 		t.Fatalf("held report %q: %d %s", reason, response.Code, response.Body.String())
@@ -29,7 +29,8 @@ func TestHeldReportsRequireProofWhereTheProjectRecordsProvenSessions(t *testing.
 		t.Run(source, func(t *testing.T) {
 			rig := newBrokerTokenRig(t)
 			issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Held report authority", "before")
-			seedExec(t, rig.database, "an unrelated project requiring proof", `update projects set proven_sessions = true where key = 'TEST'`)
+			createAdviceProject(t, rig.handler, "OTHER")
+			seedExec(t, rig.database, "an unrelated project requiring proof", `update projects set proven_sessions = true where key = 'OTHER'`)
 			id := uuid.NewString()
 			var issueKey *string
 			if source == "message issue" {
@@ -116,7 +117,7 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 			if outcome == "written" || outcome == "receipt expiry" || outcome == "accepted sender failure" {
 				world.accept(t, "required")
 			}
-			reportAttemptHeld(t, world, "record_unsaved")
+			reportAttemptHeld(t, world, 1, "record_unsaved")
 			seedExec(t, world.database, "the bridge's independent backlog count", `insert into session_holds (session_id, held_count, held_reason) values ($1, 7, 'behind_undecided')`, world.message.Deliveries[0].SessionID)
 			wantCleared := true
 			switch outcome {
@@ -169,6 +170,34 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 				}
 			}
 			got := world.read(t)
+			wantState := "sent"
+			switch outcome {
+			case "host error", "receipt expiry", "sender failure", "mode superseded", "deleted message":
+				wantState = "failed"
+			case "sender queued":
+				wantState = "queued"
+			}
+			if got.State != wantState {
+				t.Fatalf("%s did not reach its expected outcome: %+v, want %s", outcome, got, wantState)
+			}
+			switch outcome {
+			case "written":
+				if deref(got.WriteReceipt) != "written" || got.WrittenAt == nil {
+					t.Fatalf("positive native evidence missing: %+v", got)
+				}
+			case "stored reply":
+				if got.ReplyID == nil {
+					t.Fatalf("no reply was stored: %+v", got)
+				}
+			case "receipt expiry":
+				if deref(got.WriteReceipt) != "unconfirmed" || got.WriteReceiptExpiredAt == nil {
+					t.Fatalf("no receipt expiry was recorded: %+v", got)
+				}
+			case "Stop":
+				if got.WithdrawnAt == nil {
+					t.Fatalf("Stop recorded no withdrawal: %+v", got)
+				}
+			}
 			read := bearerRequest(t, world.handler, http.MethodGet, "/api/v1/messages/"+world.message.ID+"?session="+world.message.Deliveries[0].SessionID, nil)
 			if read.Code != http.StatusOK {
 				t.Fatalf("read settled Send: %d %s", read.Code, read.Body.String())

@@ -10,14 +10,49 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func withoutHeldPresentation(t *testing.T, response *httptest.ResponseRecorder) []byte {
+// Held reports consume ids from the decision's event sequence. Compare referenced event content
+// and first-occurrence identities so allocator offsets cannot hide changed counts, order or sharing.
+func withoutHeldPresentation(t *testing.T, database *store.Store, response *httptest.ResponseRecorder) []byte {
 	t.Helper()
 	var answer any
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode %d %s: %v", response.Code, response.Body.String(), err)
+	}
+	if body, ok := answer.(map[string]any); ok {
+		if recipients, ok := body["write_recipients"].(map[string]any); ok {
+			ids, ok := recipients["event_ids"].([]any)
+			if !ok {
+				t.Fatalf("write_recipients.event_ids is not a list: %s", response.Body.String())
+			}
+			events := make([]any, len(ids))
+			references := make(map[int64]int, len(ids))
+			for index, id := range ids {
+				number, ok := id.(float64)
+				if !ok || number < 1 || number != float64(int64(number)) {
+					t.Fatalf("invalid recipient event id %v", id)
+				}
+				eventID := int64(number)
+				reference, exists := references[eventID]
+				if !exists {
+					reference = len(references)
+					references[eventID] = reference
+				}
+				var event []byte
+				if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(e) - 'id'
+					from events e where id = $1`, eventID).Scan(&event); err != nil {
+					t.Fatalf("read write recipient event %v: %v", id, err)
+				}
+				if err := json.Unmarshal(event, &events[index]); err != nil {
+					t.Fatal(err)
+				}
+				events[index] = map[string]any{"reference": reference, "event": events[index]}
+			}
+			recipients["event_ids"] = events
+		}
 	}
 	var strip func(any)
 	strip = func(value any) {
@@ -84,7 +119,8 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 				create table held_fixture.clock as select clock_timestamp() as at;
 				create function held_fixture.now() returns timestamptz language sql stable as 'select at from held_fixture.clock';
 				create function held_fixture.gen_random_uuid() returns uuid language sql immutable as
-				$$ select '00000000-0000-4000-8000-000000000047'::uuid $$;`)
+				$$ select '00000000-0000-4000-8000-000000000047'::uuid $$;
+				alter table events alter column created_at set default held_fixture.now();`)
 			world.database = storetest.Reopened(t, world.database, func(config *pgxpool.Config) {
 				config.ConnConfig.RuntimeParams["search_path"] = "held_fixture, public, pg_catalog"
 			})
@@ -124,8 +160,21 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 				}
 			}
 			var baseline []byte
-			for trial, reason := range []string{"absent", "record_unsaved", "behind_undecided", "cleared"} {
-				t.Run(reason, func(t *testing.T) {
+			type heldTrial struct {
+				reason  string
+				attempt int
+			}
+			trials := []heldTrial{{"absent", 1}, {"record_unsaved", 1}, {"behind_undecided", 1}, {"cleared", 1}}
+			if decision == "follow_up chooses retry" || decision == "Stop names attempt" {
+				trials = append(trials, heldTrial{"record_unsaved", 2}, heldTrial{"behind_undecided", 2}, heldTrial{"cleared", 2})
+			}
+			for trial, variant := range trials {
+				reason := variant.reason
+				name := reason
+				if variant.attempt != 1 {
+					name = fmt.Sprintf("attempt_%d/%s", variant.attempt, reason)
+				}
+				t.Run(name, func(t *testing.T) {
 					seedExec(t, world.database, "restore exactly the same attempt state", `delete from message_deliveries where message_id = $1`, world.message.ID)
 					seedExec(t, world.database, "remove only this trial's generated reply", `delete from messages where id = '00000000-0000-4000-8000-000000000047'`)
 					seedExec(t, world.database, "restore the attempt snapshot", `insert into message_deliveries select * from jsonb_populate_recordset(null::message_deliveries, $1::jsonb)`, attempts)
@@ -135,13 +184,13 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 						if reason == "cleared" {
 							heldReason = "record_unsaved"
 						}
-						reportAttemptHeld(t, world, heldReason)
+						reportAttemptHeld(t, world, variant.attempt, heldReason)
 						count := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", map[string]any{"actor": actor, "count": 9, "reason": heldReason})
 						if count.Code != http.StatusOK {
 							t.Fatalf("unproven session count: %d %s", count.Code, count.Body.String())
 						}
 						if reason == "cleared" {
-							reportAttemptHeld(t, world, "")
+							reportAttemptHeld(t, world, variant.attempt, "")
 							clear := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", map[string]any{"actor": actor, "count": 0})
 							if clear.Code != http.StatusOK {
 								t.Fatalf("clear session count: %d %s", clear.Code, clear.Body.String())
@@ -161,7 +210,7 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 					if response.Code != wantStatus {
 						t.Fatalf("%s: %d %s, want %d", decision, response.Code, response.Body.String(), wantStatus)
 					}
-					got := withoutHeldPresentation(t, response)
+					got := withoutHeldPresentation(t, world.database, response)
 					var stored []byte
 					if err := world.database.Pool.QueryRow(t.Context(), `select jsonb_agg(to_jsonb(d) - 'held_reason' - 'held_at' order by attempt) from message_deliveries d where message_id = $1`, world.message.ID).Scan(&stored); err != nil {
 						t.Fatal(err)
