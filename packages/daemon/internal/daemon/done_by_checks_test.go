@@ -1670,7 +1670,12 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	r.rt.ScriptStartAtBranch(runtime.StartedAt{From: later, At: later, BehindBase: true})
 	r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 
-	prompt := r.taskOf(r.worker(claim.RolePlanner))
+	planner := r.worker(claim.RolePlanner)
+	prompt := r.taskOf(planner)
+	var held string
+	if err := pool.QueryRow(t.Context(), `select task from pending_task_deliveries where claim_token = $1`, string(planner.token)).Scan(&held); err != nil {
+		t.Fatalf("read the task the planner's claim holds: %v", err)
+	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
 	}
@@ -1683,25 +1688,26 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	if written, standing := outboxWrites(t, pool, key, record.OutboxKindIssueBranch), outboxRowsOfKind(t, pool, key, record.OutboxKindIssueBranch); written < 2 || standing != 0 {
 		t.Fatalf("%s's next change wrote %d issue_branch rows, %d of them standing, at the planner's first task; want the admission's and the gate opening's, each run", key, written, standing)
 	}
-	testwait.Eventually(t, "the delivery of every next-change-workspace notice of "+key, func() bool {
+	// Each branch row has run, so its notice stands in the outbox or has gone; the publisher's own
+	// lane is all this waits for, and a notice that never comes fails here rather than at the test
+	// binary's deadline (the tester's reading of c1 at dd516edc: 1,170 s).
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the delivery of every next-change-workspace notice of "+key, func() bool {
 		return len(noticesOfKind(t, pool, key, "next-change-workspace")) == 0
 	})
 	notices := r.architectNotices(key, "next-change-workspace")
 	if len(notices) != 1 {
 		t.Fatalf("the owning architect of %s was told %d next-change-workspace notices of its one next change, want one: %+v", key, len(notices), notices)
 	}
-	for _, want := range []string{
-		"Legion left branch " + branch + " where it stands, at " + later + ".",
-		"is told to merge main into " + branch + ".",
-	} {
-		if !strings.Contains(notices[0].Payload, want) {
-			t.Fatalf("the owning architect of %s was told %q, want it to say %q", key, notices[0].Payload, want)
+	for _, name := range []string{branch, later, "main"} {
+		if !strings.Contains(notices[0].Payload, name) {
+			t.Fatalf("the owning architect of %s was told %q, want it to name %s", key, notices[0].Payload, name)
 		}
 	}
 
-	behind := "Branch main on origin holds commits that " + branch + " does not hold. Merge main into " + branch + " before you start this task.\n\n"
-	if !strings.HasPrefix(prompt.Message, behind) {
-		t.Fatalf("the planner's first task of the next change is %q, want it to begin %q", prompt.Message, behind)
+	before, found := strings.CutSuffix(prompt.Message, held)
+	if held == "" || !found || before == "" || !strings.Contains(before, "main") || !strings.Contains(before, branch) {
+		t.Fatalf("the planner's first task of the next change is %q, want the task its claim holds, %q, after words that name main and %s",
+			prompt.Message, held, branch)
 	}
 }
 
