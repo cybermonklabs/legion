@@ -9,6 +9,9 @@ go_library(
 
 go_test(
     name = "core_test",
-    srcs = ["outcome_test.go"],
+    srcs = [
+        "outcome_test.go",
+        "subject_test.go",
+    ],
     embed = [":core"],
 )

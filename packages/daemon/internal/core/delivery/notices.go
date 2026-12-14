@@ -23,9 +23,10 @@ func (st *stepping) addNotice(id, to, issue, cause string, telling bool) {
 		return
 	}
 	st.s.LastEpisode++
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindNotice, Subject: id, Episode: st.s.LastEpisode, Owner: to,
+	subject := core.DeliveryNoticeSubject(to, id)
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: KindNotice, Subject: subject, Episode: st.s.LastEpisode, Owner: to,
 		WorkLimit: core.NoticeBound}})
-	st.owe(Owed{Kind: KindNotice, Subject: id, Episode: st.s.LastEpisode})
+	st.owe(Owed{Kind: KindNotice, Subject: subject, Episode: st.s.LastEpisode})
 }
 
 func (st *stepping) noticeWithdrawn(ev Withdrawn) {
@@ -35,7 +36,7 @@ func (st *stepping) noticeWithdrawn(ev Withdrawn) {
 	}
 	n := st.s.Notices[ni]
 	st.unneed(n)
-	st.endOwed(noticeWait(n.ID), mooting(core.TaskWithdrawn))
+	st.endOwed(noticeWait(n), mooting(core.TaskWithdrawn))
 	if n.Phase == NoticePublishing {
 		st.cancel(n.Attempt.Effect)
 	}
@@ -74,15 +75,18 @@ func (st *stepping) noticeShown(ev NoticeShown) {
 		return
 	}
 	st.unneed(n)
-	if oi := st.owedIndex(KindNotice, n.ID); oi >= 0 {
+	carried := NoticeCarried{Notice: n.ID, Agent: ev.Agent, Launch: ev.Launch}
+	if oi := st.owedIndex(KindNotice, core.DeliveryNoticeSubject(n.To, n.ID)); oi >= 0 {
+		carried.Subject, carried.Episode = st.s.Owed[oi].Subject, st.s.Owed[oi].Episode
 		st.s.Owed = without(st.s.Owed, oi)
 	}
-	st.emit(Effect{Kind: EffectNoticeCarried, NoticeCarried: NoticeCarried{Notice: n.ID, Agent: ev.Agent, Launch: ev.Launch}})
+	st.emit(Effect{Kind: EffectNoticeCarried, NoticeCarried: carried})
 	st.s.Notices = without(st.s.Notices, ni)
 }
 
-func noticeWait(id string) func(Owed) bool {
-	return func(o Owed) bool { return o.Kind == KindNotice && o.Subject == id }
+func noticeWait(n Notice) func(Owed) bool {
+	subject := core.DeliveryNoticeSubject(n.To, n.ID)
+	return func(o Owed) bool { return o.Kind == KindNotice && o.Subject == subject }
 }
 
 // downNotices voids each attempt of a notice to the launch that ended: the notice goes again.
