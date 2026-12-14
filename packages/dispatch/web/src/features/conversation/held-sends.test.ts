@@ -427,15 +427,18 @@ test("a comment edit's save sends its text as written", async () => {
 const WRITTEN = "  \nAlpha\n\nBeta \n\n";
 
 /** `editSend` under `sendKey`, saving `WRITTEN` with the ids its press carried at `blocks`. */
-function writtenSend(sendKey: string, blocks: SentEdit["blocks"]): SentRequest {
-  const { edit } = editSend;
-  if (edit === undefined) throw new Error("expected the edit editSend saves");
-  return {
-    ...editSend,
-    draft: { body: WRITTEN, replacement: "" },
-    edit: { ...edit, blocks },
-    sendKey,
+function writtenSend(
+  sendKey: string,
+  blocks: { from: number; id: string }[] | undefined
+): SentRequest {
+  const edit: SentEdit = {
+    base: "Alpha",
+    blocks,
+    id: "comment-1",
+    ifMatch: READ_ETAG,
+    save: saveCommentEdit,
   };
+  return { ...editSend, draft: { body: WRITTEN, replacement: "" }, edit, sendKey };
 }
 
 /** Writes the send `tab` keeps under `key` again as the build before this one kept it: without
@@ -496,12 +499,12 @@ test("a reload makes a save the build before kept again trimmed with the ids it 
       saves: [
         commentBodyRequest(
           "comment-1",
-          { blocks: sends["send-before"].edit?.blocks, body: WRITTEN.trim() },
+          { blocks: [...(sends["send-before"].edit?.blocks ?? [])], body: WRITTEN.trim() },
           READ_ETAG
         ),
         commentBodyRequest(
           "comment-1",
-          { blocks: sends["send-this"].edit?.blocks, body: WRITTEN },
+          { blocks: [...(sends["send-this"].edit?.blocks ?? [])], body: WRITTEN },
           READ_ETAG
         ),
       ],
