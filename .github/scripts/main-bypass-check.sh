@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # main-bypass-check is the decision half of the bypass check
 # (.github/workflows/main-bypass-check.yaml) and performs none of it: given the head of a push to
-# main, the ci.yaml merge-group runs at that head and its ci-ok check runs, it says whether the
+# main, the ci.yaml merge-group runs at that head and its ci-ok check runs, the tree the head names
+# and the ci.yaml dispatch runs of that tree with their own ci-ok check runs, it says whether the
 # head reached main untested. The workflow's step starts ci.yaml on that line; this script makes
 # no GitHub call and reads every fact from its environment, so a test drives it from fixtures
 # with no network.
@@ -11,22 +12,48 @@
 # merge, a direct push, a ruleset bypass — was tested by nothing at its push. This decision is what
 # finds one, and the run the workflow then starts is what tests it.
 #
-# Why the push's head alone answers for the whole push: a ci.yaml merge-group run at the head
-# tested the tree that head names, which holds every commit under it, so nothing a push whose
-# head the queue tested carries went untested. And the queue lands a group by pushing that
-# group's head onto main, every commit it lands being the head of a group it tested, so a push
-# that came from the queue has such a head. A push carrying anything the queue never saw
-# therefore arrives with a head that is the head of no passing merge-group run, which is what
-# this reads.
+# Why the push's head alone answers for the whole push: a passing run of the tree the head names
+# tested main as the push leaves it, every commit under the head included, so nothing a push
+# whose head names a tested tree carries went untested. The queue lands a group by pushing that
+# group's head onto main, so a push that came from the queue has a head the queue tested. The
+# merge train lands a group outside the queue: it builds the group on a branch under
+# force-march/, tests it with a workflow_dispatch of ci.yaml, and once that run passes it
+# squash-merges the group's pull requests onto main one by one, so the landing's last commit is
+# not the group's head but names the group head's tree, byte for byte. A push carrying anything
+# no run passed therefore arrives with a head that is the head of no passing merge-group run and
+# names the tree of no passing group run, which is what this reads.
 #
-# When the head counts as tested, both of:
-#   1. it is the head of a ci.yaml merge-group run, and
-#   2. it carries a ci-ok check run that concluded success.
-# Neither alone is enough: a merge-group run that failed or was cancelled leaves no passing ci-ok,
-# and a passing ci-ok on a commit that is the head of no merge-group run came from somewhere else.
-# A ci-ok posted by the bypass check's own dispatched run never satisfies rule 1, because such a
-# run's commit is the head of no merge-group run. That is deliberate, and it starts no second
-# dispatch, because this check runs on a push alone and the run it dispatches pushes nothing.
+# When the head counts as tested, either of:
+#   A. both of:
+#      1. it is the head of a ci.yaml merge-group run, and
+#      2. it carries a ci-ok check run that concluded success;
+#   B. its tree is the tree of a merge-train group run that passed: a ci.yaml run whose head
+#      names that tree, and which
+#      3. was made by workflow_dispatch,
+#      4. on a branch under force-march/,
+#      5. concluded success, and
+#      6. has a ci-ok check run in its own check suite that concluded success.
+# Neither 1 nor 2 alone is enough: a merge-group run that failed or was cancelled leaves no
+# passing ci-ok, and a passing ci-ok on a commit that is the head of no merge-group run came from
+# somewhere else. Each part of B is there for a run that would otherwise count:
+#   * the tree, not the commit: a commit names its history as well as its files, and the train's
+#     commit on main has a history the group's head does not, over the same files. What a run
+#     reads of history, its migration and move-registry comparisons with a base, the group run
+#     read against the commit of main it was built on, which is what main held before the landing.
+#   * 3 and 4: an ordinary dispatch runs the full eligible population (`bazel-shards plan`'s
+#     eventScope) and the train's dispatches carry no input, but two-builds-previous and
+#     formal-models-deep run one job alone, and a run's record shows no input at all. The one
+#     dispatcher of such a run, release-envoy-listener.yaml, starts it at a release tag, on the
+#     tree main has just landed. A pull_request run selects by graph reach, and its branch can
+#     have any name. So a run counts only where it is both a dispatch and the train's.
+#   * 5: a run that failed, was cancelled or has not finished has no success conclusion.
+#   * 6: a run's conclusion counts a skipped job as passed, and ci-ok is the job that judges
+#     every other job against what the run selected. Read from the run's own check suite, a
+#     ci-ok another run posted at the same commit answers nothing here; any attempt's passing
+#     ci-ok is enough, as for rule 2, once 5 holds of the run's last attempt.
+# The bypass check's own dispatched run never counts: its commit is the head of no merge-group run
+# and its branch is main. That is deliberate, and it starts no second dispatch, because this check
+# runs on a push alone and the run it dispatches pushes nothing.
 #
 # A head whose own message carries a skip marker is passed over, whatever its checks. GitHub
 # reads those markers on the push's head too, and starts no workflow at all for such a push, this
@@ -85,20 +112,40 @@
 #                 passing one from a later run of the same group. `per_page=100` is required too:
 #                 the default page holds the 30 newest check runs of the commit, and a commit the
 #                 queue tested more than once can carry more than that.
+#   HEAD_TREE     the tree HEAD_SHA names, from `git rev-parse --verify "$HEAD_SHA^{tree}"` in the
+#                 workflow's checkout, which fetched that very commit.
+#   TREE_RUNS     a JSON array of the ci.yaml runs whose head names HEAD_TREE, each {"id": …,
+#                 "event": "…", "headBranch": "…", "headSha": "…", "treeId": "…", "conclusion":
+#                 "success|failure|…|null", "ciOk": [{"name": "…", "conclusion": "…"}, …]}, the
+#                 ciOk being the ci-ok check runs of that run's own check suite; a tree no such
+#                 run names is []. The workflow lists the dispatch runs of ci.yaml that concluded
+#                 success, created in the last three days (a re-run keeps its first attempt's
+#                 date), and keeps those whose head commit's tree_id is HEAD_TREE:
+#                   gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&status=success&created=>=$since&per_page=100" \
+#                     --jq '.workflow_runs[] | select(.head_commit.tree_id == "<HEAD_TREE>") | {…, checkSuiteId: .check_suite_id}'
+#                 then reads each one's ci-ok where the check-runs read of CI_OK does, at its head:
+#                   gh api "repos/$GITHUB_REPOSITORY/commits/<headSha>/check-runs?check_name=ci-ok%20(dispatch)&filter=all&per_page=100" \
+#                     --jq '[.check_runs[] | select(.check_suite.id == <checkSuiteId>) | {name, conclusion}]'
+#                 `ci-ok (dispatch)` is the name ci-ok takes in a dispatch of any branch but main.
+#                 Those filters bound the reads; this script still holds every run to all of B, so
+#                 a run the reads let through, or a later change to them lets through, counts only
+#                 where it meets B.
 #
 # What it reads is the push's head and nothing else: no other commit of the push, no merge-group
 # run or ci-ok check run at one, and no compare route for a payload GitHub cut at its documented
-# 2048-commit cap. The head answers for all of them, so the check costs two API calls per push
-# however many commits the push carries.
+# 2048-commit cap. The head answers for all of them, so the check costs the same few API calls per
+# push however many commits the push carries: the two reads at the head, a page of dispatch runs
+# for each hundred, and one ci-ok read for each run whose head names the head's tree.
 #
 # It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
-# a head the queue tested, or one carrying a skip marker, prints nothing. The reasoning — what
-# was read of the head and what that made of it — goes to stderr, which the workflow puts in the
-# job log and the job summary. It exits 0 whenever it could decide, and non-zero only on a bad
-# input, which it names.
+# a head the queue or a group run tested, or one carrying a skip marker, prints nothing. The
+# reasoning — what was read of the head and what that made of it — goes to stderr, which the
+# workflow puts in the job log and the job summary. It exits 0 whenever it could decide, and
+# non-zero only on a bad input, which it names.
 #
 # Run from anywhere:
-#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... .github/scripts/main-bypass-check.sh
+#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... TREE_RUNS=... \
+#     .github/scripts/main-bypass-check.sh
 # Its tests are in main-bypass-check.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -108,7 +155,7 @@ fail() {
   exit 1
 }
 
-for input in HEAD_SHA RUNS CI_OK; do
+for input in HEAD_SHA RUNS CI_OK HEAD_TREE TREE_RUNS; do
   if [ -z "${!input:-}" ]; then
     fail "main-bypass-check.sh needs $input in its environment"
   fi
@@ -118,8 +165,9 @@ done
 HEAD_MESSAGE=${HEAD_MESSAGE:-}
 
 [[ $HEAD_SHA =~ ^[0-9a-f]{7,40}$ ]] || fail "HEAD_SHA is no commit sha: $HEAD_SHA"
+[[ $HEAD_TREE =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "HEAD_TREE is no whole tree id: $HEAD_TREE"
 
-for input in RUNS CI_OK; do
+for input in RUNS CI_OK TREE_RUNS; do
   jq -e 'type == "array" and all(.[]; type == "object")' <<<"${!input}" >/dev/null 2>&1 ||
     fail "$input is not a JSON array of what was read at the push's head: ${!input}"
 done
@@ -177,24 +225,61 @@ def checks_said($checks):
       | map(.conclusion // "not finished") | join(", "))"
   end;
 
+# Rule B of the header, for one run of TREE_RUNS: its head names the push's tree, it is a
+# dispatch, on a branch under force-march/, it concluded success, and its own check suite holds
+# a ci-ok that concluded success.
+def group_run_passed($tree):
+  .treeId == $tree
+  and .event == "workflow_dispatch"
+  and ((.headBranch // "") | startswith("force-march/"))
+  and .conclusion == "success"
+  and ((.ciOk // []) | any(.conclusion == "success"));
+
+# One run of TREE_RUNS in the reasoning: the first part of rule B it misses, in the order the
+# header lists them, or that it meets them all.
+def run_said($tree):
+  "run \(.id) on \(.headBranch // "no branch") "
+  + if .treeId != $tree then "names tree \(.treeId // "none"), not this one"
+    elif .event != "workflow_dispatch" then "is a \(.event // "no") run, not a dispatch"
+    elif ((.headBranch // "") | startswith("force-march/") | not) then "is on no merge-train group branch"
+    elif .conclusion != "success" then "concluded \(.conclusion // "nothing yet")"
+    elif ((.ciOk // []) | length) == 0 then "carries no ci-ok of its own"
+    elif ((.ciOk // []) | any(.conclusion == "success") | not) then
+      "has ci-ok concluded \(.ciOk | map(.conclusion // "not finished") | join(", "))"
+    else "passed, and so did its ci-ok"
+    end;
+
+def tree_said($tree; $tree_runs):
+  if ($tree_runs | length) == 0 then
+    "no ci.yaml run was read for its tree \($tree)"
+  else
+    "for its tree \($tree), \($tree_runs | length) ci.yaml run(s) were read: \($tree_runs
+      | map(run_said($tree)) | join("; "))"
+  end;
+
 ($message | skip_marker) as $marker
 | [$runs[] | select(.headSha == $sha)] as $heads
-| (($heads | length) > 0 and ($ci_ok | any(.conclusion == "success"))) as $tested
+| (($heads | length) > 0 and ($ci_ok | any(.conclusion == "success"))) as $queue_tested
+| ($tree_runs | any(group_run_passed($tree))) as $group_tested
+| "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)); \(tree_said($tree; $tree_runs))" as $read
 | if $marker != null then
     ["log", "commit \($sha) (\($message | subject)) carries the skip marker \($marker), so no run was ever expected for it: passed over"],
     ["log", "this push's head carries a skip marker, so no run is started"]
-  elif $tested then
-    ["log", "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)): tested"],
+  elif $queue_tested then
+    ["log", "\($read): tested"],
     ["log", "this push's head was tested on the merge queue: no run is started"]
+  elif $group_tested then
+    ["log", "\($read): tested"],
+    ["log", "this push's head names the tree a merge-train group run passed: no run is started"]
   else
-    ["log", "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)): not tested"],
+    ["log", "\($read): not tested"],
     ["log", "commit \($sha) reached this branch untested, so ci.yaml is started on this branch by workflow_dispatch: that run tests the branch's tip, which contains it."],
     ["out", "dispatch \($sha)"]
   end
 | @tsv
 JQ
-rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" \
-  --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" "$program")
+rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$HEAD_TREE" \
+  --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" --argjson tree_runs "$TREE_RUNS" "$program")
 
 while IFS=$'\t' read -r kind text; do
   case $kind in
