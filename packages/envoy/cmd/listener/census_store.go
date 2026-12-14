@@ -33,8 +33,9 @@ type censusStore struct {
 	// carry its commit and its acknowledgements (drain).
 	frontier *censusFrontier
 	// floor is the floor counting (floor_count.go), which the engine runs at each of its reads of
-	// the consumer list, after the census's own classification, and whose series openOnceGranted
-	// registers beside the census's.
+	// the consumer list, after the census's own classification, and releases each time it stops
+	// holding the count (censusFrontier.atLoss), and whose series openOnceGranted registers beside
+	// the census's.
 	floor *floorCounter
 	// delivery is the listener's session delivery, whose grant to the session consumers' calls the
 	// open waits for (openOnceGranted).
@@ -120,6 +121,7 @@ func startCensusStore(relays *sessionRelays, replicas int, listInterval time.Dur
 		classify(ctx, list)
 		c.floor.tick(ctx, c.frontier.pin, list)
 	}
+	c.frontier.atLoss = c.floor.release
 	observeCensusStore(store)
 	client.AddDisconnectHook(store.Disconnected)
 	client.AddReconnectHook(censusStoreMoveHook(store, logger))
@@ -216,16 +218,19 @@ func (c *censusStore) stopCounting() {
 	c.frontier.stopPulling()
 }
 
-// drain waits, within ctx, for the census to commit and acknowledge a batch it counted before
-// the stop (censusFrontier.drain), so the listener that takes the count next counts none of it.
-// A shutdown calls it before it drains the session-consumer connection, which carries the
-// batch's acknowledgements, and before the main client's drain, which carries its commit. A nil
-// store, an edge listener's, drains nothing.
-func (c *censusStore) drain(ctx context.Context) {
+// drain waits for the census to record what it owes before the stop (censusFrontier.drain): a batch
+// it counted, committed and acknowledged, and the messages of one whose commit could not be made,
+// so the listener that takes the count next counts none of them. The wait has no deadline of its
+// own and ends once that record lands, once the census no longer holds the count, or with the
+// process. A shutdown calls it before it drains the session-consumer connection, which carries the
+// batch's acknowledgements, and before the main client's drain and the store's retirement
+// (stopWatch), which carry its commits and end the engine's context. A nil store, an edge
+// listener's, drains nothing.
+func (c *censusStore) drain() {
 	if c == nil {
 		return
 	}
-	c.frontier.drain(ctx)
+	c.frontier.drain()
 }
 
 // stopWatch retires the store for a shutdown, before the main client's drain, whose drain hook

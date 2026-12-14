@@ -541,7 +541,7 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_service_durable_floor_passed_messages_total` | listener | counter | `durable` | the committed total of stored messages, matching the durable's filter, that the advances of its acknowledgement floor passed: no count of acknowledgements ("Service durables", below) | maximum for each `durable`, never the sum |
 | `envoy_service_durable_uncounted_total` | listener | counter | `durable`; `reason`: `unread`, `bound`, `recreated`, `other` | the committed total of messages the floor counting could not count, by reason | maximum for each `durable` and `reason`, never the sum |
 | `envoy_service_durable_pending_sequences` | listener | gauge | none | the matching sequences the census holder keeps for the floor counting, at most 1,000,000 | per listener, against that bound |
-| `envoy_service_durable_ack_floor` | listener | gauge | `durable` | the lowest acknowledgement floor (`AckFloor.Stream`) among the durables of the value, from the last read of the consumer list; only the census holder serves it, and only while it holds the pin: after a pin lapses on a quiet stream, no listener serves it until the next stored message pins one | the holder's sample: no other listener serves one; a missing sample is no observation, never a zero or a durable that stopped |
+| `envoy_service_durable_ack_floor` | listener | gauge | `durable` | the lowest acknowledgement floor (`AckFloor.Stream`) among the durables of the value, from the last read of the consumer list; only the census holder serves it, and only while it holds the pin: a listener that loses its hold stops serving every sample of it at once, and after a pin lapses on a quiet stream, no listener serves it until the next stored message pins one | the holder's sample: no other listener serves one; a missing sample is no observation, never a zero or a durable that stopped |
 | `envoy_census_record_sequence_issued` | listener | gauge | none | the highest census record sequence number the process issued, each number issued before its record is written ("Census records") | per process, read with that process's lifetime below |
 | `envoy_jetstream_api_lifetime_id` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | gauge | `part`: `0`, `1`, `2`, `3` | the id of the process's lifetime as four unsigned 32-bit parts, part 0 the id's first 8 hexadecimal digits; registered once from the process's one identity (`metrics.RegisterProcessLifetime`), which the JetStream API counter bank serves beside its counters too | per process: the four parts give back the 128-bit id exactly |
 | `envoy_jetstream_api_lifetime_start_seconds` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | gauge | none | the UTC time the process's lifetime started, in Unix seconds | per process |
@@ -958,6 +958,8 @@ A listener's growth across a change of counting listener is its final total less
 `envoy_service_durable_ack_floor{durable}` is the position series: each durable's `AckFloor.Stream`, never its consumer sequence, from each paged read of the consumer list (`CONSUMER.LIST`, 256 consumers a page, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL`, 5 minutes by default).
 For the durables of one value, such as every `legion-go-<project>-wake`, it is the lowest floor, the one furthest behind.
 Only the census holder serves it, and the other listeners serve no sample.
+A listener that loses its hold of the count stops serving every sample of it at once, before its next read of the consumer list (`censusFrontier.lose`, `floorCounter.release`): at a fetch the server answers 423, at a pin check or a refused commit that finds another pinned client, and when it opens the census again.
+It keeps serving the committed totals, and the checkpoint does not change.
 
 In the fresh naming mode one logical durable can have several physical consumers at once: a candidate that `consumernames` creates before the durable's selection record publishes it, and a predecessor that is still held because its delete failed.
 The record alone says which of them is the durable.
@@ -1432,12 +1434,15 @@ A holder with nothing to read pulls again as soon as its fetch returns, since th
 Between two fetches the holder makes each read of the consumer list that is due (`censusFrontier.pullBatches`, `listTick`), and the floor counting runs at that read (`floorCounter.tick`).
 The floor counting's read of the stream may take up to one minute (`floorReadWait`), longer than the 30 s `PinnedTTL`, so a long floor read, such as the first over a long retained stream, can let the holder's pin lapse, and the lapse then runs as the paragraphs below say.
 The server pins a listener only when it delivers a message, so after a pin lapses on a quiet stream no listener holds the count until the next message is stored.
-Positions are served only while a listener holds the pin, so in that gap no listener serves `envoy_service_durable_ack_floor`, and the samples come back from the next stored message on.
+Positions are served only while a listener holds the pin, and a listener stops serving them the moment it loses its hold, so in that gap no listener serves `envoy_service_durable_ack_floor`, and the samples come back from the next stored message on.
 A reading takes a missing `envoy_service_durable_ack_floor` sample as no observation, never as a zero or as a durable that stopped.
 The floor-passed counts of the gap are not lost: the counting resumes at the next holder's first successful read of the stream and goes on over as many bounded reads as it needs ("Service durables": at most 100,000 sequences within one minute a read), and accounts for each message once, as floor passed or `uncounted`.
 A fetch with an old pin id can be answered 423, which nats.go returns as `ErrPinIDMismatch`: the holder takes it as a loss of its hold, reads the record again at its next pin gain, and neither exits nor reports a delivery failure.
 At a change of the consumer's leader the server clears the waiting pulls and the pin, keeps the pending messages, and pins the next listener it delivers to, so both listeners keep running and pulling.
-A listener stopped with `SIGTERM` stops pulling, commits and acknowledges the batch it counted, and exits, so a clean change of holder counts each message once.
+A listener stopped with `SIGTERM` stops pulling, commits and acknowledges the batch it counted, and records the messages of a batch whose commit could not be made and that the server has not delivered again, observing none of them a second time; then it exits, so a clean change of holder counts each message once (`censusFrontier.drain`, `recordObserved`).
+The stop's wait for that record is not bounded by the HTTP stop's budget and has no deadline of its own.
+It ends once the record lands; once the listener no longer holds the count by its pin rule, as after a pause longer than the pin or a move of the census consumer's leader, where the next holder counts those messages again; or when the platform kills the process.
+Where nothing fails it takes milliseconds, and the later steps of the stop share what is left of the HTTP budget.
 
 ### Each batch
 
@@ -1461,7 +1466,7 @@ The holder takes each batch in this order:
    Each message above F, and each awaited message, counts once in the histograms.
    A sequence between F and the batch's highest sequence that the batch does not hold is a hole: a message the stream removed before the census read it, since the server delivers the stream in order and an earlier holder's unacknowledged messages are on the awaited list, not above F.
    A message this listener observed in a batch it could not record, its commit refused, unanswered or not made, is not observed again by this listener when the server delivers it again.
-   The listener keeps such a message in mind until the record shows it classified, at or below F and not on the awaited list.
+   The listener keeps such a message in mind until the record shows it classified, at or below F and not on the awaited list, and a clean stop records it before the listener exits.
    A message the record holds as awaited stays in mind, so this listener commits it without observing it again.
    Where this listener proves the removal of a message it keeps in mind, as an awaited sequence or as a hole in (F, d] at its start rule, as an awaited sequence at its removal pass, or as a sequence of (F, L] at its tail rule, the commit records that message as counted, never as `uncounted`, since it is in this listener's histograms already.
    The message stays in mind until that commit lands.
@@ -1488,6 +1493,8 @@ So a change of holder counts each message once, with one bound:
 - A kill, a pause longer than the pin (a stopped process, a cut network) or a move of the census consumer's leader, while the holder holds a batch it counted and did not commit, lets the next holder count that batch again: at most 256 messages, the census's `MaxAckPending`, and no hole twice.
 
 - A kill or a leader move after the batch's commit counts nothing again.
+
+- A clean stop counts nothing again: the stopping holder records the batch it counted and any batch whose commit could not be made before it exits, unless its hold ends first.
 
 - A holder that ends after its start commit leaves its awaited list to the next holder.
 
