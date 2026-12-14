@@ -30,4 +30,4 @@
 +		keptMixedMigration = conn.Hijack()
  	}()
  	run := s.locking.ForRun()
- 	check := validatePending(fsys, func(m pgmigrate.Migration) bool { return shared[m.Version] })
+ 	check := servingPending(fsys, shared)

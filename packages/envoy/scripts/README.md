@@ -534,6 +534,10 @@ The closed-set boot holds a database writer on each of `0061` and `0062`, as the
 Its `pg_locks`/`pg_stat_activity` monitor samples every 20 ms through the first sample after health 200; a gap above 100 ms or no active build sample makes `closed-set-boot-lock` UNKNOWN.
 During each build or cleanup the backend must hold granted `8330002` and no granted `8330001`.
 `closed-set-boot-release` checks every boot backend after the last version record's 100 ms grace, and the first post-health sample without that grace, then captures every statement of another boot on the fully recorded database; that record must hold no advisory-lock statement on `8330002` in any form, and without a failure a record with no version-table statement is UNKNOWN.
+Each boot's log up to its listening line says which loader it ran: every parsing `pgmigrate.Load` logs `pgmigrate: parsed each non-transactional migration of the set` with its `dir` and `non_transactional` files, and the serving boot logs `broker: the serving boot parsed the migration set, since a file of the closed numbered set is pending`, naming that file in `migration`.
+`closed-set-boot-lock` fails unless the held boot's log holds both lines, the second naming `0061` or `0062`; `closed-set-boot-release` fails if the fully recorded boot's log holds either line, and a log holding neither shows `LoadBuilt` only beside the held boot's two lines, else it is UNKNOWN.
+`serving-boot-skips-concurrent` fails if its boot's log holds either line.
+A boot log with no listening line makes the loader clause UNKNOWN.
 The separate `closed-set-recheck` run starts a head boot after explicit migrate's held `0061` build has a progress row.
 The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or version statement while the key is held, and none after explicit migrate records `0061`.
 Explicit migrate's record must precede its unlock.
@@ -546,7 +550,7 @@ It records that `0061` indexes `oauth_access_tokens` and that the old build perm
 The statement records reuse `ciphertest/pgrelay`, including prepared and short statements and the PostgreSQL result of each try; they keep Bind parameter values only of version-table inserts.
 `runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no granted or waiting `8330002` on any session of B's application while B retries the migration-runner class.
 Runner A's held build is the timestamped fixture, not a closed-set file.
-Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key, block on the mixed key, retain it during the long unrelated build, or take it before the runner class; only the corresponding sampled or statement-recorded cause catches each control.
+Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key, block on the mixed key, retain it during the long unrelated build, take it before the runner class, read the whole set with the parsing `Load` at boot, or never switch to it for a pending closed-set file; only the corresponding sampled, statement-recorded or logged cause catches each control.
 It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.
 Its capacity case starts the broker with its audit export on against the Cloud Storage stand-in and holds every work connection with real work: the bound's grant-log pages, blocked on the audit table's lock, and a lag sample, timed to a tick with no export round, held at its wire Execute through a relay; an authenticated request must still be answered, and every page and the sample finish once let go.
 After a password-authenticated role's token changes, the first token is refused with 28P01 on the work pool's route, and each of two held new work backends mints and signs in with the changed one.

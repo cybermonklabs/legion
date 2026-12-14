@@ -67,6 +67,8 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"maintenance-mixed-key-unrelated-build.patch":      {check: "c-maintenance-prerequisite", fail: []string{"old-boot-progress-unrelated-build"}},
 	"maintenance-blocking-mixed-hold.patch":            {check: "c-maintenance-prerequisite", fail: []string{"closed-set-idle-retry"}},
 	"maintenance-boot-keeps-mixed-key.patch":           {check: "c-maintenance-prerequisite", fail: []string{"closed-set-boot-release"}},
+	"maintenance-serving-boot-always-loads.patch":      {check: "c-maintenance-prerequisite", fail: []string{"closed-set-boot-release"}},
+	"maintenance-serving-boot-never-loads.patch":       {check: "c-maintenance-prerequisite", fail: []string{"closed-set-boot-lock"}},
 	"maintenance-mixed-before-runner-class.patch":      {check: "c-maintenance-prerequisite", fail: []string{"runner-lock-order"}},
 	"maintenance-mixed-key-uncertain-unlock.patch":     {check: "c-maintenance-prerequisite", fail: []string{"migration-runner-backend-disposal"}},
 	"registry-change-serving-key.patch":                {check: "c-ci-multiprocess", fail: []string{"cross-release-lock-exclusion"}},

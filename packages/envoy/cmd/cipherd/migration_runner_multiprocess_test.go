@@ -142,14 +142,16 @@ func runnerDSN(t *testing.T, dsn, app string) string {
 }
 
 // servingBoot is what one serving boot of a probe build migrated, with its two probe files
-// pending: the transactional source file, and the concurrent-index file after it.
+// pending: the transactional source file, and the concurrent-index file after it. Loader is what
+// its log says of the loader it ran, which must stay LoadBuilt with no closed-set file pending.
 type servingBoot struct {
-	Listened        bool `json:"listened"`
-	CleanStop       bool `json:"clean_stop"`
-	SourceRecords   int  `json:"source_version_records"`
-	IndexRecords    int  `json:"index_version_records"`
-	IndexExists     bool `json:"index_relation_exists"`
-	PendingWarnings int  `json:"pending_file_warnings"`
+	Listened        bool       `json:"listened"`
+	CleanStop       bool       `json:"clean_stop"`
+	SourceRecords   int        `json:"source_version_records"`
+	IndexRecords    int        `json:"index_version_records"`
+	IndexExists     bool       `json:"index_relation_exists"`
+	PendingWarnings int        `json:"pending_file_warnings"`
+	Loader          bootLoader `json:"loader"`
 }
 
 // skipped is the serving boot's contract: it serves after applying the transactional prefix, and
@@ -186,6 +188,7 @@ func bootServingPrefix(t *testing.T, binary string) (string, approvalFixture, *p
 	}
 	got.CleanStop = boot.AwaitExit(t) == nil
 	got.PendingWarnings = len(recordsWith(boot.Log(), "broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied", nil))
+	got.Loader = readBootLoader(boot.Log())
 	db := connectToBroker(t, dsn)
 	if err := db.QueryRow(testwait.Context(t), `select count(*) filter(where version=$1), count(*) filter(where version=$2), to_regclass('maintenance_probe_index') is not null
 		from broker_schema_migrations`, int64(runnerSourceVersion), int64(runnerIndexVersion)).Scan(&got.SourceRecords, &got.IndexRecords, &got.IndexExists); err != nil {
