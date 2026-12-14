@@ -108,7 +108,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 ## Access reads before a write's locks
 
 Some writes read an access fact before their locks, and read it again under them, where the second read decides.
-Each such write has a race test in `internal/dispatch/api/access_reads_under_locks_test.go`.
+Each write that the list below names has a race test in `internal/dispatch/api/access_reads_under_locks_test.go`.
 The test changes the fact while the write waits for its lock, and sees the write refused.
 
 - A create reads its own project's visibility for a scoped caller on the pool (`projectVisibility`).
@@ -120,12 +120,32 @@ The test changes the fact while the write waits for its lock, and sees the write
 
 - A create's P0 check of a new issue with no priority under a parent runs on the pool, and again under the dependency locks (`refuseNewChildP0WithoutScope`).
 
+- A PATCH that closes an issue, from a credential without the p0 scope, and that also makes the issue's own priority 0, clears it, or moves the issue under a parent, reads on the pool what the write does to the priority the issue passes down (`refuseP0BeforeSettlement`), before the close settles the issue's documents.
+  It decides that again under the dependency locks, which every write of a priority or a parent takes first (`decidePatchP0` in `writeIssue`).
+  Any other close makes no first read.
+
 - A suggestion comment that mentions someone reads whether its issue is open on the pool (`refuseOwnerBeforeResolving`).
   It reads that again under the issue's owner lock (`lockCommentOwner`).
   A plain comment is taken on a closed issue.
 
+- An upload to an issue reads whether the issue is open on the pool, before it reads the body (`refuseUploadToAClosedIssue`, through `refuseOwnerBeforeResolving`).
+  It reads that again under the issue's owner lock (`requireOpenOwnerStatus` in `storeArtifact`).
+
 - Results retraction reads the project of the check's issue before its transaction (`projectOfRetractedCheck`, which `withinProjectScope` asks beside the result's own issue).
   In its transaction it reads the result, takes the owner lock of the check's issue, and reads that project again (`refuseRetractionOfUncoveredCheck`).
+
+- A result record reads the project of the check's issue on the pool (`resolveCheck` and `refuseUncoveredCheck` in `readResultRequest`).
+  It reads that project again under both issues' owner locks (`refuseUncoveredCheck` in `recordResultUnderOwnerLocks`).
+
+- A status change reads the project of the issue that its address names at admission (`withinProjectScope`).
+  It reads that project again under the issue's owner lock (`issueProject` in `planStatusChangeUnderLocks`).
+
+- A write of a project's controller reads the project's visibility at admission (`withinProjectScope`).
+  It asks again whether the credential covers the project, on the visibility that it reads under the project's owner lock (`storeProjectController`).
+
+The approve-only ask-answer gate reads its fact twice and has no race test, because no write can change that fact between the two reads.
+It reads the ask's kind on the pool (`askKind` in `gateApproveOnlyAskAnswer`), and checks it again under the ask's owner lock (`approveOnlyAnswerRefusal`).
+No server write changes an ask's kind; only migration `0035_drop_action_asks` ever did.
 
 The access package's writes read a project's owner only under the project's owner lock (`access.LockForAccessWrite`, `access.ReadOwner`).
 No route calls them yet.
@@ -136,8 +156,8 @@ That read never decides what the write writes.
 `store.RecordMachineLoginRevocation` takes the approval lock itself without waiting, and refuses with `store.ErrMachineLoginApprovalInFlight` while another transaction holds it.
 So a read that went stale costs one lock taken for nothing, or one refusal, and no wrong record.
 
-The project that a request's address names is read once.
-`withinProjectScope` (`internal/dispatch/api/project_scope.go`) reads it as the request's admission read.
+For each scoped write that the list above does not name, `withinProjectScope` (`internal/dispatch/api/project_scope.go`) is the only read of the project that the request's address names.
+It is the request's admission read.
 A request admitted before a change of its project's visibility is ordered before that change, as an authorization at admission is.
 A second read under the project's owner lock would make each scoped write wait on every writer of its project.
 

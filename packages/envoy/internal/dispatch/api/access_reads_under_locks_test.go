@@ -297,3 +297,147 @@ func TestACommentIsRefusedWhenItsIssueClosesBetweenItsTwoReads(t *testing.T) {
 		t.Fatalf("%s holds %d comments (%v), want none", issue, count, err)
 	}
 }
+
+// A close that clears the issue's own priority: refuseP0BeforeSettlement reads what the close does
+// to the issue's priority on the pool, before the close settles the issue's documents, and
+// decidePatchP0 decides again under the dependency locks that every write of a priority or a parent
+// takes first (writeIssue), so a parent that becomes P0 meanwhile refuses a caller with no p0
+// scope. A close that names neither the priority nor the parent makes no first read, so this one
+// clears the priority.
+func TestACloseIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	parent := rig.issueIn(t, "BETA", "Parent that turns P0")
+	child := createdIssue(t, "create a child with a priority of its own", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BETA", "title": "Child closed with its priority cleared", "parent": parent, "priority": 2, "spec": "# Spec", "force": true,
+	})).Key
+
+	hold := holdDependencyLock(t, rig, "BETA")
+	answered, backend := rig.asBeta(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "done", "priority": nil})
+	requireQueuedBehind(t, hold, backend, answered, "the close of "+child)
+	if _, err := hold.Tx.Exec(context.Background(), `update issues set priority = 0 where key = $1`, parent); err != nil {
+		t.Fatalf("make %s P0: %v", parent, err)
+	}
+	if err := hold.Tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit %s's priority: %v", parent, err)
+	}
+	requireRefusedAs(t, "a close whose clear makes the issue P0 under the dependency locks",
+		awaitAnswer(t, answered, "the close of "+child), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+	var status string
+	var priority *int
+	var parentKey *string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select status, priority, parent_key from issues where key = $1`, child).Scan(&status, &priority, &parentKey); err != nil {
+		t.Fatalf("read %s: %v", child, err)
+	}
+	if status == "done" || priority == nil || *priority != 2 || parentKey == nil || *parentKey != parent {
+		t.Fatalf("the refused close left %s at status %s, priority %v, parent %v; want it open at priority 2 under %s", child, status, priority, parentKey, parent)
+	}
+}
+
+// A result on another project's check: the check's project is read on the pool (resolveCheck,
+// refuseUncoveredCheck in readResultRequest), and again under both issues' owner locks
+// (recordResultUnderOwnerLocks), so a check whose project turned private while the record waited
+// answers as a check that does not exist.
+func TestAResultIsRefusedWhenItsCheckIsUncoveredBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	approved := rig.issueIn(t, "ALPHA", "Another project's approved issue")
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+approved, "verification.md", twoChecks)
+	under := createdIssue(t, "create a BETA issue under ALPHA's", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BETA", "title": "Records on another project's check", "parent": approved, "force": true,
+	})).Key
+
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: approved + "'s owner lock"}, store.IssueOwner(approved))
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v1/issues/"+under+"/results", resultBody("k1", "pass", newHeadCommit, nil))
+	requireQueuedBehind(t, hold, backend, answered, "the result on "+approved+"'s check")
+	makePrivate(t, hold.Tx, "ALPHA")
+	requireRefusedAs(t, "a result whose check's project turned private under its owner lock",
+		awaitAnswer(t, answered, "the result on "+approved+"'s check"), http.StatusBadRequest, "UNKNOWN_CHECK")
+	var count int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from check_results where check_issue_key = $1`, approved).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("%s's checks hold %d results (%v), want none", approved, count, err)
+	}
+}
+
+// A status change of another project's issue: the route's admission read (withinProjectScope)
+// reads the issue's project on the pool, and the change reads it again under the issue's owner
+// lock (planStatusChangeUnderLocks), so an issue whose project turned private while the change
+// waited answers as an issue that does not exist.
+func TestAStatusChangeIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	issue := rig.issueIn(t, "ALPHA", "Another project's issue whose status changes")
+	var before string
+	var seq int64
+	if err := rig.database.Pool.QueryRow(context.Background(), `select status, last_seq from issues where key = $1`, issue).Scan(&before, &seq); err != nil {
+		t.Fatalf("read %s: %v", issue, err)
+	}
+
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v1/issues/"+issue+"/status-change", map[string]any{"status": "in_progress"})
+	requireQueuedBehind(t, hold, backend, answered, "the status change of "+issue)
+	makePrivate(t, hold.Tx, "ALPHA")
+	requireRefusedAs(t, "a status change whose issue's project turned private under its owner lock",
+		awaitAnswer(t, answered, "the status change of "+issue), http.StatusForbidden, "PROJECT_SCOPE")
+	var after string
+	var seqAfter int64
+	if err := rig.database.Pool.QueryRow(context.Background(), `select status, last_seq from issues where key = $1`, issue).Scan(&after, &seqAfter); err != nil {
+		t.Fatalf("read %s: %v", issue, err)
+	}
+	if after != before || seqAfter != seq {
+		t.Fatalf("the refused status change left %s at status %s and sequence %d, want %s and %d", issue, after, seqAfter, before, seq)
+	}
+}
+
+// A controller write on another project: the route's admission read (withinProjectScope) reads
+// the project's visibility on the pool, and storeProjectController asks again whether the
+// credential covers the project, on the visibility it reads under the project's owner lock, so a
+// project that turned private while the write waited refuses it.
+func TestAProjectControllerWriteIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	daemon := liveDaemonToken(rig.caller.jkt)
+	daemon.Session, daemon.Projects = "legion-daemon:ALPHA", []string{"ALPHA"}
+	rig.broker.Says("daemon-ALPHA", daemon)
+	requireTaken(t, "publish ALPHA's controller", rig.serve(rig.caller.presenting(t, http.MethodPut, controllerAPIPath("ALPHA"), "daemon-ALPHA",
+		map[string]any{"session": "alpha-controller", "revision": 1})), http.StatusOK)
+
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "ALPHA's owner lock"}, store.ProjectOwner("ALPHA"))
+	answered, backend := rig.asBeta(t, http.MethodPut, controllerAPIPath("ALPHA"), map[string]any{"session": nil})
+	requireQueuedBehind(t, hold, backend, answered, "the clear of ALPHA's controller")
+	makePrivate(t, hold.Tx, "ALPHA")
+	requireRefusedAs(t, "a controller write whose project turned private under its owner lock",
+		awaitAnswer(t, answered, "the clear of ALPHA's controller"), http.StatusForbidden, "PROJECT_SCOPE")
+	var session *string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select session from project_controllers where project_key = 'ALPHA'`).Scan(&session); err != nil {
+		t.Fatalf("read ALPHA's controller: %v", err)
+	}
+	if session == nil || *session != "alpha-controller" {
+		t.Fatalf("the refused clear left ALPHA's controller %v, want alpha-controller", session)
+	}
+}
+
+// An upload to an issue: whether the issue is open is read on the pool before the body is read
+// (refuseUploadToAClosedIssue, through refuseOwnerBeforeResolving), and again under the issue's
+// owner lock (requireOpenOwnerStatus in storeArtifact), so an issue that closed while the upload
+// waited refuses it.
+func TestAnUploadIsRefusedWhenItsIssueClosesBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	issue := rig.issueIn(t, "BETA", "Open issue that closes during an upload")
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{"name": "late.md", "content": "# Late"})
+	requireQueuedBehind(t, hold, backend, answered, "the upload to "+issue)
+	if _, err := hold.Tx.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = $1`, issue); err != nil {
+		t.Fatalf("close %s: %v", issue, err)
+	}
+	if err := hold.Tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit %s's close: %v", issue, err)
+	}
+	requireRefusedAs(t, "an upload whose issue closed under its owner lock",
+		awaitAnswer(t, answered, "the upload to "+issue), http.StatusConflict, "ISSUE_CLOSED")
+	var count int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from artifacts where issue_key = $1 and name = 'late.md'`, issue).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("%s holds %d documents named late.md (%v), want none", issue, count, err)
+	}
+}
