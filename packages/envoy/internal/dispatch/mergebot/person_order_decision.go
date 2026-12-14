@@ -86,7 +86,7 @@ func (b *Bot) readPersonOrders(ctx context.Context, repo string, seen evaluated)
 		}
 		covered, err := personOrderHeadCovered(ctx, repo, seen.snapshot.BaseSHA, o.Head, head, worker, b.Tokens)
 		if err != nil {
-			r.Reason = "head proof was unreadable: " + err.Error()
+			r.Reason, r.ProofUnread = "head proof was unreadable: "+err.Error(), true
 			continue
 		}
 		if !covered {

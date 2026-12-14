@@ -47,6 +47,9 @@ type PersonOrderResult struct {
 	AnswerEventID int64
 	Order         PersonOrder
 	Reason        string
+	// ProofUnread is that the order would decide its pull request but whether it covers the
+	// current head could not be read: no fact against the pull request, so a recheck waits.
+	ProofUnread bool
 }
 
 type PersonOrderJournal struct {

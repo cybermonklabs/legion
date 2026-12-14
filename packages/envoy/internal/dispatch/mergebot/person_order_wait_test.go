@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,11 +11,13 @@ import (
 )
 
 // orderStoreFailing fails the person-order read (readErr) or, after a read of one candidate that
-// is no order, the journal write that records it. Any other store call panics: nothing else may
+// is no order, the journal write that records it. With order it answers one valid Next of #1 at
+// another head than the member's and journals it. Any other store call panics: nothing else may
 // be asked.
 type orderStoreFailing struct {
 	BotStore
 	readErr bool
+	order   bool
 	reads   int
 }
 
@@ -23,10 +26,21 @@ func (f *orderStoreFailing) PersonOrderCandidates(context.Context) ([]PersonOrde
 	if f.readErr {
 		return nil, errors.New("asks unreadable")
 	}
+	if f.order {
+		return []PersonOrderCandidate{{
+			AskID: "ask", IssueKey: "TEST-1", Question: PersonOrderQuestionPrefix + "cybermonklabs/legion#1 at " + strings.Repeat("a", 40),
+			Options:  []string{string(PersonOrderNext), string(PersonOrderAtRank), string(PersonOrderKeepHold)},
+			Answered: true, Selected: []string{string(PersonOrderNext)}, AnsweredAt: time.Now(), AnswerEventID: 1,
+			ProvenPerson: true, ApproveScope: true,
+		}}, nil
+	}
 	return []PersonOrderCandidate{{}}, nil
 }
 
 func (f *orderStoreFailing) RecordPersonOrder(context.Context, PersonOrderJournal) error {
+	if f.order {
+		return nil
+	}
 	return errors.New("journal unwritable")
 }
 
@@ -74,6 +88,22 @@ func TestAnUnreadPersonOrderLeavesTheStagingAndTheLandingWaiting(t *testing.T) {
 				t.Fatalf("read person orders %d times, want once at the conclusion and once before entry", orders.reads)
 			}
 		})
+	}
+}
+
+// An order whose head proof cannot be read (the member's head is not the ordered head, and the
+// worker that proves its new commits only merge the base cannot answer) is no fact against the
+// member either: both rechecks wait for the next step rather than end the staging or fail the
+// landing.
+func TestAnUnreadOrderHeadProofLeavesTheStagingAndTheLandingWaiting(t *testing.T) {
+	t.Parallel()
+	b, orders, s := orderWaitBot(true, false)
+	orders.order = true
+	if ready, judged := b.stagingReadyAtConclusion(t.Context(), s); ready || judged {
+		t.Fatalf("staging conclusion = ready %t judged %t, want a wait for the next step", ready, judged)
+	}
+	if err := b.landingMemberReady(t.Context(), s, b.latest[s.Repo], s.Members[0], false); !errors.Is(err, errLandingWaits) {
+		t.Fatalf("landing recheck = %v, want a wait for the next step", err)
 	}
 }
 
