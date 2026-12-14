@@ -34,7 +34,7 @@ cluster=legion-controller-exchange-$$
 pg=$cluster-postgres
 driver=$cluster-driver
 test_name=TestControllerOnlyExchangeLive
-base=${CONTROLLER_EXCHANGE_BASE:-2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b}
+base=${CONTROLLER_EXCHANGE_BASE:-9e78cb990a2efe948a5a6f99921e11fcb0d1f243}
 # The store's image: the pinned Postgres the repository's CI tests against, with pg_textsearch
 # preloaded, since Dispatch's migrations create that extension.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7

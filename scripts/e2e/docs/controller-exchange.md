@@ -30,7 +30,8 @@ Do not run it in a Legion issue pod or an ordinary build Job.
 `LEGION_E2E_KIND` may name an installed kind binary; otherwise the shared harness installs its pinned release under the run's scratch directory.
 `LEGION_E2E_IMAGE` may name a worker image by digest; otherwise the harness resolves the checkout head's published image.
 For before-merge evidence, use the image of that same head.
-`CONTROLLER_EXCHANGE_BASE` defaults to `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b`, the main revision the source port starts from.
+`CONTROLLER_EXCHANGE_BASE` defaults to `9e78cb990a2efe948a5a6f99921e11fcb0d1f243`, the main revision this change is built on.
+The base daemon starts on the head's worker image, and its boot gate takes only a plugin of its own daemon API contract, so the base must speak the same contract as the head.
 Changing that input changes the base being compared and must be recorded with the result.
 
 The script copies build inputs, installs binaries and places Go caches, home directories, private files and work under `TMPDIR`.
