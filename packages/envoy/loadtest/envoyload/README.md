@@ -538,6 +538,7 @@ An idempotent successful delete of an already-absent session is not another sess
 At the step's end, its entry in `phases` stores the whole `registration_transcripts` and `recipient_transcripts` once.
 These are the registration answers and frames of every session in that step's record period, including sessions no event touches.
 Each registration transcript also holds what its request named: `RequestRecorded`, `SentAt`, `Plugin`, `PluginVersion`, `ClientInstanceID` and `ResumePresent`; a transcript with no `RequestRecorded` comes from a record written before they were kept.
+A session's own keep-alive registration also holds `KeepAlive: true` and `KeepAliveLagMS`, how many milliseconds after the keep-alive came due its request was sent, a registration pause it waited out included; a registration of any other kind holds neither.
 The period begins before the step's preparation and ends at its end snapshot, after the settle when the step completes; it includes no records from the previous step.
 Registration and session-lifecycle comparisons read the whole-run ledger below, so registrations between a phase's snapshot and the next period's reset remain included.
 Delivery comparisons read the phase transcripts, never an event's session-scoped copy.
@@ -551,7 +552,12 @@ The same seed gives the same carried population, since each step's sessions are 
 A step that drops a held role and keeps its holder is refused, since only a stop hands a role back.
 A step that drops a session that holds a role is refused too, since the workload's record of the roles does not follow a stop's hand-back.
 The run's end closes every session's connection and stops none: it hands back no role and deletes no session, since the cluster ends with the Job.
-Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so the schedule's registrations alone make `registrations_per_s`.
+Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so a session its schedule registers on time sends none and the schedule's registrations alone make `registrations_per_s`.
+That holds while 1.5 intervals are at most the listener's live window less one plugin heartbeat, 300 − 90 = 210 seconds, both read from `internal/contracts` (`SessionLiveWindow`, which the listener's `ENVOY_SESSION_LIVE_WINDOW` default is, and `SessionHeartbeat`, generated from the plugin's `SESSION_HEARTBEAT_MS`).
+Past that bound, as in a phase that multiplies `live_sessions` alone, the session sends the plugin's heartbeat every 90 seconds instead, as a real session does, and stays live through a missed one.
+So the one-times profile's keep-alive, about 148 seconds, stays, and the two-times and ten-times `live_sessions` phases send the heartbeat.
+A keep-alive names the topics the session follows when it is sent, as the plugin's heartbeat does, so it changes no consumer filter.
+Each phase's `offered` counts the keep-alives of its window in `keep_alives_per_s`, apart from `registrations_per_s` ("The axes and their measures").
 
 ## The event catalogue
 
@@ -745,7 +751,7 @@ The view (`DriverView`) gives:
   Only a run that selects an observer other than `core` keeps them; the observer user holds no subscription on the relay subjects, since the send route reads a relay subject no subscription holds as a stopped session.
   The record also holds the session driver's whole-run `Ledger` (`DriverLedger`): each session, its plugin and plugin version, each listener span from an accepted registration until its next accepted registration at another listener or a confirmed `deleted:true`, and each role span until its accepted hand-back, confirmed delete or another session's accepted claim.
   Its `Registrations` and `Stops` retain every request across phase-record resets.
-  Each registration records `RequestRecorded`, `SentAt`, `Plugin`, `PluginVersion`, `ClientInstanceID` and `ResumePresent` from the actual request, with its answer time and status.
+  Each registration records `RequestRecorded`, `SentAt`, `Plugin`, `PluginVersion`, `ClientInstanceID` and `ResumePresent` from the actual request, with its answer time and status, and a keep-alive also `KeepAlive` and `KeepAliveLagMS` ("The session driver").
   A cancelled request whose admission is unknown stays recorded with status 0.
   And it holds each send to a role the run made, in the order sent (`RoleSends`, each a `DriverRoleSend`): the role, the path `publish` (a publish to `notifications.role.<role>`, the one route by which the run sends to a role), the caller class and caller as `cmd/listener/census_series.go` classes the credential (`shared_token` for the run's bearer, with the source session the request names), the listener generation that answered, when, and the answer's status.
   And it holds each gap of the sessions' own NATS connections since the first step began (`ConnectionGaps`, JSON `connection_gaps`, each a `ConnectionGap` as `$defs.connection_gap` of `testdata/results-v1.schema.json` names it), as each connection's own nats.go handlers report it, through wrappers that still call every handler the workload's connect set: each slow consumer with its session, its subscription's subject and its time, and each disconnect, with its error (none for a close, the driver's own among them), and reconnect, with its session and time; nats.go reports a subscription's slow consumer once until it catches up, so the record also gives each open relay subscription's dropped messages, read when the record is read (`SubscriptionDrops`, JSON `subscription_drops`, each a `SubscriptionDrop`, `$defs.subscription_drop`).
@@ -926,6 +932,9 @@ The run measures each axis from the harness's own record over a phase's steady w
 | `webhook_deliveries_per_s` | deliveries a second by route and event | deliveries a second by route and event |
 | `burst` | stored messages in the busiest minute | the stored messages of the busiest minute |
 | `question_map_per_s` | requests a second | question-map requests a second |
+
+`phases[].offered.keep_alives_per_s` is no axis: it is the sessions' own keep-alive registrations a second over the same window ("The session driver").
+`registrations_per_s` and `topics_per_session` leave them out, so they measure the profile's axes, and the two rates together count every registration of the run's sessions answered in the window.
 
 Each axis scales alone: the resolver keeps every axis independent of the others.
 A multiplier of 2 on a distribution axis doubles each value, so its mean doubles and its shape stays.

@@ -998,7 +998,7 @@
       "items": { "$ref": "#/$defs/frame_transcript" }
     },
     "registration_transcript": {
-      "$comment": "RegistrationTranscript's existing serialized Go member names; no snake-case translation. Topics may be nil.",
+      "$comment": "RegistrationTranscript's existing serialized Go member names; no snake-case translation. Topics may be nil. KeepAlive marks a session's own keep-alive registration, and KeepAliveLagMS is how many milliseconds after that keep-alive came due its request was sent; a registration of any other kind holds neither.",
       "type": "object",
       "required": [
         "SessionID",
@@ -1030,7 +1030,9 @@
         "Plugin": { "type": "string" },
         "PluginVersion": { "type": "string" },
         "ClientInstanceID": { "type": "string" },
-        "ResumePresent": { "type": "boolean" }
+        "ResumePresent": { "type": "boolean" },
+        "KeepAlive": { "type": "boolean" },
+        "KeepAliveLagMS": { "type": "number", "minimum": 0 }
       }
     },
     "frame_transcript": {
@@ -1116,7 +1118,7 @@
       }
     },
     "offered": {
-      "$comment": "The measure of each profile axis over the phase's steady window, from the ramp's end to the phase's end, taken from the harness's own record and never from a program's metric.",
+      "$comment": "The measure of each profile axis over the phase's steady window, from the ramp's end to the phase's end, taken from the harness's own record and never from a program's metric. keep_alives_per_s is no axis: it is the sessions' own keep-alive registrations a second over the same window, which registrations_per_s and topics_per_session leave out.",
       "type": "object",
       "required": [
         "live_sessions",
@@ -1129,7 +1131,8 @@
         "role_sends_per_s",
         "webhook_deliveries_per_s",
         "burst",
-        "question_map_per_s"
+        "question_map_per_s",
+        "keep_alives_per_s"
       ],
       "properties": {
         "live_sessions": { "type": "number" },
@@ -1152,7 +1155,8 @@
           "additionalProperties": { "$ref": "#/$defs/rates_by_name" }
         },
         "burst": { "$ref": "#/$defs/count" },
-        "question_map_per_s": { "type": "number" }
+        "question_map_per_s": { "type": "number" },
+        "keep_alives_per_s": { "type": "number", "minimum": 0 }
       }
     },
     "counts": {

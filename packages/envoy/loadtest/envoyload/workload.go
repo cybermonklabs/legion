@@ -3010,14 +3010,24 @@ type stepSessions struct {
 }
 
 // keepAliveInterval is how long a session whose schedule registers it every interval goes with no
-// registration before it registers on its own. The schedule's registrations are the profile's
-// registrations_per_s; the session's own registration only keeps it live where the schedule leaves
-// a gap, between steps and during the settle, and is sent only after 1.5 intervals with no
-// registration, so it never doubles the scheduled rate. An interval of 0 stays 0: the driver's
-// DefaultRegistrationInterval.
+// registration before it registers on its own (registerEvery). The schedule's registrations are the
+// profile's registrations_per_s; the session's own registration keeps it live where the schedule
+// leaves a gap, between steps, during a step's preparation and during the settle. It is sent after
+// 1.5 intervals with no registration, so a session its schedule registers on time sends none, while
+// that is at most keepAliveBound. Past it, as where a phase multiplies live_sessions apart from
+// registrations_per_s, the session sends the plugin's heartbeat every DefaultRegistrationInterval
+// instead, as a real session does, and so stays live through a missed one. An interval of 0 stays
+// 0: the driver's DefaultRegistrationInterval.
 func keepAliveInterval(interval time.Duration) time.Duration {
-	return interval * 3 / 2
+	if keep := interval * 3 / 2; keep <= keepAliveBound {
+		return keep
+	}
+	return DefaultRegistrationInterval
 }
+
+// keepAliveBound is the listener's live window less one plugin heartbeat. contracts.SessionLiveWindow
+// is the value session.LiveWindow, the listener's ENVOY_SESSION_LIVE_WINDOW default, is defined as.
+const keepAliveBound = contracts.SessionLiveWindow - DefaultRegistrationInterval
 
 // StartSession starts spec's session, on the listener its number places it on, as the plugin
 // knobs.session_plugins offers at that number, with the keep-alive interval of its schedule's
@@ -3289,6 +3299,10 @@ func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, registration := range all[s.registrations:] {
+		if registration.KeepAlive {
+			s.work.tracker.RecordKeepAlive(registration.At)
+			continue
+		}
 		s.work.tracker.RecordRegistration(registration.At, len(registration.Topics))
 	}
 	s.registrations = len(all)
