@@ -81,7 +81,7 @@ func (r *issueListRowV2) targets(leading ...any) []any {
 }
 
 func (r *issueListRowV2) resolve() (issueListItemV2, error) {
-	summary, err := r.issueSummaryRow.resolve()
+	summary, err := r.issueSummaryRow.resolveWith(nil)
 	if err != nil {
 		return issueListItemV2{}, err
 	}
@@ -588,7 +588,7 @@ func issueKeyedSummaryTerms(chain string) string {
 		) cu on true
 		left join ` + prioritystore.AdvancesLiveJoin + `
 		group by c.start
-	), ` + issueComponentsChainOf(chain) + `, comp_owner as (
+	), ` + refs.IssueComponentChainOn(chain) + `, comp_owner as (
 		select distinct on (c.start collate "C") c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c
 		cross join lateral (
@@ -712,7 +712,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`, issueListOrder, limit, offset)
 	columns := "(select count(*) from filtered) as total, listed.in_page,\n\t       " +
-		issueSummaryColumns(issueAdvancesColumns) + ",\n\t       " + issueLastEventIDColumn("i")
+		issueSummaryColumns(issueAdvancesColumns, listingValuesWalked) + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from listed
@@ -876,7 +876,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 	), subjects as (
 		select key from page
 	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
-	select ` + issueSummaryColumns(issueAdvancesColumns) + `,
+	select ` + issueSummaryColumns(issueAdvancesColumns, listingValuesWalked) + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `

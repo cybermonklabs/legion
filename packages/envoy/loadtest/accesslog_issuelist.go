@@ -220,10 +220,13 @@ type percentiles struct {
 	P50, P95, P99 int64
 }
 
-// percentilesOf sorts values and reads their percentiles.
+// percentilesOf sorts values and reads their percentiles, each 0 for no value.
 func percentilesOf(values []int64) percentiles {
+	if len(values) == 0 {
+		return percentiles{}
+	}
 	slices.Sort(values)
-	return percentiles{N: len(values), P50: nearestRank(values, 0.50), P95: nearestRank(values, 0.95), P99: nearestRank(values, 0.99)}
+	return percentiles{N: len(values), P50: nearestRank(values, 50), P95: nearestRank(values, 95), P99: nearestRank(values, 99)}
 }
 
 // cell writes the percentiles as one cell of the report, "-" for no value.

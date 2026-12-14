@@ -7,6 +7,7 @@
 // listener's interests, the step before its flush, so the flush is waiting when the close lands.
 import { expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { settled } from "@legion/test-fixtures/wait"
 import { nkeys } from "nats"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 import { waitFor } from "./channel-session-harness"
@@ -51,17 +52,10 @@ const HOSTS: readonly Host[] = [
 const CLOSED = "envoy-channel: the NATS connection closed for good (Authorization Violation)"
 const GAVE_UP = "envoy-channel: gave up opening a new NATS connection"
 
-/** The start of the stderr line of an outage that leaves the session nothing, up to its why. */
 const nothingLine = INBOUND_UNAVAILABLE_LINES.no_relay.line("\u0000")
 const RECEIVES_NOTHING = nothingLine.slice(0, nothingLine.indexOf("\u0000"))
-/** The stderr line of a session that receives again after such an outage. */
 const RECEIVES_AGAIN = INBOUND_RESTORED_LINES.no_relay.line
 
-/**
- * `host`'s server signing in with an nkey seed, whose start's flush is left waiting: the hub
- * stops answering PINGs as the start reads the listener's interests, and resolves once the flush
- * is out.
- */
 async function startWithPendingFlush(host: Host): Promise<ReopenServer> {
   const seed = new TextDecoder().decode(nkeys.createUser().getSeed())
   const interests = `/v1/interests/${host.sessionId}`
@@ -93,8 +87,6 @@ async function startWithPendingFlush(host: Host): Promise<ReopenServer> {
   }
 }
 
-/** Waits for `condition` up to `waitMs`, failing at once, naming the server's end, if the server
- *  exits first. */
 function whileRunning(
   run: ReopenServer,
   what: string,
@@ -121,7 +113,6 @@ for (const host of HOSTS) {
       const run = await startWithPendingFlush(host)
       const { broker, stderr } = run
       try {
-        // Closed for good, and the hub refuses each dial after it for a while.
         broker.refuseConnects = true
         await broker.closeClients()
         await whileRunning(
@@ -158,7 +149,6 @@ for (const host of HOSTS) {
         expect(run.deliveries.at(-1)).toMatchObject({ consumer: true })
         expect(count(stderr(), RECEIVES_AGAIN)).toBe(0)
         expect(count(stderr(), RECEIVES_NOTHING)).toBe(0)
-        // The process keeps running: a heartbeat later it has not exited, and failed nothing.
         const registered = run.deliveries.length
         await whileRunning(run, "a heartbeat after the registration", async () => {
           return run.deliveries.length > registered
@@ -206,12 +196,32 @@ for (const host of HOSTS) {
           async () =>
             stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
         )
-        // The next heartbeat's dial reaches the hub, which withholds its INFO: the dial is in
-        // flight when the stop lands.
+        // The hub turns from refusing each dial to holding the next one. A dial it greeted while it
+        // refused can have its CONNECT on the way as it turns. Were refusals lifted first, that
+        // CONNECT would be admitted, and with PINGs unanswered (`startWithPendingFlush`) its
+        // handshake would wait out the dial's own timeout (`NATS_DIAL_TIMEOUT_MS`, 10 s) before the
+        // held dial came. So the hub holds first, and stops refusing only once no dial it greeted is
+        // left open. The row turns as the hub greets a dial, before that dial's CONNECT can arrive,
+        // so each run meets that dial.
+        const greetedAt = broker.connections
+        await settled(
+          "a dial the hub greets while it refuses",
+          broker.until(() => broker.connections > greetedAt),
+        )
         const acceptedAt = broker.connections
-        broker.refuseConnects = false
         broker.holdNext()
+        await whileRunning(
+          run,
+          "each dial the hub greeted refused and closed",
+          async () => broker.liveConnections === broker.heldConnections,
+        )
+        broker.refuseConnects = false
         await whileRunning(run, "a replacement dial in flight", async () => {
+          if (broker.liveConnections > broker.heldConnections) {
+            throw new Error(
+              `a dial the hub does not hold is open after it stopped refusing: its CONNECT is admitted, so the stop would meet that dial's handshake rather than the held dial: ${run.state()}`,
+            )
+          }
           return broker.connections > acceptedAt
         })
 
@@ -225,9 +235,7 @@ for (const host of HOSTS) {
         if (exited !== "still running") await run.stderrEnded
         expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
         expect(stderr()).not.toContain("channel server failed")
-        // Nothing was registered with a relay: the session never had a live connection.
         expect(run.sessions).toEqual([])
-        // The dial in flight answers now, to nobody: the process that made it is gone.
         broker.release()
         await waitFor(
           async () => broker.liveConnections === 0,

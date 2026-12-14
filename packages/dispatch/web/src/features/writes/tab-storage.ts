@@ -27,8 +27,8 @@ export type ShapeOf<S> = S extends Shape<infer T> ? T : never;
  *  shapes fits. */
 export const shape = {
   // `T[]`, not `readonly T[]`: `Array.isArray` proves a real array, and a kept record whose shape
-  // is checked against a request body the route table types (`CarriedBlockIds`) needs the mutable
-  // one — `readonly T[]` does not fit it, while `T[]` fits both.
+  // is checked against a request body the route table types (a kept edit's carried `blocks`) needs
+  // the mutable one — `readonly T[]` does not fit it, while `T[]` fits both.
   array:
     <T>(item: Shape<T>): Shape<T[]> =>
     (value): value is T[] =>

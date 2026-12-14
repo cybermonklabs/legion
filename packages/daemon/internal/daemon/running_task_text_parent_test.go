@@ -111,7 +111,7 @@ func addDoneChildForParentTesting(r *ownerStepsRig) {
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the Dispatch mirror to hold "+child.Key+" as a done child of "+r.key, func() bool {
 		var done bool
 		if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			children, err := r.records.DispatchChildren(ctx, tx, r.cfg.Project, []string{r.key})
+			children, err := r.records.DispatchChildren(ctx, tx, []string{r.key})
 			if err != nil {
 				return err
 			}

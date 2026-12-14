@@ -24,7 +24,7 @@ var appendWrittenIssueColumns = []string{"last_seq", "last_event_at", "last_even
 // keys through them, across every project and within one, and INFRA-7641's key statement reads
 // them too. The planner reads a page through an index only where the index's key is the
 // statement's order, so each index's key columns, as PostgreSQL deparses them (pg_get_indexdef),
-// are compared with the order the listing writes: the `case` issueStatusOrderSQL() writes,
+// are compared with the order the listing writes: the `case` issueStatusCase holds,
 // deparsed from an index of the test's own (deparsedIssueStatusCase), then rank, created_at and
 // key, with project_key first in the project's index. A status added to model.IssueStatuses
 // without a migration that builds the indexes again fails here, naming each index, rather than
@@ -83,7 +83,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 				t.Fatalf("read the columns of %s: %v", want.index, err)
 			}
 			if keys := columns[:keyCount]; !slices.Equal(keys, want.keys) {
-				t.Errorf("%s's key columns are\n%s\nwant\n%s\nthe `case` issueStatusOrderSQL() writes from model.IssueStatuses, then rank, created_at and key: a status added to model.IssueStatuses needs a migration that builds %s again",
+				t.Errorf("%s's key columns are\n%s\nwant\n%s\nthe `case` issueStatusCase holds from model.IssueStatuses, then rank, created_at and key: a status added to model.IssueStatuses needs a migration that builds %s again",
 					want.index, strings.Join(keys, ", "), strings.Join(want.keys, ", "), want.index)
 			}
 			if include := columns[keyCount:]; !slices.Equal(include, want.include) {
@@ -112,7 +112,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	}
 }
 
-// deparsedIssueStatusCase is the `case` issueStatusOrderSQL() writes, as PostgreSQL deparses it in
+// deparsedIssueStatusCase is the `case` issueStatusCase holds, as PostgreSQL deparses it in
 // an index's key (pg_get_indexdef of the column): the text an index of issues on that expression
 // shows. It builds such an index in a transaction it rolls back, on a temporary table named i, the
 // listing's alias of issues, with issues' own columns (`like issues`), so the `case`, which names
@@ -127,7 +127,7 @@ func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{
 		`create temporary table i (like issues)`,
-		`create index list_order_status_case on i ((` + issueStatusOrderSQL() + `))`,
+		`create index list_order_status_case on i ((` + issueStatusCase + `))`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -135,7 +135,7 @@ func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 	}
 	var deparsed string
 	if err := tx.QueryRow(ctx, `select pg_get_indexdef('list_order_status_case'::regclass, 1, true)`).Scan(&deparsed); err != nil {
-		t.Fatalf("deparse the expression issueStatusOrderSQL() writes: %v", err)
+		t.Fatalf("deparse the expression issueStatusCase holds: %v", err)
 	}
 	return deparsed
 }

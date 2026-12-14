@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // resumeSend is one send the bound-send tests' listener answered: the key, the session and the
@@ -61,7 +62,7 @@ func startResumeListener(t *testing.T) *resumeListener {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.server.Close)
+	testcleanup.Add(t, listener.server.Close)
 	return listener
 }
 

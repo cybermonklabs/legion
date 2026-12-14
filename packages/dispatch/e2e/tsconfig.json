@@ -1,0 +1,21 @@
+{
+  // The browser tests and their harness: every .ts and .tsx file under e2e/. It references the
+  // three programs of web/, whose files it imports by relative path.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "../.tsbuild/e2e"
+  },
+  // A composite program refuses an imported source or JSON file it does not list (TS6307), so
+  // the JSON fixtures the rows import are root files. No `exclude`: tsc's default one leaves out
+  // e2e/node_modules, which the install of the e2e workspace writes, and an `exclude` written
+  // here would replace that default, so it would have to name node_modules itself.
+  "include": ["**/*.ts", "**/*.tsx", "__tests__/fixtures/**/*.json"],
+  "references": [
+    { "path": "../web/tsconfig.app.json" },
+    { "path": "../web/tsconfig.test.json" },
+    { "path": "../web/tsconfig.scripts.json" }
+  ]
+}

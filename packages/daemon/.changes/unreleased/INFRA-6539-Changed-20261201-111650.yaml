@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    A run that starts on this release walks its task's steps, then the merge: the pass of the task's
+    last step (the owner's sign-off on the default steps) moves the issue into `merging`, starts the
+    merger, and gives the implementer the retro as a task of no phase beside it, which the run's
+    record opens as the retro after a close is. The merge and the close wait for no retro, the retro
+    moves no work back, and a parent held for the issues beneath it is held before its merge and its
+    retro, which its release starts together. When the merger sends the work back, the open retro
+    ends stopped, with the cause `return` and no rating: a report of it after the return is
+    refused `RETRO_NOT_OPEN`, and the next pass of the last step starts the merger alone. A run
+    that started before this release keeps the retro before the merge to its end: the migration
+    20261201090000_run_retro_beside_merge adds `run_retros.retro_beside_merge`, false on every row
+    it finds, and lets `run_retros.ended_by` hold `return`. The completion route takes the
+    retro's report while its issue stands in `merging` or is held from it, with a commit and a
+    handoff record or without them (contract entry 20261201105125, retro-beside-merge).
+time: 2026-12-01T11:16:50.053806914Z
+custom:
+    Issue: INFRA-6539

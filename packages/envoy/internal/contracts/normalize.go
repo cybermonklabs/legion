@@ -40,8 +40,27 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
+// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
+// (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
+// their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
+// of a branch, whose one job calls main's copy of it. GithubEnvelopes relays a run of either
+// whatever pull requests it names, and Dispatch's reader of such a run (package delivery's
+// CIResults) holds a run to these two paths.
+const (
+	CIResultsPath     = ".github/workflows/ci-results.yaml"
+	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
+)
+
+// GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
+// publishes them, and none for a delivery it publishes nowhere.
+//
+// A workflow_run that names a pull request is published nowhere, since the pull request's checks
+// settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
+// a CI-results run from its workflow_run event, and a push run of a branch that an open pull
+// request of the repository's own has as its head names that pull request.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
-	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 {
+	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
+		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
 		return nil
 	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
@@ -136,6 +155,15 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	return item, true
 }
 
+// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
+// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
+// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
+// completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
+// intake reads are told by one test.
+func IsCIResultsPath(path string) bool {
+	return path == CIResultsPath || path == CIResultsPushPath
+}
+
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
 // built from (cistore.Key). It is here rather than in cistore so that a writer of the CI store
 // (Dispatch's CI reconcile) can speak to it through an interface without importing the store.
@@ -150,13 +178,18 @@ type CIHead struct {
 // until Dispatch's CI reconcile has read it from GitHub; the KV revision of the request as the
 // reconcile read it, which its answer carries back (cistore.Writer.MarkVerified); the settlement
 // episode it asks for, the generation of the claim it was written for, which every rewrite of one
-// episode shares; and the identity of the bucket's stream the revision is of (its creation time in
-// Unix nanoseconds), since a revision compares only with revisions of the same stream.
+// episode shares; the identity of the bucket's stream the revision is of (its creation time in
+// Unix nanoseconds), since a revision compares only with revisions of the same stream; and the ID
+// of the claim the request was written for, which binds it to one incarnation of the head's
+// record, since a record deleted and created again gets a new claim ID. ClaimID is empty for a
+// request that names none, as a listener that mints no claim ID writes, and such a request is
+// never retired (cistore.Writer.RetireVerify).
 type CIVerifyRequest struct {
 	Head     CIHead
 	Revision uint64
 	Episode  uint64
 	Stream   int64
+	ClaimID  string
 }
 
 // CIReadRequest is one read request of the CI store: a head whose record the listener holds on a
@@ -439,6 +472,11 @@ func GithubStatusObservation(object map[string]any, owner, repo, number, sha str
 
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
 const LegionVerdictCheck = "legion-verdict"
+
+// MergeWindowCheck is the check run Dispatch's merge window posts on a pull request's head with its
+// verdict (mergewindow.CheckRunName). The listener's CI store (cistore) names it too, to tell the
+// window's own run, posted by the window's App, from the CI runs of the head.
+const MergeWindowCheck = "merge-window"
 
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
 // created it, against the verdict App's id.
@@ -1185,8 +1223,10 @@ func githubPayload(event string, body map[string]any) string {
 			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
 		}
 	case "merge_group":
-		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window; its other
-		// actions are published nowhere.
+		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window and the merge
+		// queue's webhook cancel; its other actions are published nowhere. A destroyed group carries
+		// GitHub's reason (dequeued, invalidated or merged); GitHub sends none with checks_requested,
+		// and payloadJSON drops the empty value.
 		if action != "checks_requested" && action != "destroyed" {
 			return ""
 		}
@@ -1198,6 +1238,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_ref": nestedString(body, "merge_group", "head_ref"),
 			"base_sha": nestedString(body, "merge_group", "base_sha"),
 			"base_ref": nestedString(body, "merge_group", "base_ref"),
+			"reason":   nestedString(body, "reason"),
 		}
 	case "issues":
 		issueBody := nestedString(body, "issue", "body")

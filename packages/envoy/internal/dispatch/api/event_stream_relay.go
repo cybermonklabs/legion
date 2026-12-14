@@ -13,8 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -40,11 +42,16 @@ const (
 	// eventRelayGapMin and eventRelayGapMax bound the fallback re-read a generation schedules
 	// while a gap stands open above the safe horizon held by an older transaction
 	// (events.GapHeld): it first waits eventRelayGapMin, doubles the wait up to eventRelayGapMax
-	// while the horizon stays where it was, and starts again from eventRelayGapMin each time the
-	// horizon moves. The transaction holding the gap is an event write whose commit notifies,
-	// and that notification reads at once; the fallback is for one that ends without notifying (an
-	// event write that rolls back, or one that only updated events), which nothing else would
-	// announce. It runs only while a gap is open.
+	// while the horizon stays where it was (eventGapBackoff), and starts again from
+	// eventRelayGapMin each time the horizon moves. The transaction holding the gap is an event
+	// write whose commit notifies, and that notification reads at once; the fallback is for one
+	// that ends without notifying (an event write that rolls back, or one that only updated
+	// events), which nothing else would announce. It runs only while a gap is open.
+	// eventRelayGapMin is how soon a generation re-reads a gap whose write ended without
+	// notifying just after the read that found it held, so such a write holds its events back
+	// about 10 ms; eventRelayGapMax bounds what a gap held open costs, one observation of the
+	// horizon every 250 ms for as long as its write stays open, and how late past such a write's
+	// end the generation publishes what it held back.
 	eventRelayGapMin = 10 * time.Millisecond
 	eventRelayGapMax = 250 * time.Millisecond
 )
@@ -100,30 +107,35 @@ var gapRereadNow = func() <-chan time.Time {
 // needs (see eventGapReread): none for no gap; at once for a gap only the read's own observation
 // holds, when the horizon moved or the gap is new; otherwise the fallback, from its first delay
 // when the horizon moved or the gap was not held before, else after the last delay doubled up to
-// eventRelayGapMax.
+// eventRelayGapMax (eventGapBackoff).
 func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
 	g.stop()
 	if gap == events.GapNone {
 		g.wait, g.held, g.eager = 0, false, false
 		return
 	}
-	first := g.first
-	if first == 0 {
-		first = eventRelayGapMin
-	}
+	backoff := eventGapBackoff(g.first)
 	moved := g.wait == 0 || safe != g.safe
 	g.safe = safe
 	if gap == events.GapUnproven && moved {
-		g.now, g.wait, g.held, g.eager = true, first, false, true
+		g.now, g.wait, g.held, g.eager = true, backoff.Next(0), false, true
 		return
 	}
 	if moved || !g.held {
-		g.wait, g.eager = first, true
+		g.wait, g.eager = backoff.Next(0), true
 	} else {
-		g.wait, g.eager = min(2*g.wait, max(eventRelayGapMax, first)), false
+		g.wait, g.eager = backoff.Next(g.wait), false
 	}
 	g.held = true
 	g.timer = cmp.Or[clock.Clock](g.clock, clock.Real()).NewTimer(g.wait)
+}
+
+// eventGapBackoff is the schedule of a held gap's fallback re-read, read by the delay it last used
+// (Next): first, the fallback's first delay (eventGapReread.first, zero for eventRelayGapMin),
+// doubling up to eventRelayGapMax, or standing at first when first is the longer (a Backoff reads a
+// Cap below its Base as the Base).
+func eventGapBackoff(first time.Duration) retry.Backoff {
+	return retry.Backoff{Base: cmp.Or(first, eventRelayGapMin), Cap: eventRelayGapMax}
 }
 
 // stop drops the scheduled re-read, if any; a stopped one delivers nothing on due afterwards.
@@ -205,17 +217,16 @@ type eventStreamRelay struct {
 	// a read the relay's own goroutine makes and then read the relay's published cursor or timers.
 	afterRead func(safe int64, gap events.Gap)
 
-	// running counts every generation's goroutines. Add runs under mu and only while closed is
-	// false, so no Add can follow the Wait in wait.
-	running sync.WaitGroup
+	// running counts every generation's goroutines, and refuses once wait has stopped it, so no
+	// generation starts after. subscribe counts a generation's two under mu, the lock wait stops it
+	// under, so a start still finishing has either counted them by then or starts none.
+	running duty.Work
 
-	// mu guards closed, starting, startsRead, generation, and the running generation's cursor and
+	// mu guards starting, startsRead, generation, and the running generation's cursor and
 	// subscriber count. It is held across publishing a page and moving the cursor over it, and
 	// across a new subscription and its read of that cursor (subscribe), so the cursor a
 	// subscriber reads covers exactly the events published before its subscription existed.
 	mu sync.Mutex
-	// closed is set by wait: the lifetime has ended and no generation starts again.
-	closed bool
 	// starting is open while one caller runs a generation's first cursor read, which runs without
 	// mu so that no other caller's subscribe waits on the database while holding it: that read
 	// waits for a safe horizon, which any open event write of this database can hold back.
@@ -306,7 +317,7 @@ type relaySubscription struct {
 func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubscription, error) {
 	for {
 		r.mu.Lock()
-		if r.closed || r.lifetime.Err() != nil {
+		if r.running.Stopped() || r.lifetime.Err() != nil {
 			r.mu.Unlock()
 			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
 		}
@@ -340,7 +351,7 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 			r.mu.Unlock()
 			return relaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
-		if r.closed || r.lifetime.Err() != nil {
+		if r.lifetime.Err() != nil || !r.running.Begin(2) {
 			r.mu.Unlock()
 			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
 		}
@@ -372,7 +383,7 @@ func (r *eventStreamRelay) joinLocked(g *relayGeneration, buffer int) relaySubsc
 }
 
 // startLocked runs a new generation's listener and read loop from the cursor its start read, with
-// mu held.
+// mu held and both goroutines already counted in running (subscribe's Begin(2)).
 func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayGeneration {
 	runCtx, stop := context.WithCancel(r.lifetime)
 	g := &relayGeneration{
@@ -397,20 +408,20 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}
-	r.running.Add(2)
 	go func() { defer r.running.Done(); listener.Run(runCtx) }()
 	go func() { defer r.running.Done(); r.run(runCtx, g) }()
 	r.generation = g
 	return g
 }
 
-// wait marks the relay closed, so no generation starts again, then returns once every
+// wait stops the relay's count, so no generation starts again, then returns once every
 // generation's goroutines have. It is called after the lifetime ended, which ends them all. It
-// takes mu once before its Wait, so a start still finishing has either counted its goroutines by
-// then or will see the relay closed and start none (subscribe).
+// stops the count under mu, so a start still finishing has either counted its goroutines by then
+// or will find the count stopped and start none (subscribe), and waits after releasing mu, which a
+// generation's read loop takes to publish and a subscription's cancel takes to leave.
 func (r *eventStreamRelay) wait() {
 	r.mu.Lock()
-	r.closed = true
+	r.running.Stop()
 	r.mu.Unlock()
 	r.running.Wait()
 }
@@ -439,7 +450,8 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // run publishes what each wake announced, until ctx ends. A wake waits the coalescing window
 // before its read, unless a gap is open and the read is the one that can close it (eager); a
 // notification arriving during a read leaves the one signal the channel holds, which becomes
-// exactly one more read after it.
+// exactly one more read after it. A read that fails is read again eventRelayRetry later. The
+// window and that retry wait on the relay's clock (eventStreamRelay.clock).
 //
 // A read that leaves a gap open above the horizon (an observed id the horizon does not yet cover)
 // schedules a re-read of its own on the horizon's cadence (eventGapReread): at once when its own
@@ -870,16 +882,4 @@ func lastEventThrough(ctx context.Context, q queryer, through int64) (int64, tim
 		return 0, time.Time{}, nil
 	}
 	return id, at, err
-}
-
-// waitFor waits for d, or until ctx ends; false means ctx ended.
-func waitFor(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }

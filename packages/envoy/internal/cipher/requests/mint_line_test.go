@@ -39,7 +39,9 @@ func sha256Hex(token string) string {
 // pod can tell, by its hash, which grant it was minted for. A github-app release behind the proxy
 // writes one line for each installation's token, naming its slot and account and the App it was
 // minted as; a github-app profile of one account that releases a bare token writes one line of the
-// value slot, naming that account and the repositories of it the mint asked for; an
+// value slot, naming that account and the repositories of it the mint asked for; a github-app
+// profile of value app writes one line of the value slot naming the App alone, since the App's
+// JSON Web Token has no account, repository or permission, whatever the profile names; an
 // anthropic-federation release writes one line naming the service account it was minted as. Each
 // line names the enrollment, the grant, the secret, the way and the type, and its sha256 is the
 // hex SHA-256 of the token. No line holds a token: the whole captured log is searched for each,
@@ -52,6 +54,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		adaToken       = "ghs_" + "AdaInstallationTokenMinted00002"
 		bareToken      = "ghs_" + "AdaBareTokenOfOneRepository0003"
 		anthropicToken = "sk-ant-oat01-" + "FederationTokenMinted000004"
+		appJWT         = "eyJ" + "AppJSONWebTokenMinted0000000005"
 		appID          = "123456"                                          // policytest.TypeValue's github-app value
 		serviceAccount = "robot-1@acme-deployment.iam.gserviceaccount.com" // policytest.TypeValue's anthropic-federation value
 	)
@@ -59,6 +62,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	file := policytest.KindsFile(
 		`{"name": "APP_KEY", "proxy": "example", `+github+`}`,
 		`{"name": "APP_ADA_TOKEN", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/widgets"], "permissions": {"metadata": "read"}, "value": "token"}}`,
+		`{"name": "APP_JWT", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
 		`{"name": "FEDERATION_KEY", "proxy": "anthropic"}`,
 	)
 	m, enr, key := newAirlockFixture(t, file)
@@ -73,6 +77,9 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub != nil && req.GitHub.Value == githubname.ValueToken {
 				return secrets.Minted{Value: bareToken}, nil
+			}
+			if req.GitHub != nil && req.GitHub.Value == githubname.ValueApp {
+				return secrets.Minted{Value: appJWT}, nil
 			}
 			return secrets.Minted{Value: `{"installations":{` +
 				`"Acme":{"installation_id":41,"token":"` + acmeToken + `","expires_at":"2100-01-01T00:00:00Z"},` +
@@ -96,6 +103,10 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	if release, err := m.Values(t.Context(), apps, enr, ReleaseCall{}); err != nil || release.Airlock == nil || release.Values["APP_ADA_TOKEN"] != bareToken {
 		t.Fatalf("Values(APP_KEY, APP_ADA_TOKEN, SECOND_TOKEN) = %+v, %v; want APP_KEY behind the proxy and APP_ADA_TOKEN's bare token handed over", release, err)
 	}
+	_, jwt := grantOf(t, m, enr, key, "read the App", "APP_JWT")
+	if release, err := m.Values(t.Context(), jwt, enr, ReleaseCall{}); err != nil || release.Airlock == nil {
+		t.Fatalf("Values(APP_JWT) = %+v, %v; want it released behind the github kind", release, err)
+	}
 	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the organization's keys", "FEDERATION_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(FEDERATION_KEY) = %+v, %v; want a pending request", pending, err)
@@ -115,6 +126,8 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			"slot": SlotGitHubPrefix + "ada", "app": appID, "account": "ada", "permissions": "metadata:read", "sha256": sha256Hex(adaToken)},
 		bareToken: {"enrollment": enr, "grant": apps, "secret": "APP_ADA_TOKEN", "way": "mint", "type": policy.TypeGitHubApp,
 			"slot": SlotValue, "app": appID, "account": "ada", "repositories": "ada/widgets", "permissions": "metadata:read", "sha256": sha256Hex(bareToken)},
+		appJWT: {"enrollment": enr, "grant": jwt, "secret": "APP_JWT", "way": "mint", "type": policy.TypeGitHubApp,
+			"slot": SlotValue, "app": appID, "sha256": sha256Hex(appJWT)},
 		anthropicToken: {"enrollment": enr, "grant": decided.GrantID, "secret": "FEDERATION_KEY", "way": "mint", "type": policy.TypeAnthropicFederation,
 			"slot": SlotValue, "account": serviceAccount, "sha256": sha256Hex(anthropicToken)},
 	}

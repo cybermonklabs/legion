@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A document room that this server holds now keeps one rendering of its document's current
+  version. The first read of a version through the blocks, the text with its blocks and token, or
+  a block's path builds it, and every later read of that version takes it, so a second read
+  renders nothing and a block path read walks no tree, also when the cold reads' cache has
+  evicted the document. An edit of the document's blocks replaces the rendering at its next read;
+  an edit of the margin alone does not. Replacing many blocks that stand apart, every other block
+  changing type, now costs work in proportion to the document's blocks. The server builds with
+  `github.com/cybermonklabs/ygo` `v1.55.1-legion.8`, whose search markers for an XML type's
+  children give that cost, and which also gives a read of the live document under its lock, a
+  note of each commit and a speculative local transaction.
+time: 2026-12-02T18:00:00Z
+custom:
+    Issue: INFRA-7451

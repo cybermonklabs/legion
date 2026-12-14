@@ -8,6 +8,10 @@
 # — so a fix to the loopback guard or to the reset lands in one place. Each proof keeps its own
 # header, its own ports, its own seed and its own cases.
 #
+# Each build presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
+# Envoy, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
+# identity refuses every send before it calls the listener.
+#
 # Sourced, never run. It sources lib/rig.sh and lib/run-verdict.sh itself, so a proof sources this
 # alone. Before it does, the caller sets what lib/rig.sh asks of it —
 #   root           the checkout
@@ -281,7 +285,10 @@ two_builds_identity() {
 start_server() {
   local name=$1 binary=$2 port=$3
   shift 3
-  start_process "$name" env -i \
+  # The settings are this shell's and reach the server through the environment
+  # (start_with_settings), so the database password and the agent token are in no process's
+  # arguments, which every user of the machine reads while it runs.
+  start_with_settings "$name" \
     PATH="$PATH" \
     TMPDIR="$work" \
     HOME=/nonexistent \
@@ -299,7 +306,8 @@ start_server() {
     DISPATCH_PORT="$port" \
     DISPATCH_SERVER_URL="http://127.0.0.1:$port" \
     DISPATCH_WEB_DIST="$work/web-dist" \
+    ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     ENVOY_URL="http://127.0.0.1:$envoy_port" \
     "$@" \
-    "$binary"
+    -- "$binary"
 }

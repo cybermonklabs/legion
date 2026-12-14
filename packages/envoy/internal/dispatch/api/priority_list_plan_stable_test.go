@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // What R3 of dispatch://INFRA-5609 holds a listing request to: no more than twice the shared
@@ -62,7 +63,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open %s: %v", benchtime.DatabaseURLEnv, err)
 		}
-		t.Cleanup(bench.Pool.Close)
+		testcleanup.Add(t, bench.Pool.Close)
 		var project string
 		var issues, open int
 		if err := bench.Pool.QueryRow(context.Background(), `
@@ -76,8 +77,10 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 			planStableRequest{"the largest project's list with moves", bench, "/api/v1/issues?project=" + project + "&moved=true"})
 	}
 	t.Logf("%s; seed: %s", corpus.String(), seed)
-	requests = append(requests, planStableRequest{"the priorities page's parked list", corpus.database,
-		"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
+	requests = append(requests, planStableRequest{"the priorities page's parked list as the page sends it", corpus.database,
+		"/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true"},
+		planStableRequest{"the priorities page's parked list", corpus.database,
+			"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
 		planStableRequest{"the priorities page's parked list on /api/v2", corpus.database,
 			"/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
 		planStableRequest{"a priority's pinned issues of two projects on /api/v2", corpus.database,

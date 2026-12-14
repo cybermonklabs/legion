@@ -19,7 +19,7 @@
 -- at 35,004 issues the planner kept the index-only scan up to 24.6% and left it from 29.9%. With
 -- these settings on issues, an autovacuum ran within 46 s, and the index-only scan came back.
 --
--- Locks and pre-deploy census. ALTER TABLE ... SET of an autovacuum storage parameter takes SHARE
+-- Locks. ALTER TABLE ... SET of an autovacuum storage parameter takes SHARE
 -- UPDATE EXCLUSIVE on the table (PostgreSQL 18's ALTER TABLE, "SET ( storage_parameter ... )",
 -- https://www.postgresql.org/docs/18/sql-altertable.html#SQL-ALTERTABLE-DESC-SET-STORAGE-PARAMETER).
 -- That lock conflicts with no lock that a read or a write of the table's rows takes (ACCESS SHARE,
@@ -28,11 +28,9 @@
 -- runner's first lock (pgmigrate.Exec) takes the same lock on issues before this statement runs.
 -- Where the runner takes none (its login holds none of UPDATE, DELETE or TRUNCATE on issues), the
 -- `set local lock_timeout` bounds the statement's own wait at half a second, as
--- 20261204112800_priority_members_recompute_ancestors bounds its own. The statement writes the
+-- 20261214010117_priority_members_recompute_ancestors bounds its own. The statement writes the
 -- table's pg_class row alone: it reads, refuses and rewrites no row of issues, and autovacuum reads
--- the settings the next time it considers the table. So its census answers 0. The census's
--- catalog-only kinds do not include this form of ALTER TABLE, so the census holds issues to its
--- table-size limit (pgmigrate.CensusTableLimit).
+-- the settings the next time it considers the table.
 set local lock_timeout = '500ms';
 
 alter table issues set (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 100);

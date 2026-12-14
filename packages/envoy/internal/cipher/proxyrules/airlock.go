@@ -423,6 +423,16 @@ func prefixOK(prefix, path string) bool {
 	return len(path) == len(prefix) || strings.HasSuffix(prefix, "/") || path[len(prefix)] == '/'
 }
 
+// PathUnder reports whether r's decoded path equals prefix or is under it at a slash boundary.
+// It rejects ambiguous paths and method overrides even when the kind and profile have no allow.
+func PathUnder(prefix string, r *Request) bool {
+	return prefixOK(prefix, r.Path) &&
+		!hasDotSegment(r.Path) && !hasEmptySegment(r.Path) &&
+		!hasEncodedSlash(r.RawPath) && !hasBackslash(r.RawPath) &&
+		!hasDotSegmentParameter(r.Path) && !hasDoubleEncoding(r.Path) &&
+		!hasMethodOverride(r) && !hasMethodOverrideParameter(r.Query)
+}
+
 // Covers reports whether old covers row by the conservative cover rule, which may refuse a row
 // old does cover and never accepts one it does not: an old list that is missing (nil) covers
 // every row; otherwise a row of old of the same method covers it when the row's prefix equals the

@@ -25,11 +25,10 @@
 --
 -- Each project key a trigger writes is the issue's own, read from issues by the issue's key.
 --
--- Only create function and create trigger statements, the triggers on events alone, so the
--- pre-deploy census exempts the migration from its table-size limit (internal/pgmigrate/exempt.go):
--- neither statement reads an existing row of events. The rows of the events stored before the
--- triggers are written outside migrations by store.FillIssueLastEventIDs at boot, before the
--- server listens.
+-- Only create function and create trigger statements, the triggers on events alone: neither
+-- statement reads an existing row of events. The rows of the events stored before the triggers
+-- are written outside migrations by store.FillIssueLastEventIDs at boot, before the server
+-- listens.
 create function events_issue_last_event_insert() returns trigger language plpgsql as $$
 begin
   insert into issue_last_event as l (key, project_key, last_event_id)

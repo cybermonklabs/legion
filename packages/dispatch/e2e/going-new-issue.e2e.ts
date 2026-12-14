@@ -1,3 +1,5 @@
+/** @stack real the bar creates an issue and the row re-reads what the server stored, its messages
+ *  and its results */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import {
   createIssue,

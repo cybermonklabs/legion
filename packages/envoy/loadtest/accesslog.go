@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -26,7 +25,6 @@ const (
 	limitP99Ms        = 1000
 	limitFaultsPer    = 1000
 	limitServedShare  = 0.95
-	slowRequestMs     = 1000
 	statusFaultLowest = 500
 )
 
@@ -220,16 +218,6 @@ type routeReport struct {
 	Refused   int      `json:"refused_4xx"`
 	Left      int      `json:"client_left_499"`
 	Failures  []string `json:"failures,omitempty"`
-}
-
-// nearestRank is the q quantile of sorted by nearest rank: the value at rank ceil(q·n), counted
-// from one. Zero for no value.
-func nearestRank(sorted []int64, q float64) int64 {
-	if len(sorted) == 0 {
-		return 0
-	}
-	rank := int(math.Ceil(q * float64(len(sorted))))
-	return sorted[min(max(rank, 1), len(sorted))-1]
 }
 
 // reportRoute is the row of route from its lines, every one of which is the route's.

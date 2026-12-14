@@ -492,8 +492,9 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 // TestAStreamedListingReadsTheListOnce proves R6's first term (c-stream's fifth term) over
 // Scale(7558) and Scale(75580): every statement the streamed listing sends, run under
 // EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds (the cursor's declared statement standing
-// for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged listIssuesQuery;
-// the offset-pages control (listIssuesPageQuery at 250/page) exceeds 1.2x.
+// for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged walking text
+// (listingTextsV1.walk.unpaged); the offset-pages control (listingTextsV1.walk.paged at 250/page)
+// exceeds 1.2x.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
@@ -579,20 +580,20 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				t.Fatalf("no DECLARE listing statement found in trace")
 			}
 
-			baseBuffers := explainBuffers(listIssuesQuery, listArgs)
+			baseBuffers := explainBuffers(listingTextsV1.walk.unpaged, listArgs)
 			ratio := streamBuffers / baseBuffers
 			t.Logf("Scale(%d): stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, streamBuffers, baseBuffers, ratio)
 			if ratio > 1.2 {
 				t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
 			}
 
-			// Control at 7,558: offset pages of listIssuesPageQuery at 250/page must exceed 1.2x.
+			// Control at 7,558: offset pages of listingTextsV1.walk.paged at 250/page must exceed 1.2x.
 			if n == 7558 {
 				var offsetBuffers float64
 				const pageSize = 250
 				for offset := 0; offset < n; offset += pageSize {
 					pageArgs := append(slices.Clone(listArgs), pageSize, offset)
-					offsetBuffers += explainBuffers(listIssuesPageQuery, pageArgs)
+					offsetBuffers += explainBuffers(listingTextsV1.walk.paged, pageArgs)
 				}
 				controlRatio := offsetBuffers / baseBuffers
 				t.Logf("Scale(%d) control (offset pages of %d): %.0f buffers vs base %.0f (%.2fx)", n, pageSize, offsetBuffers, baseBuffers, controlRatio)

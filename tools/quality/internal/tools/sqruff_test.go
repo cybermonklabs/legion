@@ -1,7 +1,5 @@
 package tools
 
-//ci:reads .sqruff TestIntegrationSqruff lints with the root configuration under ../../../..
-
 import (
 	"context"
 	"errors"
@@ -131,7 +129,7 @@ func TestSqruffAlwaysPassesParsingErrors(t *testing.T) {
 	sqruffUnreadable(t, err, "alter.sql:1 Unparsable section")
 
 	for _, docker := range []bool{true, false} {
-		_, args := sqruffCommand(docker, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"alter.sql"})
+		args := sqruffCommand(docker, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"alter.sql"})
 		lint := sqruffIndex(args, "lint")
 		if lint < 0 || sqruffIndex(args[lint:], "--parsing-errors") < 0 {
 			t.Errorf("docker %v: the arguments %q do not pass --parsing-errors to lint", docker, args)
@@ -142,7 +140,7 @@ func TestSqruffAlwaysPassesParsingErrors(t *testing.T) {
 func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
 	files := []string{"a[1] b.sql", "ä.sql", "-a.sql"}
 	for _, docker := range []bool{true, false} {
-		_, args := sqruffCommand(docker, SqruffImage, "/tree", "/cfg-copy/.sqruff", files)
+		args := sqruffCommand(docker, SqruffImage, "/tree", "/cfg-copy/.sqruff", files)
 		want := append([]string{"--"}, files...)
 		if len(args) < len(want) || !reflect.DeepEqual(args[len(args)-len(want):], want) {
 			t.Errorf("docker %v: the arguments %q do not end with -- and then each path as one argument", docker, args)
@@ -169,25 +167,25 @@ func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
 }
 
 func TestSqruffCommandRunsTheImageOrTheBinary(t *testing.T) {
-	name, args := sqruffCommand(true, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"db/a.sql"})
-	want := []string{"run", "--rm", "--mount", "type=bind,src=/tree,dst=/repo", "--mount", "type=bind,src=/cfg-copy,dst=/cfg", "-w", "/repo", SqruffImage,
+	args := sqruffCommand(true, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"db/a.sql"})
+	want := []string{"--mount", "type=bind,src=/tree,dst=/repo", "--mount", "type=bind,src=/cfg-copy,dst=/cfg", "-w", "/repo", SqruffImage,
 		"--ignore-local-config", "--config", "/cfg/.sqruff", "lint", "--parsing-errors", "--format", "json", "--", "db/a.sql"}
-	if name != "docker" || !reflect.DeepEqual(args, want) {
-		t.Errorf("docker: %s %q, want docker %q", name, args, want)
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("docker: %q, want %q", args, want)
 	}
-	name, args = sqruffCommand(false, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"db/a.sql"})
+	args = sqruffCommand(false, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"db/a.sql"})
 	want = []string{"--ignore-local-config", "--config", "/cfg-copy/.sqruff", "lint", "--parsing-errors", "--format", "json", "--", "db/a.sql"}
-	if name != "sqruff" || !reflect.DeepEqual(args, want) {
-		t.Errorf("binary: %s %q, want sqruff %q", name, args, want)
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("binary: %q, want %q", args, want)
 	}
 
-	name, args = sqruffVersionCommand(true, SqruffImage)
-	if want := []string{"run", "--rm", SqruffImage, "--version"}; name != "docker" || !reflect.DeepEqual(args, want) {
-		t.Errorf("docker version: %s %q, want docker %q", name, args, want)
+	args = sqruffVersionCommand(true, SqruffImage)
+	if want := []string{SqruffImage, "--version"}; !reflect.DeepEqual(args, want) {
+		t.Errorf("docker version: %q, want %q", args, want)
 	}
-	name, args = sqruffVersionCommand(false, SqruffImage)
-	if want := []string{"--version"}; name != "sqruff" || !reflect.DeepEqual(args, want) {
-		t.Errorf("binary version: %s %q, want sqruff %q", name, args, want)
+	args = sqruffVersionCommand(false, SqruffImage)
+	if want := []string{"--version"}; !reflect.DeepEqual(args, want) {
+		t.Errorf("binary version: %q, want %q", args, want)
 	}
 }
 

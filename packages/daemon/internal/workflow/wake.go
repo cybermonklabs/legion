@@ -50,15 +50,16 @@ import (
 // one project and reaches Postgres through an interface here as it does through record.Store.
 //
 // A wake is taken whole by TakePodWake: the resume recorded against the release the wake ends,
-// or against the pause that holds it, which the role's one open resume refuses a second of, and
-// the woken role's backstop cancelled. The store owns that order, and this package never writes a
+// or against the pause that holds it, which the claim's one open resume refuses a second of, and
+// the woken role's backstop cancelled where the woken claim is its worker (store.OwnsBackstop). The store owns that order, and this package never writes a
 // part of it.
 type Pods interface {
 	// RecordListenerReady stamps when the Envoy listener last said it is alive and reporting,
 	// which is the whole of R7's gate.
 	RecordListenerReady(ctx context.Context, tx pgx.Tx, at time.Time) error
-	// ReleasedClaimOfRole is the released claim of issue's role, and whether there is one.
-	ReleasedClaimOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (supervise.Claim, bool, error)
+	// ReleasedClaimOfToken is the released claim of issue whose token is token, and whether there
+	// is one.
+	ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (supervise.Claim, bool, error)
 	// ClaimByToken and ClaimBySession are the claim a listener's report names, by the role token a
 	// message was published to and by the session one was sent to, or that follows the topic one
 	// was published on, in whatever state it is. Every daemon reads the report and only the one
@@ -76,7 +77,7 @@ type Pods interface {
 	// no phase and waits for no slot, such as the start a cancelled release queues for each claim
 	// it suspended or the start a wake queues. The outbox resumes the role when that row runs, so
 	// the role is already coming back (store.PodRecords.StartQueued).
-	StartQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, generation uint64) (bool, error)
+	StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error)
 	// MarkMessage marks the claim token for an Envoy message that has waited since at, and
 	// answers the mark it wrote, or else the mark that stands once it has: the earliest of the
 	// marks the role has taken no turn since, and the zero time for a claim that takes none. A mark
@@ -88,7 +89,7 @@ type Pods interface {
 	// the take, which the resume records as the wake's time (wakeReleased). pause is the project
 	// pause that holds the wake, 0 for none: a held wake records its pause and pairs with no
 	// release (decision 15 of dispatch://INFRA-3759).
-	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, kind string, at time.Time, pause int64) (bool, error)
+	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, kind string, at time.Time, pause int64) (bool, error)
 	// PauseOfWake is which pause holds a wake of the claim token, issue's role, by the store's one
 	// rule of it (store's PodRecords.PauseOfWake), and which pause stopped the claim. mark is the
 	// pause that held the outbox row the wake is taken for, which a wake of this package, taken
@@ -100,7 +101,7 @@ type Pods interface {
 	// has gone away: a release of the issue recorded since that wake was taken, or one whose
 	// teardown gave up on its record after it. It answers whether it closed a row and, where it
 	// did, the issue's newest recorded release, which is 0 where it closed none.
-	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (newest int64, closed bool, err error)
+	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (newest int64, closed bool, err error)
 	// FirePodBackstop marks the backstop fired and answers whether this call fired it.
 	FirePodBackstop(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
 	// PodBackstopArmedAt is when the open backstop id was armed, and whether it is open. The
@@ -122,13 +123,15 @@ type Pods interface {
 	// cutover's repair reads it to pass over a merger something will still wake
 	// (cutoverMergerRepair).
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (bool, error)
-	// WaitsForItsSlot is whether issue owes a worker a start of its current phase and generation
-	// that waits for its admission slot while no slot of the issue stands
-	// (record.SuperviseRequest.NeedsSlot, which the outbox holds back until the slot comes): such
-	// an issue waits in the admission line, and the slot's start is what brings its worker back,
-	// so its backstop wakes no one (podBackstopDue). An older such start brings no one back, since
+	// SlotWaitingStarts is every start issue owes a worker that waits for its admission slot while
+	// no slot of the issue stands (record.SuperviseRequest.NeedsSlot, which the outbox holds back
+	// until the slot comes), each with the role, phase and run it was queued for, judged by
+	// nothing. Which of them is the issue's current work is record.Issue.HoldsQueued's to say, on
+	// the start's run, which podBackstopDue asks of each: an issue that owes one waits in the
+	// admission line, and the slot's start is what brings its worker back, so its backstop wakes no
+	// one. An older such start, or one of a step the task has left, brings no one back, since
 	// admission finishes it without acting, so it silences no backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	SlotWaitingStarts(ctx context.Context, tx pgx.Tx, issue string) ([]store.WaitingStart, error)
 	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
 	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
@@ -139,14 +142,15 @@ type Pods interface {
 	ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, armed, due time.Time) error
 }
 
-// wakeRow is the outbox row a wake writes: a `start` of the woken role at the issue's current
-// generation, naming no phase, carrying the task that says why the pod came back. It is the same
-// row a phase start writes, which is the point — the outbox's start executor already resumes a
-// suspended claim by rule (RequestRuleResume) and already delivers the row's task once the
-// relaunched agent is ready. A wake taken while a release of the pod still runs, after that
-// release recorded the role's claim as `released`, does not cancel the release: its row waits for
-// the release's teardown (record's outboxInOrder), so the role starts once, in the pod that comes
-// back (store.IssueRelease). Naming no phase keeps the row out of every phase
+// wakeRow is the outbox row a wake writes: a `start` of the woken role at the generation a start of
+// that role serves (record.Issue.GenerationOf: the tree's run for a root's architect, the issue's
+// own generation for every other role), naming no phase, carrying the task that says why the pod
+// came back. It is the same row a phase start writes, which is the point — the outbox's start
+// executor already resumes a suspended claim by rule (RequestRuleResume) and already delivers the
+// row's task once the relaunched agent is ready. A wake taken while a release of the pod still
+// runs, after that release recorded the role's claim as `released`, does not cancel the release:
+// its row waits for the release's teardown (record's outboxInOrder), so the role starts once, in
+// the pod that comes back (store.IssueRelease). Naming no phase keeps the row out of every phase
 // fence: the issue's phase may move between the wake and the relaunch, and the wake's task is
 // never the phase's work. It is queued as every worker's task is (queuedRow), so a woken reviewer
 // of an issue in reviewing is told the entry of its round too (WakeTask says why).
@@ -160,7 +164,7 @@ type Pods interface {
 // release's record that tells the same wake in other words renders the task again from the two
 // (retellWakeTask).
 func wakeRow(issue record.Issue, role claim.Role, kind, detail string, pause int64, task string) record.SuperviseRequest {
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.Generation, Task: task,
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.GenerationOf("start", role), Task: task,
 		WakeKind: kind, WakeDetail: detail, Pause: pause}
 }
 
@@ -558,32 +562,31 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // issue's pull request). Nor does a settlement that applies and whose only change is runs of
 // checks it names skipped, each new to the head or a newer run of its name, beside newer runs of
 // checks that keep the word success (settledView.changesOnlySkippedRuns,
-// dispatch://INFRA-6293 R6): every review, each reply to a review thread among them, starts a
-// Large PR lanes run whose jobs skip on all but a trusted approval of a large pull request, and
-// every title or body edit runs pr-title again, a newer run that stays success, beside the
-// skipped run of the Large PR label job; checks tells no role of such a settlement (tellChecks),
-// and a wake whose task named it would be that CI message by another road, bringing a pod back
-// for a settlement that says nothing new of the head's CI: its skipped checks ran nothing, and
-// each other check it ran again stayed success. A newer settlement in which no run changed still
+// dispatch://INFRA-6293 R6): checks tells no role of such a settlement (tellChecks), and a wake
+// whose task named it would be that CI message by another road, bringing a pod back for a
+// settlement that says nothing new of the head's CI: its skipped checks ran nothing, and each
+// other check it ran again stayed success. A newer settlement in which no run changed still
 // wakes, and so does one whose only change is newer runs that keep their word, with no skipped
 // run among them. So does one in which a check told failed or cancelled, or by any word but
 // success, has a newer run, whatever skipped runs stand beside it: a re-run that fails again
 // settles so, beside newer runs of the jobs that depend on it, which `gh run rerun --failed` runs
 // again and which skip again, and beside the skipped runs of a review or an edit that landed
-// while it ran; the worker that re-ran the red check is woken by that result, as
-// skills/legion-worker/references/results.md says, even where its line is the one told already
-// and checks tells no role of it.
+// while it ran; the worker that re-ran the red check is woken by that result, even where its line
+// is the one told already and checks tells no role of it.
 //
 // The settlement wakes the roles whose business it is (settlementWakeRoles): the worker of each
-// of the issue's steps that take work (OpenStepsOf), or, while the issue stands in accepting,
-// which no worker holds, the architect that
-// owns its acceptance, which reads the settlement as the evidence its sign_off or its move back
-// weighs. Without that wake an approved issue whose checks settle after its architect's pod was
-// released waits until something else wakes the architect, since the outbox ends a role message
-// to a released role undelivered (the daemon's outbox.roleMessage): INFRA-5570 waited so on
-// 2026-11-28 from its checks going green at 22:07Z until another agent woke its sub-architect at
-// 23:05Z. A head that settles again as each of its checks finishes wakes the pod no second time,
-// because the role's resume is still open.
+// step that takes work (OpenStepsOf) of the task whose branch the pull request is on
+// (settlementReach, ownSteps), and, where that task stands at the owner's acceptance in accepting,
+// a step no worker runs, the architect that owns that acceptance, which reads the settlement as the
+// evidence its sign_off or its move back weighs. No step of another task is woken by it. An issue
+// of one task, a run with no plan rows, and a pull request on a branch no one task of a plan of
+// several holds wake the workers of each step of the issue and the owner of any acceptance a task
+// stands at, as before tasks held branches of their own. Without that wake an approved issue
+// whose checks settle after its
+// architect's pod was released waits until something else wakes the architect, since the outbox
+// ends a role message to a released role undelivered (the daemon's outbox.roleMessage). A head that
+// settles again as each of its checks finishes wakes the pod no second time, because the role's
+// resume is still open.
 // It answers each claim it woke, in the steps' order, none where it woke none: each such claim's
 // task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //
@@ -603,8 +606,8 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || pr == nil {
 		return nil, err
 	}
-	if settled, applied := classify.ApplyCheckSettlement(*pr, settlementCandidate(fact)); !applied ||
-		settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA ||
+	settled, applied := classify.ApplyCheckSettlement(*pr, settlementCandidate(fact))
+	if !applied || settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA ||
 		settledViewOf(settled).changesOnlySkippedRuns(settledViewOf(*pr)) {
 		return nil, nil
 	}
@@ -612,7 +615,11 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	roles := settlementWakeRoles(*issue)
+	reached, task, err := e.settlementReach(ctx, tx, *issue, *pr)
+	if err != nil {
+		return nil, err
+	}
+	roles := settlementWakeRoles(*issue, reached, task)
 	if len(roles) == 0 {
 		return nil, nil
 	}
@@ -623,6 +630,17 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
+	// The task names the checks failing and cancelled as the record reads them once the settlement
+	// applies (classify.ApplySettlement), which is what the CI message names too (settledChecks),
+	// rather than the settlement's own lists. The two differ where the settlement is a part of the
+	// head's CI: a check whose latest run GitHub skipped, beside an older run of it that failed -
+	// a pull_request run that skips a job a dispatched run of the same head ran - is failing in the
+	// record and in no list of the settlement, which names it skipped; a failure the settlement
+	// does not report at all stands in the record; and a newer run an earlier settlement reported
+	// decides its name whatever list this one gives it. A worker woken by the settlement reads the
+	// task and not the CI message (tellChecks leaves it out), so the task must not say a check
+	// the head still fails passed or was skipped.
+	fact.Failing, fact.Cancelled = settled.Failing, settled.Cancelled
 	// The claim a role's wake brings back is the claim of the worker on that role's step
 	// (record.WorkerClaim, over one read of the issue's phases rows), which for the architect, whose
 	// row runs no step, is its own. A claim that works the steps of two of the roles is woken once.
@@ -667,14 +685,33 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	return woke, nil
 }
 
-// settlementWakeRoles names the issue's own roles to wake on a CI settlement: the architect of an
-// issue in accepting, which never falls back to an ancestor's architect, and otherwise the worker
-// of each of its steps that take work (OpenWorkers).
-func settlementWakeRoles(issue record.Issue) []claim.Role {
-	if issue.Phase == phase.Accepting && record.InWorkflow(issue) {
-		return []claim.Role{claim.RoleArchitect}
+// settlementWakeRoles names the issue's own roles to wake on a CI settlement of a pull request of
+// issue, reached being the copy of issue the settlement reaches and task its task
+// (settlementReach): the worker of each step of that task that takes work (OpenStepsOf, ownSteps),
+// each role once, in the steps' order, and after them, where that task stands at its owner's
+// acceptance (taskAtAcceptance) and issue is in the workflow, the issue's own architect, which
+// never falls back to an ancestor's. An issue of one task, a run with no plan rows and a pull
+// request on a branch no one task holds reach every step of issue (task ""). An issue of one task
+// in accepting has no step that takes work, so it wakes its architect alone.
+func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role {
+	var roles []claim.Role
+	for _, step := range ownSteps(OpenStepsOf(reached), task) {
+		if !slices.Contains(roles, step.Role) {
+			roles = append(roles, step.Role)
+		}
 	}
-	return OpenWorkers(issue)
+	if taskAtAcceptance(reached, task) && record.InWorkflow(issue) {
+		roles = append(roles, claim.RoleArchitect)
+	}
+	return roles
+}
+
+// taskAtAcceptance says whether a step of task of issue (ownSteps, every step of issue for task "")
+// stands at its owner's acceptance: a running step of issue in accepting (record.Issue.RunningAt),
+// which is the architect's, while neither the issue's hold nor its own task's
+// (record.RunningStep.Held) holds it.
+func taskAtAcceptance(issue record.Issue, task string) bool {
+	return issue.Hold == nil && slices.ContainsFunc(ownSteps(issue.RunningAt(phase.Accepting), task), func(step record.RunningStep) bool { return !step.Held })
 }
 
 // acceptanceHead distinguishes an architect's wake detail, which names the
@@ -693,7 +730,8 @@ func settledOn(detail string) string {
 	return "your pull request's head: " + detail
 }
 
-// acceptanceSettled is the detail of the task of an architect a settlement woke (settlementWaker).
+// acceptanceSettled is the detail of the task of an architect a settlement woke
+// (settlementWakeRoles).
 // It names first the pull request and the issue the settlement is of (acceptanceHead), since an
 // architect can own the acceptance of an issue beneath its own; then what the settlement came to,
 // as settlementDetail says it but with each check name and each commit status context quoted
@@ -706,8 +744,10 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 }
 
 // settlementDetail names the head and what its settlement came to, which is what the woken role's
-// task carries: the checks the settlement names failed, then the ones it names cancelled, and
-// `passed every check` when it names neither. After either of the first two it names each failed
+// task carries: the checks fact names failed, then the ones it names cancelled, and `passed every
+// check` when it names neither. A woken role's fact names them as the record reads them once the
+// settlement applied (wakeOnSettlement), so a check whose latest run GitHub skipped and whose
+// older run failed is named failed, not skipped. After either of the first two it names each failed
 // commit status of fact.Statuses (record.CommitStatus.Failed), in context order: the
 // settlement's own, or, where the decoder could not read its list, the ones the pull request keeps
 // for the head (wakeOnSettlement). A settlement that names a failed status and neither a failed
@@ -728,22 +768,28 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // suite held back for the merge queue passed on a head where it never ran (dispatch://INFRA-4135
 // R1).
 //
-// Each skipped name is quoted as a Go string (strconv.Quote), as the CI message quotes every
-// check name: a check run's name is whoever wrote the workflow's text, and this task is read into
-// an agent's prompt, so the quotes bound it, and a quote or a newline inside it is escaped rather
-// than closing the one around it. The failed and cancelled names, and the failed commit status
-// contexts, stay unquoted in a worker's task, as they were before the daemon read the skipped
-// group, so a settlement with no skipped run gives the task it gave before, word for word
-// (dispatch://INFRA-4135 R3), whatever other word GitHub gave each run: the word of a check that
-// passed (success or neutral, which R1 counts as passed) adds nothing to `passed every check`, and
-// the CI message is where each check is named by its word. An architect's task quotes them too
-// (acceptanceSettled).
+// A run the skipped group names whose own word is neutral ran, and proved nothing: the listener
+// groups a neutral run skipped, by the one table of conclusion classes, and the CI message names
+// it by its word. The text names it neutral, in name order, after the skipped checks, and says of
+// it neither that it ran nothing nor that the head passed every check. It decides as any skipped
+// run does.
+//
+// Each skipped or neutral name is quoted as a Go string (strconv.Quote), as the CI message quotes
+// every check name: a check run's name is whoever wrote the workflow's text, and this task is read
+// into an agent's prompt, so the quotes bound it, and a quote or a newline inside it is escaped
+// rather than closing the one around it. The failed and cancelled names, and the failed commit
+// status contexts, stay unquoted in a worker's task, as they were before the daemon read the
+// skipped group, so a settlement with no skipped or neutral run gives the task it gave before,
+// word for word, whatever other word GitHub gave each run: the word of a
+// check that passed adds nothing to `passed every check`, and the CI message is where each check
+// is named by its word. An architect's task quotes them too (acceptanceSettled).
 func settlementDetail(fact intake.PullRequestChecks) string {
 	return describeSettlement(fact, func(name string) string { return name })
 }
 
 // describeSettlement is settlementDetail's text, with each failed or cancelled check name and
-// each failed commit status context written as name writes it; a skipped name is always quoted.
+// each failed commit status context written as name writes it; a skipped or neutral name is
+// always quoted.
 func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
 	named := func(list []string) string {
 		written := make([]string, len(list))
@@ -763,16 +809,24 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		}
 	}
 	slices.Sort(failed)
-	var skipped []string
+	var skipped, neutral []string
 	for _, run := range fact.CheckRuns {
-		ranNothing := run.Conclusion == record.RunSkipped || run.GitHubConclusion == string(record.RunSkipped)
-		if ranNothing && !slices.Contains(fact.Failing, run.Name) && !slices.Contains(fact.Cancelled, run.Name) {
+		inSkippedGroup := run.Conclusion == record.RunSkipped || run.GitHubConclusion == string(record.RunSkipped)
+		if !inSkippedGroup || slices.Contains(fact.Failing, run.Name) || slices.Contains(fact.Cancelled, run.Name) {
+			continue
+		}
+		if run.GitHubConclusion == neutralWord {
+			neutral = append(neutral, run.Name)
+		} else {
 			skipped = append(skipped, run.Name)
 		}
 	}
-	slices.Sort(skipped)
-	for i, name := range skipped {
-		skipped[i] = strconv.Quote(name)
+	quoted := func(names []string) string {
+		slices.Sort(names)
+		for i, name := range names {
+			names[i] = strconv.Quote(name)
+		}
+		return strings.Join(names, ", ")
 	}
 	var detail string
 	switch {
@@ -780,7 +834,7 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		detail = head + " failed " + named(fact.Failing)
 	case len(fact.Cancelled) > 0:
 		detail = head + " had " + named(fact.Cancelled) + " cancelled"
-	case len(skipped) > 0:
+	case len(skipped) > 0 || len(neutral) > 0:
 		detail = head + " had no failed or cancelled check"
 	case len(failed) > 0:
 		detail = head + " passed every check run"
@@ -788,7 +842,10 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		return head + " passed every check"
 	}
 	if len(skipped) > 0 {
-		detail += "; skipped " + strings.Join(skipped, ", ") + ": " + skippedRanNothing
+		detail += "; skipped " + quoted(skipped) + ": " + skippedRanNothing
+	}
+	if len(neutral) > 0 {
+		detail += "; neutral " + quoted(neutral)
 	}
 	switch len(failed) {
 	case 0:
@@ -822,14 +879,27 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 // row itself (internal/daemon's fireDueBackstops), so this is the rule for a tick whose read of
 // the mark was older than this transaction.
 //
-// A backstop of an issue that waits for its admission slot fires and wakes no one
-// (Pods.WaitsForItsSlot). The issue gave its slot back to wait on another, or had its work come
-// back, and owes its worker a start that the outbox holds until the slot comes; the idle rule
-// releases its pod meanwhile. A wake would tell that worker to take up its phase while the
-// admission cap says the issue may not run, and its pod would go idle, be released and be woken
-// again, each idle period and backstop, for the whole wait. The slot's start brings the worker
-// back, with its task. An issue the daemon records as waiting on another issue owes no such start
-// while that mark stands, so its backstop is read by the bound above first.
+// A backstop of an issue that waits for its admission slot fires and wakes no one. The issue gave
+// its slot back to wait on another, or had its work come back, and owes its worker a start that the
+// outbox holds until the slot comes (Pods.SlotWaitingStarts); the idle rule releases its pod
+// meanwhile. A wake would tell that worker to take up its phase while the admission cap says the
+// issue may not run, and its pod would go idle, be released and be woken again, each idle period
+// and backstop, for the whole wait. The slot's start brings the worker back, with its task. An
+// issue the daemon records as waiting on another issue owes no such start while that mark stands,
+// so its backstop is read by the bound above first.
+//
+// Only a start of the issue's current work counts: one of its run (generation) that the issue
+// holds by the rule's one statement (record.Issue.HoldsQueued), so of its phase and, at the phase
+// step, of the role of the step its task stands at. Every role a deployment defines runs as the one
+// phase step, so a task moved from one such role's step to another's in one run leaves the first
+// role's start at the same phase and run. Any other start stays in the outbox until admission
+// finishes it without acting (admit's finishFencedStarts, which asks the same question of the same
+// rows), which a pause defers and a dead lane's lease delays, so it brings no worker back; a
+// backstop it silenced would leave the released worker with nothing to wake it once that row goes.
+// The run and HoldsQueued are the whole judgement here although finishFencedStarts also finishes a
+// row whose issue left the workflow or whose tree lingers, and one a retired claim's stop outlived:
+// the wake refuses the first two itself (wakeReleased reads pods.InWorkflowNotLingering), and a
+// retired claim is never the released claim the backstop wakes.
 //
 // The backstop of an architect is an owner's: the release of its pod armed it while its
 // acceptance waits (internal/daemon's armBackstops), and its fire tells the owner its acceptance
@@ -846,22 +916,31 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !fired {
 		return intake.Result{}, err
 	}
-	released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, fact.Issue, fact.Role)
-	if err != nil || !found {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
+	// The role's one backstop belongs to the claim that works its step (store.OwnsBackstop,
+	// the one rule of which backstop belongs to which claim), so the fire wakes that claim, read
+	// here: a second claim of the role, which the released set holds too, is no backstop's to wake.
+	worker, err := e.workerClaim(ctx, tx, *issue, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if waits {
+	released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, fact.Issue, worker)
+	if err != nil || !found {
+		return intake.Result{}, err
+	}
+	starts, err := e.cfg.Pods.SlotWaitingStarts(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if slices.ContainsFunc(starts, func(s store.WaitingStart) bool {
+		return s.Generation == issue.Generation && issue.HoldsQueued(s.Role, s.Phase)
+	}) {
 		e.logOnCommit(ctx, "wake: the backstop of an issue that waits for its admission slot wakes no one; the slot's start brings the role back",
 			"issue", fact.Issue, "role", fact.Role)
 		return intake.Result{}, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, released.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
 		return intake.Result{}, e.ownerBackstopFired(ctx, tx, issue, released)
@@ -898,7 +977,10 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // architect while its tree takes the wake of a retro's finding (RetroWakeOf: a retro after a close
 // of the tree open, or the last one ended within the hour). Such a wake's start is marked as the
 // retro's (record.SuperviseRequest.RetroRun for its agent, RetroWake for the architect), which the
-// outbox fences on the retro's record rather than on the issue's standing.
+// outbox fences on the retro's record rather than on the issue's standing. Every wake's start
+// names the released claim where it is not its role's own token (claimNamed), so the start brings
+// back the claim the release took, the retro's agent among them, whatever the step it worked holds
+// by the time the row runs.
 //
 // The start the outbox holds is read for every kind of wake: a listener's report, a CI settlement
 // and a backstop. A cancelled release queues a start for each claim it suspended, and the claim
@@ -915,6 +997,13 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // reads it (store.Store.TakeDeliveryWake): a cancel that held the mark has committed its start
 // before this read begins.
 //
+// A marked merger phase start is not an unconditional resume: it can finish without acting once
+// its entry is left, so it must not make this wake disappear. This wake still queues its normal
+// start. Before that start mutates the claim, the outbox waits for any marked start of the same
+// claim and generation to run, and while its marked first launch is still owed, including one
+// restored at boot (outbox.waitForMarkedMergerStart). The wake stays queued with no phase fence, so
+// it can still resume the role if the marked start finishes without acting.
+//
 // A claim of another project's issue, which the operator's spawn makes under this daemon's token
 // and a project's pause stops as released, finds no record here, even where the database it shares
 // with that project's daemon holds that daemon's record of the issue: the daemon's store reads no
@@ -928,7 +1017,7 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 //
 // A wake of a role whose resume is already open wakes nothing a second time: that pod is coming
 // back, and the start row of the wake that took it carries the task. A wake that takes it records
-// itself against the release it ends and cancels the woken role's backstop (Pods.TakePodWake), and
+// itself against the release it ends and cancels the woken role's backstop where the woken claim is its worker (Pods.TakePodWake, store.OwnsBackstop), and
 // writes the one outbox row that resumes the role and gives it the task naming the wake. Both are
 // this transaction's, so a wake this daemon took is a wake whose start row is queued: a take that
 // committed without one is what wedges a role, which is why the outbox's own delivery wake, which
@@ -981,7 +1070,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if err != nil {
 		return false, err
 	}
-	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Role, issue.Generation)
+	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Token, issue.GenerationOf("start", released.Role))
 	if err != nil {
 		return false, err
 	}
@@ -990,7 +1079,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 			"issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail)
 		return false, nil
 	}
-	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Role)
+	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Token)
 	if err != nil {
 		return false, err
 	}
@@ -998,7 +1087,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		e.warnOnCommit(ctx, "wake: a pod went away under an open resume of a released role; this wake closes that resume and takes its own",
 			"issue", issue.Key, "role", released.Role, "newest_release", newest, "kind", kind, "detail", detail)
 	}
-	taken, err := e.cfg.Pods.TakePodWake(ctx, tx, issue.Key, released.Role, kind, e.now(), pause)
+	taken, err := e.cfg.Pods.TakePodWake(ctx, tx, issue.Key, released.Role, released.Token, kind, e.now(), pause)
 	if err != nil || !taken {
 		return false, err
 	}
@@ -1009,19 +1098,24 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	e.logOnCommit(ctx, "wake: a released pod is coming back", "issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail,
 		"pause", pause, "stopped_by_pause", stopping)
 	row := wakeRow(*issue, released.Role, kind, detail, pause, WakeTask(kind, detail, stop))
+	if row.Claim, err = claimNamed(*issue, released.Role, released.Token); err != nil {
+		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
+	}
 	row.RetroRun, row.RetroWake = retroRun, retroWake
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 
-// OpenWorkers is the role of the worker of each of issue's steps that take work (OpenRoleSteps),
-// in the steps' order, and none where no step takes work. It answers which roles a pause's stop,
-// a release and a cancel of a release while the project is paused arm a backstop for — an
-// architect gets none, because nothing of its own is due and a sub-architect woken for nothing
-// would hold a pod open for the backstop period.
+// OpenWorkers is the role of the worker of each of issue's steps that take work (OpenStepsOf),
+// each role once, in the order of its first such step, and none where no step takes work. It
+// answers which roles a pause's stop, a release and a cancel of a release while the project is
+// paused arm a backstop for — an architect gets none, because nothing of its own is due and a
+// sub-architect woken for nothing would hold a pod open for the backstop period.
 func OpenWorkers(issue record.Issue) []claim.Role {
 	var workers []claim.Role
-	for _, step := range OpenRoleSteps(issue) {
-		workers = append(workers, step.Role)
+	for _, step := range OpenStepsOf(issue) {
+		if !slices.Contains(workers, step.Role) {
+			workers = append(workers, step.Role)
+		}
 	}
 	return workers
 }
@@ -1029,9 +1123,9 @@ func OpenWorkers(issue record.Issue) []claim.Role {
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
 // order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
 // awaiting_children, verifying and done), a stopped task's step is no running step, and a held
-// issue's steps come back only with a release of the hold. For an issue of one task it answers
-// the one step whose role works the phase it stands in, and none where no worker does. Whether a
-// step takes work is record.Issue.TakesWork.
+// issue's or a held task's steps come back only with a release of the hold. For an issue of one
+// task it answers the one step whose role works the phase it stands in, and none where no worker
+// does. Whether a step takes work is record.Issue.TakesWork.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {
@@ -1040,18 +1134,6 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 		}
 	}
 	return open
-}
-
-// OpenRoleSteps is the first of issue's steps that take work (OpenStepsOf) of each role that
-// works one, in task id order: one step for each such role.
-func OpenRoleSteps(issue record.Issue) []record.RunningStep {
-	var steps []record.RunningStep
-	for _, step := range OpenStepsOf(issue) {
-		if _, seen := openStepIn(steps, step.Role); !seen {
-			steps = append(steps, step)
-		}
-	}
-	return steps
 }
 
 // IssueAtStep is issue as a reader that gives step its work reads it: the issue standing at the

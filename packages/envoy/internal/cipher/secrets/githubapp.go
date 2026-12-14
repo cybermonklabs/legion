@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
-const githubAPIBase = "https://api.github.com"
+const githubAPIBase = "https://" + githubname.APIHost
 
-// GitHubApp mints installation tokens from the App id and private key in a github-app secret.
+// GitHubApp signs App JSON Web Tokens and mints installation tokens from a github-app secret.
 // Base, HTTP and Now let tests replace GitHub, its transport and the clock. Retry is the policy
 // each of a mint's calls is retried under, and the process-wide budget it draws from; nil makes
 // one attempt of each. It is a pointer, so every copy of the minter (typeMinters takes it by
@@ -456,8 +456,9 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 // minted, or that holds this name behind the airlock, whose session gets placeholders while the
 // proxy mints a value of its own. form is the github.value of the profile the value was minted
 // for, which says what the value is, so nothing is read off the value's text: for
-// githubname.ValueToken the one account's bare token, and for every other form a JSON object of
-// installations, which a value that does not decode as one is not, and names no token to revoke.
+// githubname.ValueToken the one account's bare token, for githubname.ValueApp a JSON Web Token
+// that cannot be revoked, and otherwise a JSON object of installations. A value that does not
+// decode as an installations object names no installation token to revoke.
 // Each revoke runs under the detached bound a release's revoke has, whatever ctx does, in one
 // attempt (startOnce): nobody waits on it, and a retry would draw on the process-wide budget the
 // mints a caller waits on retry from, which a GitHub outage leaves short while every airlock
@@ -466,7 +467,7 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 func (m GitHubApp) GiveBack(ctx context.Context, name, value, form string) {
 	var minted githubMintedInstallations
 	switch {
-	case value == "":
+	case value == "" || form == githubname.ValueApp:
 		return
 	case form == githubname.ValueToken:
 		minted.Installations = map[string]githubMintedInstallation{"": {Token: value}}
@@ -516,11 +517,13 @@ type installationMint struct {
 // logins that differ only in case do: a token minted for each would leave all but the one
 // released live with nobody holding them.
 //
-// With req.Check it finds out whether that release could be served without serving it, and it
-// releases no token: it makes the release's calls in the same order, but for a token request
-// that was sent and got no answer, which it does not send again (installationToken); it revokes
+// With req.Check an installation-token scope makes the release's calls in the same order, but
+// does not retry a token request that was sent and got no answer (installationToken). It revokes
 // each token GitHub answers with the moment it has it, and answers Minted{} with the error the
-// release would have answered, nil where the release would have succeeded.
+// release would have answered, nil where it would have succeeded.
+//
+// A scope whose value is app releases the App's signed JSON Web Token with its expiry, with or
+// without req.Check. It asks GitHub for nothing and mints no installation tokens.
 //
 // A request with no scope is a programming error in the broker, refused before GitHub is asked
 // anything. The value is the JSON object stored in the secret, decoded by ParseValue before
@@ -559,9 +562,13 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 	}
 	// Mint signs its own JWT, at its own clock's now: ParseValue has signed one with this key
 	// already, so this signature fails only where that one would have, and as the same class.
-	jwt, err := githubappjwt.Sign(secret.AppID, secret.Key, now())
+	signedAt := now()
+	jwt, err := githubappjwt.Sign(secret.AppID, secret.Key, signedAt)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: sign GitHub App JWT: %w", ErrMintStoredValue, err)
+	}
+	if scope.Value == githubname.ValueApp {
+		return Minted{Value: jwt, Expires: githubappjwt.Expires(signedAt)}, nil
 	}
 	mint := m.Retry.start(req.Type)
 	installations, err := m.installations(ctx, mint, jwt)

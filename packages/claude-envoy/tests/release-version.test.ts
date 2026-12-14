@@ -41,9 +41,6 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 })
 
-/** A root at <scratch>/<name> holding the two scripts, the contract fixtures of a tree of one
- *  entry over L, and the five manifests, each with the text `texts` gives it, or the committed
- *  one. */
 async function releaseRoot(name: string, texts: Record<string, string>): Promise<string> {
   const root = join(scratch, name)
   for (const file of [script, contractScript]) {
@@ -60,7 +57,6 @@ async function releaseRoot(name: string, texts: Record<string, string>): Promise
   return root
 }
 
-/** The script run in `root` as the step runs it, with VERSION in its environment. */
 async function setVersion(root: string, version: string): Promise<Run> {
   const child = Bun.spawn(["bash", script], {
     cwd: root,
@@ -92,9 +88,6 @@ test("the release's version is written into all five manifests", async () => {
   })
 })
 
-// A manifest jq cannot parse stops the step there. Written as `jq … > tmp.json && mv …`, the
-// failing jq was not the last command of its list, so `set -e` let the loop go on: the step
-// passed with that manifest unversioned, and the four after it were written.
 test("a manifest jq cannot parse fails the step before the next manifest is written", async () => {
   const root = await releaseRoot("unparsable", { [packageJson]: "not json\n" })
   const { exitCode, stderr } = await setVersion(root, "9.9.9")

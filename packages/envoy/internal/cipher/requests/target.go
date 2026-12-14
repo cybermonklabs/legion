@@ -30,6 +30,7 @@ import (
 // while it names more than one account (ErrTargetRefused, telling the caller to name one with
 // --target): this is the one place that rule is written, for Create (checkTarget) and every
 // release alike, so the minter is never asked for such a token.
+// The App's own JSON Web Token is not an installation token, so no target narrows it.
 //
 // A target narrows the profile and never widens it: its one account, which the profile must
 // name, with the target's repositories, each one the profile names where it names any, or, for an
@@ -53,6 +54,9 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		return nil, nil
 	}
 	block := profile.GitHub
+	if block.Value == githubname.ValueApp && target.Account != "" {
+		return nil, fmt.Errorf("%w: %s: the App's JSON Web Token is the whole App's, and no target narrows it", ErrTargetRefused, name)
+	}
 	minted := served.Type() == policy.TypeGitHubInstallations
 	scope := &secrets.GitHubScope{Accounts: block.Accounts, Permissions: block.Permissions, Value: block.Value}
 	if target.Account == "" {
@@ -116,8 +120,8 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 // record.Target for none; set is the snapshot Create or the approval evaluates names against. A
 // name set does not serve is passed over, since the evaluation answers it with the policy's own
 // error. Every refusal is gitHubScope's, the rule the release mints by: a target outside a name's
-// profile, a target on a name with no github block, and no target on a value-token profile of
-// several accounts. Here nobody is asked to approve a release that rule refuses.
+// profile, a target on a name with no github block or on an app profile, and no target on a
+// value-token profile of several accounts. Nobody is asked to approve a release that rule refuses.
 func checkTarget(set *policy.Set, names []string, target record.Target) error {
 	for _, name := range names {
 		served, ok := set.Secrets[name]

@@ -1,12 +1,7 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
-import {
-  BLOCK_ID_ATTR,
-  blockIdOf,
-  createBlockIdsPlugin,
-  setBlockIdGenerator,
-  setBlockIdVisitCounter,
-} from "../editor/schema/block-ids.js";
+import { BLOCK_ID_ATTR, blockIdOf, setBlockIdGenerator } from "../editor/schema/block-ids.js";
+import { createBlockIdsPlugin, setBlockIdVisitCounter } from "../editor/schema/block-ids-plugin.js";
 
 import { createHeadlessProof } from "../lib-headless.js";
 import { test } from "./harness.js";

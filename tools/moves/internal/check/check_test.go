@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -46,10 +47,16 @@ type repo struct {
 	main string
 }
 
-// newRepo is a repository whose main is the base every move here starts from.
+// newRepo is a repository whose main is the base every Go move here starts from.
 func newRepo(t *testing.T) repo {
 	t.Helper()
-	dir := testrepo.Init(t, baseFiles())
+	return newRepoOf(t, baseFiles())
+}
+
+// newRepoOf is a repository whose main holds files.
+func newRepoOf(t *testing.T, files map[string]string) repo {
+	t.Helper()
+	dir := testrepo.Init(t, files)
 	r, err := gitx.Open(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +146,57 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 				t.Fatalf("CheckRegenerates failed with %q, which names no %s", err, tc.says)
 			}
 		})
+	}
+}
+
+// A TypeScript move's map test holds the moved files and the importers its map rewrites at once:
+// the move of web/src/features/shell to web/src/lib/shell made by its own map passes, with the
+// specifier of web/src/main.ts rewritten and other/app.ts, which the map does not read, left as
+// it is. The same move whose map also reads other/**, and so rewrites other/app.ts, which its
+// writes do not hold, fails, naming that importer.
+func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
+	testrepo.RequireBun(t)
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	const (
+		importer = "web/src/main.ts"
+		outside  = "other/app.ts"
+	)
+	x := newRepoOf(t, map[string]string{
+		"web/src/features/shell/roving.ts": "export const roving = () => \"roving ok\";\n",
+		importer:                           "import { roving } from \"./features/shell/roving\";\nconsole.log(roving());\n",
+		outside:                            "import { roving } from \"../web/src/features/shell/roving\";\nconsole.log(roving());\n",
+	})
+	shellMap := func(reads ...string) manifest.Manifest {
+		return manifest.Manifest{
+			ID: moveID, Kind: manifest.FileRename,
+			Sources: []string{"web/src/features/shell"}, Destinations: []string{"web/src/lib/shell"},
+			Reads: reads, Writes: []string{"web/src"},
+		}
+	}
+
+	good := testrepo.MoveCommit(t, x.r, x.main, shellMap("web/src/**"))
+	if err := check.CheckRegenerates(ctx, x.r, good, x.main, loaded(t, x, good)); err != nil {
+		t.Fatalf("a TypeScript move made by its own map fails its map test: %v", err)
+	}
+	if got := testrepo.Show(t, x.dir, good, importer); !strings.Contains(got, `"./lib/shell/roving"`) {
+		t.Fatalf("the move left %s as %q, with no specifier rewritten to ./lib/shell/roving", importer, got)
+	}
+	if got := testrepo.Show(t, x.dir, good, outside); !strings.Contains(got, `"../web/src/features/shell/roving"`) {
+		t.Fatalf("the move rewrote %s, which its map does not read, to %q", outside, got)
+	}
+
+	wide := testrepo.MoveCommit(t, x.r, x.main, shellMap("web/src/**", "other/**"))
+	err := check.CheckRegenerates(ctx, x.r, wide, x.main, loaded(t, x, wide))
+	if err == nil {
+		t.Fatalf("a move whose map rewrites %s outside its writes passes its map test", outside)
+	}
+	var mismatch *check.RegenerationMismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("CheckRegenerates returned %T, want a regeneration mismatch: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), outside) {
+		t.Fatalf("CheckRegenerates failed with %q, which names no %s", err, outside)
 	}
 }
 
@@ -314,4 +372,31 @@ func TestMergedMoveMapImmutability(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A file split whose map names a joiner holds the split of its base to the join: a move made by
+// the map passes its map test, and one whose shipped joiner gives back other bytes than the
+// shared file of the move's base is refused as malformed-split, which is no regeneration mismatch.
+func TestMoveMapTestRefusesAJoinerThatDoesNotGiveTheBaseBack(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	x := newRepoOf(t, map[string]string{"docs/guide.md": "Read each entry.\n\nentry alpha\n  value 1\n\nentry beta\n  value 2\n", "README.md": "readme\n"})
+	good := splittest.JoinedMap(moveID, "docs/guide.md", "docs/guide", "^entry ")
+	moved := splittest.MoveTree(t, x.r, x.main+"^{tree}", good)
+	head := commitOn(t, x, moved, x.main)
+	if err := check.CheckRegenerates(ctx, x.r, head, x.main, loaded(t, x, head)); err != nil {
+		t.Fatalf("a split made by its own map, whose joiner gives its base back, fails its map test: %v", err)
+	}
+
+	shipped := good
+	shipped.Joiner = []string{"sh", "-c", `cat > /dev/null; printf '%s\0' 'not the guide' docs/guide/entry-alpha 1 docs/guide/entry-beta 1`}
+	tree, _ := splittest.WithRegistry(t, x.r, moved, shipped)
+	bad := commitOn(t, x, tree, x.main)
+	err := check.CheckRegenerates(ctx, x.r, bad, x.main, loaded(t, x, bad))
+	var refusal *refuse.Refusal
+	var mismatch *check.RegenerationMismatch
+	if !errors.As(err, &refusal) || refusal.Kind != "malformed-split" || errors.As(err, &mismatch) {
+		t.Fatalf("CheckRegenerates = %T %v, want a malformed-split refusal, not a regeneration mismatch", err, err)
+	}
+	testrepo.Contains(t, "the refusal", err.Error(), "the joiner of map "+moveID, "does not join the split of docs/guide.md", "differ from line 1 on")
 }

@@ -27,8 +27,8 @@ import (
 // (issueSummariesAtTheCut), and the base refuses a judged filter only where some listed issue has
 // a route, which a stream cannot know before it writes.
 //
-// The rows come from one server-side cursor over the request's unpaged statement (listIssuesQuery,
-// or listPinnedIssuesQuery), declared in one `repeatable read, read only` transaction on one
+// The rows come from one server-side cursor over the request's unpaged statement (an unpaged text
+// of listingTextsV1, pinned or not), declared in one `repeatable read, read only` transaction on one
 // pooled connection and fetched in blocks until a fetch answers fewer rows than a block holds.
 // The statement is the base's own text with the base's arguments, so the database reads the list
 // once and one snapshot gives every row its value and its place: pages cut at different moments
@@ -242,7 +242,7 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 			return nil, 0, err
 		}
 		fetched++
-		issue, err := row.resolve()
+		issue, err := row.resolveWith(nil)
 		if err != nil {
 			return nil, 0, err
 		}

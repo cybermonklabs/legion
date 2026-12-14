@@ -1,3 +1,4 @@
+/** @stack real fake GitHub import, saves and a reload */
 import { createHash } from "node:crypto";
 
 import { createIssue, createProject, getIssue } from "./api";

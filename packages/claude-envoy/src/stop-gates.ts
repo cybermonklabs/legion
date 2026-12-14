@@ -8,8 +8,6 @@
  * gate of their own, in the client (`EnvoyClientConfig.stopping`).
  */
 
-/** A writer of stderr lines for one stop reading, `stopping`: a session's, or its server's. It
- *  writes each line to stderr before the stop has begun, and nothing once it has. */
 export function gatedStderr(stopping: () => boolean): (line: string) => void {
   return (line) => {
     if (!stopping()) process.stderr.write(line)

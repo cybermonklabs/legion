@@ -13,7 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // answering is a TCP server that writes name to every connection and closes it, so a client
@@ -41,13 +42,16 @@ func answering(t *testing.T, name string) string {
 // reached is the name the backend behind the front answered one connection with.
 func reached(t *testing.T, front string) string {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", front, 5*time.Second)
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(testwait.Context(t), "tcp", front)
 	if err != nil {
 		t.Fatalf("dial the front at %s: %v", front, err)
 	}
 	defer func() { _ = conn.Close() }()
-	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
 	}
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
@@ -66,12 +70,17 @@ func TestTheFrontRoundRobinsOverBackendsItLearnsAfterItBound(t *testing.T) {
 	defer cancel()
 	done := make(chan int, 1)
 	go func() {
+		defer func() { _ = writer.Close() }()
 		done <- run(ctx, []string{"front", "--listen", "127.0.0.1:0", "--backends-file", backendsFile}, writer, os.Stderr)
 	}()
 
 	var report frontReport
-	if err := json.NewDecoder(reader).Decode(&report); err != nil {
-		t.Fatalf("the front wrote no report: %v", err)
+	var decodeErr error
+	testwait.Returns(t, "the front's report of the address it bound", func() {
+		decodeErr = json.NewDecoder(reader).Decode(&report)
+	})
+	if decodeErr != nil {
+		t.Fatalf("the front wrote no report: %v", decodeErr)
 	}
 	if report.Address == "" || report.URL != "http://"+report.Address {
 		t.Fatalf("the front's report is %+v; want an address and that address as a URL", report)
@@ -96,13 +105,8 @@ func TestTheFrontRoundRobinsOverBackendsItLearnsAfterItBound(t *testing.T) {
 	}
 
 	cancel()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("the front exited %d on a cancelled context; want 0", code)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the front did not stop when its context ended")
+	if code := testwait.Receive(t, "the front to stop when its context ended", done); code != 0 {
+		t.Fatalf("the front exited %d on a cancelled context; want 0", code)
 	}
 }
 

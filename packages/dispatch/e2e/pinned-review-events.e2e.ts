@@ -1,3 +1,5 @@
+/** @stack real the server writes each review's event with the document and version it reviewed, and
+ *  the Pinned tab reads the pins back from the reader's stored issue state */
 import { createIssue, createNamedVersion, createProject, reviewArtifact } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";

@@ -11,9 +11,10 @@ import (
 // the index-only scans of the list-order indexes (the migration's header says why).
 const issuesAutovacuumVersion = 20261204155007
 
-// issuesAutovacuumSettings are the storage parameters the migration sets on issues, as
-// pg_class.reloptions holds them, sorted.
-var issuesAutovacuumSettings = []string{"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=100"}
+// issuesMigratedStorageParameters are the storage parameters of issues once every migration has
+// applied, as pg_class.reloptions holds them, sorted: the two autovacuum settings this migration
+// sets, beside the fillfactor of 20261205093459_issues_fillfactor.
+var issuesMigratedStorageParameters = []string{"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=100", "fillfactor=80"}
 
 // issuesStorageParameters reads the storage parameters of issues from pg_class.reloptions, sorted,
 // and none where the table has none.
@@ -30,12 +31,12 @@ func issuesStorageParameters(t *testing.T, ctx context.Context, store *Store) []
 	return options
 }
 
-// TestIssuesCarriesExactlyItsTwoAutovacuumSettingsOnceMigrated: on a store migrated to the version
-// before the migration, issues carries no storage parameter, so autovacuum judges it by the default
-// trigger alone, a state the comparison below refuses; the census answers 0; once Migrate has
-// applied every migration, pg_class.reloptions of issues holds exactly
-// autovacuum_vacuum_scale_factor=0 and autovacuum_vacuum_threshold=100, and no other parameter.
-func TestIssuesCarriesExactlyItsTwoAutovacuumSettingsOnceMigrated(t *testing.T) {
+// TestIssuesCarriesItsAutovacuumSettingsOnceMigrated: on a store migrated to the version before the
+// migration, issues carries no storage parameter, so autovacuum judges it by the default trigger
+// alone, a state the comparison below refuses; once Migrate has applied every migration,
+// pg_class.reloptions of issues holds exactly autovacuum_vacuum_scale_factor=0,
+// autovacuum_vacuum_threshold=100 and the later fillfactor, and no other parameter.
+func TestIssuesCarriesItsAutovacuumSettingsOnceMigrated(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, issuesAutovacuumVersion-1)
@@ -43,13 +44,10 @@ func TestIssuesCarriesExactlyItsTwoAutovacuumSettingsOnceMigrated(t *testing.T) 
 	if before := issuesStorageParameters(t, ctx, store); len(before) != 0 {
 		t.Fatalf("issues carries %v before the migration, want none: the schema the migration meets has the defaults", before)
 	}
-	if got := censusCount(t, store, issuesAutovacuumVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration refuses and rewrites no row", got)
-	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if after := issuesStorageParameters(t, ctx, store); !slices.Equal(after, issuesAutovacuumSettings) {
-		t.Fatalf("issues carries %v once migrated, want exactly %v", after, issuesAutovacuumSettings)
+	if after := issuesStorageParameters(t, ctx, store); !slices.Equal(after, issuesMigratedStorageParameters) {
+		t.Fatalf("issues carries %v once migrated, want exactly %v", after, issuesMigratedStorageParameters)
 	}
 }
