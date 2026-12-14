@@ -2495,12 +2495,15 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // credits the same (turnAnswers).
 //
 // With worker events on (Deps.WorkerEvent), the send records the prompt on the worker lane after
-// the adoption and the last ask (answeredBeforePrompt) and before the prompt, and its result once
-// the send returns (recordPromptResult), each by the delivery's id and under the bound of a
-// decision's store call. A send an answer reached records nothing, since it writes no prompt. A
-// prompt the lane could not record is not sent: the outcome is that failure, marked as the store's
-// (runtime.ErrWorkerEventUnavailable) so that it is logged by that name rather than as the
-// transport's silence, and no prompt reaches a worker that the lane does not hold.
+// the adoption and the ask (answeredBeforePrompt) and before the prompt, and its result once the
+// send returns (recordPromptResult), each by the delivery's id and under the bound of a decision's
+// store call. A send an answer reached before that ask records nothing, since it writes no prompt.
+// The lane's write is a store call, which can wait on the pool's queue and then run to its bound,
+// so the send asks again once it lands: a send an answer reached during the write writes no prompt
+// either, and records its result as that answer (errSendAnswered), which the lane reads as not
+// delivered. A prompt the lane could not record is not sent: the outcome is that failure, marked as
+// the store's (runtime.ErrWorkerEventUnavailable) so that it is logged by that name rather than as
+// the transport's silence, and no prompt reaches a worker that the lane does not hold.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2561,6 +2564,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if err == nil && recordsPrompt {
 			if err = m.writeWorkerEvent(working, workerEvent); err != nil {
 				err = fmt.Errorf("%w: record the prompt of send %s: %w", runtime.ErrWorkerEventUnavailable, prompted.ID, err)
+			} else if m.answeredBeforePrompt(send) {
+				err = errSendAnswered
+				m.recordPromptResult(working, workerEvent, err)
 			}
 		}
 		if err == nil {
@@ -2595,7 +2601,8 @@ var errSendAnswered = errors.New("an answer of the task reached the send before 
 
 // answeredBeforePrompt is whether an answer of the task has made send moot (sending.resulted),
 // read under the machine's lock, which every answer is decided under, just before the send's
-// prompt is written (startSend). An answer decided after this read does not stop the prompt.
+// prompt is written, and again after the worker lane's write of that prompt (startSend). An answer
+// decided after the last read does not stop the prompt.
 func (m *Machine) answeredBeforePrompt(send *sending) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

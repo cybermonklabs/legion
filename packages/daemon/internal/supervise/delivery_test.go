@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -2112,6 +2113,96 @@ func TestAnEarlierPromptsResultWhileTheResendAdoptsLeavesThatPromptUnsent(t *tes
 	h.m.Wait()
 	if prompts := h.prompts(); len(prompts) != 1 {
 		t.Fatalf("the task was prompted %d times, %+v, want once: the resend's prompt went out after the first prompt's result retired the task", len(prompts), prompts)
+	}
+}
+
+// Both roads above, where the result that retires the task lands while the resend records its
+// prompt on the worker lane, after its first ask found no answer: a store call that can wait on
+// the pool. The send asks again once that write lands (startSend), writes no prompt, and records
+// the prompt's result as the answer, so the lane reads that send as not delivered. Under the new id
+// the shim holds no record of the resend, and Oh My Pi would run the task a second time.
+func TestAnAnswerDuringTheLanesWriteOfTheResendLeavesItsPromptUnsent(t *testing.T) {
+	t.Parallel()
+	for _, road := range []struct {
+		name string
+		// resend sends the task once, then has the claim send it again, and answers the first
+		// prompt's delivery id.
+		resend func(t *testing.T, h *harness, gated *gatedAdoption, handle func(Event)) string
+		// answer is what reaches the machine while the resend's lane write is held.
+		answer func(handle func(Event), first string)
+	}{
+		{name: "under the task's id", resend: func(t *testing.T, h *harness, gated *gatedAdoption, handle func(Event)) string {
+			h.conn.FailPrompt(unansweredPrompt)
+			handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
+			waitFor(t, "the first send's adoption", gated.entered)
+			gated.release <- struct{}{}
+			h.m.Wait()
+			first := h.wantPrompts(1)[0].DeliveryID
+			h.conn.FailPrompt(nil)
+			handle(StreamTurnStart{Claim: testToken})
+			handle(StreamTurnEnd{Claim: testToken})
+			return first
+		}, answer: func(handle func(Event), first string) {
+			handle(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+		}},
+		{name: "under the id the take-back gave it", resend: func(t *testing.T, h *harness, gated *gatedAdoption, handle func(Event)) string {
+			handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
+			waitFor(t, "the first send's adoption", gated.entered)
+			gated.release <- struct{}{}
+			h.m.Wait()
+			first := h.wantPrompts(1)[0].DeliveryID
+			h.advance(testRPC)
+			handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+			return first
+		}, answer: func(handle func(Event), first string) {
+			handle(StreamTurnStart{Claim: testToken})
+			handle(StreamTurnEnd{Claim: testToken})
+			handle(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+		}},
+	} {
+		t.Run(road.name, func(t *testing.T) {
+			t.Parallel()
+			h, gated, handle := adoptionGatedReady(t)
+			var mu sync.Mutex
+			var events []WorkerEvent
+			var prompts int
+			held, release := make(chan string, 1), make(chan struct{})
+			h.m.Wait()
+			h.m.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
+				mu.Lock()
+				events = append(events, event)
+				if event.Kind == WorkerEventPrompt {
+					prompts++
+				}
+				resend := event.Kind == WorkerEventPrompt && prompts == 2
+				mu.Unlock()
+				if resend {
+					held <- event.Send
+					<-release
+				}
+				return nil
+			}
+
+			first := road.resend(t, h, gated, handle)
+			waitFor(t, "the resend's adoption", gated.entered)
+			gated.release <- struct{}{}
+			resend := <-held
+			road.answer(handle, first)
+			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+				t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+			}
+			close(release)
+			h.m.Wait()
+			if prompts := h.prompts(); len(prompts) != 1 {
+				t.Fatalf("the task was prompted %d times, %+v, want once: the resend's prompt went out after the result retired the task during its lane write", len(prompts), prompts)
+			}
+			mu.Lock()
+			lane := slices.Clone(events)
+			mu.Unlock()
+			if reading := sendReading(lane, resend); reading != readNotDelivered {
+				t.Fatalf("the resend reads %q on the lane (%v), want %q: its prompt was recorded and never written", reading, factsOf(lane, resend), readNotDelivered)
+			}
+		})
 	}
 }
 
