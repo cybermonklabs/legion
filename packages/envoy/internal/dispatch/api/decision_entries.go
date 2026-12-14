@@ -164,8 +164,10 @@ var entryFactKinds = []string{
 // only once it is restored. A reading of any entry whose own document is deleted - one in a copy
 // of an answered ask on another document - is left out the same way (reading_document), the
 // document found by its ref_key, which opens the reading's address, as decisionread's nodesRead
-// finds a block node's. A document the block index has indexed lists its decisions in its
-// document_blocks rows (type `decision`); one that owes that index
+// finds a block node's. The reading's document address is computed apart so its ref_key comparison
+// keeps the unique index under row security, as the entry's own document lookup does.
+// A document the block index has indexed lists its decisions in its document_blocks rows (type
+// `decision`); one that owes that index
 // (document_block_versions.version null) lists them as well in the nodes the
 // typed-node pass placed in it in the write's own transaction (refs.PlanDecisionNodes, written
 // by refs.DecisionIndexing.Queue): the current part_of tuples into the document's own node,
@@ -259,9 +261,10 @@ func decisionEntriesRead() string {
 		        	from public.dispatch_decision_actor_relations(r.kind, r.id, '` + graphstore.TupleAuthoredBy + `') held
 		        ) author on true
 		        where part.asserted
-		          and not exists (select 1 from artifacts reading_document
+		          and not exists (select 1 from (select split_part(r.id, '#', 1) as ref_key offset 0) reading_address
+		                          join artifacts reading_document on reading_document.ref_key = reading_address.ref_key
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null))
+		                          where reading_deletion.deleted_at is not null))
 		from members m
 		left join lateral (select case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end as id offset 0) ask_address on true
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = ask_address.id

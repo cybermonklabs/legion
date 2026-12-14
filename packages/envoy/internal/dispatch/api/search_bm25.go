@@ -194,6 +194,8 @@ func searchBM25Top(p searchBM25Params) string {
 // whole-table scan: a join leaves the planner free to fold the cast back into the join's
 // condition, and under row security a condition that passes a column to a function that is not
 // leakproof cannot become an index condition, so the key reaches each probe as a parameter.
+// The deletion-mark probe also ends in OFFSET 0: without it NOT EXISTS can become an anti-join
+// that materializes artifact_deletions whole instead of probing its primary key per document.
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -225,7 +227,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join lateral (select * from issues i where i.key = a.issue_key offset 0) i on true
     join projects p on p.key = a.project_key
    where b.kind = 'document' and a.kind = 'doc'
-     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null offset 0)
      and ` + projects.ofReadable("a.project_key")
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
