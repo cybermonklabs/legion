@@ -341,6 +341,11 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 				room, versions[index], clients, clocks, lengths)
 		}
 		landed = append(landed, update.landed...)
+		if len(update.repairs) > 0 {
+			itemClients, itemClocks, paragraphClients, paragraphClocks := repairColumns(update.repairs)
+			plan.queue("record the document update's list item repairs", insertListItemRepairsStatement,
+				room, versions[index], itemClients, itemClocks, paragraphClients, paragraphClocks)
+		}
 	}
 	rewrites, err := landedGuardRewrites(ctx, reads, room, landed)
 	if err != nil {

@@ -48,6 +48,9 @@ type roomInstance struct {
 	// catch-up closes it. A browser update carrying any of their structs is refused
 	// (refuseRetiredClients).
 	retired map[crdt.ClientID]struct{}
+	// repairs is the record of the document's repaired list items this instance guards
+	// (listItemRepairs).
+	repairs listItemRepairs
 
 	// issueCloseStarted is taken by the first refusal of this instance's updates the gate made
 	// because the document's issue is closed - the room's own append of one, an append of a

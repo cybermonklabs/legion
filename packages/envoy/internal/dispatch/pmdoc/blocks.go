@@ -214,7 +214,7 @@ func keptBlocks(node *Node, held map[string]struct{}) []*Node {
 		return nil
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
-		shell.SetID(mintBlockID())
+		shell.SetID(MintBlockID())
 		return []*Node{shell}
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node

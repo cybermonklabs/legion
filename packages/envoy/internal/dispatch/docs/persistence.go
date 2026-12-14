@@ -847,6 +847,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_snapshots where artifact_id = $1`,
 			`delete from doc_guarded_ranges where artifact_id = $1`,
+			`delete from doc_list_item_repairs where artifact_id = $1`,
 		} {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
@@ -910,6 +911,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 			`delete from doc_updates where artifact_id = $1`,
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_guarded_ranges where artifact_id = $1`,
+			`delete from doc_list_item_repairs where artifact_id = $1`,
 			`delete from doc_compaction_owed where artifact_id = $1`,
 		} {
 			if _, err := tx.Exec(ctx, query, room); err != nil {
@@ -976,10 +978,12 @@ const clearPruneCheckpointWhat = "clear recovered document checkpoint"
 
 // finishPruneStatement deletes the updates of the room $1 names above $2, the ceiling a prune's
 // checkpoint recorded (takePruneCheckpointStatement): the rest of the prune that checkpoint began.
-// It deletes the guarded markers of those rows with them: a later append reuses their versions,
-// and a marker left behind would name a row that never held its bytes.
+// It deletes the guarded markers and list item repairs of those rows with them: a later append
+// reuses their versions, and a marker left behind would name a row that never held its bytes, a
+// repair one whose paragraph the history no longer holds.
 const finishPruneStatement = `
-	with markers as (delete from doc_guarded_ranges where artifact_id = $1 and version > $2)
+	with markers as (delete from doc_guarded_ranges where artifact_id = $1 and version > $2),
+	repairs as (delete from doc_list_item_repairs where artifact_id = $1 and version > $2)
 	delete from doc_updates where artifact_id = $1 and version > $2`
 
 // finishPruneWhat is what a finishPruneStatement the database refuses is reported as, at both

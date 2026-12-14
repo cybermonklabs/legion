@@ -766,6 +766,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	// The repairs recorded for the document, which guard their items before any page writes here
+	// (listItemRepairs.guard).
+	repaired, err := readListItemRepairs(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
 	// The document's count of deletes, read from a live row, is the instance's own from here: the
 	// gate refuses every run of an instance that recorded a count below the row's, so a room that
 	// is open when the document is deleted stores nothing after it, whether or not the room's
@@ -917,6 +923,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// classifies each commit is armed last, below, once everything a commit reaches is in place.
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
 	instance := s.keepInstance(room, doc, counted, retired, deletes)
+	for _, repair := range repaired {
+		instance.repairs.add(repair.item, repair.paragraph)
+	}
 	rendering.cursor = &instance.cursor
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
@@ -973,6 +982,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// Judging starts after the trusted load and with every observer above in place. A guarded part
 	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
 	s.installPageUpdateCheck(room, doc)
+	s.installListItemRepair(doc, rendering, &instance.repairs)
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
@@ -1011,10 +1021,15 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
 	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
 	// the process.
-	s.pageApplies.Store(info.Origin, struct{}{})
+	applied := &pageApply{}
+	s.pageApplies.Store(info.Origin, applied)
 	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
 	s.storeParked(info.Room)
+	// A frame the guard narrowed stood; its page is closed so it reads the item it never saw.
+	if err == nil && applied.guarded.Load() {
+		s.closeGuardedPage(info)
+	}
 	return s.refusePageUpdate(info, err)
 }
 
@@ -1242,8 +1257,13 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	// A published write's update was stored by the transaction that wrote it, before the room
 	// took it, and a catch-up's is the stored row itself. Every other update only the room holds,
 	// so it names its instance and is listed there until its append has returned.
+	var repairs []listItemRepair
+	if note, noted := logged.Note.(*commitNote); noted {
+		repairs = note.repairs
+	}
 	if !published && !remote {
 		class.instance = instance
+		class.repairs = repairs
 	}
 	queued := s.queueUpdateClass(room, logged.Update, class, published || remote)
 	if class.instance != nil {
@@ -1253,6 +1273,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	// (reachShadow), before any update after it is queued.
 	if published && origin.shadow != nil {
 		s.reachShadow(room, origin.shadow, &instance.cursor, seq)
+	}
+	// The stored commit's repair is the room's own to store (queueRepairOfStoredCommit).
+	if (published || remote) && len(repairs) > 0 {
+		s.queueRepairOfStoredCommit(room, instance, logged, seq, repairs)
 	}
 	return true, contentChanged, !remote
 }

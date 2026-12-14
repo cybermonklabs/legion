@@ -973,7 +973,7 @@ func paragraphUpdate() []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-// The catch-up's read keeps one generic plan for its session (doc_catch_up_rows), made once for
+// The catch-up's read keeps one generic plan for its session (doc_catch_up_rows_repairs), made once for
 // every room and cursor, so that plan must read each table it touches through an index: one that
 // scanned doc_updates whole would read every document's history on each catch-up of any room.
 func TestTheCatchUpReadKeepsAGenericPlanThatReadsEachTableThroughAnIndex(t *testing.T) {
@@ -982,7 +982,7 @@ func TestTheCatchUpReadKeepsAGenericPlanThatReadsEachTableThroughAnIndex(t *test
 	ctx := context.Background()
 	room := createIssueDocument(t, database, 1, "A paragraph.\n")
 	var body string
-	if err := database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'doc_catch_up_rows'`).Scan(&body); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'doc_catch_up_rows_repairs'`).Scan(&body); err != nil {
 		t.Fatalf("read the catch-up's function: %v", err)
 	}
 	// The body returns one query that names the function's two arguments; written with $1 and
@@ -999,7 +999,7 @@ func TestTheCatchUpReadKeepsAGenericPlanThatReadsEachTableThroughAnIndex(t *test
 	}
 }
 
-// The catch-up's function sets its own plan_cache_mode (doc_catch_up_rows), so a session plans the
+// The catch-up's function sets its own plan_cache_mode (doc_catch_up_rows_repairs), so a session plans the
 // function's statement once and keeps that generic plan whatever plan_cache_mode the session runs
 // under: a session that planned it on each call would pay more for the planning than for the read.
 // A kept generic plan is a CachedPlan memory context of the session that names its statement's
@@ -1024,7 +1024,7 @@ func TestTheCatchUpReadKeepsOneGenericPlanWhateverTheSessionsPlanMode(t *testing
 	}
 	const calls = 8
 	for range calls {
-		if _, _, rows, err := readCatchUp(ctx, conn, room, 0); err != nil || len(rows) == 0 {
+		if _, _, rows, _, err := readCatchUp(ctx, conn, room, 0); err != nil || len(rows) == 0 {
 			t.Fatalf("catch up the document from 0: %d rows, %v", len(rows), err)
 		}
 	}

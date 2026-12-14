@@ -102,6 +102,11 @@ type roomRendering struct {
 	// notes are the JSON of the notes made while a test's commit note hook is set
 	// (CommitNotesForTest), written in the note and read inside a View.
 	notes [][]byte
+	// repaired is what the room's apply repair wrote in the transaction repairTxn
+	// (installListItemRepair), which that transaction's note carries (commitNote.repairs): both
+	// run under the document's write lock, the repair first.
+	repaired  []listItemRepair
+	repairTxn *crdt.Transaction
 	// resident holds the live room's read entry, by fragment generation (residentRead).
 	resident residentRendering
 	// verdict is what the room's rendering said of its document against the Proof schema
@@ -296,6 +301,9 @@ type commitNote struct {
 	asks           map[string]struct{}
 	verdict        schemaVerdict
 	touched        []touchedBlock
+	// repairs are the list item repairs the commit holds (repairListItems), which its store
+	// records (classifyDrained).
+	repairs []listItemRepair
 }
 
 // touchedBlock is one top-level block a commit touched: its block id, as the rendering state
@@ -453,6 +461,10 @@ type commitHooks struct {
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
 	note := &commitNote{seq: r.seq}
+	if r.repairTxn == txn {
+		note.repairs = r.repaired
+	}
+	r.repaired, r.repairTxn = nil, nil
 	moved := false
 	fragment := r.fragment
 	defer func() {
@@ -1098,6 +1110,19 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 // the load's last step before ygo hands the room to anyone: from here on every commit is noted.
 func (r *roomRendering) arm(live *crdt.Doc) {
 	live.SetCommitNote(r.note)
+}
+
+// noteRepairs keeps made, the repairs the room's apply repair wrote in txn, for txn's commit note.
+// A guarded landing that also drains is two applies in one commit, whose repairs add up. The
+// caller holds the document's write lock.
+func (r *roomRendering) noteRepairs(txn *crdt.Transaction, made []listItemRepair) {
+	if len(made) == 0 {
+		return
+	}
+	if r.repairTxn != txn {
+		r.repaired, r.repairTxn = nil, txn
+	}
+	r.repaired = append(r.repaired, made...)
 }
 
 // fragmentOf returns live's document fragment: the cached one kept by its rendering state (taking

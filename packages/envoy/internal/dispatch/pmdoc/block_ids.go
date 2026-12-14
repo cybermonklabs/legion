@@ -29,7 +29,10 @@ func SetBlockIDGenerator(mint func() string) {
 	blockIDGenerator.mint = mint
 }
 
-func mintBlockID() string {
+// MintBlockID is one fresh block ID from the process's generator: a UUID v4 unless a test set its
+// own (SetBlockIDGenerator). It is for a writer that makes one block outside a parse, such as the
+// paragraph a document room inserts to repair a list item.
+func MintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint
 	blockIDGenerator.RUnlock()
@@ -155,7 +158,7 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 // (storedBlockID) or duplicate IDs it replaced. The ids come from the package-level generator
 // (SetBlockIDGenerator); ParseWithBlockIDs stamps a parse from a generator its caller holds.
 func EnsureBlockIDsCount(tree *Node) (stamped int) {
-	return ensureBlockIDs(tree, mintBlockID)
+	return ensureBlockIDs(tree, MintBlockID)
 }
 
 // ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps.

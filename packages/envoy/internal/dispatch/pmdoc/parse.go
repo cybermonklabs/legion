@@ -100,7 +100,7 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 // ParseRendering is Parse of markdown the renderer wrote, a read-back, whose short rows are the
 // tree's: its padding spends a budget of its own (readBackBudget), not a caller write's.
 func ParseRendering(markdown string) (*Node, error) {
-	return parseRenderingWithBlockIDs(markdown, mintBlockID)
+	return parseRenderingWithBlockIDs(markdown, MintBlockID)
 }
 
 // parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
@@ -208,7 +208,7 @@ func RenderingOutline(markdown string) (Outline, error) {
 // piece of one (leadingMark): Parse reads a whole text, and a find's quote is a piece of the text
 // it is found in (renderedMarkdownQuote).
 func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
+	return parseStampedAt(markdown, fromStart, leading, budget, MintBlockID)
 }
 
 // parseStampedAt is parseStamped of markdown that stands at at in what the caller wrote, so a
@@ -1066,7 +1066,7 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 	// element budget nothing, and no refusal of its elements names one.
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, MintBlockID)
 	// The parse opens with the header written above, so the table under it is the one document-level
 	// table with nothing before it; any other is the fragment's own and keeps its own refusal.
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {

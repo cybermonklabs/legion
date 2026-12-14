@@ -81,6 +81,7 @@ type BrowserUpdate struct {
 	Observed       time.Time
 	guarded        []guardedRange
 	landed         []guardedRange
+	repairs        []listItemRepair
 }
 
 // AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory

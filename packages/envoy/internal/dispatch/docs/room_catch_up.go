@@ -63,11 +63,14 @@ const (
 // $1 holds any guarded range in this statement's snapshot. The rows' guarded markers are not
 // joined here, as guardedCatchUpStatement joins them: that join's plan costs every catch-up that
 // runs it, and almost no document holds a guarded range, so readCatchUp reads the markers only
-// for a room whose snapshot reports one. The read is the function doc_catch_up_rows (migration
-// 20261213131500), which keeps one generic plan for the session: with the server's default
-// plan_cache_mode each connection decides on its own whether to plan the read again on every
-// call, and a planned call costs more than the read itself.
-const catchUpStatement = `select low, high, row_version, row_update, guarded from doc_catch_up_rows($1, $2)`
+// for a room whose snapshot reports one. The sixth column, the same on every row, is the list item
+// repairs recorded for the rows past $2 (doc_list_item_repairs), null for none, which the room
+// guards before it applies the rows (listItemRepairs.guard). The read is the function
+// doc_catch_up_rows_repairs (migration 20261214204013), doc_catch_up_rows (migration
+// 20261213131500) with that column, which keeps one generic plan for the session: with the
+// server's default plan_cache_mode each connection decides on its own whether to plan the read
+// again on every call, and a planned call costs more than the read itself.
+const catchUpStatement = `select low, high, row_version, row_update, guarded, repairs from doc_catch_up_rows_repairs($1, $2)`
 
 // guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
 // bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the
@@ -75,7 +78,7 @@ const catchUpStatement = `select low, high, row_version, row_update, guarded fro
 // for none (splitGuardedBlob). The guarded part resolves each of room $1's guarded ranges once, to
 // the smallest retained row at or above its version, as readGuardedCuts does, keeps those whose
 // row is past $2 and groups them by that row, rather than looking ranges up once per stored row as
-// rowMarkersSQL does.
+// rowMarkersSQL does. Its sixth column is catchUpStatement's.
 const guardedCatchUpStatement = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
@@ -91,9 +94,14 @@ const guardedCatchUpStatement = `
 		) retained
 		where g.artifact_id = $1 and retained.version > $2
 		group by retained.version
+	), recorded as (
+		select jsonb_agg(array[r.item_client, r.item_clock, r.paragraph_client, r.paragraph_clock]) as repairs
+		from doc_list_item_repairs r
+		where r.artifact_id = $1 and r.version > $2
 	)
-	select bounds.low, bounds.high, stored.version, stored.update, guarded.markers
+	select bounds.low, bounds.high, stored.version, stored.update, guarded.markers, recorded.repairs
 	from bounds
+	cross join recorded
 	left join doc_updates stored
 		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
 	left join guarded on guarded.version = stored.version
@@ -107,38 +115,40 @@ type storedRow struct {
 }
 
 // readCatchUp reads room's stored history past through, through q: the lowest stored version and
-// the head (0 for none), and the rows past through in version order with the markers of the
-// guarded ranges that name each (nil for none). It runs catchUpStatement, and when that snapshot
-// reports a guarded range it discards what it read and runs guardedCatchUpStatement, whose own
-// snapshot gives the bounds, the rows and their markers. Either way the rows and their markers
-// come from one statement's snapshot - one in which room holds no guarded range, or the one that
-// resolved each range against those very rows - so a range stored or deleted between the two
-// reads never pairs the markers of one snapshot with the rows of another. The first result is
-// closed before the second statement runs, for q can be a transaction on one connection.
-func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
+// the head (0 for none), the rows past through in version order with the markers of the guarded
+// ranges that name each (nil for none), and the list item repairs recorded for those rows. It runs
+// catchUpStatement, and when that snapshot reports a guarded range it discards what it read and
+// runs guardedCatchUpStatement, whose own snapshot gives the bounds, the rows, their markers and
+// the repairs. Either way the rows and their markers come from one statement's snapshot - one in
+// which room holds no guarded range, or the one that resolved each range against those very rows -
+// so a range stored or deleted between the two reads never pairs the markers of one snapshot with
+// the rows of another. The first result is closed before the second statement runs, for q can be
+// a transaction on one connection.
+func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, repairs []listItemRepair, err error) {
 	var guarded bool
-	low, high, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+	low, high, rows, repairs, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
 	if err != nil || !guarded {
-		return low, high, rows, err
+		return low, high, rows, repairs, err
 	}
 	return queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
 }
 
 // queryCatchUp runs statement, catchUpStatement or guardedCatchUpStatement, through q and reads
-// its rows, closing the result before it returns: the bounds every row carries, and each row that
-// carries a stored version. fifth gives where a row's fifth column, the one the two statements
-// differ in, is scanned.
-func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any) (low, high int64, rows []storedRow, err error) {
+// its rows, closing the result before it returns: the bounds every row carries, each row that
+// carries a stored version, and the repairs every row carries. fifth gives where a row's fifth
+// column, the one the two statements differ in, is scanned.
+func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any) (low, high int64, rows []storedRow, repairs []listItemRepair, err error) {
 	result, err := q.Query(ctx, statement, room, through)
 	if err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return 0, 0, nil, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
 	defer result.Close()
+	var recorded []byte
 	for result.Next() {
 		var version *int64
 		var row storedRow
-		if err := result.Scan(&low, &high, &version, &row.update, fifth(&row)); err != nil {
-			return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		if err := result.Scan(&low, &high, &version, &row.update, fifth(&row), &recorded); err != nil {
+			return 0, 0, nil, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
 		if version != nil {
 			row.version = *version
@@ -146,9 +156,12 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 		}
 	}
 	if err := result.Err(); err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return 0, 0, nil, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
-	return low, high, rows, nil
+	if repairs, err = decodeRepairRecords(recorded); err != nil {
+		return 0, 0, nil, nil, err
+	}
+	return low, high, rows, repairs, nil
 }
 
 // catchUpRoom brings live, room's resident instance, up to the stored head: it reads the stored
@@ -189,7 +202,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
-	low, high, rows, err := readCatchUp(ctx, q, room, through)
+	low, high, rows, repairs, err := readCatchUp(ctx, q, room, through)
 	if s.catchUps.afterRead != nil {
 		s.catchUps.afterRead(room)
 	}
@@ -198,6 +211,10 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	if storedHistoryReplaced(through, low, high) {
 		return catchUpReplaced, nil
+	}
+	// Another process's repairs guard their items here before any page sees the rows.
+	for _, repair := range repairs {
+		instance.repairs.add(repair.item, repair.paragraph)
 	}
 	versions := make([]int64, 0, len(rows))
 	updates := make([][]byte, 0, len(rows))

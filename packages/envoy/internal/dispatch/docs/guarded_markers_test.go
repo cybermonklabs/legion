@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -421,7 +422,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	ctx := context.Background()
 	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow) {
 		t.Helper()
-		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
+		low, high, rows, _, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +498,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 				throughs = append(throughs, row.version)
 			}
 			for _, through := range throughs {
-				low, high, rows, err := readCatchUp(ctx, p.pool(), room, through)
+				low, high, rows, _, err := readCatchUp(ctx, p.pool(), room, through)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -516,12 +517,13 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	}
 }
 
-// The catch-up's read is written twice: once in the function doc_catch_up_rows (migration
-// 20261213131500), which catchUpStatement calls, and once in guardedCatchUpStatement, which joins
+// The catch-up's read is written twice: once in the function doc_catch_up_rows_repairs (migration
+// 20261214204013), which catchUpStatement calls, and once in guardedCatchUpStatement, which joins
 // the markers. For each history, read from every cursor and from past the head, the two give the
-// same bounds and the same rows, version for version and byte for byte, and the function's fifth
-// column says whether the room holds a guarded range. A change to one of the two that the other
-// does not take fails here, whichever reader readCatchUp would pick for the history.
+// same bounds, the same rows, version for version and byte for byte, and the same list item
+// repairs, and the function's fifth column says whether the room holds a guarded range. A change
+// to one of the two that the other does not take fails here, whichever reader readCatchUp would
+// pick for the history.
 func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -593,16 +595,19 @@ func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 			holds := guardedMarkerCount(t, db, room) > 0
 			for _, through := range throughs {
 				var guarded bool
-				low, high, rows, err := queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				low, high, rows, repairs, err := queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
 				if err != nil {
 					t.Fatal(err)
 				}
-				wantLow, wantHigh, want, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
+				wantLow, wantHigh, want, wantRepairs, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
 				if err != nil {
 					t.Fatal(err)
 				}
 				if guarded != holds {
 					t.Fatalf("through %d: the function says the room holds a guarded range: %t; the room holds %d", through, guarded, guardedMarkerCount(t, db, room))
+				}
+				if !slices.EqualFunc(repairs, wantRepairs, func(a, b listItemRepair) bool { return a.item == b.item && a.paragraph == b.paragraph }) {
+					t.Fatalf("through %d: the function read the repairs %v; the guarded statement read %v", through, repairs, wantRepairs)
 				}
 				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
 				for i := 0; equal && i < len(rows); i++ {
@@ -894,7 +899,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			return v
 		}},
 		{"catch-up", func(t *testing.T, p *PgVersioned, r string) []byte {
-			_, _, rows, err := readCatchUp(context.Background(), p.pool(), r, 0)
+			_, _, rows, _, err := readCatchUp(context.Background(), p.pool(), r, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

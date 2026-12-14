@@ -595,8 +595,13 @@ type Service struct {
 	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
 	// joins them before the store goes.
 	refusals duty.Work
-	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
-	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
+	// repairStores counts the appends of list item repairs that rode in a stored commit
+	// (queueRepairOfStoredCommit), which run on goroutines of their own; Shutdown joins them before
+	// the store goes.
+	repairStores duty.Work
+	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate,
+	// each with its pageApply. The room's judged-origin predicate and its delete filter
+	// (installListItemRepair) read it under the document lock, so it calls nothing.
 	pageApplies sync.Map
 	// pageCheckJudged sees each item the page membership check visits; nil outside tests.
 	pageCheckJudged func(crdt.InsertedItem)
@@ -1282,6 +1287,9 @@ func New(deps Deps) *Service {
 	// its predecessor and reaches other pages only in the separate judged landing commit.
 	// AnswerParkedNotApplied stays off, so the frame keeps the answer an unjudged apply gets.
 	srv.RelayIntegratedOnly = true
+	// A frame the room's list item repair wrote to, or whose deletion its guard narrowed, reaches
+	// every page, its sender included, as the room left it (installListItemRepair).
+	srv.RelayRewrittenApplies = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
@@ -1659,6 +1667,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	s.waitEvictions(ctx)
 	// A guarded refusal rewrites stored blobs through the store too.
 	_ = s.refusals.WaitContext(ctx)
+	_ = s.repairStores.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
@@ -2927,6 +2936,7 @@ func (s *Service) stopAccepting() {
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
+	s.repairStores.Stop()
 }
 
 // admit counts one unit of work in group under gateMu, the hold stopAccepting stops every group

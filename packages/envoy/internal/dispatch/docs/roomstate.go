@@ -207,6 +207,8 @@ type documentUpdateClass struct {
 	observed       time.Time
 	instance       *roomInstance
 	landed         []guardedRange
+	// repairs are the list item repairs the update holds, recorded with its row (appendWrites).
+	repairs []listItemRepair
 }
 
 // queuedClass is a class in the room's queue (roomState.updateClasses), with where it stands:
