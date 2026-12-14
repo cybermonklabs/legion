@@ -463,7 +463,8 @@ func (r *Relay) KeepRowHeads(n int) {
 
 // KeepParameters makes the relay keep the parameter values of each later Bind whose statement's
 // text match accepts, in that statement's Parameters: for a test that reads a value it knows is no
-// secret, such as a migration's version. nil stops it.
+// secret, such as a migration's version. match runs on every Bind while the relay holds its lock,
+// so it must not call the relay. nil stops it.
 func (r *Relay) KeepParameters(match func(sql string) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -978,9 +979,12 @@ func bindValues(b []byte, keep bool) (params []Parameter, formats []int16, ok bo
 	if !ok || n < 0 || len(b) < 2*n {
 		return nil, nil, false
 	}
-	codes := make([]int16, n)
-	for i := range codes {
-		codes[i] = int16(binary.BigEndian.Uint16(b[2*i:]))
+	var codes []int16
+	if keep {
+		codes = make([]int16, n)
+		for i := range codes {
+			codes[i] = int16(binary.BigEndian.Uint16(b[2*i:]))
+		}
 	}
 	b = b[2*n:]
 	count, ok := read16()

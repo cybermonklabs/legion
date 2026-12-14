@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/binary"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,57 +51,43 @@ func closedStatements(r *pgrelay.Relay, indexes []closedIndex) []closedStatement
 }
 
 // classifyClosedStatements reads a statement record connection by connection. A version-table
-// insert's bound version, which closedCapture keeps, names its file. Without one, the insert
-// belongs to the closed file the connection last built or cleaned up, or after another concurrent
-// file's build or cleanup to that file, and is otherwise an UnnamedRecord. Its COMMIT is that
-// file's record. The version-table preparation that opens each transactional step, or a ROLLBACK,
-// ends that belonging. The predecessor sends its mixed-key try and unlock with the key bound as
-// $1, which the record does not keep: they are its only statements of that text.
+// insert's bound version, which closedCapture keeps, names its file; an insert with no kept version
+// is an UnnamedRecord. Every insert pgmigrate.Record sends binds its version, so the predecessor's
+// and head's inserts are each named. The insert's COMMIT is its file's record, and a ROLLBACK ends
+// it. The predecessor sends its mixed-key try and unlock with the key bound as $1, which the record
+// does not keep: they are its only statements of that text.
 func classifyClosedStatements(sent []pgrelay.Statement, indexes []closedIndex) []closedStatement {
 	var result []closedStatement
 	closed := map[int]bool{}
 	for _, index := range indexes {
 		closed[index.Version] = true
 	}
-	// built and recording hold a connection's closed version, or -1 for another file.
-	built, recording := map[int]int{}, map[int]int{}
+	recording := map[int]int{}
 	for _, s := range sent {
-		q := strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(s.SQL), `"`, "")), " ")
+		q := closedSQL(s.SQL)
 		o := closedStatement{Conn: s.Conn, PID: s.PID, SQL: s.SQL, Start: s.Start, End: s.End, Code: s.Code}
 		build, cleanup := strings.Contains(q, "create index concurrently"), strings.Contains(q, "drop index concurrently")
-		if build || cleanup {
-			built[s.Conn] = -1
-			for _, index := range indexes {
-				if strings.Contains(q, index.index) {
-					o.Version, o.Change, o.Build = index.Version, true, build
-					built[s.Conn] = index.Version
-				}
+		for _, index := range indexes {
+			if (build || cleanup) && strings.Contains(q, index.index) {
+				o.Version, o.Change, o.Build = index.Version, true, build
 			}
 		}
 		switch {
-		case strings.Contains(q, "create table if not exists broker_schema_migrations"):
-			delete(built, s.Conn)
-		case versionTableInsert(s.SQL):
-			if version, named := boundVersion(s); named {
-				recording[s.Conn] = -1
-				if closed[version] {
-					o.Version, o.Change = version, true
-					recording[s.Conn] = version
-				}
-			} else if built[s.Conn] == 0 {
+		case versionInsert.MatchString(q):
+			version, named := boundVersion(s)
+			if !named {
 				o.UnnamedRecord = true
-			} else {
-				if built[s.Conn] > 0 {
-					o.Version, o.Change = built[s.Conn], true
-				}
-				recording[s.Conn] = built[s.Conn]
+				break
 			}
-		case q == "commit" && recording[s.Conn] != 0:
-			if recording[s.Conn] > 0 {
-				o.Version, o.Committed = recording[s.Conn], s.Code == ""
+			recording[s.Conn] = version
+			if closed[version] {
+				o.Version, o.Change = version, true
+			}
+		case q == "commit":
+			if version, ok := recording[s.Conn]; ok && closed[version] {
+				o.Version, o.Committed = version, s.Code == ""
 			}
 			delete(recording, s.Conn)
-			delete(built, s.Conn)
 		case q == "rollback":
 			delete(recording, s.Conn)
 		}
@@ -124,11 +111,17 @@ func classifyClosedStatements(sent []pgrelay.Statement, indexes []closedIndex) [
 	return result
 }
 
-// versionTableInsert reports whether sql inserts into the version table, in any quoting or spacing.
-func versionTableInsert(sql string) bool {
-	q := strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(sql), `"`, "")), " ")
-	return strings.Contains(q, "insert into broker_schema_migrations") || strings.Contains(q, "insert into public.broker_schema_migrations")
+// closedSQL is a statement's text as the closed-set judgments match it: lower case, unquoted, its
+// whitespace one space.
+func closedSQL(sql string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(sql), `"`, "")), " ")
 }
+
+// versionInsert matches a closedSQL insert into the version table, schema-qualified or not.
+var versionInsert = regexp.MustCompile(`insert into (\w+\.)?broker_schema_migrations\b`)
+
+// versionTableInsert reports whether sql inserts into the version table.
+func versionTableInsert(sql string) bool { return versionInsert.MatchString(closedSQL(sql)) }
 
 // boundVersion reads a version-table insert's first bound parameter, its version, in its Bind's
 // format; false when the record kept none.
@@ -136,18 +129,23 @@ func boundVersion(s pgrelay.Statement) (int, bool) {
 	if len(s.Parameters) == 0 || s.Parameters[0].Value == nil {
 		return 0, false
 	}
-	value := s.Parameters[0].Value
-	if s.Parameters[0].Format == 1 {
-		switch len(value) {
-		case 8:
-			return int(int64(binary.BigEndian.Uint64(value))), true
-		case 4:
-			return int(int32(binary.BigEndian.Uint32(value))), true
-		}
-		return 0, false
+	version, ok := decodeInteger(s.Parameters[0].Value, s.Parameters[0].Format == 1)
+	return int(version), ok
+}
+
+// decodeInteger reads an integer column or parameter: an int4 or int8 in binary, or decimal text.
+func decodeInteger(value []byte, binaryFormat bool) (int64, bool) {
+	if !binaryFormat {
+		n, err := strconv.ParseInt(string(value), 10, 64)
+		return n, err == nil
 	}
-	version, err := strconv.Atoi(string(value))
-	return version, err == nil
+	switch len(value) {
+	case 8:
+		return int64(binary.BigEndian.Uint64(value)), true
+	case 4:
+		return int64(int32(binary.BigEndian.Uint32(value))), true
+	}
+	return 0, false
 }
 
 // firstColumn is the first column of a DataRow payload's head: its column count, then that column's
@@ -170,17 +168,8 @@ func versionColumn(head []byte, formats []int16) int64 {
 	if !ok {
 		return -1
 	}
-	if len(formats) > 0 && formats[0] == 1 {
-		switch len(value) {
-		case 8:
-			return int64(binary.BigEndian.Uint64(value))
-		case 4:
-			return int64(int32(binary.BigEndian.Uint32(value)))
-		}
-		return -1
-	}
-	version, err := strconv.ParseInt(string(value), 10, 64)
-	if err != nil {
+	version, ok := decodeInteger(value, len(formats) > 0 && formats[0] == 1)
+	if !ok {
 		return -1
 	}
 	return version
@@ -254,7 +243,7 @@ func closedMixedAttempts(statements []closedStatement) int {
 func closedVersionTableStatements(statements []closedStatement) int {
 	n := 0
 	for _, s := range statements {
-		if strings.Contains(strings.ReplaceAll(strings.ToLower(s.SQL), `"`, ""), "broker_schema_migrations") {
+		if strings.Contains(closedSQL(s.SQL), "broker_schema_migrations") {
 			n++
 		}
 	}
@@ -319,7 +308,7 @@ func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (fail
 	if refused == 0 {
 		unknown = append(unknown, "the head boot's record shows no refused try of 8330002 while explicit migrate holds it")
 	}
-	if unnamed > 0 {
+	if unnamed > 0 && len(failed) == 0 {
 		unknown = append(unknown, "the head boot sends a version-table insert of unknown file while explicit migrate holds 8330002 or after its 0061 record")
 	}
 	if !completed && len(failed) == 0 {
@@ -344,7 +333,7 @@ func closedExclusionCauses(first, second []closedStatement, completed bool, foun
 	if overlap > 0 {
 		failed = append(failed, "a builder sends a 0061 build, cleanup or version statement while the other builder's 0061 build is active")
 	}
-	if unnamed > 0 {
+	if unnamed > 0 && len(failed) == 0 {
 		unknown = append(unknown, "a builder sends a version-table insert of unknown file while the other builder's 0061 build is active")
 	}
 	if start.IsZero() || end.IsZero() {
@@ -435,28 +424,34 @@ func TestClosedStatementsReadEachBuildersOwnClosedSetWork(t *testing.T) {
 		{Conn: 1, SQL: "select pg_try_advisory_lock($1)", Start: tick(0), End: tick(1), Heads: row([]byte("f"))},
 		{Conn: 2, SQL: "select pg_try_advisory_lock(8330002)", Start: tick(2), End: tick(3), Formats: []int16{1}, Heads: row([]byte{1})},
 		{Conn: 2, SQL: "-- pgmigrate:non-transactional\ncreate index concurrently if not exists oauth_access_tokens_signin on oauth_access_tokens (person_id)", Start: tick(4), End: tick(40)},
-		{Conn: 2, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(41), End: tick(42)},
+		{Conn: 2, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(41), End: tick(42),
+			Parameters: []pgrelay.Parameter{{Format: 1, Value: binary.BigEndian.AppendUint64(nil, 61)}}},
 		{Conn: 2, SQL: "commit", Start: tick(43), End: tick(44)},
 		{Conn: 2, SQL: "select pg_advisory_unlock(8330002)", Start: tick(45), End: tick(46)},
 		{Conn: 2, SQL: "create table if not exists broker_schema_migrations (version bigint primary key)", Start: tick(47), End: tick(48)},
-		{Conn: 2, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(49), End: tick(50)},
+		{Conn: 2, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(49), End: tick(50),
+			Parameters: []pgrelay.Parameter{{Format: 1, Value: binary.BigEndian.AppendUint64(nil, 20261205000000)}}},
 		{Conn: 2, SQL: "commit", Start: tick(51), End: tick(52)},
 		{Conn: 1, SQL: `select version, name, checksum, applied_checksum from "broker_schema_migrations" order by version`, Start: tick(53), End: tick(54), Heads: row([]byte("61"))},
 		{Conn: 1, SQL: `drop index concurrently if exists "public"."oauth_access_tokens_signin"`, Start: tick(55), End: tick(56)},
 		{Conn: 3, SQL: "select pg_advisory_lock(8330002)", Start: tick(57)},
 		{Conn: 4, SQL: `insert into "public"."broker_schema_migrations" (version, name) values ($1::bigint, $2) on conflict do nothing`, Start: tick(58), End: tick(59)},
 		{Conn: 5, SQL: "create index concurrently if not exists maintenance_probe_index on maintenance_probe_source (id)", Start: tick(60), End: tick(61)},
-		{Conn: 5, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(62), End: tick(63)},
+		{Conn: 5, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(62), End: tick(63),
+			Parameters: []pgrelay.Parameter{{Format: 0, Value: []byte("20261206000001")}}},
 		{Conn: 5, SQL: "commit", Start: tick(64), End: tick(65)},
 		{Conn: 6, SQL: "select pg_advisory_xact_lock(8330002)", Start: tick(66), End: tick(67)},
 		{Conn: 6, SQL: "select pg_advisory_unlock(8330002)", Start: tick(68), End: tick(69)},
 		{Conn: 7, SQL: "create table if not exists broker_schema_migrations (version bigint primary key)", Start: tick(70), End: tick(71)},
-		{Conn: 7, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(72), End: tick(73),
-			Parameters: []pgrelay.Parameter{{Format: 1, Value: binary.BigEndian.AppendUint64(nil, 20261206000000)}}},
+		{Conn: 7, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::int4, $2, $3, $4)`, Start: tick(72), End: tick(73),
+			Parameters: []pgrelay.Parameter{{Format: 1, Value: binary.BigEndian.AppendUint32(nil, 62)}}},
 		{Conn: 7, SQL: "commit", Start: tick(74), End: tick(75)},
 		{Conn: 8, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(76), End: tick(77),
 			Parameters: []pgrelay.Parameter{{Format: 0, Value: []byte("61")}}},
 		{Conn: 8, SQL: "commit", Start: tick(78), End: tick(79)},
+		{Conn: 9, SQL: "create index concurrently if not exists launcher_credentials_thumbprint on launcher_credentials (key_thumbprint)", Start: tick(80), End: tick(81)},
+		{Conn: 9, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(82), End: tick(83)},
+		{Conn: 9, SQL: "commit", Start: tick(84), End: tick(85)},
 	}
 	got := classifyClosedStatements(sent, indexes)
 	if !got[0].refused() || got[1].refused() || got[1].Granted == nil || !*got[1].Granted {
@@ -465,20 +460,23 @@ func TestClosedStatementsReadEachBuildersOwnClosedSetWork(t *testing.T) {
 	if !got[2].Build || got[2].Version != 61 || !got[3].Change || got[3].Version != 61 || !got[4].Committed || got[4].Version != 61 || !got[5].Unlock {
 		t.Errorf("the 0061 build, its version insert, its commit and the unlock are misread: %+v", got[2:6])
 	}
-	if got[7].Change || got[8].Committed || !got[7].UnnamedRecord || got[3].UnnamedRecord {
-		t.Errorf("a transactional step's insert after the version-table preparation belongs to no closed file and its file is unknown: %+v", got[7:9])
+	if got[7].Change || got[8].Committed || got[7].UnnamedRecord || got[3].UnnamedRecord {
+		t.Errorf("a transactional step's insert binding a timestamped version is no closed-set record: %+v", got[7:9])
 	}
 	if !got[12].UnnamedRecord {
-		t.Errorf("a version-table insert on a connection that built nothing has a file the record cannot name: %+v", got[12])
+		t.Errorf("a version-table insert whose record kept no version has a file the record cannot name: %+v", got[12])
 	}
 	if got[14].UnnamedRecord || got[14].Change || got[15].Committed || got[15].Version != 0 {
-		t.Errorf("a version insert after another concurrent file's build belongs to that file: %+v", got[14:16])
+		t.Errorf("an insert binding a timestamped version in text is no closed-set record: %+v", got[14:16])
 	}
-	if got[19].UnnamedRecord || got[19].Change || got[20].Committed {
-		t.Errorf("a transactional step's insert whose bound version names a timestamped file is no closed-set record: %+v", got[19:21])
+	if got[19].Version != 62 || !got[19].Change || !got[20].Committed || got[20].Version != 62 {
+		t.Errorf("an insert binding 0062's version as a binary int4 is a 0062 record: %+v", got[19:21])
 	}
 	if got[21].Version != 61 || !got[21].Change || got[21].UnnamedRecord || !got[22].Committed || got[22].Version != 61 {
 		t.Errorf("an insert binding 0061's version is a 0061 record on any connection: %+v", got[21:23])
+	}
+	if !got[23].Build || got[23].Version != 62 || !got[24].UnnamedRecord || got[24].Change || got[25].Committed {
+		t.Errorf("an insert with no kept version after a closed build is of unknown file, not that build's record: %+v", got[23:26])
 	}
 	if !got[16].MixedOther || got[17].MixedOther || closedMixedAttempts(got[16:18]) != 1 {
 		t.Errorf("a transaction-level lock of 8330002 is a take of that key, and its unlock is none: %+v", got[16:])
@@ -524,6 +522,7 @@ func TestClosedRecheckIsDecidedByTheBootsStatementRecord(t *testing.T) {
 		{"rebuilds after the record", explicit, []closedStatement{wait, {Conn: 2, Version: 61, Change: true, Build: true, Start: tick(120)}}, true, auditFail},
 		{"rebuilds after the record and exits nonzero", explicit, []closedStatement{wait, {Conn: 2, Version: 61, Change: true, Build: true, Start: tick(120)}}, false, auditFail},
 		{"builds during the hold", explicit, []closedStatement{wait, {Conn: 2, Version: 61, Change: true, Build: true, Start: tick(60)}}, true, auditFail},
+		{"builds during the hold beside a version insert of unknown file", explicit, []closedStatement{wait, {Conn: 2, Version: 61, Change: true, Build: true, Start: tick(60)}, {Conn: 3, UnnamedRecord: true, Start: tick(70)}}, true, auditFail},
 		{"no refused try", explicit, nil, true, auditUnknown},
 		{"explicit releases before recording", []closedStatement{explicit[0], explicit[1], {Conn: 1, Unlock: true, Start: tick(101), End: tick(102)}, {Conn: 1, Version: 61, Committed: true, Start: tick(103), End: tick(104)}}, []closedStatement{wait}, true, auditFail},
 		{"process failure alone", explicit, []closedStatement{wait}, false, auditUnknown},
@@ -559,6 +558,7 @@ func TestClosedExclusionIsDecidedByTheSecondBuildersStatementRecord(t *testing.T
 		{"boot-first order reads nothing it needs", nil, true, nil, auditPass},
 		{"never reads the record", nil, true, &no, auditUnknown},
 		{"builds beside the first", []closedStatement{{Version: 61, Change: true, Build: true, Start: tick(50)}}, false, &no, auditFail},
+		{"builds beside the first and a version insert of unknown file", []closedStatement{{Version: 61, Change: true, Build: true, Start: tick(50)}, {UnnamedRecord: true, Start: tick(60)}}, true, &yes, auditFail},
 		{"cleans up beside the first", []closedStatement{{Version: 61, Change: true, Start: tick(50)}}, true, &yes, auditFail},
 		{"builds after the first build", []closedStatement{{Version: 61, Change: true, Build: true, Start: tick(150)}}, true, &yes, auditPass},
 		{"process failure alone", nil, false, &yes, auditUnknown},
