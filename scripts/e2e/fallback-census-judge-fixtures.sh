@@ -68,5 +68,21 @@ output=$(printf '' | bash "$judge" --mode r6 --migrations "$fixtures/default.mig
 [ "$status" = 2 ] || { echo "FAIL --mode r6: exit $status: $output" >&2; exit 1; }
 echo "PASS --mode r6: exit 2"
 
+# The census takes the mode Verification v41's run line names, --mode kept-facts: it passes the mode
+# check and refuses at the next one, a --step-bytes of 0. Any other spelling, kept-fact among them,
+# is refused at the mode check, by the census and by the judge.
+census="$here/fallback-census.sh"
+output=$(bash "$census" --ref HEAD --out "$fixtures/no-such-dir" --mode kept-facts --step-bytes 0 2>&1) && status=0 || status=$?
+[ "$status" = 2 ] && [ "$output" = 'fallback-census: --step-bytes must be a whole number up to 100000' ] ||
+  { echo "FAIL census --mode kept-facts: exit $status: $output" >&2; exit 1; }
+echo "PASS census --mode kept-facts: past the mode check"
+output=$(bash "$census" --ref HEAD --out "$fixtures/no-such-dir" --mode kept-fact 2>&1) && status=0 || status=$?
+[ "$status" = 2 ] && [ "$output" = 'fallback-census: --mode must be pre-r6 or kept-facts' ] ||
+  { echo "FAIL census --mode kept-fact: exit $status: $output" >&2; exit 1; }
+echo "PASS census --mode kept-fact: exit 2"
+output=$(printf '' | bash "$judge" --mode kept-fact --migrations "$fixtures/default.migrations" --results "$fixtures/default.results" 2>&1) && status=0 || status=$?
+[ "$status" = 2 ] || { echo "FAIL --mode kept-fact: exit $status: $output" >&2; exit 1; }
+echo "PASS --mode kept-fact: exit 2"
+
 [ "$count" -gt 0 ] || { echo 'UNKNOWN: no fixtures ran' >&2; exit 1; }
 echo "PASS: $count fixtures"
