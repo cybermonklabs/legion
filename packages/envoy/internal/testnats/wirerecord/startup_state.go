@@ -4,6 +4,7 @@ package wirerecord
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,24 +17,35 @@ const startupStateToken = "<startup-state>"
 // such state; delivered holds delivered.last_active.
 var startupStateFields = []string{"delivered", "ack_floor", "num_ack_pending", "num_pending", "num_redelivered"}
 
+// startupPushBoundToken stands for a push durable's push_bound in a startup consumer read where the
+// transcript leaves both true and absent possible.
+const startupPushBoundToken = "<startup-push-bound>"
+
 // startupConsumerStates replaces, in each CONSUMER.LIST or CONSUMER.INFO answer a program received
 // during startup, the delivery state of a durable that program consumed during startup with
 // startupStateToken, where that state is one whole state the program's startup deliveries and +ACKs
 // to the durable pass through. A program can read its durable while its own startup publications
-// are stored and delivered to it, so the read lands at any of those states. Every other field, and
-// every read outside startup, stays as recorded.
+// are stored and delivered to it, so the read lands at any of those states. It also replaces the
+// push_bound of a push durable the program binds at startup with startupPushBoundToken where
+// replacePushBound allows. Every other field, and every read outside startup, stays as recorded.
 func startupConsumerStates(capture Capture) Capture {
 	programs := make(map[string][]Operation, len(capture.Programs))
 	for program, operations := range capture.Programs {
 		deliveries := startupDeliveries(operations)
-		if len(deliveries) == 0 {
+		subscriptions := startupSubscriptions(operations)
+		if len(deliveries) == 0 && len(subscriptions) == 0 {
 			programs[program] = operations
 			continue
 		}
+		requests := map[string]int{}
 		rewritten := make([]Operation, len(operations))
 		for i, operation := range operations {
+			if operation.Direction == "client" && strings.HasPrefix(operation.Subject, "$JS.API.CONSUMER.") {
+				requests[operationKey(operation.Connection, operation.Reply)] = i
+			}
 			if operation.Step == "startup" && operation.Direction == "server" && operation.PayloadBase64 == "" {
-				operation.Payload = rewriteStartupStates(operation.Payload, deliveries)
+				read := startupRead{answer: i, connection: operation.Connection, subject: operation.Subject, requests: requests}
+				operation.Payload = rewriteStartupStates(operation.Payload, deliveries, subscriptions, read)
 			}
 			rewritten[i] = operation
 		}
@@ -41,6 +53,32 @@ func startupConsumerStates(capture Capture) Capture {
 	}
 	capture.Programs = programs
 	return capture
+}
+
+// startupRead is where a startup consumer read sits in its program's record: the index of its
+// answer, the connection and subject the answer arrived on, and the index of each consumer API
+// request the program sent before it, by connection and reply subject.
+type startupRead struct {
+	answer, connection int
+	subject            string
+	requests           map[string]int
+}
+
+// startupSubscription is a SUB the program sent during startup: its index in the program's record
+// and its connection.
+type startupSubscription struct {
+	index, connection int
+}
+
+// startupSubscriptions are the SUBs the program sent during startup, by subject.
+func startupSubscriptions(operations []Operation) map[string][]startupSubscription {
+	subscriptions := map[string][]startupSubscription{}
+	for i, operation := range operations {
+		if operation.Step == "startup" && operation.Direction == "client" && operation.Verb == "SUB" {
+			subscriptions[operation.Subject] = append(subscriptions[operation.Subject], startupSubscription{index: i, connection: operation.Connection})
+		}
+	}
+	return subscriptions
 }
 
 // startupDelivery is a message a durable delivered during startup: its consumer and stream
@@ -98,8 +136,9 @@ func startupDeliveries(operations []Operation) map[string][]startupDelivery {
 }
 
 // rewriteStartupStates is payload with the delivery state of each consumer it names replaced where
-// isStartupState holds, or payload unchanged where it is no consumer read or nothing matches.
-func rewriteStartupStates(payload string, deliveries map[string][]startupDelivery) string {
+// isStartupState holds and its push_bound where replacePushBound allows, or payload unchanged where
+// it is no consumer read or nothing matches.
+func rewriteStartupStates(payload string, deliveries map[string][]startupDelivery, subscriptions map[string][]startupSubscription, read startupRead) string {
 	if !strings.Contains(payload, `"io.nats.jetstream.api.v1.consumer_`) {
 		return payload
 	}
@@ -116,9 +155,11 @@ func rewriteStartupStates(payload string, deliveries map[string][]startupDeliver
 		for _, consumer := range consumers {
 			info, _ := consumer.(map[string]any)
 			changed = replaceStartupState(info, deliveries) || changed
+			changed = replacePushBound(info, subscriptions, read) || changed
 		}
 	case "io.nats.jetstream.api.v1.consumer_info_response":
 		changed = replaceStartupState(answer, deliveries)
+		changed = replacePushBound(answer, subscriptions, read) || changed
 	}
 	if !changed {
 		return payload
@@ -143,6 +184,40 @@ func replaceStartupState(info map[string]any, deliveries map[string][]startupDel
 	for _, field := range startupStateFields {
 		info[field] = startupStateToken
 	}
+	return true
+}
+
+// replacePushBound replaces info's push_bound with startupPushBoundToken where info names a push
+// durable whose deliver subject the program subscribed during startup and the transcript leaves
+// both values possible. The proxy records no PING or PONG, so the record cannot show which of two
+// connections' operations the server handled first: true passes only where such a SUB is recorded
+// before the answer, and an absent value fails only where the SUB is on the request's own
+// connection, recorded before the request, on one server. A consumer's info carries a cluster only
+// in a clustered JetStream, whose consumer leader learns of the interest over a route.
+func replacePushBound(info map[string]any, subscriptions map[string][]startupSubscription, read startupRead) bool {
+	config, _ := info["config"].(map[string]any)
+	deliver, _ := config["deliver_subject"].(string)
+	subscribed := subscriptions[deliver]
+	if len(subscribed) == 0 {
+		return false
+	}
+	switch bound, present := info["push_bound"]; {
+	case !present:
+		_, clustered := info["cluster"]
+		request, requested := read.requests[operationKey(read.connection, read.subject)]
+		if !clustered && requested && slices.ContainsFunc(subscribed, func(s startupSubscription) bool {
+			return s.connection == read.connection && s.index < request
+		}) {
+			return false
+		}
+	case bound == true:
+		if !slices.ContainsFunc(subscribed, func(s startupSubscription) bool { return s.index < read.answer }) {
+			return false
+		}
+	default:
+		return false
+	}
+	info["push_bound"] = startupPushBoundToken
 	return true
 }
 

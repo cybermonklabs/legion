@@ -1,0 +1,94 @@
+{
+  "base": [
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-wire-capture",
+      "reply": "_INBOX.pv89foBjVhPBesuewEWcMn.FHu1kx8T",
+      "payload": "{\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.pv89foBjVhPBesuewEWdnd\",\"inactive_threshold\":604800000000000,\"num_replicas\":0}}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "_INBOX.pv89foBjVhPBesuewEWcMn.FHu1kx8T",
+      "sid": "1",
+      "payload": "{\"type\":\"io.nats.jetstream.api.v1.consumer_create_response\",\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"name\":\"listener-wire-capture\",\"created\":\"2026-12-14T02:03:44.64463125Z\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.pv89foBjVhPBesuewEWdnd\",\"inactive_threshold\":604800000000000,\"num_replicas\":0,\"metadata\":{\"_nats.level\":\"5\",\"_nats.req.level\":\"0\",\"_nats.ver\":\"2.15.1\"}},\"delivered\":{\"consumer_seq\":0,\"stream_seq\":0},\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},\"num_ack_pending\":0,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0,\"ts\":\"2026-12-14T02:03:44.64554087Z\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "_INBOX.pv89foBjVhPBesuewEWdnd",
+      "sid": "9"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+      "reply": "_INBOX.pv89foBjVhPBesuewEWdsZ",
+      "payload": "{\"offset\":0}"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "_INBOX.pv89foBjVhPBesuewEWdsZ",
+      "sid": "4",
+      "payload": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":1,\"offset\":0,\"limit\":256,\"consumers\":[{\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"name\":\"listener-wire-capture\",\"created\":\"2026-12-14T02:03:44.64463125Z\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.pv89foBjVhPBesuewEWdnd\",\"inactive_threshold\":604800000000000,\"num_replicas\":0,\"metadata\":{\"_nats.req.level\":\"0\"}},\"delivered\":{\"consumer_seq\":0,\"stream_seq\":0},\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},\"num_ack_pending\":0,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0,\"push_bound\":true,\"ts\":\"2026-12-14T02:03:44.6495813Z\"}]}"
+    }
+  ],
+  "head": [
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-wire-capture",
+      "reply": "_INBOX.b2sCc1IPpiwQgsHJFAK2OC.aqD7JWum",
+      "payload": "{\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.b2sCc1IPpiwQgsHJFAK3rM\",\"inactive_threshold\":604800000000000,\"num_replicas\":0}}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "_INBOX.b2sCc1IPpiwQgsHJFAK2OC.aqD7JWum",
+      "sid": "1",
+      "payload": "{\"type\":\"io.nats.jetstream.api.v1.consumer_create_response\",\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"name\":\"listener-wire-capture\",\"created\":\"2026-12-14T02:18:44.648851431Z\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.b2sCc1IPpiwQgsHJFAK3rM\",\"inactive_threshold\":604800000000000,\"num_replicas\":0,\"metadata\":{\"_nats.level\":\"5\",\"_nats.req.level\":\"0\",\"_nats.ver\":\"2.15.1\"}},\"delivered\":{\"consumer_seq\":0,\"stream_seq\":0},\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},\"num_ack_pending\":0,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0,\"ts\":\"2026-12-14T02:18:44.650129451Z\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+      "reply": "_INBOX.b2sCc1IPpiwQgsHJFAK3wQ",
+      "payload": "{\"offset\":0}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "SUB",
+      "subject": "_INBOX.b2sCc1IPpiwQgsHJFAK3rM",
+      "sid": "9"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "_INBOX.b2sCc1IPpiwQgsHJFAK3wQ",
+      "sid": "4",
+      "payload": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":1,\"offset\":0,\"limit\":256,\"consumers\":[{\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"name\":\"listener-wire-capture\",\"created\":\"2026-12-14T02:18:44.648851431Z\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.b2sCc1IPpiwQgsHJFAK3rM\",\"inactive_threshold\":604800000000000,\"num_replicas\":0,\"metadata\":{\"_nats.req.level\":\"0\"}},\"delivered\":{\"consumer_seq\":0,\"stream_seq\":0},\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},\"num_ack_pending\":0,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0,\"ts\":\"2026-12-14T02:18:44.653798571Z\"}]}"
+    }
+  ]
+}

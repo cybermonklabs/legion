@@ -2911,6 +2911,8 @@ Every other time, including either envelope's time where it is held elsewhere or
 A program can read its own durable at startup while its startup publications are stored and delivered to it.
 So in a `CONSUMER.LIST` or `CONSUMER.INFO` answer a program receives during `startup`, the durable's `delivered`, `ack_floor`, `num_ack_pending`, `num_pending` and `num_redelivered` compare as equal only when, in each run, they together equal one whole state that the same program's startup deliveries and `+ACK`s to that durable pass through.
 Any other state, a durable the program did not consume at startup, any other field and any read after `startup` stay strict.
+In those answers, a push durable's `push_bound` compares as equal whether true or absent where the same program subscribes the durable's deliver subject during `startup`: true needs that `SUB` recorded before the answer, and absent stays strict only where the `SUB` is on the request's own connection, recorded before the request, and the consumer's info names no cluster (the capture runs one server for the Envoy store).
+The proxy records no `PING` or `PONG`, so the transcript cannot show which of two connections' operations the server handled first; a durable another program binds stays strict.
 
 Only these response observation paths are omitted from equality, never from raw evidence:
 
