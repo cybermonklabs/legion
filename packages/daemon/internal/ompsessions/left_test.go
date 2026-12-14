@@ -776,7 +776,7 @@ func transactionEnds(trace *tracer) func() (begin, rollback ended) {
 // as a left statement_timeout of 50 ms does when it cancels the opening on a slow server before the
 // opening resets it; and the first statement it sent on the new connection is that opening again,
 // which the server took. The left-settings test accepts the move in its statement_timeout case
-// alone (entryCase).
+// alone (acceptsMove, entryCase).
 func movedOnRefusal(sent []sentTo, connects int) bool {
 	moved := slices.IndexFunc(sent, func(s sentTo) bool { return s.conn > 0 })
 	if connects != 1 || moved < 1 {
@@ -785,6 +785,23 @@ func movedOnRefusal(sent []sentTo, connects int) bool {
 	refused, retried := sent[moved-1], sent[moved]
 	return refused.conn == 0 && retried.conn == 1 && (refused.sql == OpenRead || refused.sql == OpenWrite) &&
 		sqlstate(refused.err) == "57014" && retried.sql == refused.sql && retried.err == nil
+}
+
+// acceptsMove reports whether the case of entry accepts what the client sent in it, sent, over
+// connects new connections, as a move to a new connection: the statement_timeout case alone does,
+// and only the one move movedOnRefusal names.
+func acceptsMove(entry string, sent []sentTo, connects int) bool {
+	return entry == "statement_timeout" && movedOnRefusal(sent, connects)
+}
+
+// firstOpeningFails reports whether begin, how the case's first opening ended (firstBegin), fails
+// the operations of the case of entry, in which the client sent sent over connects new connections:
+// every refusal does, but a 57014 in a case that accepts the client's move (acceptsMove). The client
+// closes a connection whose opening the server refused and sends nothing more on it, so the first
+// opening refused is the last statement on the connection the client had, and the one move the case
+// accepts is the move that refusal began.
+func firstOpeningFails(entry string, begin error, sent []sentTo, connects int) bool {
+	return begin != nil && !(sqlstate(begin) == "57014" && acceptsMove(entry, sent, connects))
 }
 
 // statementTimeoutSource reads where a backend's statement_timeout comes from: "session" where a SET
@@ -850,6 +867,57 @@ func TestTheLeftSettingsTestAcceptsAMoveOnlyAfterARefusedOpeningWhoseRetryTheSer
 	} {
 		if got := movedOnRefusal(row.sent, row.connects); got != row.want {
 			t.Errorf("%s: movedOnRefusal = %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
+// The left-settings test fails a case's operations where the server refused its first opening, the
+// BEGIN of Written with the tables missing, but for one refusal: a 57014 that began the move the
+// statement_timeout case accepts (firstOpeningFails). Each row is how that opening ended and what the
+// tracer records of the case (sentTo). The refusal a left statement_timeout of 50 ms makes on a slow
+// server, the opening taken again on a new connection, is excused in the statement_timeout case,
+// and an opening the server took fails nothing. The controls fail: the same move in the lock_timeout
+// case; a first opening refused with 57014 whose retry the server refused too; one refused with
+// 57014 after which the client moved twice; one refused with another SQLSTATE and taken again; and,
+// as inputs no run makes, which hold the 57014 check apart from movedOnRefusal's, one refused with
+// another SQLSTATE beside a move the case accepts.
+func TestTheLeftSettingsTestExcusesAFirstOpeningRefusedWith57014OnlyForTheMoveItAccepts(t *testing.T) {
+	cancel := &pgconn.PgError{Severity: "ERROR", Code: "57014", Message: "canceling statement due to user request"}
+	terminated := &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: "terminating connection due to administrator command"}
+	denied := &pgconn.PgError{Severity: "ERROR", Code: "42501", Message: "permission denied for table omp_session_files"}
+	missing := &pgconn.PgError{Severity: "ERROR", Code: "42P01", Message: `relation "public.omp_session_files" does not exist`}
+	const written = "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1"
+	// retried is the case's first transaction, Written with the tables missing, with its opening
+	// ended as begin on the connection the client had and taken again on its first new connection,
+	// and then what the client sent after it.
+	retried := func(begin error, then ...sentTo) []sentTo {
+		return slices.Concat([]sentTo{{sql: OpenRead, err: begin}, {sql: OpenRead, conn: 1},
+			{sql: written, conn: 1, err: missing}, {sql: "rollback", conn: 1}}, then)
+	}
+	taken := []sentTo{{sql: OpenRead}, {sql: written, err: missing}, {sql: "rollback"}}
+	for _, row := range []struct {
+		name, entry string
+		begin       error
+		sent        []sentTo
+		connects    int
+		want        bool
+	}{
+		{"the statement_timeout case's first opening refused with 57014 and taken again on a new connection",
+			"statement_timeout", cancel, retried(cancel), 1, false},
+		{"the statement_timeout case's first opening taken", "statement_timeout", nil, taken, 0, false},
+		{"control: the lock_timeout case's first opening refused with 57014 and taken again on a new connection",
+			"lock_timeout", cancel, retried(cancel), 1, true},
+		{"control: the first opening refused with 57014 and its retry refused too", "statement_timeout", cancel,
+			[]sentTo{{sql: OpenRead, err: cancel}, {sql: OpenRead, conn: 1, err: cancel}, {sql: OpenRead, conn: 2}}, 2, true},
+		{"control: the first opening refused with 57014, then the server ended the new connection", "statement_timeout", cancel,
+			retried(cancel, sentTo{sql: OpenWrite, conn: 1}, sentTo{sql: readOnlyCheck, conn: 1, err: terminated}, sentTo{sql: OpenWrite, conn: 2}), 2, true},
+		{"control: the first opening refused with another SQLSTATE and taken again on a new connection",
+			"statement_timeout", denied, retried(denied), 1, true},
+		{"control, inputs no run makes: the first opening refused with another SQLSTATE beside a move the case accepts",
+			"statement_timeout", denied, retried(cancel), 1, true},
+	} {
+		if got := firstOpeningFails(row.entry, row.begin, row.sent, row.connects); got != row.want {
+			t.Errorf("%s: firstOpeningFails = %t, want %t", row.name, got, row.want)
 		}
 	}
 }
@@ -1062,9 +1130,10 @@ func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, rea
 // and the client's application_name and isolation level (app, isolation). backend is the backend
 // the entry was left on, which the client's transactions must run on. It takes the one of the two
 // pauses c.pause names in the transaction of its first operation, both where "", and ends backend
-// once where c.endsOnce. It answers the backend the client's own read inside its transaction ran
-// on, and the one pg_stat_activity showed waiting for the row the admin held (heldAppend), 0 for
-// none.
+// once where c.endsOnce. It records how the BEGIN of its first operation ended (firstBegin) and
+// leaves judging it to entryCase, which knows by then whether the client moved (firstOpeningFails).
+// It answers the backend the client's own read inside its transaction ran on, and the one
+// pg_stat_activity showed waiting for the row the admin held (heldAppend), 0 for none.
 func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backend uint32, c leftCase, o *leftOutcome) (inside, waited uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -1092,8 +1161,8 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	if o.ran(firstWritten, err) != nil || found {
 		o.fail(condOperations, "%s = %v, %t, %v; want no session", firstWritten, at, found, err)
 	}
-	if began.sent && o.ran(firstBegin, began.err) != nil {
-		o.fail(condOperations, "%s = %v; want the server to take it", firstBegin, began.err)
+	if began.sent {
+		o.errs[firstBegin] = began.err
 	}
 	if rolledBack.sent && o.ran(firstRollback, rolledBack.err) != nil {
 		o.fail(condOperations, "%s = %v; want the server to take it", firstRollback, rolledBack.err)
@@ -1247,11 +1316,13 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 // An entry's case wants the client on the backend the entry was left on throughout (pid), and the
 // backend that waited for the row the admin held to be the client's (app). The statement_timeout
 // case alone also accepts the one move inTransaction makes by design when the server refuses an
-// opening (movedOnRefusal): a left statement_timeout of 50 ms can cancel the opening on a slow
-// server before the opening resets it, which the opening's order has allowed since before the
-// savepoint (11a11906). After that move the case wants the backend the entry was left on gone, the
-// client on its new connection with no statement_timeout of the session's own there, and the
-// backend that waited for the row to be the client's before the move or the new one.
+// opening (acceptsMove, movedOnRefusal): a left statement_timeout of 50 ms can cancel the opening on
+// a slow server before the opening resets it, which the opening's order has allowed since before
+// the savepoint (11a11906). Where that opening is the case's first, the BEGIN of Written with the
+// tables missing, its refusal fails operations in no case but that one (firstOpeningFails). After
+// that move the case wants the backend the entry was left on gone, the client on its new
+// connection with no statement_timeout of the session's own there, and the backend that waited for
+// the row to be the client's before the move or the new one.
 func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -1306,9 +1377,12 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 	if !control {
 		r.record(sent, left, inside, after)
 	}
-	// moved is the one move to a new connection a case accepts, the statement_timeout case alone
-	// (movedOnRefusal); every other case wants the client on the backend the entry was left on.
-	moved := c.entry == "statement_timeout" && movedOnRefusal(sent, connects)
+	// moved is the one move to a new connection a case accepts (acceptsMove); every other case
+	// wants the client on the backend the entry was left on.
+	moved := acceptsMove(c.entry, sent, connects)
+	if begin := o.errs[firstBegin]; firstOpeningFails(c.entry, begin, sent, connects) {
+		o.fail(condOperations, "%s = %v; want the server to take it", firstBegin, begin)
+	}
 	if watched := cmp.Or(inside, left); waited != 0 && waited != watched && !(moved && waited == after) {
 		o.fail(condApp, "the backend pg_stat_activity showed waiting for the row the admin held is %d, want %d, the client's", waited, watched)
 	}
@@ -1881,14 +1955,14 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // the row, Replace and Read, each at a session of the case's own whose content holds a multi-byte
 // character. It wants each condition to hold, each named when it fails: operations, data, temp,
 // app, isolation and pid (leftConditions); the statement_timeout case alone accepts the client's
-// move to a new connection after the server refused its opening (movedOnRefusal, entryCase). Each
-// run's fixed cases are an empty search_path, one server connection the client cannot repair, four
-// in a row directly or a pool of four with three through PgBouncer, and the database's read-only
-// default (fixedCases); and each run's count of cases must be its entries plus its fixed cases. Its
-// controls run the helper as it stood before the openings (beforeOpenings) on the entries and the
-// fixed cases it breaks, through PgBouncer the client in pgx's default query mode on one entry, and
-// the client in the statement_timeout case moved to a new connection with no opening refused, and
-// each must fail the condition it names (leftControls).
+// move to a new connection after the server refused its opening, its first included (acceptsMove,
+// firstOpeningFails, entryCase). Each run's fixed cases are an empty search_path, one server
+// connection the client cannot repair, four in a row directly or a pool of four with three through
+// PgBouncer, and the database's read-only default (fixedCases); and each run's count of cases must
+// be its entries plus its fixed cases. Its controls run the helper as it stood before the openings
+// (beforeOpenings) on the entries and the fixed cases it breaks, through PgBouncer the client in
+// pgx's default query mode on one entry, and the client in the statement_timeout case moved to a
+// new connection with no opening refused, and each must fail the condition it names (leftControls).
 // At the end of each run the server's jsonlog shows legion-session-client on every statement of
 // every transaction of the client (holdLog). The test's last line is its summary, which CI's run
 // of the test records.
