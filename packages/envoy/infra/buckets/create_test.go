@@ -371,6 +371,100 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	}
 }
 
+// bucketDifferences names every field of a bucket's stream but the two it leaves out by name: each
+// field of nats.StreamConfig set to another value than the stream create makes gives one
+// difference, named in differenceNames' words or by its JSON name, so a comparison of a picked list
+// of fields fails on the first field it leaves out. The session bucket's maximum age gives none,
+// and of the metadata only a key nats-server writes itself (_nats.) gives none: a key of the
+// bucket's own, beside the server's, is named.
+func TestBucketDifferencesNamesEveryFieldButTheTwoLeftOut(t *testing.T) {
+	want, _ := bus.CopiedBucketStreamConfig(bus.KnownSessionBucket, 1, "2.15.1")
+	names := map[string]string{}
+	for _, named := range differenceNames {
+		names[named.field] = named.name
+	}
+	config := reflect.TypeOf(want)
+	for i := range config.NumField() {
+		field := config.Field(i)
+		name := names[field.Name]
+		if name == "" {
+			name, _, _ = strings.Cut(field.Tag.Get("json"), ",")
+		}
+		have := want
+		value := reflect.ValueOf(&have).Elem().Field(i)
+		value.Set(otherValue(t, value))
+		if differences := bucketDifferences(bus.KnownSessionBucket, have, want); len(differences) != 1 || !strings.HasPrefix(differences[0], name+" ") {
+			t.Errorf("%s set to another value: differences %q, want one naming %q", field.Name, differences, name)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		bucket string
+		change func(*natsgo.StreamConfig)
+		want   []string
+	}{
+		{"the session bucket's maximum age", bus.SessionBucket, func(stream *natsgo.StreamConfig) { stream.MaxAge = time.Hour }, nil},
+		{"another bucket's maximum age", bus.KnownSessionBucket, func(stream *natsgo.StreamConfig) { stream.MaxAge = time.Hour },
+			[]string{fmt.Sprintf("max age 1h0m0s, want %s", bus.KnownSessionBucketMaxAge)}},
+		{"the keys nats-server writes", bus.KnownSessionBucket, func(stream *natsgo.StreamConfig) {
+			stream.Metadata = map[string]string{"_nats.level": "5", "_nats.req.level": "0", "_nats.ver": "2.15.3"}
+		}, nil},
+		{"a key of its own beside the server's", bus.KnownSessionBucket, func(stream *natsgo.StreamConfig) {
+			stream.Metadata = map[string]string{"_nats.level": "5", "owner": "operator"}
+		}, []string{"metadata map[owner:operator], want map[]"}},
+	} {
+		want, _ := bus.CopiedBucketStreamConfig(c.bucket, 1, "2.15.1")
+		have := want
+		c.change(&have)
+		if differences := bucketDifferences(c.bucket, have, want); !slices.Equal(differences, c.want) {
+			t.Errorf("%s: differences %q, want %q", c.name, differences, c.want)
+		}
+	}
+}
+
+// otherValue is a value of v's type other than v: a number one more, the other bool, a longer text,
+// list or map, a pointer set where v is nil and nil where it is set, and a struct with its first
+// field changed.
+func otherValue(t *testing.T, v reflect.Value) reflect.Value {
+	t.Helper()
+	other := reflect.New(v.Type()).Elem()
+	switch v.Kind() {
+	case reflect.Bool:
+		other.SetBool(!v.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		other.SetInt(v.Int() + 1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		other.SetUint(v.Uint() + 1)
+	case reflect.String:
+		other.SetString(v.String() + "x")
+	case reflect.Slice:
+		element := reflect.New(v.Type().Elem()).Elem()
+		switch element.Kind() {
+		case reflect.String:
+			element.SetString("x")
+		case reflect.Pointer:
+			element.Set(reflect.New(element.Type().Elem()))
+		}
+		other = reflect.Append(reflect.AppendSlice(reflect.MakeSlice(v.Type(), 0, v.Len()+1), v), element)
+	case reflect.Map:
+		other = reflect.MakeMap(v.Type())
+		for _, key := range v.MapKeys() {
+			other.SetMapIndex(key, v.MapIndex(key))
+		}
+		other.SetMapIndex(reflect.ValueOf("owner"), reflect.ValueOf("x"))
+	case reflect.Pointer:
+		if v.IsNil() {
+			other = reflect.New(v.Type().Elem())
+		}
+	case reflect.Struct:
+		other.Set(v)
+		other.Field(0).Set(otherValue(t, other.Field(0)))
+	default:
+		t.Fatalf("no other value for a field of type %s", v.Type())
+	}
+	return other
+}
+
 // syncBuffer is a writer a run writes to on its own goroutine while the test reads it.
 type syncBuffer = logtest.Buffer
 
