@@ -747,13 +747,16 @@ def Ctx.movedTo (c : Ctx) (k : String) (t : Target) : Ctx :=
   (c.setPod k t.pod t.podUID t.volume).modOp k fun o => { o with frozen := false, effect := 0 }
 
 /-- `recapture`: the operation moved on from a fenced result that found `t` in place of its target.
-A volume kept with no pod before a good save may hold work nothing else has, so it is not released:
-the owner is told and the operation drains again. -/
+A releasing operation's cover is its target's volume alone; a volume kept with no pod and no such
+cover may hold work nothing else has, so it is not released: the owner is told and the operation
+drains again. -/
 def Ctx.recapture (c : Ctx) (k : String) (t : Target) : Ctx :=
-  let unsaved := ((c.s.issue? k).map fun is => beforeStopping is.op.phase).getD false
+  let op := ((c.s.issue? k).map (·.op)).getD {}
+  let unsaved := beforeStopping op.phase
+  let covered := !unsaved && t.volume == op.target.volume
   let c := c.movedTo k t
   if t.pod != "" then c.modOp k fun o => { o with phase := PhaseDraining }
-  else if t.volume != "" && unsaved then
+  else if t.volume != "" && !covered then
     ((c.failedTry k).tellSave k "no live pod holds its volume").modOp k fun o => { o with phase := PhaseDraining }
   else
     let c := (c.modOp k fun o => { o with target := t, phase := PhaseReleasing }).emitPhase k
@@ -765,7 +768,7 @@ def keepsVolume (is : Issue) : Bool :=
   is.op.kind != OpNone && is.podUID == "" && is.volume != "" && beforeStopping is.op.phase
 
 /-- `releaseKept`: the kept volume released on `By`'s word once no effect of the operation is in
-flight; work no good save covered is lost with it. -/
+flight; whatever an older save left in `Manifest`, the volume's work is told lost. -/
 def Ctx.releaseKept (c : Ctx) (ev : ReleaseKept) : Ctx :=
   match c.s.issue? ev.issue with
   | none => c
@@ -774,7 +777,7 @@ def Ctx.releaseKept (c : Ctx) (ev : ReleaseKept) : Ctx :=
     else
       let k := is.key
       let c := (c.modOp k fun o => { o with target := { volume := is.volume }, phase := PhaseReleasing }).emitPhase k
-      if is.op.manifest.isEmpty then c.tellUnsaved k ("work on the kept volume released unsaved by " ++ ev.«by») else c
+      c.tellUnsaved k ("work on the kept volume released unsaved by " ++ ev.«by»)
 
 def Ctx.frozen (c : Ctx) (ev : Frozen) : Ctx :=
   match c.s.opOf ev.effect PhaseFreezing with
