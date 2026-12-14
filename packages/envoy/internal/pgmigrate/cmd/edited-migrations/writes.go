@@ -105,6 +105,9 @@ type catalog interface {
 	// triggerFunctions reads the functions that owner owns of each enabled trigger that PostgreSQL
 	// did not make for a constraint, on any table.
 	triggerFunctions(owner string) ([]routine, error)
+	// deferrableTriggers reads the functions of table's enabled deferrable triggers that PostgreSQL
+	// did not make for a constraint, which can run at the commit.
+	deferrableTriggers(table object) ([]routine, error)
 	// stored reads what PostgreSQL may run for a statement that reads the relation o or, where
 	// written is set, writes it (storedRelation), as PostgreSQL deparses it under the session's
 	// search_path. A relation of pg_catalog, of information_schema or of an extension has none.
@@ -146,8 +149,8 @@ type writeReader struct {
 	// will there (catalog.outside), and, for a body a statement of the file runs, also as they do in
 	// the file's session; it may call no function of the temporary schema.
 	lateBound bool
-	// ended is set once the check reads what the file's end reads (end): the bodies it reads then run
-	// after the file, not in its session.
+	// ended is set while the file's end reads the bodies the file stored (end), which run after the
+	// file, not in its session.
 	ended bool
 	// stored are the functions the file's CREATE FUNCTION statements stored, by name and argument
 	// types, whose bodies the end of the file reads again (end).
@@ -171,8 +174,11 @@ type writeReader struct {
 	fetched statementReads
 	// wrote is set once the file has a statement that writes rows: its triggers run at the end of
 	// the file too, for a constraint trigger that fires at commit (end).
-	wrote  bool
-	report func(protoreflect.ProtoMessage, error) error
+	wrote bool
+	// written are the tables the file's statements wrote, whose deferrable triggers of other owners
+	// the end of the file reads again (readFired, end).
+	written []object
+	report  func(protoreflect.ProtoMessage, error) error
 }
 
 func ruleError(_ protoreflect.ProtoMessage, err error) error {
@@ -504,7 +510,9 @@ func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, 
 // search_path that statement started under, which the file's statements may have changed since. A
 // constraint trigger that is deferrable and initially deferred runs at the file's commit, after
 // every statement was judged, so the end of a file that wrote rows reads the triggers again, as the
-// file left them.
+// file left them. The stored bodies run after the file, so they are read outside its session alone
+// (ended); a deferred trigger runs at the commit, in the file's session, so the triggers are read
+// there too.
 func (w *writeReader) end() error {
 	w.forget()
 	w.ended = true
@@ -514,9 +522,24 @@ func (w *writeReader) end() error {
 	if err := w.readStored(); err != nil {
 		return fmt.Errorf("cannot read SQL body: %w", err)
 	}
+	w.ended = false
 	if w.wrote {
 		if err := w.readTriggers(); err != nil {
 			return fmt.Errorf("cannot read SQL body: %w", err)
+		}
+	}
+	for _, o := range w.written {
+		functions, err := w.catalog.deferrableTriggers(o)
+		if err != nil {
+			return err
+		}
+		for _, r := range functions {
+			if r.builtin || r.owner == w.owner {
+				continue
+			}
+			if err := w.readTrigger(o, r); err != nil {
+				return fmt.Errorf("cannot read SQL body: %w", err)
+			}
 		}
 	}
 	return nil

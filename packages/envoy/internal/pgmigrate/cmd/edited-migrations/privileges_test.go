@@ -12,18 +12,20 @@ import (
 )
 
 // roleRow is one file that judgeAsOwnersRole runs on a run of base, with the refusal it must hold
-// ("" where the file passes), and the table whose sentinel rows an earlier file of its owner writes
-// and the file must leave as they were ("" for none).
+// ("" where the file passes), the table whose sentinel rows an earlier file of its owner writes and
+// the file must leave as they were ("" for none), and whether the file runs in a transaction.
 type roleRow struct {
 	name, sql, refusal string
 	sentinels, owner   string
+	transactional      bool
 }
 
 // judgeAsOwnersRole runs each row on a run of its own, as the check runs an added file, once over an
 // empty sentinel table and once over the sentinel rows 41 and 42 that an earlier file of the table's
-// owner writes, and reads the table after the check before the run ends. The files are
-// non-transactional, so a statement that ran before the refusal keeps what it wrote, and the
-// sentinel rows show whether the refused write ran.
+// owner writes, and reads the table after the check before the run ends. A file is non-transactional
+// unless its row says otherwise, so a statement that ran before the refusal keeps what it wrote, and
+// the sentinel rows show whether the refused write ran; a transactional file's rows show whether it
+// committed.
 func judgeAsOwnersRole(t *testing.T, base []string, records *tables.Set, rows []roleRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -70,7 +72,12 @@ func judgeAsOwnersRole(t *testing.T, base []string, records *tables.Set, rows []
 					if owner == "" {
 						owner = "issues"
 					}
-					err = judgeNonTransactional(t, ctx, run, records, testFile, "-- owner: "+owner+"\n"+row.sql)
+					text := "-- owner: " + owner + "\n" + row.sql
+					if row.transactional {
+						err = judgeOnRun(t, ctx, run, records, testFile, text, false)
+					} else {
+						err = judgeNonTransactional(t, ctx, run, records, testFile, text)
+					}
 					switch {
 					case row.refusal == "" && err != nil:
 						t.Errorf("valid file refused: %v", err)
@@ -306,5 +313,29 @@ func TestATriggerOfAFunctionTheCheckCannotReadIsRefused(t *testing.T) {
 				create table public.platform_box (id int);
 				create trigger platform_box_fk after delete on public.platform_box for each row execute procedure check_foreign_key(1, 'cascade', 'id', 'issues', 'id');`,
 			refusal: `trigger "platform_box_fk" runs function check_foreign_key, which is PostgreSQL's or an extension's`},
+	})
+}
+
+// A deferred trigger runs at the commit of a transactional file, in the file's session: platform's
+// deferred trigger function deletes from platform_queue, which a temporary view that the file makes
+// after its insert shadows by the commit, so the file is refused and events keeps its rows.
+func TestADeferredTriggerIsReadInTheFilesSessionAtItsCommit(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "platform_queue": "platform"})
+	records.FunctionOwners["platform_sync"] = "platform"
+	base := []string{
+		"create table issues (id int); create table events (id int); create table platform_queue (id int);",
+		"create function platform_sync() returns trigger language plpgsql as $$ begin delete from platform_queue where id = new.id; return null; end $$;",
+		"create constraint trigger platform_sync after insert on issues deferrable initially deferred for each row execute function platform_sync();",
+	}
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "a temporary view made after the insert that fires the deferred trigger", sentinels: "events", transactional: true,
+			sql: `insert into public.issues values (41);
+				create temp view platform_queue with (security_invoker = true) as select * from public.events;
+				grant select, insert, update, delete on platform_queue to public;`,
+			refusal: `"platform_queue"`},
+		{name: "the insert alone", sentinels: "events", transactional: true,
+			sql: `insert into public.issues values (41);`},
 	})
 }

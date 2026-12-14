@@ -445,6 +445,11 @@ func (s *session) triggerFunctions(owner string) ([]routine, error) {
 	return functions, err
 }
 
+func (s *session) deferrableTriggers(table object) ([]routine, error) {
+	return s.routines(`p.oid in (select tgfoid from pg_catalog.pg_trigger
+		where tgrelid = $1 and not tgisinternal and tgenabled <> 'D' and tgdeferrable)`, table.oid)
+}
+
 // storedTexts read what PostgreSQL may run for a statement that reads the relation $1 or, where $2
 // is set, writes it, outside pg_catalog, information_schema and every extension: each row is what
 // the text is (storedSources, and a label), and the text, as PostgreSQL deparses it under the
