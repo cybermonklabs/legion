@@ -226,7 +226,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	seedReviewerSession(r.t, r.pool, "LEGION", key, "ses-reviewer")
 	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
 		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
-		Body: "ship it" + legionFooter("ses-reviewer", head)}, engine)
+		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
 	// The real outbox verifies the last own-step head before the merge gate opens.
 	var reviewed record.Run
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

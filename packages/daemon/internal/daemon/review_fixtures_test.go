@@ -1,0 +1,100 @@
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// reviewReadApp is the review App's bot login in these tests.
+const reviewReadApp = "legion-reviewer[bot]"
+
+// A review the reviewer submits decides a round only when the daemon posted it at the pull
+// request's current head, and the daemon posts only at a head of 40 lowercase hexadecimal
+// characters (record.SubmittedReview). seedCapture's own short name for CAPTURE-1's head names no
+// commit, so every test whose review decides moves the record to captureHead first
+// (captureHeadAt).
+const captureHead = "1b9f4c2d8e7a6053f41c2b9d8e7a60534f1c2b9d"
+
+// captureHeadAt moves CAPTURE-1's pull request to head, the head its checks settled on with it.
+func captureHeadAt(t *testing.T, pool *store.Pool, head string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "update pull_requests set head_sha = $1, checked_head = $1 where issue = 'CAPTURE-1'", head); err != nil {
+		t.Fatalf("move CAPTURE-1's head to %s: %v", head, err)
+	}
+}
+
+// reviewReadRuntime is a workflow runtime over pool whose GitHub reads go to api, with the review
+// App's login set on the engine and the runtime as a boot sets both.
+func reviewReadRuntime(pool *store.Pool, api string) *workflowRuntime {
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 10, ReviewAppLogin: reviewReadApp}, quietLogger())
+	return &workflowRuntime{
+		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"}, engine: engine, handlers: []intake.Handler{engine},
+		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: quietLogger(), githubAPI: api, reviewAppLogin: reviewReadApp, repositories: servedAcme(),
+	}
+}
+
+// captureReviewClaim is CAPTURE-1's reviewer claim as the daemon names it (claim.NewToken of the
+// issue's project, key and role): the claim the daemon starts the reviewer under, and the claim
+// each of the reviewer's completions and submitted reviews carries.
+const captureReviewClaim claim.Token = "legion-capture-capture-1-reviewer"
+
+// seedReviewerSession records the reviewer claim of project's issue with session, under the
+// reviewer role's own token (claim.NewToken of the project's token), as a registration records
+// it: the session and its transcript. A claim already recorded takes the session given.
+func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session string) {
+	t.Helper()
+	projectToken, err := claim.ProjectToken(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(projectToken, issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionFile := ""
+	if session != "" {
+		sessionFile = "/sessions/" + session + ".jsonl"
+	}
+	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $3, 'reviewer', 1, $4, $5, 'working', 0, 0, 0, 0)
+		on conflict (token) do update set session = excluded.session, session_file = excluded.session_file`,
+		string(token), project, issue, session, sessionFile); err != nil {
+		t.Fatalf("seed the reviewer's claim session: %v", err)
+	}
+}
+
+// completedReviewer is CAPTURE-1's reviewer having completed its round naming handoff record
+// handoff, no review recorded as deciding it. Its row names the claim its completion carried, the
+// claim the daemon starts the reviewer under (captureReviewClaim).
+func completedReviewer(handoff string) record.PhaseRow {
+	return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, HandoffRecord: handoff, HandoffVersion: 1, LastHandoff: handoff,
+		Summary: "reviewed", CompletedAt: time.Date(2026, 10, 8, 22, 16, 6, 0, time.UTC)}
+}
+
+// reviewerDecision is the state of CAPTURE-1's recorded review decision, "" for none, and the
+// task's count of returns to implementing.
+func reviewerDecision(t *testing.T, pool *store.Pool) (string, int) {
+	t.Helper()
+	var state string
+	var rounds int
+	if err := pool.QueryRow(context.Background(), `select coalesce((select decision->>'state' from phases where issue = 'CAPTURE-1' and role = 'reviewer'), ''),
+		(select rounds from plan_tasks where issue = 'CAPTURE-1' and generation = 1 and task = 'default')`).Scan(&state, &rounds); err != nil {
+		t.Fatalf("read CAPTURE-1's review decision: %v", err)
+	}
+	return state, rounds
+}
+
+// submittedFor is the daemon's record of a review submitted for by at head while by served entry,
+// as the review submission route applies it (intake.PullRequestReview.Submitted).
+func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
+	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
+}
