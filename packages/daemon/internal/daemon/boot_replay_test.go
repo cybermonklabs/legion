@@ -370,8 +370,8 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	// to where testwait.Remaining says the test's waits give up, is where the shims stop waiting for
 	// the stream's address and for their hello's answer, and the wait for the shims' answers
 	// (testwait.Receive) gives up only at its margin before the test binary's deadline, after
-	// answerBy. So a hello the daemon never answers fails the test by the shim's own error, a shim
-	// that never started fails it by that wait's name, and the two bounds never end at one moment.
+	// answerBy. So a hello the daemon never answers fails the test by the shim's own error, and the
+	// two bounds never end at one moment.
 	rem := testwait.Remaining(t)
 	answerBy := time.Now().Add(rem / 2)
 	var said sync.WaitGroup

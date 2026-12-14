@@ -778,8 +778,8 @@ func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 }
 
 // reportActivity posts that no background work remains, after the daemon records the start and
-// before AgentEnd. The request waits only while ctx permits it: replyContext's, from serve or
-// endTurn. It returns any failure so a prompt turn can print it and a step can fail.
+// before AgentEnd. The request waits only while ctx permits it. It returns any failure so a
+// prompt turn can print it and a step can fail.
 func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
