@@ -708,6 +708,17 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+	// Conflict is the confirmed conflict a merge forward's checks-red notice tells the architect
+	// that owns the issue (workflow's mergeForward): the issue's generation, the phase the issue
+	// stays in, and the pull request and head that conflict. That notice carries it, and no other
+	// does (validateOutboxPayload). It is the one telling of an architect that owns the phase, as
+	// in accepting, where nothing holds it (MergeForwardHolds). So the daemon's executor delivers
+	// it only while that conflict is owed (workflow.MergeConflictNoticeAt) and keeps its row
+	// through the listener's refusals until then. Published keeps it, so a re-held copy is judged
+	// the same way. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of 20261214070919_merge_forward_notice_conflict
+	// takes it off every queued notice.
+	Conflict *ConflictDelivery `json:"conflict,omitempty"`
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
@@ -3354,7 +3365,8 @@ func MergeForwardOwedAt(asked MergeForward, issue Issue, at phase.Phase) bool {
 // It is the one rule of whether the merge of that head is owed to a role, which every reader of the
 // ask reads: the workflow's mergeForward, which asks no second role while it is; the hold at each
 // start and the completion fence (MergeForwardHolds); the landed message (mergeForwardLanded); the
-// delivery of each row (leftMergeForwardAt); the ask sent again at the asked role's next launch
+// delivery of each row (leftMergeForwardAt) and of the architect's checks-red notice of the
+// conflict (workflow.MergeConflictNoticeAt); the ask sent again at the asked role's next launch
 // (askAgainAtLaunch) and to the merger's launch at the move into merging (askMergerAtEntry); and
 // the ask queued at a reopen (askAtReopen).
 func OwedMergeForward(pr PullRequest, issue Issue, at phase.Phase) (MergeForward, bool) {
@@ -4220,6 +4232,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if err := validateNoticeConflict(value); err != nil {
+			return err
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -4283,6 +4298,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
 			return err
+		}
+		if value.Conflict != nil {
+			return fmt.Errorf("a %s controller notice carries a conflict; only a merge forward's checks-red notice to the architect does", value.Kind)
 		}
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
@@ -5189,6 +5207,26 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	if stoppedBy != "" && kind != "task-stopped" {
 		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
+	}
+	return nil
+}
+
+// validateNoticeConflict holds the conflict a notice tells (Notice.Conflict) to the one notice that
+// carries it, the checks-red notice of a merge forward to the architect (workflow's mergeForward),
+// and that notice's conflict to naming what the daemon's executor fences it on
+// (workflow.MergeConflictNoticeAt) at the phase the notice names. It names no launch: no launch of
+// the architect is credited with the notice.
+func validateNoticeConflict(notice Notice) error {
+	conflict := notice.Conflict
+	if conflict == nil {
+		return nil
+	}
+	if notice.Kind != "checks-red" || notice.Role != claim.RoleArchitect {
+		return fmt.Errorf("a %s notice to the %s carries a conflict; only a merge forward's checks-red notice to the architect does", notice.Kind, notice.Role)
+	}
+	if conflict.Generation == 0 || conflict.Phase == "" || conflict.Phase != notice.Phase || conflict.Repo == "" || conflict.Number <= 0 ||
+		conflict.Head == "" || conflict.SentLaunch != 0 {
+		return fmt.Errorf("a merge forward's checks-red notice names the generation, the phase it stays in, the repository, the pull request and the head of its conflict, and no launch")
 	}
 	return nil
 }

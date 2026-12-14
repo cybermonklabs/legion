@@ -664,6 +664,26 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an escalation's words on a held notice to the controller of no escalation", payload: ControllerNotice{Kind: "held", Escalation: "a person should look at the runner"}, reason: "only a held notice of an escalation does"},
 		{name: "a stopper on a held notice", payload: Notice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
 		{name: "a stopper on a held notice to the controller", payload: ControllerNotice{Kind: "held", StoppedBy: "legion-legion-legion-208-architect"}, reason: "only a task-stopped notice does"},
+		// A conflict is the merge forward's checks-red notice to the architect alone, and it names
+		// all its fence reads, at the phase the notice names (workflow.MergeConflictNoticeAt).
+		{name: "a conflict on a phase-finished notice", payload: Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "acme/widgets", Number: 42, Head: "c0de"}}, reason: conflictOnAnotherNotice},
+		{name: "a conflict on a checks-red notice to the reviewer", payload: Notice{Kind: "checks-red", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Reviewing, Repo: "acme/widgets", Number: 42, Head: "c0de"}}, reason: conflictOnAnotherNotice},
+		{name: "a conflict on a held notice to the controller", payload: ControllerNotice{Kind: "held",
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "acme/widgets", Number: 42, Head: "c0de"}}, reason: conflictOnAnotherNotice},
+		{name: "a merge forward's notice of a conflict of no generation", payload: Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Merging,
+			Conflict: &ConflictDelivery{Phase: phase.Merging, Repo: "acme/widgets", Number: 42, Head: "c0de"}}, reason: conflictUnnamed},
+		{name: "a merge forward's notice of a conflict in another phase than its own", payload: Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Merging,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Accepting, Repo: "acme/widgets", Number: 42, Head: "c0de"}}, reason: conflictUnnamed},
+		{name: "a merge forward's notice of a conflict of no repository", payload: Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Merging,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Merging, Number: 42, Head: "c0de"}}, reason: conflictUnnamed},
+		{name: "a merge forward's notice of a conflict of no pull request", payload: Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Merging,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Merging, Repo: "acme/widgets", Head: "c0de"}}, reason: conflictUnnamed},
+		{name: "a merge forward's notice of a conflict of no head", payload: Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Merging,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Merging, Repo: "acme/widgets", Number: 42}}, reason: conflictUnnamed},
+		{name: "a merge forward's notice of a conflict sent at a launch", payload: Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Merging,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Merging, Repo: "acme/widgets", Number: 42, Head: "c0de", SentLaunch: 2}}, reason: conflictUnnamed},
 		{name: "a tick notice carrying an update round", payload: ControllerNotice{Kind: TickNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice carrying no update round", payload: ControllerNotice{Kind: UpdateStalledNotice}, reason: "carries an update round only when it is one"},
 		{name: "an update-stalled notice with no claims", payload: ControllerNotice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "requires its round and the claims it waits on"},
@@ -1157,6 +1177,14 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 // or the plan defines (MergeForwardReaches).
 const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines"
 
+// conflictOnAnotherNotice is the validation's words for a notice that carries a conflict
+// (Notice.Conflict) and is not the checks-red notice of a merge forward to the architect.
+const conflictOnAnotherNotice = "carries a conflict; only a merge forward's checks-red notice to the architect does"
+
+// conflictUnnamed is the validation's words for a merge forward's checks-red notice whose conflict
+// leaves out what its fence reads, names a phase other than the notice's, or names a launch.
+const conflictUnnamed = "a merge forward's checks-red notice names the generation, the phase it stays in, the repository, the pull request and the head of its conflict, and no launch"
+
 // A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
 // one wrote, or one that dropped none, carries no `mergeForward`, and a row that dropped one
@@ -1619,6 +1647,11 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	// (NoticeFailure), for the same reason: the held row is kept for the escalation, which
 	// reports a hold rather than a failure and names none, and the record is one field, which a
 	// Published that dropped it would drop for both kinds alike.
+	//
+	// The checks-red row is a merge forward's, and carries the conflict it tells (Notice.Conflict)
+	// for the same reason: the daemon fences a re-held copy of it on that conflict and keeps it
+	// through a refusal while the conflict is owed, and a Published that dropped the field would
+	// turn the copy into an ordinary checks-red notice that a refusal ends.
 	every := []Notice{
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
@@ -1678,7 +1711,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 						Basis: &CatchUpBasis{Issue: "LEGION-100", Artifact: "artifact-100-verification", Version: 4, Approver: "user:alice", ApprovedAt: answered}},
 				},
 				Issues: []CatchUpIssue{{Key: "LEGION-208", Title: "The outbox's notices", Phase: phase.Implementing, Status: "in_progress"}}}}},
-		{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Testing, Reason: "CI is red at head: pytest"},
+		{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Testing,
+			Reason:   "the head c0de conflicts with main (required-check-not-green): the implementer is asked to merge main forward, and the issue stays in testing",
+			Conflict: &ConflictDelivery{Generation: 3, Phase: phase.Testing, Repo: "acme/widgets", Number: 42, Head: "c0de"}},
 		{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "alice", Reason: "the review round has not ended",
 			Topic: "notifications.role.legion-LEGION-208-reviewer"},
 		{Kind: "status-reasserted", Role: claim.RoleArchitect, Reason: "session ses_1 set LEGION-208 to todo, and the daemon set it back to in_progress"},

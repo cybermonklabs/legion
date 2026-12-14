@@ -2851,6 +2851,26 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
+	// A merge forward's checks-red notice names the conflict it tells (record.Notice.Conflict) and
+	// is kept through the listener's refusals while that conflict is owed (noticeAnswered), so
+	// every attempt, a re-held copy's included, asks the record again whether it is
+	// (workflow.MergeConflictNoticeAt): one that is not finishes undelivered with one line, before
+	// it wakes anyone.
+	if conflict := payload.Conflict; conflict != nil {
+		var owed bool
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			owed, err = workflow.MergeConflictNoticeAt(ctx, r.records, tx, row.Issue, *conflict)
+			return err
+		}); err != nil {
+			return fmt.Errorf("read whether the conflict of %s's checks-red notice is owed: %w", row.Issue, err)
+		}
+		if !owed {
+			r.log.Info("outbox notice finished undelivered: the conflict it tells is no longer owed", "row", row.ID, "issue", row.Issue,
+				"architect", architect, "phase", conflict.Phase, "pullRequest", conflict.Number, "head", conflict.Head)
+			return nil
+		}
+	}
 	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
 	// comes through here too, so every attempt asks again, of the issue as the read that routed it
 	// holds it (treeSnapshot.phaseRead). A notice no longer true of its issue finishes with one line

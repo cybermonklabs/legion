@@ -1,0 +1,36 @@
+-- 20261214070919_merge_forward_notice_conflict.up.sql — the conflict a merge forward's checks-red
+-- notice tells the architect. The migration changes no table and runs no statement.
+--
+-- The checks-red notice the workflow's mergeForward queues for the architect that owns the issue
+-- now carries the key `conflict` (record.Notice.Conflict): the issue's generation, the phase the
+-- issue stays in, and the repository, the number and the head of the pull request that conflicts.
+-- Before each publish the daemon's notice executor asks the record whether that conflict is still
+-- owed (workflow.MergeConflictNoticeAt), and keeps the row through the listener's refusals while
+-- it is, so an architect that owns the phase, which nothing else tells of the conflict, is told
+-- once its session takes the notice. A notice without the key, which an earlier release queued, is
+-- delivered as that release delivered it.
+--
+-- The release before this one decodes an outbox payload strictly (record.DecodeOutboxPayload,
+-- DisallowUnknownFields) and knows no `conflict` on a notice, so it would fail such a row at every
+-- attempt, on its backoff, for as long as the row stands. A conflict notice to a worker, a
+-- role_message row, carries a key `conflict` of its own (record.RoleMessage.Conflict), which that
+-- release reads, so the way back leaves it. This file writes no row, so the key is the way back's to
+-- take off.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It touches
+-- only the key `conflict` of each queued notice and this migration's schema_version row, which no
+-- other way back reads or writes, so it changes nothing any other way back depends on. The update
+-- takes the key off each queued notice that holds it and leaves every other key, so the release
+-- before publishes each such notice as it did: even where its conflict is no longer owed, and
+-- finished undelivered at the first refusal of its forward. The delete makes the version the store
+-- reports that release's own again, and the roll forward records this file once more. Each
+-- statement runs again with no error.
+--
+-- begin;
+-- update outbox set payload = payload - 'conflict' where kind = 'notice' and payload ? 'conflict';
+-- delete from schema_version where version = 20261214070919;
+-- commit;

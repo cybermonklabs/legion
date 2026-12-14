@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // laneReport is the listener's report of a failed role-lane forward, as
@@ -619,6 +621,177 @@ func TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered(t *testing.T) {
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d rows left after the listener answered 403 publish_denied, want the row finished undelivered: the denial repeats until an operator changes the grant", rows)
+	}
+}
+
+// mergeForwardNoticeOf is LEGION-208 in merging (mergeForwardRunnerAt), its pull request #86 open
+// at sha-1 on main and its architect's claim ready on session ses-architect, once two reads of
+// GitHub a minute apart confirmed sha-1 conflicting with main: the workflow asked the merger to
+// merge main forward and queued the architect's checks-red notice of that conflict (workflow's
+// mergeForward). The merger holds no claim, so its ask waits and publishes nothing. publisher
+// answers every publish of the runner, and the engine applies a test's later facts.
+func mergeForwardNoticeOf(t *testing.T, publisher outboxNotices) (*outbox, *store.Pool, *workflow.Engine, *syncBuffer) {
+	t.Helper()
+	runner, sup, pool, logs := mergeForwardRunnerAt(t, publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
+	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleArchitect)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	const asked = "the head sha-1 conflicts with main (merge-next): the merger is asked to merge main forward, and the issue stays in merging"
+	if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 1 || reasons[0] != asked {
+		t.Fatalf("the confirmed conflict queued the checks-red notices %q, want the one %q", reasons, asked)
+	}
+	return runner, pool, engine, logs
+}
+
+// architectPublishes is every publish publisher recorded to the role topic of LEGION-208's
+// architect, taken or refused, in order.
+func architectPublishes(t *testing.T, publisher *outboxPublisher) []outboxPublish {
+	t.Helper()
+	topic := architectTopic(t, "LEGION-208")
+	var to []outboxPublish
+	for _, published := range publisher.publishes() {
+		if published.topic == topic {
+			to = append(to, published)
+		}
+	}
+	return to
+}
+
+// refusedByTheArchitectsSession is the listener's 403 capability answer naming the architect's
+// session of mergeForwardNoticeOf.
+var refusedByTheArchitectsSession = fmt.Errorf(`publish notice: listener returned 403 Forbidden: {"reason":"capability","holder":"ses-architect"}: %w`,
+	notify.ErrRefusedByHolder{Holder: "ses-architect"})
+
+// A merge forward's checks-red notice is what tells the architect of a confirmed conflict where it
+// owns the phase, as in accepting before a later planner, where nothing holds it
+// (record.MergeForwardHolds). So no refusal of its forward ends it while the conflict is owed: a
+// session that does not advertise the delivery mode, a forward the listener's own grant denies and
+// a session that sends no receipt each leave the one row standing, with no copy queued, and the
+// first attempt the listener takes tells the architect. The listener refuses one attempt more
+// than a receipt_timeout's copies (noticeReholdDelays), so a notice that spent them is told
+// nothing either. The notice here is of merging, whose merger is asked beside it: the delivery
+// judges the conflict the notice tells, whatever the phase.
+func TestAMergeForwardNoticeItsArchitectRefusesIsToldOnceTheListenerTakesIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refusal error
+	}{
+		{"its session does not advertise the delivery mode", refusedByTheArchitectsSession},
+		{"the listener's grant denies the forward", fmt.Errorf("publish notice: listener returned 403 Forbidden: %w",
+			notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish under this listener's own permissions"})},
+		{"its session sends no receipt", confirmedAnswer(notify.ReasonReceiptTimeout, "ses-architect")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &outboxPublisher{err: tc.refusal}
+			runner, pool, _, _ := mergeForwardNoticeOf(t, publisher)
+			refused := len(noticeReholdDelays) + 1
+			for attempt := range refused {
+				drainAt(t, runner, time.Duration(attempt)*time.Hour, "an attempt the listener refuses")
+			}
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 1 {
+				t.Fatalf("after %d refused attempts the outbox holds the checks-red notices %q, want the one row standing while its conflict is owed",
+					refused, reasons)
+			}
+
+			publisher.refuseWith(nil)
+			drainAt(t, runner, time.Duration(refused)*time.Hour, "the attempt the listener takes")
+			told := architectPublishes(t, publisher)
+			if len(told) != refused+1 {
+				t.Fatalf("the architect's topic took %d publishes, want %d refused and the one the listener took", len(told), refused)
+			}
+			taken, ok := told[refused].payload.(record.Notice)
+			if !ok || taken.Kind != "checks-red" || taken.Phase != phase.Merging || !strings.HasPrefix(taken.Reason, "the head sha-1 conflicts with main") || taken.Resends != 0 {
+				t.Fatalf("the architect was told %+v, want the checks-red notice of sha-1 in merging, sent as the row it was queued as", told[refused].payload)
+			}
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 0 {
+				t.Fatalf("the outbox still holds the checks-red notices %q once the architect was told, want none", reasons)
+			}
+		})
+	}
+}
+
+// conflictNoticeLeftLine is the one line of a merge forward's checks-red notice that finishes
+// undelivered because the conflict it tells is no longer owed (deliverNotice).
+const conflictNoticeLeftLine = "outbox notice finished undelivered: the conflict it tells is no longer owed"
+
+// rewriteIssue writes LEGION-208's record as change leaves it.
+func rewriteIssue(t *testing.T, runner *outbox, pool *store.Pool, change func(*record.Issue)) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := runner.records.Issue(ctx, tx, "LEGION-208")
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return errors.New("LEGION-208 is not recorded")
+		}
+		change(issue)
+		return runner.records.PutIssue(ctx, tx, *issue)
+	}); err != nil {
+		t.Fatalf("rewrite LEGION-208: %v", err)
+	}
+}
+
+// A merge forward's checks-red notice that a refusal left standing ends undelivered, with one line
+// and no publish, once the conflict it tells is no longer owed: the merge landed a new head, a
+// mergeable read released the conflict, the issue moved back out of the phase the notice names, a
+// re-admission started a later generation, or the tree lingers. Each case is one attempt the
+// architect's session refuses, then the change, then an attempt the listener would take.
+func TestAMergeForwardNoticeWhoseConflictIsNoLongerOwedEndsUndelivered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, runner *outbox, pool *store.Pool, engine *workflow.Engine)
+	}{
+		{"the merge landed a new head", func(t *testing.T, _ *outbox, pool *store.Pool, engine *workflow.Engine) {
+			applyFact(t, pool, "github", "merge-landed", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208",
+				Base: "main", HeadSHA: "sha-2", Before: "sha-1"}, engine)
+		}},
+		{"a mergeable read released the conflict", func(t *testing.T, _ *outbox, pool *store.Pool, engine *workflow.Engine) {
+			applyFact(t, pool, "github", "mergeable", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now()}, engine)
+		}},
+		{"the issue moved back to retro", func(t *testing.T, runner *outbox, pool *store.Pool, _ *workflow.Engine) {
+			rewriteIssue(t, runner, pool, func(issue *record.Issue) {
+				issue.Phase, issue.Status = phase.Retro, workflow.PhaseStatus(phase.Retro)
+			})
+		}},
+		{"a re-admission started a later generation", func(t *testing.T, runner *outbox, pool *store.Pool, _ *workflow.Engine) {
+			rewriteIssue(t, runner, pool, func(issue *record.Issue) { issue.Generation = 2 })
+		}},
+		{"the tree lingers", func(t *testing.T, runner *outbox, pool *store.Pool, _ *workflow.Engine) {
+			until := time.Now().Add(time.Hour)
+			rewriteIssue(t, runner, pool, func(issue *record.Issue) { issue.LingerUntil = &until })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &outboxPublisher{err: refusedByTheArchitectsSession}
+			runner, pool, engine, logs := mergeForwardNoticeOf(t, publisher)
+			drainAt(t, runner, 0, "the attempt the architect's session refuses")
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 1 {
+				t.Fatalf("after the refusal the outbox holds the checks-red notices %q, want the one row standing while its conflict is owed", reasons)
+			}
+
+			tc.change(t, runner, pool, engine)
+			publisher.refuseWith(nil)
+			drainAt(t, runner, time.Hour, "the attempt after the conflict stopped being owed")
+			if told := architectPublishes(t, publisher); len(told) != 1 {
+				t.Fatalf("the architect's topic took %d publishes, want the one refused attempt and none once the conflict is no longer owed", len(told))
+			}
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 0 {
+				t.Fatalf("the outbox still holds the checks-red notices %q, want the notice ended", reasons)
+			}
+			if lines := loggedLines(t, logs.String(), conflictNoticeLeftLine); len(lines) != 1 || lines[0]["issue"] != "LEGION-208" || lines[0]["head"] != "sha-1" {
+				t.Fatalf("the notice logged %v, want one line naming LEGION-208 and the head sha-1 it told", lines)
+			}
+		})
 	}
 }
 

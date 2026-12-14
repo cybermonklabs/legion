@@ -30,9 +30,11 @@ import (
 // the reviewer, the merger or, at step, the role of the running step) that is not the role asked
 // to stop writing the workspace the roles share while the merge runs (record.MergeForwardHold),
 // and the architect that owns the issue one checks-red notice whose phase is the phase the issue
-// stays in and whose reason names the head, the base, why, the role asked and that the issue stays
-// in its phase; the outbox routes that notice to the owning architect, as every notice of the
-// issue is routed. At that step itself (Walk.atImplementation: implementing on today's steps) only
+// stays in, whose reason names the head, the base, why, the role asked and that the issue stays
+// in its phase, and which carries the conflict it tells (record.Notice.Conflict); the outbox routes
+// that notice to the owning architect, as every notice of the issue is routed, and delivers it,
+// through the listener's refusals, while that conflict is owed (MergeConflictNoticeAt). At that
+// step itself (Walk.atImplementation: implementing on today's steps) only
 // the ask goes, and the record marks it so (record.MergeForward.Own): the agent's own assignment
 // and its completion stand, and the architect is told nothing, since the work the conflict needs
 // is already where the task stands.
@@ -138,7 +140,9 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		reason := fmt.Sprintf("the head %s conflicts with %s (%s): the %s is asked to merge %s forward, and the issue %s",
 			pr.HeadSHA, pr.Base, why, asker, pr.Base, stays)
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: at, Reason: reason}); err != nil {
+		conflict := conflictNoticePayload(issue, pr)
+		notice := record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: at, Reason: reason, Conflict: &conflict}
+		if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
 			return err
 		}
 	}
@@ -1131,6 +1135,32 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 		}
 	}
 	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head, withdrawn), nil
+}
+
+// MergeConflictNoticeAt says whether the conflict a merge forward's checks-red notice of issue key
+// tells (record.Notice.Conflict, which mergeForward writes) is still owed to the architect it goes
+// to, read in tx: the issue is in the workflow at the notice's generation and stands at its phase
+// (record.StandsAt); the pull request the notice names by its repository and number is the
+// issue's, at the notice's head, which a confirmed conflict holds (classify.ConflictRound); the
+// merge of that head is owed where the issue stands (record.OwedMergeForward, which an open pull
+// request, an ask not landed and not withdrawn, and its role's debt there make); and the issue's
+// tree does not linger. The daemon's notice executor is its one caller: it reads it before each
+// publish of such a notice and keeps the row through the listener's refusals while it holds (its
+// deliverNotice and noticeAnswered).
+func MergeConflictNoticeAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, conflict record.ConflictDelivery) (bool, error) {
+	issue, err := store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) || issue.Generation != conflict.Generation || record.StandsAt(*issue) != conflict.Phase {
+		return false, err
+	}
+	pr, err := store.PullRequestRowByNumber(ctx, tx, conflict.Repo, conflict.Number)
+	if err != nil || pr == nil || pr.Issue != key || pr.HeadSHA != conflict.Head || !classify.ConflictRound(*pr) {
+		return false, err
+	}
+	if _, owed := record.OwedMergeForward(*pr, *issue, conflict.Phase); !owed {
+		return false, nil
+	}
+	lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree)
+	return err == nil && !lingers, err
 }
 
 // messagePullRequest is the pull request of issue the merge-forward message msg is about, as

@@ -174,8 +174,15 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // copy of its own (reholdNotice). A holder that does not advertise the notice's delivery mode, and
 // a forward the listener's own NATS grant denies, refuse every attempt until something outside
 // this daemon changes, so each finishes undelivered with one log line rather than holding every
-// later notice to that architect behind the fence. A holder only unresponsive — its session past
-// the listener's live window and still inside its gone horizon — holds the role yet, so its notice
+// later notice to that architect behind the fence. A merge forward's checks-red notice of its
+// conflict (record.Notice.Conflict) is none of these: it is the one telling of an architect that
+// owns the phase, as in accepting, where nothing holds it (record.MergeForwardHolds), so each of
+// those three answers keeps its row whole, with no copy queued and so no cap of copies, and fails
+// the attempt, tried again on the outbox's backoff until the listener takes it or the delivery
+// finds the conflict no longer owed (deliverNotice). Later notices to that architect wait behind
+// it meanwhile: ended at a refusal, it would leave the conflict untold. A holder only
+// unresponsive — its session past the listener's live window and still inside its gone horizon —
+// holds the role yet, so its notice
 // is kept whole: no copy is spent and no slot of the re-hold schedule with it, and the row waits
 // (wait.ErrWaiting), tried again on the outbox's backoff until the session's heartbeats land,
 // which is what reaches a session stalled under box load once it answers again
@@ -223,6 +230,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
 		return r.noReaderNoticeDelivered(ctx, row, payload, reholdMark(key, payload.Resends))
+	case payload.Conflict != nil && (errors.As(published, &notDelivered) || errors.As(published, &refused) || errors.As(published, &denied)):
+		return fmt.Errorf("publish the checks-red notice of %s's conflict to its architect %s, kept while that conflict is owed: %w",
+			row.Issue, architect, published)
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
 		// The notice went out under the key of the row it copies, or of this row (Notice.Published).
 		// The copy takes over this row's claims on the decisions it names (claims).

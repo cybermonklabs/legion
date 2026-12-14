@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The architect's `checks-red` notice of a merge forward now carries the conflict it tells
+  (`conflict`: the generation, the phase the issue stays in, and the pull request and head that
+  conflict). The outbox delivers it only while that conflict is owed, and keeps it through a
+  holder that does not advertise the delivery mode, a forward the listener's grant denies, and a
+  `receipt_timeout`, retrying it with no copy until the architect's session takes it. Before
+  this, one refusal finished the notice, so an architect that owns the phase, as in `accepting`,
+  where nothing else tells it, could stay untold of the conflict after the listener accepted
+  forwards again. Every other notice is handled as before. A rollback past this release takes
+  `conflict` off queued notices in the way back of migration
+  `20261214070919_merge_forward_notice_conflict`, the last paragraph of its header.
+time: 2026-12-14T07:09:19Z
+custom:
+  Issue: INFRA-8022

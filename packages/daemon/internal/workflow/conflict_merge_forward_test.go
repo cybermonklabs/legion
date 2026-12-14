@@ -976,6 +976,82 @@ func TestAConflictPastTheReviewIsTheMergersToMergeForward(t *testing.T) {
 	}
 }
 
+// The architect's checks-red notice of a merge forward names the conflict it tells
+// (record.Notice.Conflict): the issue's generation, the phase the issue stays in, and the pull
+// request and head that conflict. The outbox asks the record before each publish whether that
+// conflict is still owed (MergeConflictNoticeAt). It is while the record stands as the ask left it.
+// It is not once the merge landed a new head, a mergeable read released the conflict, the pull
+// request closed, the ask was withdrawn, the issue stands in another phase, left the workflow or
+// runs a later generation, or the tree lingers.
+func TestAMergeForwardNoticeNamesItsConflictWhichIsOwedWhileTheAskStands(t *testing.T) {
+	t.Parallel()
+	want := record.ConflictDelivery{Generation: 1, Phase: phase.Merging, Repo: "sjawhar/legion", Number: 42, Head: conflictHead}
+	rewritePR := func(change func(*record.PullRequest)) func(*testing.T, *pgxpool.Pool) {
+		return func(t *testing.T, pool *pgxpool.Pool) {
+			pr := recordedPR(t, pool, "LEGION-208")
+			change(&pr)
+			seedPR(t, pool, pr)
+		}
+	}
+	rewriteIssue := func(change func(*record.Issue)) func(*testing.T, *pgxpool.Pool) {
+		return func(t *testing.T, pool *pgxpool.Pool) {
+			issue := storedIssue(t, pool, "LEGION-208")
+			change(&issue)
+			seedIssue(t, pool, issue)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *pgxpool.Pool)
+		owed   bool
+	}{
+		{name: "the record as the ask left it", owed: true},
+		{name: "the merge landed a new head", change: landsMergeForward},
+		{name: "a mergeable read released the conflict", change: func(t *testing.T, pool *pgxpool.Pool) {
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
+				HeadSHA: conflictHead, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+		}},
+		{name: "the pull request closed", change: rewritePR(func(pr *record.PullRequest) { pr.State = record.PullRequestClosed })},
+		{name: "the ask was withdrawn", change: rewritePR(func(pr *record.PullRequest) { pr.MergeForward.Withdrawn = true })},
+		{name: "the issue stands in retro", change: rewriteIssue(func(issue *record.Issue) { issue.Phase = phase.Retro })},
+		{name: "the issue left the workflow", change: rewriteIssue(func(issue *record.Issue) { issue.Status = "backlog" })},
+		{name: "a re-admission started a later generation", change: rewriteIssue(func(issue *record.Issue) { issue.Generation = 2 })},
+		{name: "the tree lingers", change: rewriteIssue(func(issue *record.Issue) {
+			until := firstConflictRead.Add(time.Hour)
+			issue.LingerUntil = &until
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			var told []record.ConflictDelivery
+			for _, row := range queuedRows(t, pool) {
+				if notice, ok := row.payload.(record.Notice); ok && notice.Kind == "checks-red" {
+					if notice.Conflict == nil {
+						t.Fatalf("the merge forward queued the checks-red notice %+v, which names no conflict", notice)
+					}
+					told = append(told, *notice.Conflict)
+				}
+			}
+			if len(told) != 1 || told[0] != want {
+				t.Fatalf("the merge forward queued checks-red notices of the conflicts %+v, want one of %+v", told, want)
+			}
+			if tc.change != nil {
+				tc.change(t, pool)
+			}
+			var owed bool
+			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+				owed, err = MergeConflictNoticeAt(t.Context(), record.NewStore(), tx, "LEGION-208", told[0])
+				return err
+			})
+			if owed != tc.owed {
+				t.Fatalf("the conflict the notice tells is owed %t, want %t", owed, tc.owed)
+			}
+		})
+	}
+}
+
 // The role first asked to merge a head forward keeps that merge until it lands, since it may
 // already be at work on it in the workspace the roles share, so two roles are never sent to merge
 // one base forward (mergeForward). An ask of the implementer that has not landed when the issue
