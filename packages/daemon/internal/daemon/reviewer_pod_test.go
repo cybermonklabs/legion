@@ -112,11 +112,11 @@ func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.
 		c := supervise.Claim{Role: role, Issue: podUpdateIssue, State: supervise.StateReady}
 		reviews := deployment.ReviewsRecordedHead(role, nil)
 		want := role == "security-reviewer" || role == "critic"
-		if err := pods.waits(c, reviews); (err != nil) != want {
+		if err := pods.waits(c, reviews, "row 1"); (err != nil) != want {
 			t.Fatalf("%s waits = %v, want wait=%t above the unchanged general floor", role, err, want)
 		}
 		pods.pods = madePods(atReviewCommits("pod-b"))
-		if err := pods.waits(c, reviews); err != nil {
+		if err := pods.waits(c, reviews, "row 1"); err != nil {
 			t.Fatalf("%s still waits at the review-commits capability: %v", role, err)
 		}
 	}
@@ -149,13 +149,13 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read whether the %s of %s reviews a recorded head: %v", tc.role, tc.issue, err)
 		}
-		err = pods.waits(supervise.Claim{Role: tc.role, Issue: tc.issue, State: supervise.StateReady}, reviews)
+		err = pods.waits(supervise.Claim{Role: tc.role, Issue: tc.issue, State: supervise.StateReady}, reviews, "row 1")
 		if waits := errors.Is(err, wait.ErrWaiting); waits != tc.waits || (err != nil && !waits) {
 			t.Errorf("the %s of %s in a pod below the capability waits = %v, want a wait %t", tc.role, tc.issue, err, tc.waits)
 		}
 	}
 	pods.pods = madePods(atReviewCommits("pod-b"))
-	if err := pods.waits(supervise.Claim{Role: "critic", Issue: podUpdateIssue}, true); err != nil {
+	if err := pods.waits(supervise.Claim{Role: "critic", Issue: podUpdateIssue}, true, "row 1"); err != nil {
 		t.Errorf("the plan's critic in a pod at the capability = %v, want no wait", err)
 	}
 }
@@ -168,14 +168,14 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	logs := &testlog.Buffer{}
 	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, slog.New(slog.NewJSONHandler(logs, nil)))
 	review := supervise.Claim{Role: "critic", Issue: podUpdateIssue, State: supervise.StateReady}
-	if err := pods.waits(review, true); !errors.Is(err, wait.ErrWaiting) {
+	if err := pods.waits(review, true, "row 1"); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the custom review role's first decision = %v, want a capability wait", err)
 	}
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-		if err := pods.waits(supervise.Claim{Role: role, Issue: review.Issue}, deployment.ReviewsRecordedHead(role, nil)); err != nil {
+		if err := pods.waits(supervise.Claim{Role: role, Issue: review.Issue}, deployment.ReviewsRecordedHead(role, nil), "row 1"); err != nil {
 			t.Fatalf("the %s's decision = %v, want no wait", role, err)
 		}
-		if err := pods.waits(review, true); !errors.Is(err, wait.ErrWaiting) {
+		if err := pods.waits(review, true, "row 1"); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the custom review role's decision after %s's = %v, want the same wait", role, err)
 		}
 	}
@@ -184,7 +184,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 		t.Fatalf("wait events = %+v, want one for pod-a of %s", lines, review.Issue)
 	}
 	pods.pods = madePods(atReviewCommits("pod-b"))
-	if err := pods.waits(review, true); err != nil {
+	if err := pods.waits(review, true, "row 1"); err != nil {
 		t.Fatalf("the review role after a capable replacement = %v, want no wait", err)
 	}
 	if _, waiting := pods.waiting[review.Issue]; waiting {
@@ -192,7 +192,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 	pods.pods = madePods(belowReviewCommits("pod-c"))
 	for range 2 {
-		if err := pods.waits(review, true); !errors.Is(err, wait.ErrWaiting) {
+		if err := pods.waits(review, true, "row 1"); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the review role in the later lacking pod = %v, want a capability wait", err)
 		}
 	}

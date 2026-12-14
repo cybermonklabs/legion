@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -28,14 +29,17 @@ import (
 
 // reviewRolePods holds the tasks and held messages of a review role the deployment or the issue's
 // plan defines whose issue's live pod lacks the role-init that prepares its recorded review
-// commits. For each issue it records the pod its review roles await, each claim a delivery is held
-// for there and the moment that claim's hold began, so it logs that pod once for each wait and the
-// pod-update walk dates and names the wait of a review role whose process runs in the pod (held,
-// waitBegan, waitingRoles), which records no wait of its own. A claim's hold ends where a delivery
-// gets through (waits), where a delivery held for it ends undelivered (release), and where the
-// claim fails or retires (keepOnly); a later hold of it begins a wait of its own. This map is
-// memory-only: a restarted daemon checks and records the wait again, as a claim's machine begins
-// its own wait on a pod again (supervise.Claim.AwaitsPodSince).
+// commits. For each issue it records the pod its review roles await and, for each delivery held
+// there, the claim it is held for and when that hold began: a claim's machine names its pending
+// task by its delivery id (supervise.Deps.DeliveryWaits), and the outbox names each row by its own
+// id, so one held thing is one hold. It logs the pod once for each issue, and the pod-update walk
+// dates and names the wait of a review role whose process runs in the pod from its oldest hold
+// (held, waitBegan, waitingRoles), which records no wait of its own. A hold ends with the thing it
+// was taken for: the delivery gets through (waits), the machine retires its held task
+// (supervise.Deps.DeliveryHoldEnds), the held row ends undelivered (outbox.releaseReviewHold), or
+// the claim fails or retires (keepOnly). This map is memory-only: a restarted daemon checks and
+// records each hold again, as a claim's machine begins its own wait on a pod again
+// (supervise.Claim.AwaitsPodSince).
 type reviewRolePods struct {
 	// pods is the runtime's reading of whether an issue's live pod lacks a role's recorded review
 	// commits (runtime.IssuePodReviewCommits), the one the pod-update walk reads too
@@ -50,15 +54,22 @@ type reviewRolePods struct {
 	waiting map[string]reviewPodWait
 }
 
-// reviewPodWait is the pod an issue's review roles await, and the moment the hold of each claim a
-// delivery is held for on that pod began.
+// reviewPodWait is the pod an issue's review roles await, and the moment each delivery held there
+// began to wait.
 type reviewPodWait struct {
 	pod   string
-	holds reviewHolds
+	holds map[reviewHoldKey]time.Time
 }
 
-// reviewHolds is, for each claim a delivery is held for on an issue's pod (reviewRolePods), the
-// moment its hold began. Nil holds nothing.
+// reviewHoldKey is one held delivery of an issue's pod: the claim it is held for, and the name its
+// holder gives it (supervise.Deps.DeliveryWaits's source).
+type reviewHoldKey struct {
+	token  claim.Token
+	source string
+}
+
+// reviewHolds is, for each claim a delivery is held for on an issue's pod, the moment its oldest
+// hold began (reviewRolePods.held). Nil holds nothing.
 type reviewHolds map[claim.Token]time.Time
 
 func newReviewRolePods(rt runtime.Runtime, now func() time.Time, log *slog.Logger) *reviewRolePods {
@@ -72,41 +83,40 @@ func newReviewRolePods(rt runtime.Runtime, now func() time.Time, log *slog.Logge
 // (supervise.Deps.DeliveryWaits, outbox.deliverHeld). reviews is the caller's answer to whether
 // c's role is a review role on its issue (supervise's sendPending takes it from the claim's
 // machine, deliverHeld from the outbox's one read of the attempt, by the claim's role), so this
-// reads no role's definition. The plugin's contract does not exempt it. With no live pod, the next
-// launch creates one at this daemon's contract, so nothing waits. A delivery that gets past the
-// role check and does not wait ends every hold of the issue: its pod prepares the commits, or it
-// has no pod.
-func (p *reviewRolePods) waits(c supervise.Claim, reviews bool) error {
+// reads no role's definition. source names the held thing, so each hold ends with its own
+// (release). The plugin's contract does not exempt it. With no live pod, the next launch creates
+// one at this daemon's contract, so nothing waits. A delivery that gets past the role check and
+// does not wait ends its own hold: its pod prepares the commits, or it has no pod, and either way
+// that delivery waits no longer.
+func (p *reviewRolePods) waits(c supervise.Claim, reviews bool, source string) error {
 	if p == nil || c.Role == claim.RoleReviewer || !reviews {
 		return nil
 	}
 	if p.pods != nil && c.Issue != "" {
 		if pod, reason, lacks := p.pods.PodLacksReviewCommits(c.Issue, c.Role); lacks {
-			p.hold(c.Issue, pod, c.Token, reason)
+			p.hold(c.Issue, pod, reviewHoldKey{token: c.Token, source: source}, reason)
 			return routineWaiting{err: wait.Errorf("the review role %s of %s waits for its pod %s to be replaced: %s",
 				c.Role, c.Issue, pod, reason.Text)}
 		}
 	}
-	p.mu.Lock()
-	delete(p.waiting, c.Issue)
-	p.mu.Unlock()
+	p.release(c.Issue, c.Token, source)
 	return nil
 }
 
-// hold records that a delivery to token's claim is held on pod, issue's live pod, from now where
-// the claim holds nothing there yet, and logs the pod where no claim of the issue was held on it,
+// hold records that the delivery key names is held on pod, issue's live pod, from now where that
+// delivery holds nothing there yet, and logs the pod where no delivery of the issue was held on it,
 // with the reason the runtime gives (sandbox.Contracts.ReviewRolesGap: the contract the pod records
 // and the capability it needs).
-func (p *reviewRolePods) hold(issue, pod string, token claim.Token, reason runtime.DriftReason) {
+func (p *reviewRolePods) hold(issue, pod string, key reviewHoldKey, reason runtime.DriftReason) {
 	p.mu.Lock()
 	held, ok := p.waiting[issue]
 	first := !ok || held.pod != pod
 	if first {
-		held = reviewPodWait{pod: pod, holds: reviewHolds{}}
+		held = reviewPodWait{pod: pod, holds: map[reviewHoldKey]time.Time{}}
 		p.waiting[issue] = held
 	}
-	if _, holding := held.holds[token]; !holding {
-		held.holds[token] = p.now()
+	if _, holding := held.holds[key]; !holding {
+		held.holds[key] = p.now()
 	}
 	p.mu.Unlock()
 	if !first {
@@ -116,11 +126,11 @@ func (p *reviewRolePods) hold(issue, pod string, token claim.Token, reason runti
 		"issue", issue, "pod", pod, "reason", reason.Text)
 }
 
-// release ends the hold of token's claim on issue's pod, where a delivery held for it ended
-// undelivered (outbox.deliverHeld, and a conflict notice or a merge-forward message the workflow no
-// longer owes): nothing of it waits on the pod now, and a later hold of it dates a wait of its own.
-// The issue's record goes with its last hold.
-func (p *reviewRolePods) release(issue string, token claim.Token) {
+// release ends the hold of the delivery source names for token's claim on issue's pod: that
+// delivery was sent, was retired by the claim's machine (supervise.Deps.DeliveryHoldEnds), or
+// ended undelivered (outbox.releaseReviewHold). Every other hold of the claim stands. The issue's
+// record goes with its last hold.
+func (p *reviewRolePods) release(issue string, token claim.Token, source string) {
 	if p == nil {
 		return
 	}
@@ -130,30 +140,38 @@ func (p *reviewRolePods) release(issue string, token claim.Token) {
 	if !ok {
 		return
 	}
-	delete(held.holds, token)
+	delete(held.holds, reviewHoldKey{token: token, source: source})
 	if len(held.holds) == 0 {
 		delete(p.waiting, issue)
 	}
 }
 
-// held is a copy of the holds of the claims a delivery is held for on pod, issue's pod, each with
-// the moment its hold began, and nil where none is held on that pod: what dates and names the wait
-// of a review role whose process runs in the pod (waitBegan, waitingRoles), which records no wait
-// of its own. The walk reads it once for each issue at each sweep, so the date and the names agree.
+// held is, for each claim a delivery is held for on pod, issue's pod, the moment its oldest hold
+// began, and nil where none is held on that pod: what dates and names the wait of a review role
+// whose process runs in the pod (waitBegan, waitingRoles), which records no wait of its own. The
+// walk reads it once for each issue in each sweep, so the date and the names agree.
 func (p *reviewRolePods) held(issue, pod string) reviewHolds {
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if held := p.waiting[issue]; held.pod == pod && len(held.holds) > 0 {
-		return maps.Clone(held.holds)
+	held, ok := p.waiting[issue]
+	if !ok || held.pod != pod || len(held.holds) == 0 {
+		return nil
 	}
-	return nil
+	oldest := reviewHolds{}
+	for key, at := range held.holds {
+		if began, seen := oldest[key.token]; !seen || at.Before(began) {
+			oldest[key.token] = at
+		}
+	}
+	return oldest
 }
 
-// keepOnly ends the hold of each claim that is not among groups, the sweep's claims by issue, which
-// hold no failed or retired claim (podUpdateGroups), and forgets each issue left with no hold.
+// keepOnly ends every hold of a claim that is not live among groups, the sweep's claims by issue
+// (podUpdateGroups, which leaves out retired claims), and forgets each issue left with no hold: a
+// claim that failed or retired holds nothing, whatever was held for it.
 func (p *reviewRolePods) keepOnly(groups map[string][]supervise.Claim) {
 	if p == nil {
 		return
@@ -161,21 +179,25 @@ func (p *reviewRolePods) keepOnly(groups map[string][]supervise.Claim) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	maps.DeleteFunc(p.waiting, func(issue string, held reviewPodWait) bool {
-		maps.DeleteFunc(held.holds, func(token claim.Token, _ time.Time) bool {
+		maps.DeleteFunc(held.holds, func(key reviewHoldKey, _ time.Time) bool {
 			return !slices.ContainsFunc(groups[issue], func(c supervise.Claim) bool {
-				return c.Token == token && !supervise.FailedOrRetired(c.State)
+				return c.Token == key.token && !supervise.FailedOrRetired(c.State)
 			})
 		})
 		return len(held.holds) == 0
 	})
 }
 
-// releaseReviewHold ends the hold of token's claim on the pod of issue (reviewRolePods.release),
-// where a delivery the outbox held for it ended undelivered: deliverHeld's ends for a claim that
-// failed or retired and for a launch told already, and a conflict notice or a merge-forward
-// message the workflow no longer owes. A supervisor with no review holds holds nothing.
-func (r *outbox) releaseReviewHold(issue string, token claim.Token) {
+// releaseReviewHold ends the hold of the row id names for token's claim on the pod of issue
+// (reviewRolePods.release), where the outbox's held row ended undelivered: deliverHeld's end for a
+// claim that failed or retired, and a conflict notice or a merge-forward message the workflow no
+// longer owes. A supervisor with no review holds holds nothing.
+func (r *outbox) releaseReviewHold(issue string, token claim.Token, id int64) {
 	if r.supervisor != nil {
-		r.supervisor.reviewHolds.release(issue, token)
+		r.supervisor.reviewHolds.release(issue, token, outboxHoldSource(id))
 	}
 }
+
+// outboxHoldSource names an outbox row as the holder of a review hold (reviewHoldKey.source), apart
+// from the delivery ids a claim's machine names its pending task by.
+func outboxHoldSource(id int64) string { return "outbox row " + strconv.FormatInt(id, 10) }

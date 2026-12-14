@@ -96,7 +96,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 			return err
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
-		r.releaseReviewHold(row.Issue, token)
+		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
 	// A review role — the reviewer, or a role of type review the deployment or the issue's plan

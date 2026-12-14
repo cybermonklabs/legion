@@ -774,9 +774,9 @@ func liveReviewHoldRig(t *testing.T) (*podUpdateRig, supervise.Claim, runtime.Dr
 
 // heldDelivery holds a delivery to the critic through the supervisor's gate, as the critic's
 // machine or the outbox would.
-func heldDelivery(t *testing.T, rig *podUpdateRig, critic supervise.Claim, what string) {
+func heldDelivery(t *testing.T, rig *podUpdateRig, critic supervise.Claim, source, what string) {
 	t.Helper()
-	if err := rig.sup.deps.DeliveryWaits(critic, true); !errors.Is(err, wait.ErrWaiting) {
+	if err := rig.sup.deps.DeliveryWaits(critic, true, source); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("%s to the critic in a pod below the capability = %v, want it held", what, err)
 	}
 }
@@ -800,7 +800,7 @@ func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
 
 	rig.clock.advance(time.Minute)
 	heldAt := rig.clock.Now()
-	heldDelivery(t, rig, critic, "a delivery")
+	heldDelivery(t, rig, critic, outboxHoldSource(1), "a delivery")
 	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read persisted claims: %v", err)
@@ -834,7 +834,7 @@ func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
 func TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait(t *testing.T) {
 	t.Parallel()
 	rig, critic, reason := liveReviewHoldRig(t)
-	heldDelivery(t, rig, critic, "the first delivery")
+	heldDelivery(t, rig, critic, outboxHoldSource(1), "the first delivery")
 	rig.clock.advance(time.Minute)
 	declineWriters[0].write(rig, rig.clock.Now())
 	rig.sweepsSettled(1)
@@ -845,17 +845,88 @@ func TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait(t *testing.T) 
 		t.Errorf("the notice reads %q, want it to open with %q and to say nothing cannot start", told, lead)
 	}
 
-	(&outbox{supervisor: rig.sup}).releaseReviewHold(podUpdateIssue, critic.Token)
+	(&outbox{supervisor: rig.sup}).releaseReviewHold(podUpdateIssue, critic.Token, 1)
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
 		t.Errorf("the holds after the held delivery ended undelivered = %+v, want none", holds)
 	}
 	rig.clock.advance(time.Minute)
 	declineWriters[0].write(rig, rig.clock.Now())
 	rig.clock.advance(time.Minute)
-	heldDelivery(t, rig, critic, "the second delivery")
+	heldDelivery(t, rig, critic, outboxHoldSource(2), "the second delivery")
 	rig.sweepsSettled(1)
 	if opened := rig.claimOf(critic.Role); opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
 		t.Fatalf("the critic records round %q for %q, want %q for %q: a decline read between the two holds held the second one's round back",
 			opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
+	}
+}
+
+// Each hold ends with the delivery it was taken for, and no other: the machine's retirement of its
+// held task (supervise.Deps.DeliveryHoldEnds) ends that task's hold alone, a row that ends
+// undelivered ends that row's alone, and a claim that fails or retires loses every hold
+// (keepOnly). While one hold of the claim stands, its wait keeps the date of the oldest hold that
+// still stands, so the round opens over a decline read before that hold.
+//
+// The fault it guards: a hold kept per claim and not per delivery made a retired task's hold
+// outlive it, which dated a later held message from the retired task's moment, and made one row's
+// end drop a hold another delivery still needed.
+func TestEachReviewHoldEndsWithItsOwnDelivery(t *testing.T) {
+	t.Parallel()
+	rig, critic, reason := liveReviewHoldRig(t)
+	task := "outbox:41"
+	row := int64(42)
+	taskAt := rig.clock.Now()
+	heldDelivery(t, rig, critic, task, "the machine's pending task")
+	rig.clock.advance(time.Minute)
+	heldDelivery(t, rig, critic, outboxHoldSource(row), "a held row")
+	if got := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)[critic.Token]; !got.Equal(taskAt) {
+		t.Fatalf("with both held, the claim's wait began at %s, want the task's %s", got, taskAt)
+	}
+
+	rig.sup.deps.DeliveryHoldEnds(critic, task)
+	rowAt := taskAt.Add(time.Minute)
+	if got := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)[critic.Token]; !got.Equal(rowAt) {
+		t.Fatalf("after the machine retired its task, the wait began at %s, want the row's %s", got, rowAt)
+	}
+	rig.clock.advance(time.Minute)
+	declineWriters[0].write(rig, rig.clock.Now())
+	rig.sweepsSettled(1)
+	rig.wantNoRound("a decline read after the row's hold began")
+
+	(&outbox{supervisor: rig.sup}).releaseReviewHold(podUpdateIssue, critic.Token, row)
+	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
+		t.Fatalf("after the row ended undelivered the holds are %+v, want none", holds)
+	}
+	rig.clock.advance(time.Minute)
+	heldDelivery(t, rig, critic, task, "the machine's next task")
+	rig.sweepsSettled(1)
+	if opened := rig.claimOf(critic.Role); opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
+		t.Fatalf("the critic records round %q for %q, want %q for %q: the retired task's moment dated the next hold",
+			opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
+	}
+
+	// A claim the sweep's groups no longer hold live keeps no hold of any source.
+	rig.s.reviewRolePods.keepOnly(map[string][]supervise.Claim{podUpdateIssue: {{Token: critic.Token, State: supervise.StateRetired}}})
+	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
+		t.Fatalf("after the claim retired the holds are %+v, want none", holds)
+	}
+}
+
+// A notice that names one role in both ways, an agent held in the pod and another agent of that
+// role waiting to start, names each by its agent, so the two sentences name different things.
+func TestAPodWaitNoticeNamesTheAgentWhereOneRoleWaitsBothWays(t *testing.T) {
+	t.Parallel()
+	const critic = claim.Role("critic")
+	waiters := []podWaiter{
+		{role: critic, slot: "critic-2", lack: startLack{PodLack: runtime.PodLack{Role: true}}},
+		{role: critic, slot: "critic", reviewCommits: true, held: true},
+	}
+	lead := podWaitLead(podUpdateIssue, podUpdatePod, waiters)
+	for _, want := range []string{
+		"critic of the agent critic-2 of " + podUpdateIssue + " cannot start.",
+		"critic of the agent critic of " + podUpdateIssue + " runs in the pod " + podUpdatePod,
+	} {
+		if !strings.Contains(lead, want) {
+			t.Errorf("the notice opens %q, want it to name %q", lead, want)
+		}
 	}
 }

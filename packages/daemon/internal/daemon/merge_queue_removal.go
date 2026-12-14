@@ -257,12 +257,12 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
-		r.releaseReviewHold(row.Issue, m.token)
+		r.releaseReviewHold(row.Issue, m.token, row.ID)
 		return nil
 	}
 	var reviewWait error
 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewWait = r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews)
+		reviewWait = r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID))
 		if reviewWait != nil && !held.Released() {
 			return reviewWait
 		}
@@ -312,7 +312,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
-		r.releaseReviewHold(row.Issue, m.token)
 		return nil
 	}
 	if m.reviews {

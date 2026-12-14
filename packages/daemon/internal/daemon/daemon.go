@@ -3459,10 +3459,14 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 
 // holdReviewDeliveries makes sup's machines and the outbox hold the deliveries to a review role
 // whose pod lacks its recorded review commits through s's one record of those holds
-// (reviewRolePods): the gate both read (supervise.Deps.DeliveryWaits), and the record the outbox
-// ends a hold in when a delivery held for it ends undelivered (supervisor.reviewHolds).
+// (reviewRolePods): the gate both read (supervise.Deps.DeliveryWaits), the end a machine's
+// retirement of its held task gives (supervise.Deps.DeliveryHoldEnds), and the record the outbox
+// ends a row's hold in (supervisor.reviewHolds, outbox.releaseReviewHold).
 func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 	sup.deps.DeliveryWaits, sup.reviewHolds = s.reviewRolePods.waits, s.reviewRolePods
+	sup.deps.DeliveryHoldEnds = func(c supervise.Claim, source string) {
+		s.reviewRolePods.release(c.Issue, c.Token, source)
+	}
 }
 
 // cleanSessionStop is what a machine calls once a claim's agent process has ended — a probe

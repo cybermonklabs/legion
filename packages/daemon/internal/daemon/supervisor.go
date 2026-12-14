@@ -34,8 +34,8 @@ type supervisor struct {
 	ctx  context.Context
 	deps supervise.Deps
 	// reviewHolds is the supervision's record of the deliveries held for review roles
-	// (reviewRolePods), whose waits deps.DeliveryWaits is: the outbox ends a claim's hold there
-	// when a delivery held for it ends undelivered (outbox.releaseReviewHold). Nil holds nothing.
+	// (reviewRolePods), whose waits deps.DeliveryWaits is: the outbox ends the hold of one of its
+	// rows there when that row ends undelivered (outbox.releaseReviewHold). Nil holds nothing.
 	reviewHolds *reviewRolePods
 	store       *store.Store
 	project     string

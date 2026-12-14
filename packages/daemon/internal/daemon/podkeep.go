@@ -212,31 +212,40 @@ func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold work
 }
 
 // podWaitLead is how a pod-wait-held notice opens (tellWaitOnce): who waits on pod, the pod of
-// issue, and why. The roles of waits whose start the pod's update round lets go "cannot start".
-// The roles of waits that are a task or a message held for a review role whose process runs in the
-// pod (podWaiter.held) run in the pod, and the daemon holds what is sent to them there. Then what
-// the pod was made without or before (podMadeList). It follows ASD-STE100.
+// issue, and why. The waits whose start the pod's update round lets go "cannot start". The waits
+// that are a task or a message held for a review role whose process runs in the pod
+// (podWaiter.held) run in the pod, and the daemon holds what is sent to them there. Then what the
+// pod was made without or before (podMadeList). Each wait is named by its role, and by its agent
+// where one role waits in both ways, as two agents of one role can (`critic` held in the pod while
+// `critic-2` waits to start), so the two sentences name different things. It follows ASD-STE100.
 func podWaitLead(issue, pod string, waiters []podWaiter) string {
-	var starting, held []claim.Role
+	both := func(w podWaiter) bool {
+		return slices.ContainsFunc(waiters, func(other podWaiter) bool { return other.role == w.role && other.held != w.held })
+	}
+	var starting, held []string
 	for _, w := range waiters {
+		name := string(w.role)
+		if both(w) {
+			name = fmt.Sprintf("%s of the agent %s", w.role, w.slot)
+		}
 		into := &starting
 		if w.held {
 			into = &held
 		}
-		if !slices.Contains(*into, w.role) {
-			*into = append(*into, w.role)
+		if !slices.Contains(*into, name) {
+			*into = append(*into, name)
 		}
 	}
 	var lead []string
 	if len(starting) > 0 {
-		lead = append(lead, fmt.Sprintf("%s of %s cannot start.", runtime.JoinRoles(starting), issue))
+		lead = append(lead, fmt.Sprintf("%s of %s cannot start.", strings.Join(starting, ", "), issue))
 	}
 	switch len(held) {
 	case 0:
 	case 1:
 		lead = append(lead, fmt.Sprintf("%s of %s runs in the pod %s, but the daemon holds each new task and message for it there.", held[0], issue, pod))
 	default:
-		lead = append(lead, fmt.Sprintf("%s of %s run in the pod %s, but the daemon holds each new task and message for them there.", runtime.JoinRoles(held), issue, pod))
+		lead = append(lead, fmt.Sprintf("%s of %s run in the pod %s, but the daemon holds each new task and message for them there.", strings.Join(held, ", "), issue, pod))
 	}
 	lead = append(lead, fmt.Sprintf("The pod %s of %s was made %s.", pod, issue, podMadeList(waiters)))
 	return strings.Join(lead, " ")
