@@ -53,6 +53,24 @@ func classify(c Check) category {
 	}
 }
 
+// name is the name of c's group in a settlement (Summary).
+func (c category) name() string {
+	switch c {
+	case catPassed:
+		return "passed"
+	case catFailed:
+		return "failed"
+	case catRunning:
+		return "running"
+	case catQueued:
+		return "queued"
+	case catCancelled:
+		return "cancelled"
+	default:
+		return "skipped"
+	}
+}
+
 // StatusGroup is the per-status view: an explicit count plus the full sorted
 // list of check names in that status (nothing is collapsed).
 type StatusGroup struct {
@@ -102,6 +120,24 @@ type Summary struct {
 	// generation does not order two statuses of one context across such a record: each entry's
 	// created_at does, as it orders them in the record (statusMayReplace).
 	Statuses []StatusRef `json:"statuses,omitempty"`
+	// ConcludedRuns names each check whose own run concluded skipped while its record keeps an
+	// older run of its name that concluded otherwise (Check.Concluded), sorted by name. It is left
+	// out when no check keeps one, so every other head settles in the bytes of the release before
+	// the field. check_runs, the groups and failing_checks name each check's own run as they did
+	// before, so a consumer of the release before, which ignores the field, decides as it did.
+	ConcludedRuns []ConcludedRunRef `json:"concluded_runs,omitempty"`
+}
+
+// ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
+// GitHub's conclusion word of that run, and the name of the group the listener's rule (classify)
+// puts that run in, which a consumer decides by as it decides by the groups: passed, failed,
+// cancelled, or skipped for a neutral run, which classify groups skipped and which is no skipped
+// run here (concludes).
+type ConcludedRunRef struct {
+	Name       string `json:"name"`
+	ID         uint64 `json:"id"`
+	Conclusion string `json:"conclusion"`
+	Group      string `json:"group"`
 }
 
 // CheckRunRef names one check, its latest GitHub check-run id, and GitHub's own conclusion of
@@ -140,6 +176,7 @@ func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
+	var concludedRuns []ConcludedRunRef
 	for key, check := range s.Checks {
 		name := check.Name
 		if name == "" {
@@ -153,6 +190,10 @@ func SummaryOf(s State) Summary {
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
 		}
+		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && check.Concluded != (ConcludedRun{}) {
+			concluded := Check{Status: "completed", Conclusion: check.Concluded.Conclusion}
+			concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(check.Concluded.CheckRunID), Conclusion: check.Concluded.Conclusion, Group: classify(concluded).name()})
+		}
 	}
 	sort.Slice(failingChecks, func(i, j int) bool {
 		if failingChecks[i].Name == failingChecks[j].Name {
@@ -161,6 +202,7 @@ func SummaryOf(s State) Summary {
 		return failingChecks[i].Name < failingChecks[j].Name
 	})
 	sort.Slice(checkRuns, func(i, j int) bool { return checkRuns[i].Name < checkRuns[j].Name })
+	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
 	sum := Summary{
 		Kind:          "checks",
@@ -177,6 +219,7 @@ func SummaryOf(s State) Summary {
 		Cancelled:     group(groups[catCancelled]),
 		Skipped:       group(groups[catSkipped]),
 		FailingChecks: failingChecks,
+		ConcludedRuns: concludedRuns,
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))

@@ -186,6 +186,10 @@ type loadWorkload struct {
 	// in a run that declares them (LoadDriver.operationClients). prepareCluster fills it before the
 	// first moment, and nothing changes it after.
 	operationUsers map[string]AuthUserSpec
+	// sessionIdentities is the sessions the run's identity sources reserved (sessionIdentitiesOf),
+	// which prepareCluster fills before any server starts, and from which a maker takes each id it
+	// starts a session under (next).
+	sessionIdentities sessionIdentityPool
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -483,6 +487,10 @@ func workloadRaw(value any) json.RawMessage {
 }
 
 func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, error) {
+	reservations, err := sessionIdentitiesOf(w.oc.Run)
+	if err != nil {
+		return nil, err
+	}
 	includeNOJS := w.oc.Run.Run.Audit != nil && w.oc.Run.Run.Audit.NoJS
 	w.auth = AuthClusterSpec{Users: NewHarnessUsers(w.secret, includeNOJS), IncludeNOJS: includeNOJS}
 	for _, program := range w.oc.Run.Run.Programs {
@@ -496,7 +504,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 				// each frame there (bus.Dial in package probe's Run), as a session's connection
 				// does: its user holds that session's grant (natsgrant.Session). Its sender makes
 				// HTTP calls alone, so it has no user.
-				user, err = NewSessionUser(probeSessionID(generation.InstanceID), w.secret)
+				id := probeSessionID(generation.InstanceID)
+				if err := refuseReserved(reservations, id); err != nil {
+					return nil, err
+				}
+				user, err = NewSessionUser(id, w.secret)
 			case program.Edge:
 				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{workloadProject}, w.secret)
 			case program.Program == programDispatch:
@@ -519,8 +531,9 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 		}
 	}
-	// The scheduler names sessions deterministically. Provision the maximum
-	// population before any server starts, including sessions introduced by events.
+	// The scheduler names sessions deterministically, and so does each source's reservation
+	// (sessionIdentityID). Provision every one before any server starts, the sessions events
+	// introduce among them, so that no measured phase reloads the authorization to admit a session.
 	maxSessions, eventSessions := 0, 0
 	for _, phase := range w.oc.Run.Phases {
 		for _, profile := range phase.Profiles {
@@ -545,12 +558,25 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		sessionIDs = append(sessionIDs, fmt.Sprintf("load-event-%08d", i+1))
 	}
 	for _, id := range sessionIDs {
+		if err := refuseReserved(reservations, id); err != nil {
+			return nil, err
+		}
 		user, err := NewSessionUser(id, w.secret)
 		if err != nil {
 			return nil, err
 		}
 		w.auth.Users = append(w.auth.Users, user)
 	}
+	for _, prefix := range slices.Sorted(maps.Keys(reservations)) {
+		for n := range reservations[prefix].count {
+			user, err := NewSessionUser(sessionIdentityID(prefix, n+1), w.secret)
+			if err != nil {
+				return nil, err
+			}
+			w.auth.Users = append(w.auth.Users, user)
+		}
+	}
+	w.sessionIdentities.prefixes = reservations
 	// A run that selects an observer other than core has the observer user, whose grant taps each
 	// generation's inbox, its operation user's among them; a core-only run has none.
 	if w.driver().observed() {
@@ -666,7 +692,6 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	if w.conn == nil {
 		return cluster, errors.New("load cluster: observer_server is not a configured server")
 	}
-	var err error
 	w.js, err = jetstream.New(w.conn)
 	if err != nil {
 		return cluster, err
@@ -705,6 +730,13 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	cluster["streams"] = []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
 		"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}}
+	// No listener creates a bucket it copies (bus.CopiedBuckets): a deployment's operator makes
+	// them with `envoy-infra buckets`, so the harness makes them here, before any program starts.
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := bus.CreateCopiedBucket(readyCtx, w.conn, w.legacy, bucket, len(w.opts.Servers)); err != nil {
+			return cluster, fmt.Errorf("load cluster: create bucket %s: %w", bucket, err)
+		}
+	}
 	if w.labels != nil {
 		w.tracker.onEnvelope = w.offerStored
 	}
@@ -726,6 +758,17 @@ func (w *loadWorkload) natsURLs(user string) string {
 		urls = append(urls, w.natsURL(server, user))
 	}
 	return strings.Join(urls, ",")
+}
+
+// connectSession connects session id to the run's servers as its own user, which prepareCluster
+// made before any server started. An id with no user is refused: no other user holds its
+// session's grant (natsgrant.Session).
+func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
+	user, ok := w.auth.User("session-" + id)
+	if !ok {
+		return nil, fmt.Errorf("load workload: no authorization for session %s", id)
+	}
+	return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
 }
 
 // applyAuth makes next the cluster's authorization: it writes next's files and waits for every
@@ -2247,6 +2290,122 @@ func (w *loadWorkload) runSetupHooks(ctx context.Context) error {
 	return nil
 }
 
+// SessionIdentitySource is what another side adds to reserve the sessions its makers start during a
+// load run (RegisterSessionIdentitySource): for the run as the driver applies it, how many session
+// ids it reserves under each prefix. prepareCluster gives each reserved id its NATS user before any
+// server starts, so that no measured phase reloads the authorization to admit a session.
+type SessionIdentitySource func(run *EffectiveRun) (map[string]int, error)
+
+// namedSessionIdentitySource is a registered source with the name its refusals carry.
+type namedSessionIdentitySource struct {
+	name   string
+	source SessionIdentitySource
+}
+
+var sessionIdentitySources struct {
+	sync.RWMutex
+	sources []namedSessionIdentitySource
+}
+
+// RegisterSessionIdentitySource adds source, under name, to every load run, after the sources
+// registered before it. It panics on an empty name, a nil source or a name already registered, as
+// a registration at init does.
+func RegisterSessionIdentitySource(name string, source SessionIdentitySource) {
+	sessionIdentitySources.Lock()
+	defer sessionIdentitySources.Unlock()
+	if name == "" || source == nil || slices.ContainsFunc(sessionIdentitySources.sources, func(s namedSessionIdentitySource) bool { return s.name == name }) {
+		panic("session identity source: empty or duplicate registration: " + name)
+	}
+	sessionIdentitySources.sources = append(sessionIdentitySources.sources, namedSessionIdentitySource{name: name, source: source})
+}
+
+// sessionIdentityReservation is the ids one source reserved under one prefix: count of them, of
+// which the run has given taken.
+type sessionIdentityReservation struct {
+	source       string
+	count, taken int
+}
+
+// sessionIdentitiesOf is every registered source's reservations for run, by prefix, each source
+// asked in registration order. It refuses, naming the source, a source's error, a prefix whose ids
+// no session could hold (one that is no single subject token, natsgrant.SessionToken, or that no
+// session consumer can be named after, bus.SessionConsumerName), a count below 0, and a prefix
+// two sources reserve.
+func sessionIdentitiesOf(run *EffectiveRun) (map[string]sessionIdentityReservation, error) {
+	sessionIdentitySources.RLock()
+	defer sessionIdentitySources.RUnlock()
+	reservations := map[string]sessionIdentityReservation{}
+	for _, source := range sessionIdentitySources.sources {
+		counts, err := source.source(run)
+		if err != nil {
+			return nil, fmt.Errorf("load workload: session identity source %s: %w", source.name, err)
+		}
+		for prefix, count := range counts {
+			if _, ok := bus.SessionConsumerName(prefix); !ok || !natsgrant.SessionToken(prefix) {
+				return nil, fmt.Errorf("load workload: session identity source %s: prefix %q cannot begin a session id", source.name, prefix)
+			}
+			if count < 0 {
+				return nil, fmt.Errorf("load workload: session identity source %s: prefix %q has count %d, below 0", source.name, prefix, count)
+			}
+			if other, ok := reservations[prefix]; ok {
+				return nil, fmt.Errorf("load workload: session identity sources %s and %s both reserve prefix %q", other.source, source.name, prefix)
+			}
+			reservations[prefix] = sessionIdentityReservation{source: source.name, count: count}
+		}
+	}
+	return reservations, nil
+}
+
+// sessionIdentityID is the id of the nth session reserved under prefix, numbered from 1 as the
+// register events' sessions are.
+func sessionIdentityID(prefix string, n int) string {
+	return fmt.Sprintf("%s-%08d", prefix, n)
+}
+
+// refuseReserved refuses id, a session the run names itself, where a source reserved it too: two
+// sessions under one id would share one user and one registration. Only the prefix before id's
+// last hyphen can have reserved it, since a reserved id ends in a hyphen and its number alone.
+func refuseReserved(reservations map[string]sessionIdentityReservation, id string) error {
+	i := strings.LastIndexByte(id, '-')
+	if i < 0 {
+		return nil
+	}
+	prefix := id[:i]
+	reservation, ok := reservations[prefix]
+	if !ok {
+		return nil
+	}
+	if n, err := strconv.Atoi(id[i+1:]); err != nil || n < 1 || n > reservation.count || sessionIdentityID(prefix, n) != id {
+		return nil
+	}
+	return fmt.Errorf("load workload: session identity source %s reserves %s, which the schedule, a register event or the probe names already", reservation.source, id)
+}
+
+// sessionIdentityPool gives each reserved id to one session start alone (next). mu guards the
+// reservations' counts.
+type sessionIdentityPool struct {
+	mu       sync.Mutex
+	prefixes map[string]sessionIdentityReservation
+}
+
+// next is the next id of prefix that no call has given. A prefix no source reserved, and one whose
+// ids are all given, answer an error naming it, before any session registers under an id that has
+// no user.
+func (p *sessionIdentityPool) next(prefix string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reservation, ok := p.prefixes[prefix]
+	if !ok {
+		return "", fmt.Errorf("load workload: no session identity source reserved prefix %q", prefix)
+	}
+	if reservation.taken == reservation.count {
+		return "", fmt.Errorf("load workload: session identity prefix %q has given each of the %d ids source %s reserved", prefix, reservation.count, reservation.source)
+	}
+	reservation.taken++
+	p.prefixes[prefix] = reservation
+	return sessionIdentityID(prefix, reservation.taken), nil
+}
+
 func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, execution *ExecutionRecord) []FailureRecord {
 	var failures []FailureRecord
 	for _, server := range w.opts.Servers {
@@ -3406,13 +3565,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			listeners[replica.InstanceID] = w.clients[replica.InstanceID]
 		}
 		driver, err := NewListenerSessions(ListenerSessionsConfig{
-			Connect: func(id string) (*nats.Conn, error) {
-				user, ok := w.auth.User("session-" + id)
-				if !ok {
-					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
-				}
-				return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
-			}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
+			Connect: w.connectSession, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
 		})
 		if err != nil {
 			return err
@@ -6234,9 +6387,9 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 type DriverMoment string
 
 const (
-	// MomentServersServe is once the NATS servers serve and the notification stream is made, with
-	// the broker stand-in, Postgres and the audit run's quiet point started, before any program
-	// generation starts.
+	// MomentServersServe is once the NATS servers serve and the notification stream and the
+	// buckets a listener copies are made, with the broker stand-in, Postgres and the audit run's
+	// quiet point started, before any program generation starts.
 	MomentServersServe DriverMoment = "servers_serve"
 	// MomentFirstGenerationsReady is once every first generation answers: the first generation of
 	// each listener and of Dispatch is ready, the setup hooks and the route probe ran, and the

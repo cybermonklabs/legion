@@ -422,10 +422,11 @@ func (h *censusHolder) end(t *testing.T) {
 }
 
 // stop stops the holder as a listener's ordered shutdown does: the engine stops pulling, a batch it
-// counted is committed and acknowledged, and its goroutine ends.
+// counted is committed and acknowledged, the messages of a batch whose commit could not be made are
+// recorded, and its goroutine ends.
 func (h *censusHolder) stop(t *testing.T) {
 	t.Helper()
-	h.engine.drain(testwait.Context(t))
+	h.engine.drain()
 	h.end(t)
 }
 
@@ -862,6 +863,11 @@ func TestALostCommitAnswerIsReadBackByItsNonce(t *testing.T) {
 // again, the same holder's start rule proves that removal, as a hole in (F, d] or as an awaited
 // sequence the record holds, and commits it as counted: the message is in its histograms already,
 // so it never grows U.
+//
+// Where the listener stops before the server delivers the batch again, its stop records the batch
+// (censusFrontier.recordObserved) before the drain returns, observing none of it again, and the
+// listener that takes the count next is handed the batch at or below the frontier and counts none
+// of it.
 func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 	t.Parallel()
 	// leftUncommitted has a, held before a fetch, take a batch of the stored sequences batch, count
@@ -907,6 +913,44 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 			t.Fatalf("the holder counted %d messages once the batch came again, want the same 3: sequences %d, %d and %d once each", got, first, batch[0], batch[2])
 		}
 		requireRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 1)
+		rig.awaitAcknowledged(t, batch[2])
+	})
+
+	t.Run("stopped before it is delivered again", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
+		a, first := rig.holding(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second))
+		fetch := a.pausedBeforeFetch(t)
+		batch := rig.storedN(t, 3)
+		rig.deleted(t, batch[1])
+		parked := leftUncommitted(t, rig, a, relay, fetch, []uint64{batch[0], batch[2]})
+		requireRecord(t, "with the batch left uncommitted", rig.frontierRecord(t), first, nil, 0)
+		if info := rig.info(t); info.NumAckPending != 2 {
+			t.Fatalf("before the stop the durable holds %d unacknowledged, want the batch's 2, delivered once and not again", info.NumAckPending)
+		}
+
+		// The listener's stop: the census stops pulling first (censusStore.stopCounting), so the
+		// parked engine fetches nothing more, and the drain waits for what it owes.
+		a.engine.stopPulling()
+		parked.open()
+		a.stop(t)
+		requireRecord(t, "after the stop", rig.frontierRecord(t), batch[2], nil, 1)
+		if sent := relay.Sent(); sent != censusCommitRounds+1 {
+			t.Fatalf("the holder sent the batch's commit %d times, want the %d lost and one at its stop", sent, censusCommitRounds)
+		}
+		if got := a.observed(t); got != 3 {
+			t.Fatalf("the stopped holder counted %d messages, want 3: its first and the batch's two, none again", got)
+		}
+
+		b := rig.startHolder(t, "b")
+		if end := b.acknowledged(t, batch[2]); end.FirstSeq != batch[0] {
+			t.Fatalf("the next holder acknowledged %+v, want the batch %d to %d delivered again", end, batch[0], batch[2])
+		}
+		if got := b.observed(t); got != 0 {
+			t.Fatalf("the next holder counted %d messages, want none of the batch the stop recorded", got)
+		}
+		requireRecord(t, "after the next holder was handed the batch", rig.frontierRecord(t), batch[2], nil, 1)
 		rig.awaitAcknowledged(t, batch[2])
 	})
 
@@ -2277,7 +2321,17 @@ type censusListener struct {
 // count.
 func startCensusListener(t *testing.T, uri, machineID string, env ...string) *censusListener {
 	t.Helper()
-	started := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Observe: true, Env: env})
+	return startCensusListenerAs(t, listenertest.Options{NATSURL: uri, MachineID: machineID, Env: env})
+}
+
+// startCensusListenerAs is startCensusListener as options say, with the census build, the shared
+// /v1 bearer and the observation control server set over them: a row whose listener's grant
+// cannot provision the server provisions it as its admin and sets Unprovisioned.
+func startCensusListenerAs(t *testing.T, options listenertest.Options) *censusListener {
+	t.Helper()
+	options.Binary, options.Token, options.Observe = censusListenerBinary(t), listenerTestToken, true
+	started := listenertest.Start(t, options)
+	machineID := options.MachineID
 	listener := &censusListener{Listener: started, machineID: machineID}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -2311,14 +2365,30 @@ func (l *censusListener) awaitCounted(t *testing.T, want int) {
 	})
 }
 
+// cleanStopLostSends is how many sends of the held batch's commit the relay of
+// TestACleanStopCommitsItsBatch drops. The census waits its whole request wait for each
+// (storeRequestWaitOr(bus.RequestTimeout), as the census build sets no storeRequestWaitBuild)
+// before it reads the record back and sends the commit again, so the commit lands no sooner than
+// two request waits after the stop releases the hold: past the HTTP stop's budget (stopHTTPGrace,
+// as the census build sets no stopHTTPGraceBuild), however soon the stop reaches the census's
+// drain.
+const cleanStopLostSends = 2
+
 // S13. A holder stopped with SIGTERM while it holds a batch it counted commits that batch,
-// acknowledges it and exits, and the listener that takes the count next counts nothing of it. The
-// row holds the listener process at census-before-commit, where the batch is counted and neither
-// recorded nor acknowledged, and stops it there: the stop releases the hold.
+// acknowledges it and exits, and the listener that takes the count next counts nothing of it,
+// though the commit lands only past what is left of the HTTP stop's budget: the stop's wait for the
+// census's record is not bounded by that budget. The row holds the listener process at
+// census-before-commit, where the batch is counted and neither recorded nor acknowledged, has the
+// relay the listener connects through drop the next cleanStopLostSends sends of the record's
+// commit, and stops the listener there: the stop releases the hold.
 func TestACleanStopCommitsItsBatch(t *testing.T) {
 	t.Parallel()
+	if held := cleanStopLostSends * bus.RequestTimeout; held <= stopHTTPGrace {
+		t.Fatalf("the relay holds the commit for %s of request waits, within the HTTP stop's budget of %s: the row's premise is a commit that lands past it", held, stopHTTPGrace)
+	}
 	uri := testnats.URL(t)
-	a := startCensusListener(t, uri, "census-clean-stop-a")
+	relay := testnats.StartUnansweredRelayOn(t, uri, kvFrontierSubject)
+	a := startCensusListener(t, relay.URL(), "census-clean-stop-a")
 	wire := newCensusWire(t, uri, nil)
 	wire.caughtUp(t)
 	hold := a.Control.Arm(t, listenertest.BarrierCensusBeforeCommit, listenertest.Selector{})
@@ -2337,10 +2407,14 @@ func TestACleanStopCommitsItsBatch(t *testing.T) {
 		t.Fatalf("the durable holds %d unacknowledged while the batch is held before its commit, want 1", info.NumAckPending)
 	}
 
+	relay.Arm(cleanStopLostSends)
 	a.Signal(t, syscall.SIGTERM)
 	testwait.Receive(t, "the stopped listener to exit", a.Exited)
 	requireRecord(t, "after the clean stop", wire.frontierRecord(t), message, nil, 0)
 	wire.awaitAcknowledged(t, message)
+	if sent := relay.Sent(); sent != cleanStopLostSends+1 {
+		t.Fatalf("the stopping listener sent the batch's commit %d times, want the %d the relay dropped and the one that landed", sent, cleanStopLostSends)
+	}
 	if lines := a.Output.Lines("the census still holds a batch it counted at shutdown"); lines != "" {
 		t.Fatalf("the stopped listener did not finish its batch within its stop: %s", lines)
 	}

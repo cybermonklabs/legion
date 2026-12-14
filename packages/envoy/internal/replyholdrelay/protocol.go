@@ -102,7 +102,7 @@ func (r *ProtocolRelay) Drop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for link := range r.links {
-		link.close()
+		link.Close()
 	}
 }
 
@@ -132,7 +132,7 @@ func (r *ProtocolRelay) serve(target string) {
 		link := &Link{client: client, server: server, done: make(chan struct{})}
 		r.mu.Lock()
 		if r.closed {
-			link.close()
+			link.Close()
 			r.mu.Unlock()
 			return
 		}
@@ -147,7 +147,9 @@ func (r *ProtocolRelay) serve(target string) {
 // Drop, or at Close.
 func (link *Link) Done() <-chan struct{} { return link.done }
 
-func (link *Link) close() {
+// Close closes both ends of the link, as Drop does for every link: the client reads EOF and can
+// reconnect through the relay.
+func (link *Link) Close() {
 	link.closeOnce.Do(func() {
 		close(link.done)
 		_ = link.client.Close()
@@ -177,7 +179,7 @@ func (link *Link) Write(toServer bool, frame Frame) error {
 
 func (r *ProtocolRelay) pump(link *Link, toServer bool) {
 	defer func() {
-		link.close()
+		link.Close()
 		r.mu.Lock()
 		delete(r.links, link)
 		r.mu.Unlock()

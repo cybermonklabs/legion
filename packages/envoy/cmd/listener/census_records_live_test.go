@@ -3,18 +3,21 @@ package main
 // census_records_live_test.go is l-v-census-records: the census records (docs/architecture.md,
 // "Census records") of edge listener processes of the census records' test build, on a NATS server
 // of the test's own, with every listener line kept: registrations of each body and refusal, the
-// two panics, five relay sockets of two sessions, a graceful shutdown, a restart under the same
-// replica, the held record read at /metrics, four short-budget runs each with the exit hold, and
-// the docs' reading rule applied to the kept lines and the reads. The build holds a step at each of
-// its hooks (censusRecordHooksBuild), on a command the test writes to the process's standard input.
+// two panics each with the record wrapper and without it, five relay sockets of two sessions, a
+// graceful shutdown, a restart under the same replica, the held record read at /metrics, four
+// short-budget runs each with the exit hold, and the docs' reading rule applied to the kept lines
+// and the reads. The build holds a step at each of its hooks (censusRecordHooksBuild), on a command
+// the test writes to the process's standard input.
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -313,6 +316,22 @@ func (l *recordsListener) release(t *testing.T, hook censusRecordHook) {
 	l.command(t, "release", hook)
 }
 
+// awaitSocketLeft waits for the line the test build writes once the relay socket opened under
+// pairing has left the pending count (censusHookSocketLeft).
+func (l *recordsListener) awaitSocketLeft(t *testing.T, pairing any) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to say the socket of pairing %v left the pending count", l.name, pairing), func() (string, bool) {
+		lines := l.Output.Lines(`"hook":"` + string(censusHookSocketLeft) + `","step":"signalled"`)
+		for line := range strings.Lines(lines) {
+			var signal map[string]any
+			if json.Unmarshal([]byte(line), &signal) == nil && signal["pairing"] == pairing {
+				return lines, true
+			}
+		}
+		return lines, false
+	})
+}
+
 // awaitRecord waits for a record of the listener that match matches, and answers it.
 func (l *recordsListener) awaitRecord(t *testing.T, what string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
@@ -385,6 +404,98 @@ func recordsRegistration(session string, instance any, extra map[string]any) str
 func (r *recordsRig) register(t *testing.T, l *recordsListener, session, body string) (int, string, error) {
 	t.Helper()
 	return sendRegistration(t, l.URL, http.MethodPost, body, dpop(t, r.caller, listenerBrokerOrigin, r.token(session)))
+}
+
+// panicOutcome is what a client and the listener saw of one registration that panicked: the
+// client's status, body and error, whether the request after it on the same client reused its
+// connection, and net/http's panic line and the functions its stack unwound through (panicOf).
+type panicOutcome struct {
+	status    int
+	body      string
+	clientErr string
+	reused    bool
+	panicLine string
+	frames    string
+}
+
+// registerThenProbe sends body to the listener's registration route under a token of session from
+// a client of its own, then asks the listener's /metrics on the same client, and answers what that
+// client saw.
+func (r *recordsRig) registerThenProbe(t *testing.T, l *recordsListener, session, body string) panicOutcome {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
+	defer client.CloseIdleConnections()
+	request, err := http.NewRequest(http.MethodPost, l.URL+subscribeRoute, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	dpop(t, r.caller, listenerBrokerOrigin, r.token(session))(request)
+	var outcome panicOutcome
+	response, err := client.Do(request)
+	if err == nil {
+		var answer []byte
+		answer, err = io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		outcome.status, outcome.body = response.StatusCode, string(answer)
+	}
+	if err != nil {
+		outcome.clientErr = err.Error()
+	}
+	probe, err := http.NewRequest(http.MethodGet, l.URL+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe = probe.WithContext(httptrace.WithClientTrace(probe.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { outcome.reused = info.Reused }}))
+	answered, err := client.Do(probe)
+	if err != nil {
+		t.Fatalf("the probe after the registration of %s was not answered: %v", session, err)
+	}
+	_, _ = io.Copy(io.Discard, answered.Body)
+	_ = answered.Body.Close()
+	return outcome
+}
+
+// recordWrapperFrame begins the name of each function of the record wrapper in a stack.
+const recordWrapperFrame = "main.(*censusRecords).registrationRoute"
+
+// panicOf waits for the panic at hook that net/http logged in the listener's output past from, and
+// answers its line, with the time and the client's address taken out, and the functions of the
+// stack logged with it, one a line in order, without arguments, files and goroutine numbers and
+// without the record wrapper's own (recordWrapperFrame): the native unwinding, which a wrapper with
+// no recover leaves as it was.
+func (l *recordsListener) panicOf(t *testing.T, from int, hook censusRecordHook) (string, string) {
+	t.Helper()
+	logged := testwait.Until(t, l.name+" to log the panic at "+string(hook), func() ([2]string, bool) {
+		lines := strings.Split(l.Output.String()[from:], "\n")
+		at := slices.IndexFunc(lines, func(line string) bool {
+			return strings.Contains(line, "http: panic serving ") && strings.Contains(line, "census record hook: "+string(hook))
+		})
+		if at < 0 {
+			return [2]string{}, false
+		}
+		_, served, _ := strings.Cut(lines[at], "http: panic serving ")
+		var frames []string
+		// The listener's own JSON lines can be written between the stack's lines.
+		for _, line := range lines[at+1:] {
+			switch {
+			case line == "", strings.HasPrefix(line, "{"), strings.HasPrefix(line, "\t"), strings.HasPrefix(line, "goroutine "):
+			case strings.HasPrefix(line, "created by "):
+				creator, _, _ := strings.Cut(line, " in goroutine ")
+				return [2]string{"http: panic serving " + loopbackAddr.ReplaceAllString(served, "CLIENT"), strings.Join(append(frames, creator), "\n")}, true
+			default:
+				function := line
+				if args := strings.LastIndexByte(line, '('); args > 0 {
+					function = line[:args]
+				}
+				if !strings.HasPrefix(function, recordWrapperFrame) {
+					frames = append(frames, function)
+				}
+			}
+		}
+		return [2]string{}, false
+	})
+	return logged[0], logged[1]
 }
 
 // recordsSocket is a relay socket the run opened: its client, and the pairing its records name.
@@ -493,14 +604,17 @@ func drainOutcome(l *recordsListener) string {
 }
 
 // requireRecordsOfProcess fails unless every record of the listener carries the keys every record
-// does, all of one lifetime of its replica, numbered 1, 2, 3 and so on in the order written with
-// no gap and no repeat; it answers the records, in order.
+// does, all of one lifetime of its replica, numbered 1, 2, 3 and so on with no gap and no repeat in
+// record_seq order; it answers the records in that order. That is the reading rule's order and not
+// always the order written: each record's number is issued before it is written, and producers
+// write at once.
 func requireRecordsOfProcess(t *testing.T, l *recordsListener) []map[string]any {
 	t.Helper()
 	records := l.records(t)
 	if len(records) == 0 {
 		t.Fatalf("%s wrote no census record", l.name)
 	}
+	slices.SortStableFunc(records, func(a, b map[string]any) int { return cmp.Compare(recordSeq(a), recordSeq(b)) })
 	lifetime, _ := records[0]["lifetime_id"].(string)
 	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(lifetime) {
 		t.Fatalf("%s's first record names the lifetime %q, want 32 hexadecimal digits", l.name, lifetime)
@@ -513,7 +627,7 @@ func requireRecordsOfProcess(t *testing.T, l *recordsListener) []map[string]any 
 			t.Fatalf("%s's record %v names no lifetime start in RFC 3339: %v", l.name, record, err)
 		}
 		if got := recordSeq(record); got != uint64(i+1) {
-			t.Fatalf("%s's record %d in order is numbered %d, want %d: %v", l.name, i+1, got, i+1, record)
+			t.Fatalf("%s's record %d in record_seq order is numbered %d, want %d: %v", l.name, i+1, got, i+1, record)
 		}
 	}
 	return records
@@ -672,34 +786,56 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}
 		requireLifetimeServedOnce(t, l, fmt.Sprint(l.records(t)[0]["lifetime_id"]))
 
-		// The two panics: one after its 200 is written, one before any status. Each ends the
-		// client's connection with no answer, as net/http's own panic handling does, and logs the
-		// server's panic line.
+		// The two panics: one after its 200 is written, one before any status, each sent through
+		// the record wrapper and then to the same handler without it (censusHookWithoutWrapper), on
+		// real connections. Each ends the client's connection with no answer, as net/http's own
+		// panic handling does, and logs the server's panic line once. With the wrapper and without
+		// it the client sees the same and the hook's panic unwinds alike to net/http's recover;
+		// only the wrapped one is recorded.
 		for _, row := range []struct {
 			hook      censusRecordHook
 			session   string
 			committed bool
 		}{{censusHookPanicAfterCommit, "ses_records_panic_after", true}, {censusHookPanicBeforeStatus, "ses_records_panic_before", false}} {
-			l.arm(t, row.hook)
-			status, body, err := r.register(t, l, row.session, recordsRegistration(row.session, value, nil))
-			if err == nil {
-				t.Fatalf("the registration that panics at %s was answered %d %s, want its connection ended", row.hook, status, body)
+			outcomes := map[bool]panicOutcome{}
+			for _, wrapped := range []bool{true, false} {
+				session := row.session
+				if !wrapped {
+					session += "_unwrapped"
+					l.arm(t, censusHookWithoutWrapper)
+				}
+				l.arm(t, row.hook)
+				from := l.Output.Len()
+				outcome := r.registerThenProbe(t, l, session, recordsRegistration(session, value, nil))
+				if outcome.clientErr == "" {
+					t.Fatalf("the registration that panics at %s, wrapped %t, was answered %d %s, want its connection ended", row.hook, wrapped, outcome.status, outcome.body)
+				}
+				outcome.panicLine, outcome.frames = l.panicOf(t, from, row.hook)
+				if n := strings.Count(l.Output.String()[from:], "http: panic serving "); n != 1 {
+					t.Fatalf("the registration that panics at %s, wrapped %t, logged %d panic lines, want one", row.hook, wrapped, n)
+				}
+				outcomes[wrapped] = outcome
+				l.scrape(t, fmt.Sprintf("the panic at %s, wrapped %t", row.hook, wrapped))
 			}
-			testwait.Until(t, "the server's panic line of "+string(row.hook), func() (string, bool) {
-				lines := l.Output.Lines("http: panic serving")
-				return lines, strings.Count(lines, "census record hook: "+string(row.hook)) == 1
-			})
+			native := strings.Split(outcomes[false].frames, "\n")
+			if len(native) < 3 || !strings.HasPrefix(native[0], "net/http.(*conn).serve") || native[1] != "panic" || native[2] != "main.(*censusRecords).panicAt" {
+				t.Fatalf("without the record wrapper the panic at %s unwound through %q, want the hook's panic recovered by net/http's connection", row.hook, native)
+			}
+			if outcomes[true] != outcomes[false] {
+				t.Fatalf("the registration that panics at %s came to %+v with the record wrapper and to %+v without it, want the same", row.hook, outcomes[true], outcomes[false])
+			}
 			want := map[string]any{"committed": row.committed, "body": censusBodyDecoded, "session_id": row.session}
 			if row.committed {
 				want["status"] = float64(200)
 			}
 			wanted = append(wanted, want)
-			l.scrape(t, "the panic at "+string(row.hook))
 		}
 
-		// The held record, read at /metrics: once a process record was written, a registration's
-		// record is held after its number is issued; the served number is then that number, one
-		// above the last record written, and after the release the record carries it.
+		// The held record, read at /metrics, in a fixed order: the process-record ticker is held
+		// once it has written a process record, so no other record takes a number until the step
+		// ends; a registration's record is then held after its number is issued, the served
+		// number is that number, one above the last record written, and after the release the
+		// record carries it.
 		processRecords := func() int {
 			return len(slices.DeleteFunc(l.records(t), func(record map[string]any) bool { return record["kind"] != censusRecordProcess }))
 		}
@@ -715,7 +851,10 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
-		awaitProcessRecords(processRecords() + 1)
+		nextProcess := processRecords() + 1
+		l.arm(t, censusHookProcessTicker)
+		awaitProcessRecords(nextProcess)
+		l.awaitHeld(t, censusHookProcessTicker, 1)
 		l.arm(t, censusHookRecordHeld)
 		answered := make(chan int, 1)
 		go func() {
@@ -736,6 +875,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if recordSeq(heldRecord) != held.sequence {
 			t.Fatalf("the held registration's record is numbered %d, want the %d served while it was held", recordSeq(heldRecord), held.sequence)
 		}
+		l.release(t, censusHookProcessTicker)
 		wanted = append(wanted, map[string]any{"committed": true, "status": float64(200), "session_id": "ses_records_held"})
 		requireQuietCut(t, l, "after the held record")
 
@@ -805,12 +945,24 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		requireQuietCut(t, l, "before the shutdown")
 
 		// The graceful shutdown, with the fifth socket released once the sockets' stop has begun.
+		// The stopping record is held before it reads the pending count until every socket has
+		// left it: a socket's closed record is written before its deferred leave, so the hold is
+		// released only on the line that leave writes.
+		l.arm(t, censusHookStoppingBeforePending)
 		l.Terminate(t)
 		l.WaitForOutput(t, "connection closed name=envoy-relay-sockets")
 		l.release(t, censusHookSocketBeforeAttach)
 		if code, text := fifth.closeCode(10 * time.Second); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
 			t.Fatalf("the fifth socket was closed %d %q, want the stopping close %d %q", code, text, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		}
+		if fifthClosed := l.awaitRecordAfter(t, "closed record of the fifth socket", kindIs(censusRecordSocketClosed, map[string]any{"pairing": fifthOpened["pairing"]})); fifthClosed["reason"] != relaySocketReasonStopping {
+			t.Fatalf("the fifth socket's closed record is %v, want the listener's stopping close", fifthClosed)
+		}
+		for _, socket := range sockets {
+			l.awaitSocketLeft(t, socket.opened["pairing"])
+		}
+		l.awaitHeld(t, censusHookStoppingBeforePending, 1)
+		l.release(t, censusHookStoppingBeforePending)
 		l.WaitExit(t, "SIGTERM")
 		l.endScrape()
 
@@ -891,9 +1043,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}
 		if slices.Equal(openedSeqs, []uint64{1, 2, 3, 4, 5}) {
 			t.Fatalf("the opened records are numbered %v, the pairing numbers: want the two series apart", openedSeqs)
-		}
-		if fifthClosed := l.awaitRecordAfter(t, "closed record of the fifth socket", kindIs(censusRecordSocketClosed, map[string]any{"pairing": fifthOpened["pairing"]})); fifthClosed["reason"] != relaySocketReasonStopping {
-			t.Fatalf("the fifth socket's closed record is %v, want the listener's stopping close", fifthClosed)
 		}
 
 		var processSeen []time.Time
@@ -1005,12 +1154,15 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			deny[i] = "$JS.API." + verb + ".KV_" + bus.KnownSessionBucket
 		}
 		uri := testnats.StartNkeyDenied(t, public, deny...)
+		// The server's admin, which a connection without credentials is, provisions it, since the
+		// listener's user may not read the known-session bucket it then cannot open.
+		listenertest.Provision(t, uri, nil)
 		read, write, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: uri, MachineID: "records-warned", Token: listenerTestToken, Stdin: read,
-			Env: []string{"NATS_NKEY_SEED=" + seed, "ENVOY_INSTANCE_ID=records-warned"}})
+			Env: []string{"NATS_NKEY_SEED=" + seed, "ENVOY_INSTANCE_ID=records-warned"}, Unprovisioned: true})
 		_ = read.Close()
 		t.Cleanup(func() { _ = write.Close() })
 		l := startRecordsListener(t, started, "records-warned", "records-warned", write)

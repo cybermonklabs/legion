@@ -49,7 +49,8 @@ body: |-
   `envoy_logical_publish_records_total` and `envoy_logical_publish_retries_total` for logical
   publications, stored records and retries.
 
-  The listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp and natstail serve a
+  The listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail, and
+  `envoy-infra topology` and `envoy-infra buckets` (on `ENVOY_METRICS_ADDR`) serve a
   per-process-lifetime JetStream request bank: `envoy_jetstream_api_attempts_total`,
   `envoy_jetstream_api_answers_total`, `envoy_jetstream_api_raw_refusals_total`,
   `envoy_jetstream_operation_outcomes_total`, `envoy_jetstream_api_unresolved_balance`,

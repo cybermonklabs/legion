@@ -1933,10 +1933,10 @@ func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) 
 // alone writes no offered labels in its phase records.
 func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	t.Cleanup(cancel)
 	phase := func(t *testing.T, runID string, observers []string, tc *driverTestCase) map[string]json.RawMessage {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
 		run := driverTestRun(ctx, t, runID, observers, tc, nil)
 		run.options.Schedule = driverTestSchedule(Schedule{
 			Messages: []ProfileMessage{

@@ -41,8 +41,9 @@ const (
 	// machine's durable, and before a rebuild's attempt once the health probe found the binding
 	// lost. It waits on the listener's stopping context.
 	barrierListenerBeforeBind = "listener-before-bind"
-	// barrierListenerBeforeHealthCheck: before each probe of the self-health monitor
-	// (checkSelfHealth). It waits on the listener's stopping context.
+	// barrierListenerBeforeHealthCheck: before each tick of the self-health monitor, which reads
+	// the copied buckets (checkMonitoredBuckets) and then probes (checkSelfHealth). It waits on
+	// the listener's stopping context.
 	barrierListenerBeforeHealthCheck = "listener-before-health-check"
 	// barrierListenerBeforeOwnershipDrain: in the relay loop, after a wake and before the loop
 	// takes its batch of events or reads ownership, holding no mutex, so the real callers of
