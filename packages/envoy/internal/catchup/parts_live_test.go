@@ -5,9 +5,9 @@ package catchup_test
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -49,17 +49,16 @@ func manifestBody(t *testing.T, change, kind string, parts uint64, topics ...str
 	return body
 }
 
+// forgetContextKey deletes subject's key as collection does: a deletion marker with its time to
+// live, conditional on the key's last revision. The bucket's stream denies a message delete.
 func forgetContextKey(t *testing.T, r *rig, subject string) {
 	t.Helper()
 	msg, err := catchup.LastBySubject(testnats.Context(t), r.js, catchuptest.ContextRecordsStream, subject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := r.js.Stream(testnats.Context(t), catchuptest.ContextRecordsStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.DeleteMsg(testnats.Context(t), msg.Sequence); err != nil {
+	marker := bus.SubjectWrite{Subject: subject, Header: map[string][]string{"KV-Operation": {"DEL"}, "Nats-TTL": {"72h"}}}
+	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, marker, "", msg.Sequence); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -68,9 +67,11 @@ func TestMultipartRegistrationReplaysBeforeReadingCollectedParts(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
 	r.start("b", 1, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
-	projects := make([]string, 6000)
+	// Ten-byte project keys, the longest a key may be, in ascending order: 45,000 of them encode
+	// past two authority parts and within three.
+	projects := make([]string, 45000)
 	for i := range projects {
-		projects[i] = fmt.Sprintf("P%06d%s", i, strings.Repeat("X", 85))
+		projects[i] = fmt.Sprintf("P%09d", i)
 	}
 	c := r.contextClient(2, rigSession, native.ProjectScopePerson, projects...)
 	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, projects)
