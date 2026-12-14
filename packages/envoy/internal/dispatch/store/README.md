@@ -132,6 +132,13 @@ Its function writes `artifacts_history` alone; `20261214100212` fills earlier ev
 The reader still reads present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
 The frozen-oracle tests in `asof/history*_test.go` compare every column at the event and row-time boundaries, across writes before, after and around the trigger and fill.
 
+The `comments`, `messages`, `comment_deliveries` and `message_deliveries` shadows read `comments_history`, `messages_history`, `comment_deliveries_history` and `message_deliveries_history`, not `events` or `post_body_history`.
+Migrations `20261214100008` to `20261214100011` create those tables, each with one unique `event_id` and no foreign key; `20261214100108` to `20261214100111` install their immediate `AFTER INSERT` triggers on `events`; and `20261214100208` to `20261214100211` fill the earlier events under the same type lists and owner predicates, keeping rows the triggers already wrote.
+A post's history row holds the payload's body and `body_truncated`, the whole body the event left (the post's row at the event's insert, which each route writes before its event), and, on an edit or a delete, a copy of the `post_body_history` row that write kept.
+The readers keep the shadows' four cases of a body at a cut and their count of edits since `post_body_history` began, read from `schema_migrations` as it is now; the delivery readers keep the attempt's present row, its owner rules and its gates on the row's times.
+A payload value that is no value of its column's type is stored as null, so no payload refuses a write.
+The cut statements other packages send beside the shadows (`asof.CommentBodiesNotGivenStatement`, the anchor statements, `asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`, `asof.CommentCreatedAndUnchanged`) still read `events`.
+
 
 **Each purpose pool is declared by the package that uses it.**
 A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long.
@@ -180,9 +187,9 @@ Reads at a cut stay correct until then, and slower.
 - `20261120140002_events_issue_activity`, `(issue_key, created_at) include (seq)` over each type but `asof.IssueStateTypes`, of the events that name an issue: the `updated_at` and the `last_seq` of an issue at the cut (the `issues` shadow).
   Its predicate also holds `issue_key is not null`, which the shadow's `e.issue_key = i.key` implies and a read with no condition on an issue's key does not, so a present read that names an event type but no issue cannot read the whole index (the migration's comment says how one did).
 
-- `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it (the `comments` shadow), and the creating event of an ask's reply (the `asks` and `ask_followers` shadows).
+- `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment that the cut statements sent beside the `comments` shadow read (`asof.CommentBodiesNotGivenStatement`, the anchor statements, `asof.CommentHistoryRowsAtCut`, `asof.CommentCreatedAndUnchanged`), and the creating event of an ask's reply (the `asks` and `ask_followers` shadows).
 
-- `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
+- `20261120140004_events_message_state`, the same key over the message types: the history rows of a message at the cut (`asof.MessageHistoryRowsAtCut`).
 
 - `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
   The index stays with the table `repo_projects`, which this release still holds.

@@ -22,7 +22,7 @@ import (
 // issue's newest state through events_issue_state, its claim through events_issue_claim and when
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
-// read their own events through events_comment_state and events_message_state; the documents read
+// with their delivery attempts read their typed histories, each by its post's id; the documents read
 // their renames through artifacts_history_renamed and their deleted marks through
 // events_artifact_deleted, the one of these not measured on the copy. They read the role of one
 // retired after the cut from their typed history by owner key, and its retirement at the cut from
@@ -87,13 +87,25 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			name:      "the comments of an issue",
 			statement: `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`,
 			arguments: []any{"IDX-7"},
-			index:     "events_comment_state",
+			index:     "comments_history_comment",
 		},
 		{
 			name:      "the messages of an issue",
 			statement: `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
 			arguments: []any{"IDX-7"},
-			index:     "events_message_state",
+			index:     "messages_history_message",
+		},
+		{
+			name:      "the delivery attempts of a comment",
+			statement: `select d.target, d.attempt, d.state from comment_deliveries d where d.comment_id = $1`,
+			arguments: []any{"00000000-0000-4000-8000-000000000007"},
+			index:     "comment_deliveries_history_comment",
+		},
+		{
+			name:      "the delivery attempts of a message",
+			statement: `select d.attempt, d.state from message_deliveries d where d.message_id = $1`,
+			arguments: []any{"00000000-0000-4000-8000-000000000007"},
+			index:     "message_deliveries_history_message",
 		},
 		{
 			name:      "the followers of an ask",
@@ -378,19 +390,19 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "the page's read of one comment hit",
 					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"comments_history_comment"},
 				},
 				{
 					name:      "a comment's body",
 					statement: `select c.body from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"comments_history_comment"},
 				},
 				{
 					name:      "a message's body",
 					statement: `select m.body from messages m where m.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"messages_history_message"},
 				},
 				{
 					// Which comments' bodies no record holds at the cut (api's commentsAtTheCut).
@@ -413,17 +425,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_comment_state"},
 				},
 				{
-					// The history rows of a post at the cut (api's postHistory).
+					// The history rows of a post at the cut (api's postHistory): the count reads the
+					// post's events, and the post's row at the cut its typed history.
 					name:      "a comment's history rows",
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "comments_history_comment"},
 				},
 				{
 					name:      "a message's history rows",
 					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"events_message_state", "messages_history_message"},
 				},
 				{
 					// An ask as it stood at the cut, which reads no hand-back.
@@ -546,13 +559,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	}
 }
 
-// requireEventsReadThrough holds every scan of events in plan to one of indexes, keyed by its
-// first key column: each index scan of events reads one of them under a condition on that column,
-// and each bitmap heap scan of events builds its bitmap from such scans alone. Any other read of
-// events, through another index or none, fails t naming subject, the read under test, and so does
-// an index of indexes that no scan of the plan reads.
+// requireEventsReadThrough holds every scan of events, and of each picked entity's typed history
+// (registerHistory), in plan to one of indexes, keyed by its first key column: each index scan of
+// those relations reads one of them under a condition on that column, and each bitmap heap scan of
+// them builds its bitmap from such scans alone. Any other read of them, through another index or
+// none, fails t naming subject, the read under test, and so does an index of indexes that no scan
+// of the plan reads.
 func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
+	held := []string{"events"}
+	for _, entity := range registeredHistory() {
+		held = append(held, entity.history())
+	}
 	read := map[string]bool{}
 	keyed := func(scan explaintest.Node) bool {
 		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
@@ -563,27 +581,29 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 	}
 	want := strings.Join(indexes, " or ")
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
+		if !slices.Contains(held, node.Relation) || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
 		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
+			t.Errorf("%s reads %s by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node.Relation, node, node.IndexCond, want, plan)
 		}
 	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
+	for _, relation := range held {
+		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
+			if len(scan.BitmapIndexScans) == 0 {
+				t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
+			}
+			for _, bitmap := range scan.BitmapIndexScans {
+				if !keyed(bitmap) {
+					t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
+						subject, relation, bitmap, bitmap.IndexCond, want, plan)
+				}
 			}
 		}
 	}
 	for _, index := range indexes {
 		if !read[index] {
-			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
+			t.Errorf("%s reads nothing through %s:\n%s", subject, index, plan)
 		}
 	}
 }
@@ -805,6 +825,7 @@ func seedIndexedReads(t *testing.T, w world) {
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
 	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history`)
+	w.exec(`vacuum analyze comments_history, messages_history, comment_deliveries_history, message_deliveries_history`)
 }
 
 // seedLongHistory writes two documents whose owner's first events are a creation and the

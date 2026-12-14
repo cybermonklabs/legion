@@ -549,8 +549,9 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		messageID, key, w.encode(alice), made, second)
 	w.event(issueOwned(key), "message.created", alice, messagePayload(message), made)
 
-	// Each edit appends its event and keeps the body it replaced under the post's lock: the first
-	// edit at a moment after the second began, the second once the first committed.
+	// Each edit keeps the body it replaced under the post's lock, then writes the post and appends
+	// its event, as the routes write them: the first edit at a moment after the second began, the
+	// second once the first committed.
 	for _, edit := range []struct {
 		at, kept time.Time
 		replaced string
@@ -561,13 +562,15 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 	} {
 		stamp := edit.at.Format(time.RFC3339Nano)
 		comment.Body, comment.EditedAt = edit.body, &stamp
-		w.event(issueOwned(key), "comment.edited", alice, commentPayload(comment), edit.at)
 		w.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			commentID, edit.replaced, w.encode(alice), edit.kept)
+		w.exec(`update comments set body = $2 where id = $1`, commentID, edit.body)
+		w.event(issueOwned(key), "comment.edited", alice, commentPayload(comment), edit.at)
 		message.Body, message.EditedAt = edit.body, &edit.at
-		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			messageID, edit.replaced, w.encode(alice), edit.kept)
+		w.exec(`update messages set body = $2 where id = $1`, messageID, edit.body)
+		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 	}
 
 	for _, row := range []struct {
