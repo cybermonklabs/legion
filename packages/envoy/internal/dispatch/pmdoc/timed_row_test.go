@@ -169,6 +169,11 @@ func sizeText(size int) string {
 // spread of a single reading; over two doublings the collector's phase evens out.
 const engineCostGrowth = 7.6
 
+// engineCostControlMargin is how far past engineCostGrowth a quadratic control's growth reads
+// before its series stops: a reading just past the bound can be one window's noise, and a control
+// that stopped there would show no margin between the verdict and the cost it must catch.
+const engineCostControlMargin = 1.1
+
 // engineCostRows holds each engine cost row's leaves, which its child finds by shape and
 // operation. Each leaf's operation calls the editor's engine through the server's adapter.
 var engineCostRows = map[string]func() []countedShape{
@@ -296,7 +301,9 @@ func refusedAtItsBound(err error) bool {
 // control's as well as a leaf's. A control calls the operation on the whole input once for each
 // smallest size it holds, and its series runs to four times its leaf's ends: a control is a
 // constructed workload, not the shape's input, and near the leaf's sizes each call's fixed cost
-// can hold its growth under engineCostGrowth.
+// can hold its growth under engineCostGrowth. A control's series goes on past a growth over
+// engineCostGrowth until one passes it by engineCostControlMargin, and answers its largest growth
+// past the bound where none does.
 func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 	t.Helper()
 	smallest := leaf.sizes[0]
@@ -329,6 +336,7 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 	var sizes []int
 	var cpus []time.Duration
 	largest, largestAt := 0.0, 0
+	near, nearRatio := "", 0.0
 	end, documentBytes := leaf.seriesEnd, MaxDocumentBytes
 	if control {
 		end, documentBytes = 4*end, 4*MaxDocumentBytes
@@ -359,16 +367,26 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 		}
 		quarter, quarterSize := cpus[len(cpus)-3], sizes[len(sizes)-3]
 		ratio := float64(cpu) / float64(quarter)
-		if ratio > engineCostGrowth {
-			return fmt.Sprintf("%s: the CPU time grew %.2f times over two doublings, from %v at %d units to %v at %d units, want at most %.1f times",
-				leaf.name, ratio, quarter, quarterSize, cpu, size, engineCostGrowth)
-		}
 		if ratio > largest {
 			largest, largestAt = ratio, quarterSize
+		}
+		if ratio <= engineCostGrowth {
+			continue
+		}
+		grew := fmt.Sprintf("%s: the CPU time grew %.2f times over two doublings, from %v at %d units to %v at %d units, want at most %.1f times",
+			leaf.name, ratio, quarter, quarterSize, cpu, size, engineCostGrowth)
+		if !control || ratio >= engineCostGrowth*engineCostControlMargin {
+			return grew
+		}
+		if ratio >= nearRatio {
+			near, nearRatio = grew, ratio
 		}
 	}
 	if len(cpus) < 3 {
 		t.Fatalf("%s: the series ended before %d units, four times its smallest size, so it judged no two doublings", leaf.name, 4*smallest)
+	}
+	if near != "" {
+		return near
 	}
 	t.Logf("engine CPU: %s: the largest growth over two doublings was %.2f times, from %d units", leaf.name, largest, largestAt)
 	return ""
