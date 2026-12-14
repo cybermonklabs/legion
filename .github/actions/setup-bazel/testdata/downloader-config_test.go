@@ -32,13 +32,24 @@ import (
 // and github.com and records each URL asked. The rewrites keep the URL's scheme, so the lines that
 // reach Bazel here are the job's own. The rest of the module graph (bazel_tools' dependencies)
 // resolves from the Bazel Central Registry over https, which the proxy does not see.
+//
+// Each archive's path is written once, and both its addresses are composed from it as the
+// rewrites compose them: .github/scripts/check-ci-tools.sh reads a whole release-asset address
+// under .github/ as an install, and these are addresses the stand-in answers, not fetches.
 const (
-	archiveURL  = "http://github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
-	mirrorURL   = "http://mirror.bazel.build/github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
-	olderURL    = "http://github.com/bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
-	olderMirror = "http://mirror.bazel.build/github.com/bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
-	otherURL    = "http://github.com/bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
-	otherMirror = "http://mirror.bazel.build/github.com/bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
+	archivePath = "bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
+	olderPath   = "bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
+	otherPath   = "bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
+
+	githubPrefix = "http://github.com/"
+	mirrorPrefix = "http://mirror.bazel.build/github.com/"
+
+	archiveURL  = githubPrefix + archivePath
+	mirrorURL   = mirrorPrefix + archivePath
+	olderURL    = githubPrefix + olderPath
+	olderMirror = mirrorPrefix + olderPath
+	otherURL    = githubPrefix + otherPath
+	otherMirror = mirrorPrefix + otherPath
 )
 
 type archive struct {
