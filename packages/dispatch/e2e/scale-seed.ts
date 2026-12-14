@@ -688,11 +688,20 @@ async function seedCopies(shapes: readonly CopyShape[], drained: string): Promis
   const written: WrittenCopy[] = [];
   for (const shape of shapes) {
     const copy = await writeCopy(shape);
+    // The copy is bulk-written (45,738 blocks, 113 comments and their events by SQL) into tables
+    // no autovacuum has analysed yet, and the first read below, the issue's, runs the ask
+    // backlink count: planned with no statistics, it ran 115 to 137 s in 4 of 8 pods' first rows
+    // (builds Jobs e2e-rows-bcb2p, -gb225, -gsdfs, -kmjvq at 6fe28d84) and ended the row at its
+    // 200 s bound. A deployment's tables are analysed; so analyse these before the first read.
+    await sql("analyze");
     await expectCommentsWritten(copy);
     written.push(copy);
   }
   const took = await awaitBlockIndexDrained(written.map((copy) => copy.key));
   console.log(`SCALE drain: the block index took in ${drained} in ${took / 1000} s`);
+  // The block index has filled its tables since: analyse again, so the reads that follow are
+  // planned for what the copies hold now.
+  await sql("analyze");
   const copies: ScaleCopy[] = [];
   for (const copy of written) copies.push(await expectCopyWritten(copy));
   return { copies, reader: SCALE_READER };
