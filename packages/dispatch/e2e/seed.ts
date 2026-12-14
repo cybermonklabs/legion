@@ -119,6 +119,10 @@ const tables = [
   "capture_retention_doc_updates",
   "capture_retention_doc_snapshots",
   "capture_retention_request_keys",
+  // The over-bound attempts of the capture walker's units (migration 20261214101615), keyed by a
+  // document's id with no foreign key, as the capture records are: an attempt a scenario left would
+  // name a unit of a document this reset deletes.
+  "capture_over_bound_attempts",
   "issue_external_links",
   "issues",
   "projects",
@@ -352,15 +356,22 @@ const storeDeletes = [
 // that value names a place this reset restarts. The suggestion outcome sweep's cursor (migration
 // 0154) is the highest event id a pass judged, and a pass reads only the events above it
 // (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it, it would
-// pass over every event of the next one below that id. The version census log runner's row
-// (migration 20261214094409_capture_census_log_state) holds the last document its walk passed and
-// the walk's totals (cmd/dispatch/version_census_logs.go): left as it stood, the next scenario's
-// walk would start past documents this reset deleted and add to their counts, and a claim an
-// earlier scenario's pass holds would hold the row. Each pass needs its row, so it is written back
-// rather than deleted, and it is locked beside the tables the reset empties, so a pass holding it
-// waits for the reset rather than meeting it in a cycle.
+// pass over every event of the next one below that id. The capture walker's progress row
+// (migration 20261214101615) holds the last document its walk and its retirement pages passed
+// (internal/dispatch/docs/legacy_source_recovery.go): left mid-walk, it would pass over each
+// document of the next scenario whose id falls below it until the walk begins its next cycle. The
+// version census log runner's row (migration 20261214094409_capture_census_log_state) holds the
+// last document its walk passed and the walk's totals (cmd/dispatch/version_census_logs.go): left
+// as it stood, the next scenario's walk would start past documents this reset deleted and add to
+// their counts, and a claim an earlier scenario's pass holds would hold the row. Each pass needs
+// its row, so it is written back rather than deleted, and it is locked beside the tables the reset
+// empties, so a pass holding it waits for the reset rather than meeting it in a cycle.
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "capture_bootstrap_state",
+    set: "cycle = 0, page_cursor = NULL, orphan_cursor = NULL, orphan_review_cursor = NULL",
+  },
   {
     table: "capture_census_log_state",
     set: "cycle = 0, cycle_day = NULL, after_artifact_id = NULL, totals = NULL, completed_at = NULL, version = 0, claim_token = NULL, claim_expires_at = NULL",

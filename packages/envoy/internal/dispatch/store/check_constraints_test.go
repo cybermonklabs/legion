@@ -370,6 +370,17 @@ var checkKinds = map[string]checkClass{
 	"version_source_classifications.version_source_classifications_bucket_check":           words("store.ClassificationBuckets", goWords(&store.ClassificationBuckets), false),
 	"version_source_classifications.version_source_classifications_markdown_sha256_length": captureRecord,
 	"version_source_classifications.version_source_classifications_observation":            captureRecord,
+	// The capture bootstrap's walker (migration 20261214101615).
+	"capture_bootstrap_state.capture_bootstrap_state_cycle":                   numericInvariant,
+	"capture_bootstrap_state.capture_bootstrap_state_singleton":               singleton,
+	"capture_over_bound_attempts.capture_over_bound_attempts_bound_check":     words("store.CaptureBounds", goWords(&store.CaptureBounds), false),
+	"capture_over_bound_attempts.capture_over_bound_attempts_names":           canonicalText,
+	"capture_over_bound_attempts.capture_over_bound_attempts_unit_kind_check": onlySQL("the check admits the two kinds of capture unit, a version and a Keep; this build attempts Keeps alone and writes each attempt's kind as a literal of its statement (store.RecordKeepOverBound)"),
+	// The version census log runner's progress row (migration 20261214094409).
+	"capture_census_log_state.capture_census_log_state_claim":     rowInvariant,
+	"capture_census_log_state.capture_census_log_state_cycle":     rowInvariant,
+	"capture_census_log_state.capture_census_log_state_singleton": singleton,
+	"capture_census_log_state.capture_census_log_state_totals":    onlySQL("the check bounds the opaque totals the store keeps for the census, whose own decoder (census.DecodeTotals) refuses any encoding but its fixed one"),
 }
 
 var (

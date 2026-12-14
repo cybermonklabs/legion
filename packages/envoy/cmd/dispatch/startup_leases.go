@@ -107,10 +107,13 @@ func (startup *startupState) openLeasePool() {
 	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
 	//     delivers from its durable only while it holds that durable's duty.Hold, which
 	//     delivery.StartIntakes takes), the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake) and the version census's completion and daily log
+	//     durable's hold, legion.StartIntake), the version census's completion and daily log
 	//     runner (runVersionCensusLogs: each pass claims the one capture_census_log_state row
 	//     `for update skip locked` under a claim token that lapses, and records its page only
-	//     while that claim still holds the row), which reserves no connection of this pool.
+	//     while that claim still holds the row) and the capture walker
+	//     (docs.Service.RunCaptureBootstrap: each bootstrap and retirement page claims the one
+	//     capture_bootstrap_state row `for update skip locked`, and every visit records under
+	//     its document's owner lock), neither of which reserves a connection of this pool.
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction

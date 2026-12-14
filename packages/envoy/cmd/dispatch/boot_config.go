@@ -270,6 +270,10 @@ type bootConfig struct {
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
+	// HoldCaptureWalker keeps the capture walker from claiming any page, of the bootstrap or of the
+	// retirement (docs.CaptureBootstrap.Hold), so a test drives each visit through the on-demand
+	// hook; only DISPATCH_TEST_HOLD_CAPTURE_WALKER=1, under the test hooks, sets it.
+	HoldCaptureWalker bool
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.

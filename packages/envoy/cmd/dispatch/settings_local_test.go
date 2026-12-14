@@ -361,6 +361,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_HOLD_CAPTURE_WALKER": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_CAPTURE_WALKER": "1"}); !boot.HoldCaptureWalker {
+			t.Error("DISPATCH_TEST_HOLD_CAPTURE_WALKER=1: HoldCaptureWalker false")
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_CAPTURE_WALKER": "true"}); boot.HoldCaptureWalker {
+			t.Error("DISPATCH_TEST_HOLD_CAPTURE_WALKER=true: HoldCaptureWalker true, want only 1 to set it")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOLD_CAPTURE_WALKER": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.ArchitectureImportAtStart {
 			t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START unset: ArchitectureImportAtStart true")

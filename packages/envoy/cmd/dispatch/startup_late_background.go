@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
@@ -58,4 +59,8 @@ func (state *startupState) startLateBackgroundLoops() {
 	go runVersionCensusLogs(ctx, versionCensusLogs{
 		db: database, clock: clock.Real(), logger: slog.Default(), pageSize: versionCensusPageSize,
 	})
+	// The capture walker takes no lease either: each bootstrap and retirement page claims the one
+	// capture_bootstrap_state row for update skip locked, and each visit records under its
+	// document's owner lock (docs/legacy_source_recovery.go).
+	go state.documentService.RunCaptureBootstrap(ctx, docs.CaptureBootstrap{Hold: boot.HoldCaptureWalker})
 }

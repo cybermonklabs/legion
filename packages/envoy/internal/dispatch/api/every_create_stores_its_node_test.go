@@ -365,6 +365,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/newer-content":                      noObject,
 	"POST /api/v1/artifacts/{id}/_test/emptied-task":                       noObject,
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
+	"POST /api/v1/artifacts/{id}/_test/capture-visit":                      noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,

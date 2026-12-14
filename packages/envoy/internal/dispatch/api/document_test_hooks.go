@@ -25,6 +25,7 @@ type documentTestHooks interface {
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
+	RunCaptureVisitHook(ctx context.Context, artifactID string) (docs.CaptureVisit, error)
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -208,4 +209,21 @@ func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: parked})
+}
+
+// runCaptureVisit runs one on-demand capture visit of the document in this process
+// (docs.Service.RunCaptureVisitHook), whatever DISPATCH_TEST_HOLD_CAPTURE_WALKER holds, and
+// answers what it did: {"artifact_id": id, "recorded": [unit, ...], "changed": [...], "owed":
+// [...], "over_bound": [...]}, each unit {"kind": "keep", "key": block id}.
+func (s *server) runCaptureVisit(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	visit, err := hooks.RunCaptureVisitHook(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, visit)
 }

@@ -181,6 +181,11 @@ type Deps struct {
 	// document it writes from the store (coldFork).
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
+	// CaptureVisitPause, when set, is called by every capture visit (VisitCaptureInputs, the
+	// walker's) at each point CaptureVisitPoint names, on the visit's goroutine, which waits for it:
+	// a test holds a visit there to move its clock past a bound or to commit a write beside it.
+	// Production leaves it nil.
+	CaptureVisitPause func(ctx context.Context, point CaptureVisitPoint)
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -699,6 +704,8 @@ type Service struct {
 	warmingAppends atomic.Bool
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
+	// captureVisitPause is Deps.CaptureVisitPause.
+	captureVisitPause func(ctx context.Context, point CaptureVisitPoint)
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
 	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
@@ -1214,6 +1221,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		captureVisitPause: deps.CaptureVisitPause,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

@@ -35,6 +35,9 @@ import { expect, test } from "./test";
 // it deletes each capture row with its owner. The row also writes one retention copy of each kind
 // (migration 20261214085220): a history row, a snapshot and an upload key of the document, which no
 // foreign key ties to it. After the reset, each table of the records and of the copies holds no row.
+// It also writes an over-bound attempt of the owed Keep and moves the capture walker's progress row
+// (migration 20261214101615) to the middle of a walk: after the reset the attempts hold no row, and
+// the progress row stands at the values its migration seeded.
 //
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's four groups (the comment above
@@ -135,6 +138,10 @@ const captureStatements = [
       request_digest, method, path, attempt, committed_at, created_at)
     values ('${captureDocument}', 1, '{"artifact_id":"${captureDocument}","version":1}', 'alice', 'reset-row-upload',
       'digest', 'POST', '/api/v1/issues/${pairsIssue}/artifacts', 1, now(), now())`,
+  `insert into capture_over_bound_attempts (artifact_id, unit_kind, unit_key, bound, recording_build, attempted_at)
+    values ('${captureDocument}', 'keep', 'decision-2', 'recording', 'e2e', now())`,
+  `update capture_bootstrap_state
+    set cycle = 3, page_cursor = '${captureDocument}', orphan_cursor = '${captureDocument}', orphan_review_cursor = '${captureReview}'`,
 ];
 
 /** Each table of the capture records, with the rows `captureStatements` leave in it. */
@@ -148,15 +155,22 @@ const captureTables: Readonly<Record<string, string>> = {
   capture_retention_doc_updates: "1",
   capture_retention_doc_snapshots: "1",
   capture_retention_request_keys: "1",
+  capture_over_bound_attempts: "1",
 };
 
-/** Requires each table of the capture records to hold its rows, `captureTables`' or none. */
+/** Requires each table of the capture records to hold its rows, `captureTables`' or none, and the
+ *  capture walker's progress row to stand at the values its migration seeded only after the reset. */
 async function expectCaptureRows(when: string, none: boolean): Promise<void> {
   for (const [table, rows] of Object.entries(captureTables)) {
     expect(await sql(`select count(*) from ${table}`), `${when}, the rows ${table} holds`).toBe(
       none ? "0" : rows
     );
   }
+  expect(
+    await sql(`select count(*) from capture_bootstrap_state
+      where cycle = 0 and num_nonnulls(page_cursor, orphan_cursor, orphan_review_cursor) = 0`),
+    `${when}, the capture walker's progress row at the values its migration seeded`
+  ).toBe(none ? "1" : "0");
 }
 
 test("a reset ends the backend of a reset its row gave up on, then empties the database", async () => {
