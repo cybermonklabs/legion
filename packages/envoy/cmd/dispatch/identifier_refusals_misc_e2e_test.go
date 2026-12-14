@@ -586,13 +586,13 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	groupHead, groupBase, groupRequests := famMiscMixedGroupPair(t, h, builders, headProject)
 	defer groupHead.stop(t)
 	defer groupBase.stop(t)
-	var noControl []string
+	var noControl []identifierInventoryEntry
 	for _, entry := range h.Inventory.Entries {
 		if entry.Class != "refuses" {
 			continue
 		}
 		if entry.Control == nil {
-			noControl = append(noControl, entry.ID+" ("+entry.NoControl+")")
+			noControl = append(noControl, entry)
 			continue
 		}
 		entry := entry
@@ -671,8 +671,9 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 		})
 	}
 	if len(noControl) > 0 {
-		t.Logf("mixed-build: %d refuses entries have no accepted warning-build form, so no mixed-build control is claimed for them: %s",
-			len(noControl), strings.Join(noControl, "; "))
+		t.Run("no-control", func(t *testing.T) {
+			famMiscRunNoControl(t, h, builders, settler, upgraded, baseOnUpgraded, headProject, baseProject, noControl)
+		})
 	}
 }
 
@@ -762,6 +763,322 @@ func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders 
 	head = startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
 	base = startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db})
 	return head, base, requests
+}
+
+// famMiscBuild is one process the no-control cases send to, with the processes serving its database
+// beside it, whose writers settle before each snapshot, and the project its builders seed in.
+type famMiscBuild struct {
+	name    string
+	stack   *identifierRoleStack
+	beside  []*identifierRoleStack
+	project string
+}
+
+// famMiscRunNoControl drives each refuses entry that has no accepted warning-build form of its own.
+// A shadowed entry's lone-CR form is answered first by an earlier entry (answeredBy), so H must
+// refuse it with that entry's refusal and no effect; the earlier entry's own accepted form on W and
+// the shadowed form on B are the answers those assertions must fail against. An unreachable entry's
+// field is never read for the credential its branch names, since the route's scope gate refuses
+// that credential first: W, B and H must each answer the gate's refusal with no effect, and a
+// credential the gate admits on the same route is the answer those assertions must fail against.
+// An entry that is neither has no disposition, and fails.
+func famMiscRunNoControl(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, settler *famKeyedSettler, head, base *identifierRoleStack, headProject, baseProject string, entries []identifierInventoryEntry) {
+	w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{})
+	defer w.stop(t)
+	const warningProject = "FMXW"
+	famKeyedCreateProject(t, w, warningProject)
+	builds := map[string]famMiscBuild{
+		"W": {name: "W", stack: w, project: warningProject},
+		"B": {name: "B", stack: base, beside: []*identifierRoleStack{head}, project: baseProject},
+		"H": {name: "H", stack: head, beside: []*identifierRoleStack{base}, project: headProject},
+	}
+	for _, entry := range entries {
+		t.Run(entry.ID, func(t *testing.T) {
+			switch {
+			case entry.Unreachable:
+				for _, name := range []string{"W", "B", "H"} {
+					t.Run(name, func(t *testing.T) {
+						famMiscRunGateUnreachable(t, h, settler, builds[name], entry)
+					})
+				}
+			case len(entry.AnsweredBy) > 0:
+				for _, form := range slices.Sorted(maps.Keys(entry.AnsweredBy)) {
+					t.Run(form, func(t *testing.T) {
+						famMiscRunShadowed(t, h, builders, settler, builds, entry, form)
+					})
+				}
+			default:
+				t.Errorf("%s has no accepted warning-build form and is neither answered by an earlier entry nor unreachable: %s", entry.ID, entry.NoControl)
+			}
+		})
+	}
+}
+
+// famMiscRunShadowed judges one shadowed form of entry. H must answer the request of entry's form
+// with the answering entry's pre-claim refusal and no effect. W's control is the answering entry's
+// own accepted form, which W must accept and store; B's is the request of entry's form, which B
+// accepts under the answering entry's warning. H's assertions must fail against both.
+func famMiscRunShadowed(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, settler *famKeyedSettler, builds map[string]famMiscBuild, entry identifierInventoryEntry, form string) {
+	target, ok := h.ByID[entry.AnsweredBy[form]]
+	if !ok || target.Control == nil {
+		t.Fatalf("%s/%s: answeredBy names %q, which has no accepted warning-build form", entry.ID, form, entry.AnsweredBy[form])
+	}
+	reg, ok := builders[entry.ID]
+	if !ok || !slices.Contains(reg.Forms, form) {
+		t.Fatalf("%s: no registered builder of form %s", entry.ID, form)
+	}
+	targetForm := form
+	if !slices.Contains(target.Control.Forms, targetForm) {
+		targetForm = famKeyedControlForm(target)
+	}
+	targetReg, ok := builders[target.ID]
+	if !ok || !slices.Contains(targetReg.Forms, targetForm) {
+		t.Fatalf("%s: no registered builder of its accepted form %s", target.ID, targetForm)
+	}
+	identifierInventoryNotComparedReason(t, "shadowed-by-entry", fmt.Sprintf(
+		"%s form %s is answered first by %s, which H refuses %d %s; the controls are %s/%s accepted on W and this form accepted on B; %s",
+		entry.ID, form, target.ID, target.Status, target.Code, target.ID, targetForm, entry.NoControl))
+	label := "mixed-build/no-control/" + entry.ID + "/" + form
+	words := []string{inventoryFieldWord(target.Field), "lone carriage return", "remove"}
+
+	hb := builds["H"]
+	hReq := famMiscBuildRequest(t, h, reg, hb, entry, form, "mixed-shadow-h")
+	hAns, hLogs, hBefore, hAfter := famMiscSendSettled(t, settler, hb, label+"/H", hReq)
+	for _, failure := range famMiscFailed(famMiscRefusalChecks(label+"/H", target.Status, target.Code, words, true, hReq, hAns, hLogs, hBefore, hAfter)) {
+		t.Errorf("H %s/%s: %s", entry.ID, form, failure)
+	}
+	famMiscAssertLeakControl(t, label+"/H", hReq)
+
+	wb := builds["W"]
+	wReq := famMiscBuildRequest(t, h, targetReg, wb, target, targetForm, "mixed-shadow-w")
+	wAns, wLogs, wBefore, wAfter := famMiscSendSettled(t, settler, wb, label+"/W", wReq)
+	if wAns.status != target.Control.WarningStatus {
+		t.Errorf("W control %s/%s: status=%d, want the warning build's acceptance %d", target.ID, targetForm, wAns.status, target.Control.WarningStatus)
+	}
+	if wReq.AfterWarningWrite != nil {
+		wReq.AfterWarningWrite(t, wb.stack, wAns)
+	}
+	famMiscAssertWarnings(t, "W", target.ID, targetForm, wLogs, wReq)
+	famMiscRequireChecksFail(t, "W control "+target.ID+"/"+targetForm,
+		famMiscRefusalChecks(label+"/W", target.Status, target.Code, words, false, wReq, wAns, wLogs, wBefore, wAfter), wReq)
+
+	bb := builds["B"]
+	bReq := famMiscBuildRequest(t, h, reg, bb, entry, form, "mixed-shadow-b")
+	bAns, bLogs, bBefore, bAfter := famMiscSendSettled(t, settler, bb, label+"/B", bReq)
+	if bAns.status != target.Control.WarningStatus {
+		t.Errorf("B control %s/%s: status=%d, want the warning-only acceptance %d", entry.ID, form, bAns.status, target.Control.WarningStatus)
+	}
+	famMiscAssertWarnings(t, "B", entry.ID, form, bLogs, bReq)
+	famMiscRequireChecksFail(t, "B control "+entry.ID+"/"+form,
+		famMiscRefusalChecks(label+"/B", target.Status, target.Code, words, false, bReq, bAns, bLogs, bBefore, bAfter), bReq)
+}
+
+// famMiscBuildRequest builds entry's form on b. A keyed entry's request carries a key of its own,
+// as a keyed caller's does, so that its answer is judged on the key it names back or not.
+func famMiscBuildRequest(t *testing.T, h *identifierRefusalsHarness, reg registeredEntryBuilder, b famMiscBuild, entry identifierInventoryEntry, form, prefix string) identifierBuiltRequest {
+	t.Helper()
+	seq := h.caseCounter.Add(1)
+	req := reg.Builder(t, &identifierCaseEnv{Stack: b.stack, Project: b.project, Form: form, Seq: seq}, entry, form)
+	req.UserAgent = h.nextUserAgent(prefix + "-" + entry.ID)
+	if entry.Keyed && req.IdempotencyKey == "" {
+		req.IdempotencyKey = fmt.Sprintf("%s-%s-%s-%d", prefix, entry.ID, form, seq)
+	}
+	return req
+}
+
+// famMiscRunGateUnreachable observes on one build that a person-scope broker token proving its own
+// session never reaches entry's ?session read on an agent-token route: the route needs the person
+// and approve scopes, so the scope gate answers 403 OAUTH_SCOPE_REQUIRED for every form of the
+// value, before the key claim and with no effect. The control is the same write with a personal
+// token holding both scopes, which the gate admits and the route stores.
+func famMiscRunGateUnreachable(t *testing.T, h *identifierRefusalsHarness, settler *famKeyedSettler, b famMiscBuild, entry identifierInventoryEntry) {
+	if !strings.Contains(entry.Pattern, "/me/agent-tokens") || entry.Field != "?session" || !strings.HasSuffix(entry.Branch, "broker-own-session") {
+		t.Fatalf("%s is unreachable (%s), and no case drives its route, field and credential", entry.ID, entry.NoControl)
+	}
+	identifierInventoryNotComparedReason(t, "unreachable-for-credential", fmt.Sprintf(
+		"a person-scope broker token proving its own session: %s %s needs the person and approve scopes, and %s answers 403 OAUTH_SCOPE_REQUIRED before ?session is read",
+		entry.Method, entry.Pattern, b.name))
+	label := "mixed-build/no-control/" + entry.ID + "/" + b.name
+	words := []string{model.ScopeApprove}
+	for _, form := range actRowFormsBrokerOwn {
+		session, tokens := actRowSessionValue(form, actRowCredBrokerOwn, idRefBrokerSession)
+		req := famMiscAgentTokenWrite(t, b.stack, entry, h.caseCounter.Add(1), session)
+		req.Credential = credBrokerPerson
+		req.SideTokens = tokens
+		req.UserAgent = h.nextUserAgent("mixed-gate-" + b.name + "-" + entry.ID + "-" + form)
+		ans, logLines, before, after := famMiscSendSettled(t, settler, b, label+"/"+form, req)
+		leaks := b.name == "H" && len(tokens) > 0
+		for _, failure := range famMiscFailed(famMiscRefusalChecks(label+"/"+form, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", words, leaks, req, ans, logLines, before, after)) {
+			t.Errorf("%s %s/%s: %s", b.name, entry.ID, form, failure)
+		}
+		if leaks {
+			famMiscAssertLeakControl(t, label+"/"+form, req)
+		}
+	}
+
+	approve := actRowEnsurePersonalApproveToken(t, b.stack)
+	session, _ := actRowSessionValue("ordinary", actRowCredPersonal, "")
+	req := famMiscAgentTokenWrite(t, b.stack, entry, h.caseCounter.Add(1), session)
+	req.Credential = credUnauthenticated
+	req.Headers = http.Header{"Authorization": {"Bearer " + approve}}
+	req.UserAgent = h.nextUserAgent("mixed-gate-control-" + b.name + "-" + entry.ID)
+	ans, logLines, before, after := famMiscSendSettled(t, settler, b, label+"/control", req)
+	if ans.status != entry.Ordinary.Status {
+		t.Errorf("%s control %s: a personal token holding person and approve: status=%d, want the route's %d", b.name, entry.ID, ans.status, entry.Ordinary.Status)
+	}
+	famMiscRequireChecksFail(t, b.name+" control "+entry.ID,
+		famMiscRefusalChecks(label+"/control", http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", words, false, req, ans, logLines, before, after), req)
+}
+
+// famMiscAgentTokenWrite is entry's agent-token write on stack with ?session=session: a create of a
+// fresh token, or a change to the person scope alone of a token the person minted holding person
+// and approve, so that an admitted change writes.
+func famMiscAgentTokenWrite(t *testing.T, stack *identifierRoleStack, entry identifierInventoryEntry, seq int64, session string) identifierBuiltRequest {
+	t.Helper()
+	path := entry.Pattern
+	body := map[string]any{"scopes": []string{model.ScopePerson}}
+	if strings.Contains(path, "{id}") {
+		minted := actRowSendAs(t, stack, credPersonCookie, http.MethodPost, "/api/v1/me/agent-tokens", famKeyedJSON(t, map[string]any{
+			"name":   fmt.Sprintf("fam-mixed-gate-target-%d", seq),
+			"scopes": []string{model.ScopePerson, model.ScopeApprove},
+		}))
+		var out struct {
+			ID string `json:"id"`
+		}
+		if minted.status != http.StatusCreated || json.Unmarshal(minted.body, &out) != nil || out.ID == "" {
+			t.Fatalf("%s mint the token %s changes: status=%d", stack.Role, entry.ID, minted.status)
+		}
+		path = strings.ReplaceAll(path, "{id}", out.ID)
+	}
+	if entry.Method == http.MethodPost {
+		body["name"] = fmt.Sprintf("fam-mixed-gate-%d", seq)
+	}
+	req := identifierBuiltRequest{
+		Method:      entry.Method,
+		Path:        actRowAppendQueryParam(path, "session", session),
+		Body:        famKeyedJSON(t, body),
+		ExtraTables: actRowExtraTables(entry.Effects),
+	}
+	if entry.Keyed {
+		req.IdempotencyKey = fmt.Sprintf("fam-mixed-gate-%s-%d", entry.ID, seq)
+	}
+	return req
+}
+
+// famMiscSendSettled sends req on b once every writer of b's database has settled, between two
+// snapshots of every table and probe.
+func famMiscSendSettled(t *testing.T, settler *famKeyedSettler, b famMiscBuild, label string, req identifierBuiltRequest) (httpAnswer, []string, identifierEffectSnapshot, identifierEffectSnapshot) {
+	t.Helper()
+	settler.settle(t, label, b.stack, famKeyedBuiltAuthorization(b.stack, req), req.ExtraTables, b.beside...)
+	before := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
+	ans, _, logLines := b.stack.sendBuilt(t, req)
+	after := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
+	return ans, logLines, before, after
+}
+
+// famMiscCheck is one assertion on an answer, as data, so that the same assertion can be required
+// to hold on one build and to fail against an answer it must reject.
+type famMiscCheck struct {
+	name   string
+	ok     bool
+	detail string
+}
+
+func famMiscNewCheck(name string, problems []string) famMiscCheck {
+	return famMiscCheck{name: name, ok: len(problems) == 0, detail: strings.Join(problems, "; ")}
+}
+
+// famMiscRefusalChecks are a refused write's assertions: the refusal (its status, its code and an
+// error holding each of words), no key named back or replay marked, no protected identifier in the
+// answer or the log where leaks is set, and no effect in any table or probe.
+func famMiscRefusalChecks(label string, wantStatus int, wantCode string, words []string, leaks bool, req identifierBuiltRequest, ans httpAnswer, logLines []string, before, after identifierEffectSnapshot) []famMiscCheck {
+	var refusal []string
+	if ans.status != wantStatus {
+		refusal = append(refusal, fmt.Sprintf("status=%d, want %d", ans.status, wantStatus))
+	}
+	if rb, err := parseRefusalBody(ans.body); err != nil {
+		refusal = append(refusal, fmt.Sprintf("answer is not a refusal JSON body: %v", err))
+	} else {
+		if rb.Code != wantCode {
+			refusal = append(refusal, fmt.Sprintf("code=%q, want %q", rb.Code, wantCode))
+		}
+		low := strings.ToLower(rb.Error)
+		for _, word := range words {
+			if !strings.Contains(low, strings.ToLower(word)) {
+				refusal = append(refusal, fmt.Sprintf("error does not say %q (sha256=%s)", word, sha256HexString(rb.Error)))
+			}
+		}
+	}
+	var echo []string
+	if ans.header.Get(contracts.IdempotencyKeyHeader) != "" {
+		echo = append(echo, "named the key back in "+contracts.IdempotencyKeyHeader)
+	}
+	if ans.header.Get(contracts.IdempotencyReplayedHeader) != "" {
+		echo = append(echo, contracts.IdempotencyReplayedHeader+" is set")
+	}
+	checks := []famMiscCheck{famMiscNewCheck("refusal", refusal), famMiscNewCheck("no-key-echo", echo)}
+	if leaks {
+		var leaked []string
+		if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{CaseID: label, Tokens: req.SideTokens}); len(findings) != 0 {
+			leaked = append(leaked, "layered R4 scanner detected leak: "+formatLeakFindingsSummary(findings))
+		}
+		checks = append(checks, famMiscNewCheck("no-leak", leaked))
+	}
+	effects := append(identifierSnapshotTableDiffs(before, after, nil), identifierSnapshotProbeDiffs(before, after, nil)...)
+	return append(checks, famMiscNewCheck("no-effects", effects))
+}
+
+func famMiscFailed(checks []famMiscCheck) []string {
+	var out []string
+	for _, c := range checks {
+		if !c.ok {
+			out = append(out, c.name+": "+c.detail)
+		}
+	}
+	return out
+}
+
+// famMiscRequireChecksFail requires the assertions a refusal is judged by to fail against an answer
+// that accepted the write: the refusal and the no-effect checks always, and the no-echo check where
+// the request carried a key, which an accepted write names back.
+func famMiscRequireChecksFail(t *testing.T, label string, checks []famMiscCheck, req identifierBuiltRequest) {
+	t.Helper()
+	mustFail := []string{"refusal", "no-effects"}
+	if req.IdempotencyKey != "" {
+		mustFail = append(mustFail, "no-key-echo")
+	}
+	verdicts := make([]string, 0, len(checks))
+	for _, c := range checks {
+		verdict := "fail"
+		if c.ok {
+			verdict = "pass"
+			if slices.Contains(mustFail, c.name) {
+				t.Errorf("%s: the %s assertion passed against an answer that accepted the write; it must fail there", label, c.name)
+			}
+		}
+		verdicts = append(verdicts, c.name+"="+verdict)
+	}
+	t.Logf("%s: assertions against the control: %s", label, strings.Join(verdicts, " "))
+}
+
+// famMiscAssertLeakControl is the no-leak check's failing control: the request's own path and body
+// carry its protected identifier, so the scanner that must find nothing in the answer and the log
+// has to find it there.
+func famMiscAssertLeakControl(t *testing.T, label string, req identifierBuiltRequest) {
+	t.Helper()
+	if len(scanIdentifierLeaks([]byte(req.Body), nil, []string{req.Method + " " + req.Path}, identifierLeakScanConfig{CaseID: label, Tokens: req.SideTokens})) == 0 {
+		t.Errorf("%s: the scanner finds no protected identifier in the request itself, so the no-leak check has no failing control", label)
+	}
+}
+
+func famMiscAssertWarnings(t *testing.T, role, id, form string, logLines []string, req identifierBuiltRequest) {
+	t.Helper()
+	logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+	if err != nil {
+		t.Errorf("%s %s/%s: parse logs: %v", role, id, form, err)
+		return
+	}
+	assertWarningLogCount(t, role, id, form, logs, req)
 }
 
 func famMiscRunFreeText(t *testing.T, h *identifierRefusalsHarness) {
