@@ -3,7 +3,10 @@
 --
 -- design_gates becomes design_approvals, a cache of Dispatch's approval of each design document of
 -- a tree root (record.DesignApproval): the issue, the step, the document, and the newest version a
--- person approved with where Dispatch recorded that approval. The `decisions` step's rows and the
+-- person approved with where Dispatch recorded that approval. A step open on an ancestor's basis
+-- held in approved_version the version its root registered, which no person approved, and the
+-- person's own approval of the root's document in kept_person_*: its record takes the person's
+-- approval, or none, as record.CloseBasis ended a basis. The `decisions` step's rows and the
 -- copies a hand-over carried to a child go, and so does every column of the gate's basis, its hash
 -- verdict, its told standing and its told changes request. design_gate_verdict_boots,
 -- readmitted_approvals, issues.awaiting_gate_version, issues.awaiting_artifact and issues.view_of,
@@ -216,6 +219,9 @@ drop table if exists readmitted_approvals;
 
 alter table design_gates rename to design_approvals;
 delete from design_approvals where step = 'decisions' or carried;
+update design_approvals set approved_version = kept_person_version, approved_seq = kept_person_seq,
+    approved_at = kept_person_at
+  where coalesce(basis_artifact_id, '') <> '' and coalesce(basis_pending_ask, '') = '';
 alter table design_approvals
   drop column digest_owed,
   drop column latest_version,
