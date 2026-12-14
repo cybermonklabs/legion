@@ -15,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -672,26 +675,33 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 	}{Cases: cases})
 }
 
-// unholding is a handler the harness runs ahead of the workflow. For a completion of an issue it
-// names that stands held, it gives the issue back the phase it was held from inside the fact's own
-// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase; recordtest.SeedAt,
-// which releases its task there): the retry committing after the completion route read the issue
-// held and before the fact took the lock every fact applies under. So the route reads one phase
-// and the workflow another.
-type unholding map[string]bool
+// unholding is a seam the harness runs ahead of the workflow core's runner, in the fact's own
+// transaction (store.Transact joins it). For a completion of an issue it names that stands held, it
+// gives the issue back the phase it was held from, as an architect's retry of the hold leaves it
+// (workflow's retryPhase; recordtest.SeedAt, which releases its task there): the retry committing
+// after the completion route read the issue held and before the fact took the lock every fact
+// applies under. So the route reads one phase and the workflow core another.
+type unholding struct {
+	workflowcore.CompletionRunner
+	pool  store.TxPool
+	retry map[string]bool
+}
 
-func (u unholding) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	completion, ok := fact.(intake.HandoffComplete)
-	if !ok || !u[completion.Issue] {
-		return intake.Result{}, nil
+func (u unholding) Apply(ctx context.Context, subject, key string, e coreworkflow.Event) (corerun.Result[coreworkflow.Effect], error) {
+	if u.retry[subject] {
+		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, subject)
+			if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+				return err
+			}
+			_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+			return err
+		}); err != nil {
+			return corerun.Result[coreworkflow.Effect]{}, err
+		}
 	}
-	records := record.NewStore()
-	issue, err := records.Issue(ctx, tx, completion.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
-		return intake.Result{}, err
-	}
-	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
-	return intake.Result{}, err
+	return u.CompletionRunner.Apply(ctx, subject, key, e)
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
@@ -751,8 +761,10 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 	implemented := func(c liveClaim) HandoffCompleteRequest {
 		return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: c.report("implement", 1)}
 	}
-	retry := unholding{}
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, retry)
+	retry := map[string]bool{}
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) {
+		o.Completions = unholding{CompletionRunner: o.Completions, pool: o.Pool, retry: retry}
+	})
 	for i, row := range []struct {
 		name     string
 		at       phase.Phase
