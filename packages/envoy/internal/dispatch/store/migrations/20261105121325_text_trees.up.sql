@@ -32,8 +32,8 @@
 -- One index beside the primary key, on version alone. A read names the whole key - `where
 -- version = $1 and mode = $2 and sum = any($3)` - and reads the primary key by its leading
 -- column. The background retention deletes rows below this build's version and the most recently
--- started other build's version, and keeps the two newest table versions as well when no other
--- build is recorded or a process of an unrecorded build is in the fleet (texttreefill's
+-- started other build's version, and keeps the two newest table versions as well while that build
+-- is not known: none is recorded, or it is a release that records no version (texttreefill's
 -- retainBoundQuery), in version order and bounded batches. The primary key leads on sum, so the
 -- delete uses this index instead.
 --

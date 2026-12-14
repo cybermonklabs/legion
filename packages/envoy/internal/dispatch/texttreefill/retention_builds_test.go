@@ -136,6 +136,39 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	}
 }
 
+// versionsEightAndNine is a table with two trees and a finished cursor at each of versions 8 and 9,
+// read by a process at version 9.
+func versionsEightAndNine(t *testing.T) *store.Store {
+	t.Helper()
+	database, _ := openFill(t)
+	t.Cleanup(pmdoc.SetDisplayTreeVersionForTest(9))
+	seedTrees(t, database, 8, 2)
+	seedTrees(t, database, 9, 2)
+	return database
+}
+
+// bootBuild records commit at version 9 as its boot does (RecordBuild), and then moves the start
+// it recorded back to ago before now, so the builds of a test start in the order it names.
+func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	if err := RecordBuild(ctx, database.Pool, commit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update text_tree_builds set last_started = now() - make_interval(secs => $2) where build_commit = $1`,
+		commit, ago.Seconds()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// serveUnrecorded writes a live server_processes row of rolled-back, a build that records no
+// version and reads 8, started ago before now.
+func serveUnrecorded(t *testing.T, database *store.Store, ago time.Duration) {
+	t.Helper()
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at)
+		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f))`, ago.Seconds()))
+}
+
 // afterRollbackToAnUnrecordedBuild is the table after N1, the first release at version 9, recorded
 // itself and finished its fill, and a rollback started a build that reads version 8 and records no
 // version, as every release before text_tree_builds: two trees and a finished cursor at each of 8
@@ -143,20 +176,23 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 // caller writes the server_processes rows the fleet holds.
 func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
 	t.Helper()
-	ctx := context.Background()
-	database, _ := openFill(t)
-	t.Cleanup(pmdoc.SetDisplayTreeVersionForTest(9))
-	seedTrees(t, database, 8, 2)
-	seedTrees(t, database, 9, 2)
-	if err := RecordBuild(ctx, database.Pool, "N1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update text_tree_builds set last_started = now() - interval '1 day' where build_commit = 'N1'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := RecordBuild(ctx, database.Pool, "N2"); err != nil {
-		t.Fatal(err)
-	}
+	database := versionsEightAndNine(t)
+	bootBuild(t, database, "N1", 24*time.Hour)
+	bootBuild(t, database, "N2", 0)
+	return database
+}
+
+// afterTheRolledBackBuildStopped is the table after N1 at 9 recorded itself, a rollback started
+// rolled-back, a build that records no version and reads 8, two hours ago, N2 at 9 booted an hour
+// ago while rolled-back still served, and rolled-back's processes then stopped and deleted their
+// rows of server_processes. N2's boot saw rolled-back in the fleet and recorded it with no version.
+func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
+	t.Helper()
+	database := versionsEightAndNine(t)
+	bootBuild(t, database, "N1", 3*time.Hour)
+	serveUnrecorded(t, database, 2*time.Hour)
+	bootBuild(t, database, "N2", time.Hour)
+	seed(t, database, `delete from server_processes where commit = 'rolled-back'`)
 	return database
 }
 
@@ -192,22 +228,63 @@ func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) 
 	}
 }
 
-// Once every process in the fleet runs a recorded build, version 8 goes: N1's process is live, and
-// the rolled-back build's row last heartbeated a minute before store.OwnerLockLegacyWindow, so it
-// is no longer in the fleet. The bound is N1's version, 9.
-func TestRetentionDropsTheVersionBelowOnceEveryBuildInTheFleetIsRecorded(t *testing.T) {
-	database := afterRollbackToAnUnrecordedBuild(t)
-	seed(t, database,
-		`insert into server_processes (instance, commit) values (gen_random_uuid(), 'N1')`,
-		fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at)
-			values (gen_random_uuid(), 'rolled-back', now() - interval '1 day', now() - make_interval(secs => %f) - interval '1 minute')`,
-			store.OwnerLockLegacyWindow.Seconds()))
+// The rolled-back build, which records no version and reads 8, is the build that served before
+// N2, and its version stays unknown after its processes stop: N2's boot recorded it with no
+// version while it served. N2's pass runs the retention after those processes are gone, and
+// version 8 and its cursor stay, because the build before N2 is not known.
+func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testing.T) {
+	database := afterTheRolledBackBuildStopped(t)
 
 	pass(context.Background(), database.Pool, unpaced(), "N2")
+	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("with the unknown build before N2 stopped the retention left %v, want %v", got, want)
+	}
+	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
+		t.Errorf("with the unknown build before N2 stopped the cursors left are %v, want %v", got, want)
+	}
+}
+
+// Version 8 stays while the build before the one that runs the retention is the unknown one, and
+// goes once a recorded version-9 build is: N2's pass keeps it, and then N3 at 9 boots and its pass
+// deletes version 8 and its cursor, since the build before N3 is N2 at 9. A process of another
+// unrecorded build, long-gone, last heartbeated a minute before store.OwnerLockLegacyWindow, so it
+// is not in the fleet and N3's boot records no row of it.
+func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.T) {
+	database := afterTheRolledBackBuildStopped(t)
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at)
+		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute')`,
+		store.OwnerLockLegacyWindow.Seconds()))
+
+	pass(context.Background(), database.Pool, unpaced(), "N2")
+	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("with the build before N2 unknown the retention left %v, want %v", got, want)
+	}
+
+	bootBuild(t, database, "N3", 0)
+	pass(context.Background(), database.Pool, unpaced(), "N3")
 	if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
-		t.Errorf("with every build in the fleet recorded at 9 the retention left %v, want %v", got, want)
+		t.Errorf("with N2 at 9 the build before N3 the retention left %v, want %v", got, want)
 	}
 	if got, want := cursorVersions(t, database), []int{9}; !slices.Equal(got, want) {
-		t.Errorf("with every build in the fleet recorded at 9 the cursors left are %v, want %v", got, want)
+		t.Errorf("with N2 at 9 the build before N3 the cursors left are %v, want %v", got, want)
+	}
+}
+
+// A build of unknown version still in the fleet keeps its version even when a recorded build
+// started after it: rolled-back served before N1, N1 recorded itself and rolled while
+// rolled-back still served, and N2 boots before N1's roll ends. The build before N2 is N1 at 9,
+// but rolled-back's processes still read 8, so N2's pass keeps version 8 and its cursor.
+func TestRetentionKeepsTheVersionOfAnUnknownBuildStillInTheFleetBehindANewerBuild(t *testing.T) {
+	database := versionsEightAndNine(t)
+	serveUnrecorded(t, database, 24*time.Hour)
+	bootBuild(t, database, "N1", time.Hour)
+	bootBuild(t, database, "N2", 0)
+
+	pass(context.Background(), database.Pool, unpaced(), "N2")
+	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("with an unknown build in the fleet behind N1 the retention left %v, want %v", got, want)
+	}
+	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
+		t.Errorf("with an unknown build in the fleet behind N1 the cursors left are %v, want %v", got, want)
 	}
 }

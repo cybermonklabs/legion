@@ -1,7 +1,7 @@
 // Package texttreefill is the background pass that gives every stored text written before its
 // display tree was stored one, and the retention that keeps the versions read by this build and
-// the most recently started other build, and the two newest table versions as well while a build
-// that may be running has no recorded version (retainBoundQuery).
+// the build that served before it, and the two newest table versions as well while the build
+// before it is not known (retainBoundQuery).
 //
 // Every path of the server that stores a text stores that text's display tree beside it
 // (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
@@ -307,11 +307,43 @@ func treeSourceAt(kind string) (int, error) {
 }
 
 // RecordBuild records this build before it serves or runs a retention pass. Every start refreshes
-// its version and start time, so a rollback is the newest build when the next deploy begins.
+// its version and start time, so a rollback is the newest build when the next deploy begins. It
+// then records each build of unknown version in the fleet (recordUnknownBuilds): a deploy rolls
+// while the build before it still serves, so a release that does not record itself is seen here.
 func RecordBuild(ctx context.Context, pool *store.Pool, commit string) error {
-	_, err := pool.Exec(ctx, `insert into text_tree_builds (build_commit, version) values ($1, $2)
-		on conflict (build_commit) do update set version = excluded.version, last_started = now()`, commit, pmdoc.DisplayTreeVersionNow())
-	return err
+	if _, err := pool.Exec(ctx, `insert into text_tree_builds (build_commit, version) values ($1, $2)
+		on conflict (build_commit) do update set version = excluded.version, last_started = now()`, commit, pmdoc.DisplayTreeVersionNow()); err != nil {
+		return err
+	}
+	return recordUnknownBuilds(ctx, pool)
+}
+
+// recordUnknownBuildsQuery records each build a server process in the fleet runs that has no
+// recorded version, as a text_tree_builds row whose version is null: a release that predates
+// text_tree_builds, as after a rollback to one. Its last_started is when its newest process in
+// the fleet started (server_processes.started_at), and a later sighting moves it only forward;
+// a row with a recorded version is never touched. A process is in the fleet while its
+// server_processes row has heartbeated within $1 seconds of the database's now():
+// store.OwnerLockLegacyWindow, the window in which processes.EarlierLegionIntake and the owner
+// lock count a process of an earlier build. It is wider than processes.LiveWindow, so a heartbeat
+// that lapses while the database is loaded does not hide a build that still serves; the row of a
+// process that died can record its build as unknown only until its heartbeat is that old.
+const recordUnknownBuildsQuery = `
+	insert into text_tree_builds (build_commit, version, last_started)
+	select p.commit, null, max(p.started_at)
+	  from server_processes p
+	 where p.heartbeat_at > now() - make_interval(secs => $1)
+	   and not exists (select from text_tree_builds b where b.build_commit = p.commit and b.version is not null)
+	 group by p.commit
+	on conflict (build_commit) do update set last_started = greatest(text_tree_builds.last_started, excluded.last_started)
+	 where text_tree_builds.version is null`
+
+// recordUnknownBuilds runs recordUnknownBuildsQuery over the fleet's window.
+func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, recordUnknownBuildsQuery, store.OwnerLockLegacyWindow.Seconds()); err != nil {
+		return fmt.Errorf("record the builds of unknown display tree version in the fleet: %w", err)
+	}
+	return nil
 }
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
@@ -763,18 +795,15 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 }
 
 // retainBoundQuery is the oldest version retention keeps. It keeps this build's version ($1) and
-// the version of the most recently started other build recorded in text_tree_builds (not $2): a
-// rolling deploy runs both builds at once, and a rollback starts the older build again. In two
-// cases a build that may be running has no recorded version, so the bound keeps the two newest
-// table versions as well: no other build is recorded, as on the first release that records
-// builds; or a server process of a build with no text_tree_builds row is in the fleet, as after a
-// rollback to such a release. A process is in the fleet while its server_processes row has
-// heartbeated within $3 seconds of the database's now(): store.OwnerLockLegacyWindow, the window
-// in which processes.EarlierLegionIntake and the owner lock count a process of an earlier build.
-// It is wider than processes.LiveWindow, so a heartbeat that lapses while the database is loaded
-// does not drop a build that still serves, and the row of a process that died keeps one more
-// version only until its heartbeat is that old. A read that misses a deleted tree parses and
-// stores it again. The bound never rises above this build's version.
+// the version of the build that served before it, the most recently started other build recorded
+// in text_tree_builds (not $2): a rolling deploy runs both builds at once, and a rollback starts
+// the older build again. While that build is not known, the bound keeps the two newest table
+// versions as well: no other build is recorded, as on the first release that records builds; or
+// the most recently started other build is one recordUnknownBuilds recorded with no version, a
+// release that does not record itself, as after a rollback to one. It keeps them too while a
+// process of a build with no recorded version is in the fleet ($3, as in recordUnknownBuildsQuery),
+// even one that started before the build that served last. A read that misses a deleted tree
+// parses and stores it again. The bound never rises above this build's version.
 const retainBoundQuery = `
 	with fallback as (
 	  select coalesce(
@@ -788,7 +817,7 @@ const retainBoundQuery = `
 	  case when exists (
 	    select from server_processes p
 	     where p.heartbeat_at > now() - make_interval(secs => $3)
-	       and not exists (select from text_tree_builds b where b.build_commit = p.commit))
+	       and not exists (select from text_tree_builds b where b.build_commit = p.commit and b.version is not null))
 	  then fallback.version end)
 	  from fallback`
 
@@ -815,15 +844,19 @@ type retained struct {
 	longest, rested time.Duration
 }
 
-// retain deletes every tree below the retention bound (retainBoundQuery), in batches
-// of at most retainBatch rows, one statement each, each but the last followed by a rest as long as
-// it ran (pacer), and then the cursors of those versions. It logs at most once each progressEvery
-// while it works (retainProgressMessage). Its first batch's time counts the read of the bound. A
-// stop between two batches leaves the rest for the next pass, whose bound is the same; ctx ending
-// or a rest of pace's that fails ends it with that error.
+// retain records the builds of unknown version in the fleet (recordUnknownBuilds), and then
+// deletes every tree below the retention bound (retainBoundQuery), in batches of at most
+// retainBatch rows, one statement each, each but the last followed by a rest as long as it ran
+// (pacer), and then the cursors of those versions. It logs at most once each progressEvery while
+// it works (retainProgressMessage). Its first batch's time counts the read of the bound. A stop
+// between two batches leaves the rest for the next pass, whose bound is the same; ctx ending or a
+// rest of pace's that fails ends it with that error.
 func retain(ctx context.Context, fill *store.Pool, version int, commit string, pace pacer) (retained, error) {
 	began := pace.now()
 	var done retained
+	if err := recordUnknownBuilds(ctx, fill); err != nil {
+		return done, err
+	}
 	if err := fill.QueryRow(ctx, retainBoundQuery, version, commit, store.OwnerLockLegacyWindow.Seconds()).Scan(&done.keptFrom); err != nil {
 		return done, fmt.Errorf("read the oldest display tree version to keep: %w", err)
 	}

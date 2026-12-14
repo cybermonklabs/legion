@@ -158,9 +158,10 @@ func (startup *startupState) startStoreLoops() {
 	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
 	// open it; once that fill has finished, the same pass drops trees below this build's version
 	// and the most recently started other build's version (texttreefill's retainBoundQuery), so a
-	// rolling deploy and a rollback can read each other's rows. Without another recorded build, or
-	// while a process of a build with no recorded version is in the fleet (server_processes), it
-	// keeps the two newest table versions too, for a release that did not record itself.
+	// rolling deploy and a rollback can read each other's rows. While the build before this one is
+	// not known - no other build is recorded, or the newest other build is a release that does not
+	// record itself, which a boot or a pass that sees its processes in server_processes records with
+	// no version - it keeps the two newest table versions too.
 	// Both rest after a batch as long as it ran (texttreefill's pacer).
 	// DISPATCH_TEXT_TREE_FILL=off starts neither: the lease it would take stays reserved, the
 	// cursor stays where the last pass left it, and a read of a text with no tree still reads the
