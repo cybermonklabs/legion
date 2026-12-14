@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   At the `20261214073354 phase-entry-role` contract entry, each running task of the state and the issue record carries its own `phaseEntry`, `givenEntry` and `phaseEntryRole`: the entry its step's role stands on, the entry its step's claim was given, and that role.
-  The issue carries `phaseEntryRole` where its own two numbers are no task's: an issue with no plan rows, and the architect at `admitted`.
+  The issue carries `phaseEntryRole` where its own two numbers are no task's: the architect at `admitted`.
   The plain `legion state` line of roles not given their phase entry names each such task by its id (`LEGION-208 task b reviewer: entry 5, given 4`).
 time: 2026-12-14T07:33:54Z
 custom:
