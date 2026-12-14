@@ -10,10 +10,11 @@ import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack"
 // moved-approval-advice.live.test.ts, on a document write's advice, comment-mention.live.test.ts,
 // on a comment's --mention, followers.live.test.ts, on who follows a comment thread and who
 // subscribes to an issue, result-role.live.test.ts, on the role a recorded result stores,
-// typed-block-insert.live.test.ts, on where a document insert lands, and
-// retired-document-read.live.test.ts, on the reads of a retired document; each keeps the
-// constants, the writes and the sentences that are its own, and reads the harness they share
-// from here.
+// typed-block-insert.live.test.ts, on where a document insert lands,
+// retired-document-read.live.test.ts, on the reads of a retired document, and
+// issue-blocker.live.test.ts, on the links `dispatch issue blocker add` and `remove` change; each
+// keeps the constants, the writes and the sentences that are its own, and reads the harness they
+// share from here.
 
 const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
 
