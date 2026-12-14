@@ -51,17 +51,20 @@ func (trigger countingTrigger) String() string {
 }
 
 // countingTriggers is every trigger the coverage counts are kept by (migration
-// 20261124011834_search_coverage_counts), each named search_coverage_<table>_<what>: the name is
-// the contract this test holds the migration to, so a trigger the migration names otherwise is
-// missing here and one it adds that this list does not hold is an extra. On embeddings, three
-// statement triggers, after insert, after update and after delete, since Postgres takes
-// transition tables only on a trigger of one event; on components, artifact_versions,
-// check_results and handoffs two each, after insert and after delete. The row triggers of issues,
-// artifacts and artifact_versions refresh the state row of the issue a write concerns, each fired
-// by an update of the columns that issue's class is read from: an issue's title and created_at,
-// an artifact's issue_key and is_primary, and a version's markdown, the issue's spec where the
-// artifact is its primary document. Each of those seven tables has a statement trigger after
-// truncate, and search_coverage_issues has a row trigger of its own that writes the old class
+// 20261124011834_search_coverage_counts, and 20261214053932_check_results_archive for
+// check_results_cold), each named search_coverage_<table>_<what>: the name is the contract this
+// test holds the migrations to, so a trigger a migration names otherwise is missing here and one
+// it adds that this list does not hold is an extra. On embeddings, three statement triggers, after
+// insert, after update and after delete, since Postgres takes transition tables only on a trigger
+// of one event; on components, artifact_versions, check_results, check_results_cold and handoffs
+// two each, after insert and after delete, the cold table's because a child's statements fire
+// none of its parent's statement triggers. The row triggers of issues, artifacts and
+// artifact_versions refresh the state row of the issue a write concerns, each fired by an update
+// of the columns that issue's class is read from: an issue's title and created_at, an artifact's
+// issue_key and is_primary, and a version's markdown, the issue's spec where the artifact is its
+// primary document. Each of those tables but check_results_cold has a statement trigger after
+// truncate (a truncate of check_results empties its child too, and its trigger sets the results'
+// count to 0), and search_coverage_issues has a row trigger of its own that writes the old class
 // minus and the new class plus as delta rows. route_roster is read directly and has none.
 var countingTriggers = []countingTrigger{
 	{"embeddings", "search_coverage_embeddings_insert", false, []string{"insert"}, nil},
@@ -78,6 +81,8 @@ var countingTriggers = []countingTrigger{
 	{"check_results", "search_coverage_check_results_insert", false, []string{"insert"}, nil},
 	{"check_results", "search_coverage_check_results_delete", false, []string{"delete"}, nil},
 	{"check_results", "search_coverage_check_results_truncate", false, []string{"truncate"}, nil},
+	{"check_results_cold", "search_coverage_check_results_cold_insert", false, []string{"insert"}, nil},
+	{"check_results_cold", "search_coverage_check_results_cold_delete", false, []string{"delete"}, nil},
 	{"handoffs", "search_coverage_handoffs_insert", false, []string{"insert"}, nil},
 	{"handoffs", "search_coverage_handoffs_delete", false, []string{"delete"}, nil},
 	{"handoffs", "search_coverage_handoffs_truncate", false, []string{"truncate"}, nil},
@@ -347,9 +352,9 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	requireMainsAnswer(t, database, "after the update of embedded_hash")
 }
 
-// countedTables are the seven tables the counting triggers are on (countingTriggers, but for the
+// countedTables are the eight tables the counting triggers are on (countingTriggers, but for the
 // issues' state rows, which the triggers write themselves).
-var countedTables = []string{"embeddings", "issues", "artifacts", "artifact_versions", "components", "check_results", "handoffs"}
+var countedTables = []string{"embeddings", "issues", "artifacts", "artifact_versions", "components", "check_results", "check_results_cold", "handoffs"}
 
 // writeTally is what the session it runs in has written and not yet sent to the cumulative
 // statistics, as pg_stat_xact_user_tables counts it: the rows inserted, updated or deleted in the
