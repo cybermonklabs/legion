@@ -2,10 +2,11 @@ name: CI job text-checks
 
 # The steps of `.github/workflows/ci.yaml#text-checks` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether this file runs at all. Inside it, each of the two jobs below
-# reads its own unit's presence in `bazel_units`, and the caller's fail-open term, a `changes`
-# whose result is not success, which admits the job; `.github/actions/bazel-test` then runs the
-# configured plan's labels, or fails when `changes` wrote no plan.
+# `if:` that decides whether this file runs at all; the text-checks job's own `if:` skips it on a
+# pull request. Inside the file, each of the two jobs below reads its own unit's presence in
+# `bazel_units`, and the caller's fail-open term, a `changes` whose result is not success, which
+# admits the job; `.github/actions/bazel-test` then runs the configured plan's labels, or fails
+# when `changes` wrote no plan.
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
@@ -28,10 +29,10 @@ name: CI job text-checks
 # `textcheck_go_list_test`), Envoy's census of the key-set routes' callers
 # (`textcheck_packages_walk_test`), the daemon plan-route code census (`api_census_test`), the
 # Dispatch API's repository walks (`api_repository_walk_test`) and the models runner's nested
-# command (`runner_nested_command_test`). Bazel reaches those on every change, so they start this
-# one cheap runner, with no database, rather than the multi-leg daemon-go and envoy-go-race-api
-# jobs; the product lanes leave them out of their own runs, so each test runs once per run of the
-# router.
+# command (`runner_nested_command_test`). Bazel reaches those on every change, so they start the
+# text-checks job's one cheap runner, with no database, rather than the multi-leg daemon-go and
+# envoy-go-race-api jobs; the product lanes leave them out of their own runs, so each test runs
+# once per run of the router.
 #
 # The file holds two jobs, each on a runner of its own. text-checks-daemon-textcheck runs the
 # daemon's textcheck_test, the checks of packages/daemon/internal/textcheck that read the daemon's
@@ -48,8 +49,8 @@ name: CI job text-checks
 # file inputs, including files named in a target's data, so a change to one of them reaches the
 # test and changes its inputs, and Bazel runs it rather than reuse a cached pass.
 #
-# Each job's checks run at the same time: each is a target of its job's one unit, and bazel test
-# runs the reached targets beside each other, so no step here queues through
+# The text-checks job's checks run at the same time: each is a target of its one unit, and bazel
+# test runs the reached targets beside each other, so no step here queues through
 # .github/scripts/harness-pool.sh
 # (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
 #
@@ -112,9 +113,8 @@ jobs:
     if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null)
     runs-on: ubuntu-24.04-arm
     # With the remote cache the job took 7.9 min (run 49215333965, a dispatch on main); from
-    # nothing, every target executed, it took 15.7 min (run 49275994510, S0's uncached control),
-    # and an ordinary 15-minute limit cancelled it with one test left (run 49291753670). 20 minutes
-    # holds the run from nothing.
+    # nothing, every target executed, it took 15.7 min (run 49275994510). 20 minutes holds the run
+    # from nothing.
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -234,14 +234,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The claims walk's tests in textcheck_test plant small modules of their own and walk each
-      # with claimwalk.Walk, which loads it with go/packages and so runs the host go, found on the
-      # PATH .bazelrc passes to every test (`test --test_env=PATH`). The planted modules import the
-      # standard library alone, and setup-bazel exports no Go environment here, so each run's go
-      # builds into a cache under the test's own HOME ($TEST_TMPDIR, .bazelrc) and reads no cache
-      # of the runner's; the job restores no go-daemon. Locally, on 4 cores, the test took 86 s on
-      # an empty Go build cache and 121 s on a warm one: the walks, not the build, take its time.
-      # packages/envoy's go.mod pins the Go the daemon's pins too.
+      # why: .github/ci-notes/ci-job-text-checks.md#why-the-daemons-textcheck_test-runs-in-a-job-of-its-own
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
