@@ -29,6 +29,18 @@ func eventScope(event, path string) (only string, deep bool, err error) {
 	if previous, ok := payload.Inputs["two-builds-previous"]; ok && fmt.Sprint(previous) != "" {
 		only = "dispatch-two-builds"
 	}
+	if depth, ok := payload.Inputs["lean-cores-depth"]; ok {
+		switch depth {
+		case "ci", "deep":
+			if only != "" {
+				return "", false, fmt.Errorf("lean-cores-depth and two-builds-previous are exclusive")
+			}
+			only = "lean-cores"
+		case "", nil:
+		default:
+			return "", false, fmt.Errorf("lean-cores-depth must be empty, ci or deep")
+		}
+	}
 	if value, ok := payload.Inputs["formal-models-deep"]; ok {
 		switch value {
 		case true, "true":
@@ -39,7 +51,7 @@ func eventScope(event, path string) (only string, deep bool, err error) {
 		}
 	}
 	if deep && only != "" {
-		return "", false, fmt.Errorf("formal-models-deep and two-builds-previous are exclusive")
+		return "", false, fmt.Errorf("formal-models-deep runs alone, without two-builds-previous or lean-cores-depth")
 	}
 	return only, deep, nil
 }
