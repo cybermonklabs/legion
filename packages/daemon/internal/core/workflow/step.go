@@ -13,7 +13,9 @@ func Step(s State, e Event) (State, []Effect) {
 	case EventReport:
 		return report(s, e.At, e.Report)
 	case EventDelivered:
-		s.Owed = dropOwed(s.Owed, e.Effect)
+		st := &stepping{s: s}
+		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, OutcomeDelivered)
+		return st.s, st.effects
 	}
 	return s, nil
 }
@@ -169,6 +171,9 @@ func report(s State, at Time, r Report) (State, []Effect) {
 	}
 	st.s.Rows = putRow(st.s.Rows, row)
 	st.s.MovedAt = at
+	st.closeOwed(func(o Owed) bool {
+		return o.Task == t.ID && o.Place == place && o.Role == r.Role && o.Entry == entry.Entry
+	}, OutcomeAdvanced)
 	if !current {
 		if r.Role == Merger && stands == Verifying && s.MergerOwed {
 			st.s.MergerOwed = false
@@ -239,8 +244,11 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 		why := unreturnedReason(t.At, t.Line[t.At-1].Role)
 		t.State, t.StoppedReason = TaskStopped, why
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, MootTaskStopped)
+		stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
 			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
+		st.emit(Effect{Kind: EffectOpen, Open: Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
+			Owner: st.s.Owner, WorkLimit: NoticeBound}})
 		return
 	}
 	t.At, t.Pass = target, t.Pass+1
@@ -249,7 +257,8 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 }
 
 // enter starts t's step at the place it stands at: a new entry of its role, given, its row's last
-// completion cleared, and its task owed with the report it follows.
+// completion cleared, an older entry's task still owed there withdrawn, and its task owed with the
+// report it follows.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
 	step := t.Line[t.At-1]
 	entry := highestEntry(st.s.Runs, step.Role) + 1
@@ -257,13 +266,58 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
 	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
 		st.s.Rows = putRow(st.s.Rows, Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim})
 	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
 	st.owe(EffectOweTask, Owe{Claim: step.Claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried})
 }
 
+// owe owes o's task, opens its obligation, whose episode is the owe effect's id, and keeps it in Owed
+// until its delivery, its step's report or its withdrawal settles it.
 func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
+	st.emit(Effect{Kind: EffectOpen, Open: Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		Episode: int64(id), Owner: st.s.Owner, WorkLimit: DeliverBound}})
 	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
+}
+
+// closeOwed closes, with outcome, the obligation of each owed task match takes, in Owed's order, and
+// drops those tasks.
+func (st *stepping) closeOwed(match func(Owed) bool, outcome string) {
+	var kept []Owed
+	for _, o := range st.s.Owed {
+		if !match(o) {
+			kept = append(kept, o)
+			continue
+		}
+		st.emit(Effect{Kind: EffectClose, Close: Close{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+			Episode: int64(o.Effect), Outcome: outcome}})
+	}
+	if len(kept) != len(st.s.Owed) {
+		st.s.Owed = kept
+	}
+}
+
+// mootOwed withdraws, by the cause by names, the obligation of each owed task match takes, in Owed's
+// order, and drops those tasks.
+func (st *stepping) mootOwed(match func(Owed) bool, by string) {
+	var kept []Owed
+	for _, o := range st.s.Owed {
+		if !match(o) {
+			kept = append(kept, o)
+			continue
+		}
+		st.emit(Effect{Kind: EffectMoot, Moot: Moot{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+			Episode: int64(o.Effect), By: by}})
+	}
+	if len(kept) != len(st.s.Owed) {
+		st.s.Owed = kept
+	}
+}
+
+// subjectOf is the subject of the obligation of a task owed for the run of role at place of task, at
+// entry: one run's task, which the issue's key makes the project's.
+func subjectOf(issue, task string, place int64, role string, entry int64) string {
+	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
 }
 
 // handoffOf is the word of the handoff record a phase ends with and the role that writes it, as
@@ -554,14 +608,4 @@ func put[T any](list []T, v T, compare func(T, T) int) []T {
 		return out
 	}
 	return slices.Insert(out, i, v)
-}
-
-func dropOwed(owed []Owed, effect EffectID) []Owed {
-	var kept []Owed
-	for _, o := range owed {
-		if o.Effect != effect {
-			kept = append(kept, o)
-		}
-	}
-	return kept
 }

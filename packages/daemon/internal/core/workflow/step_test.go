@@ -169,6 +169,9 @@ func testHandoff(verdict, summary, body string) Handoff {
 	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "h2", Verdict: verdict, Summary: summary, Body: body}
 }
 
+// reviewerSubject is the obligation subject of the reviewer's task of its first entry.
+const reviewerSubject = "LEG-7/a/4/reviewer/1"
+
 // afterTesterPass is atTesting once the tester's pass at 200 is taken and the reviewer's task owed.
 func afterTesterPass() State {
 	return with(atTesting(), func(s *State) {
@@ -178,13 +181,34 @@ func afterTesterPass() State {
 		s.Tasks[0].At = 4
 		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
-		s.LastEffect = 1
+		s.LastEffect = 2
 	})
 }
 
 func oweReviewer() Effect {
 	return Effect{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
 		Entry: 1, Report: testHandoff(VerdictPass, "tests pass", testBody)}}
+}
+
+// reviewerOwed is the reviewer's task owed by effect id, and its obligation opened by id+1.
+func reviewerOwed(id EffectID) []Effect {
+	return []Effect{numbered(oweReviewer(), id), openStep(id+1, reviewerSubject, int64(id))}
+}
+
+func openStep(id EffectID, subject string, episode int64) Effect {
+	return Effect{ID: id, Kind: EffectOpen, Open: Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner, WorkLimit: DeliverBound}}
+}
+
+func openNotice(id EffectID, subject string, episode int64) Effect {
+	return Effect{ID: id, Kind: EffectOpen, Open: Open{Kind: ObligationNotice, Subject: subject, Episode: episode, Owner: owner, WorkLimit: NoticeBound}}
+}
+
+func closeStep(id EffectID, subject string, episode int64, outcome string) Effect {
+	return Effect{ID: id, Kind: EffectClose, Close: Close{Kind: ObligationStep, Subject: subject, Episode: episode, Outcome: outcome}}
+}
+
+func mootStep(id EffectID, subject string, episode int64, by string) Effect {
+	return Effect{ID: id, Kind: EffectMoot, Moot: Moot{Kind: ObligationStep, Subject: subject, Episode: episode, By: by}}
 }
 
 func refuse(id EffectID, status int64, code, words string) Effect {
@@ -305,6 +329,7 @@ func mergerReport() Report {
 func sequences() []sequence {
 	stale := testerReport(func(r *Report) { r.Commit = "h1" })
 	staleWords := "LEG-7 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on, and this completion is at commit h1 while the pull request the record holds is at head h2; nothing was recorded. " + staleInstruction
+	const staleSubject = "LEG-7/a/3/tester/2"
 	oweStale := func(id EffectID) Effect {
 		return Effect{ID: id, Kind: EffectOweEntry, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 2}}
 	}
@@ -336,8 +361,36 @@ func sequences() []sequence {
 		s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), back, run(3, Tester, cTester, 1)}
 		s.Rows = []Row{plannedRow(), {Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}, failedRow(at)}
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
-		s.LastEffect = 1
+		s.LastEffect = 2
 	}
+	// leftOwed is atTesting with the implementer's task of its first entry still owed, its delivery
+	// never applied.
+	leftOwed := with(atTesting(), func(s *State) {
+		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 1}}
+		s.LastEffect = 1
+	})
+	const stoppedBWords = "task b of LEG-7 was stopped: step 1 (auditor) failed and no earlier step of the type implementation can take the work"
+	stoppedB := func(start State, last EffectID) State {
+		return with(start, func(s *State) {
+			s.Applied = []Applied{{Key: "auditor-fail"}}
+			s.MovedAt = 200
+			s.Tasks[0].State = TaskStopped
+			s.Tasks[0].StoppedReason = "step 1 (auditor) failed and no earlier step of the type implementation can take the work"
+			s.Rows = []Row{{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Commit: "h2", Verdict: VerdictFail, Summary: "audited", Completed: 200}}
+			s.LastEffect = last
+		})
+	}
+	// auditingOwed is auditing with task b's implementer task still owed, its delivery never applied.
+	auditingOwed := with(auditing(), func(s *State) {
+		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "b", Place: 2, Role: Implementer, Entry: 1}}
+		s.LastEffect = 1
+	})
+	// reviewingOwed is task a at reviewing after an approval of the head, the reviewer's task still
+	// owed: its delivery is applied after the reviewer's report.
+	reviewingOwed := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
+		s.LastEffect = 1
+	})
 	returnAt := func(n int64) Report {
 		return testerReport(func(r *Report) {
 			r.Key = "tester-fail-to"
@@ -384,12 +437,13 @@ func sequences() []sequence {
 
 	return []sequence{
 		{
-			name:    "a taken report owes the next step's task carrying the report",
-			control: "owe_task carries no report body (enter leaves Owe.Report.Body empty)",
+			name:    "a taken report owes the next step's task carrying the report, and its delivery closes the wait",
+			control: "owe_task carries no report body (enter leaves Owe.Report.Body empty); and Delivered closes no obligation",
 			start:   atTesting(),
 			steps: []step{
-				{NewReport(200, testerPass()), afterTesterPass(), []Effect{oweReviewer()}},
-				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil }), nil},
+				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
+				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 3 }),
+					[]Effect{closeStep(3, reviewerSubject, 1, OutcomeDelivered)}},
 			},
 		},
 		{
@@ -397,7 +451,7 @@ func sequences() []sequence {
 			control: "rule 1 removed: an applied key is judged again",
 			start:   atTesting(),
 			steps: []step{
-				{NewReport(200, testerPass()), afterTesterPass(), []Effect{oweReviewer()}},
+				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
 				{NewReport(300, testerPass()), afterTesterPass(), nil},
 			},
 		},
@@ -406,9 +460,9 @@ func sequences() []sequence {
 			control: "rule 1 compares the key alone, so a changed body is answered as already recorded",
 			start:   atTesting(),
 			steps: []step{
-				{NewReport(200, testerPass()), afterTesterPass(), []Effect{oweReviewer()}},
-				{NewReport(300, changed), refused(afterTesterPass(), 2), []Effect{refuse(2, 409, "HANDOFF_RETRY_CHANGED", retryWords)}},
-				{NewReport(400, reused), refused(afterTesterPass(), 3), []Effect{refuse(3, 409, "HANDOFF_RETRY_CHANGED", retryWords)}},
+				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
+				{NewReport(300, changed), refused(afterTesterPass(), 3), []Effect{refuse(3, 409, "HANDOFF_RETRY_CHANGED", retryWords)}},
+				{NewReport(400, reused), refused(afterTesterPass(), 4), []Effect{refuse(4, 409, "HANDOFF_RETRY_CHANGED", retryWords)}},
 			},
 		},
 		{
@@ -419,17 +473,17 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 2
-				}), []Effect{oweStale(1), refuse(2, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+					s.LastEffect = 3
+				}), []Effect{oweStale(1), openStep(2, staleSubject, 1), refuse(3, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 				{NewReport(300, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 3
-				}), []Effect{refuse(3, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
-				{NewDelivered(350, 1), refused(staleTester(), 3), nil},
+					s.LastEffect = 4
+				}), []Effect{refuse(4, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+				{NewDelivered(350, 1), refused(staleTester(), 5), []Effect{closeStep(5, staleSubject, 1, OutcomeDelivered)}},
 				{NewReport(400, stale), with(staleTester(), func(s *State) {
-					s.Owed = []Owed{{Effect: 4, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 5
-				}), []Effect{oweStale(4), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+					s.Owed = []Owed{{Effect: 6, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
+					s.LastEffect = 8
+				}), []Effect{oweStale(6), openStep(7, staleSubject, 6), refuse(8, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 			},
 		},
 		{
@@ -444,8 +498,8 @@ func sequences() []sequence {
 					s.Tasks[0].At = 4
 					s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 					s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
-					s.LastEffect = 1
-				}), []Effect{oweReviewer()}},
+					s.LastEffect = 2
+				}), reviewerOwed(1)},
 			},
 		},
 		{
@@ -478,8 +532,8 @@ func sequences() []sequence {
 					s.Rows[2].Completed = 300
 					s.MovedAt = 300
 					s.Owed[0].Effect = 2
-					s.LastEffect = 2
-				}), []Effect{numbered(oweReviewer(), 2)}},
+					s.LastEffect = 3
+				}), reviewerOwed(2)},
 			},
 		},
 		{
@@ -499,10 +553,11 @@ func sequences() []sequence {
 			control: "Restart drops Owed",
 			start:   atTesting(),
 			steps: []step{
-				{NewReport(200, testerPass()), afterTesterPass(), []Effect{oweReviewer()}},
+				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
 				{NewRestart(250), afterTesterPass(), nil},
 				{NewReport(300, testerPass()), afterTesterPass(), nil},
-				{NewDelivered(350, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil }), nil},
+				{NewDelivered(350, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 3 }),
+					[]Effect{closeStep(3, reviewerSubject, 1, OutcomeDelivered)}},
 			},
 		},
 		{
@@ -512,7 +567,24 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{
 					Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2, MovedBack: true,
-					Report: testHandoff(VerdictFail, "tests fail", failBody)}}}},
+					Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1)}},
+			},
+		},
+		{
+			name:    "a place entered again withdraws its older entry's task still owed, as superseded",
+			control: "enter keeps the older entry's owed task (no moot)",
+			start:   leftOwed,
+			steps: []step{
+				{NewReport(200, fail), with(leftOwed, func(s *State) {
+					sentBack(s, 200)
+					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
+					s.LastEffect = 4
+				}), []Effect{
+					mootStep(2, "LEG-7/a/2/implementer/1", 1, MootEntrySuperseded),
+					{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
+						Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}},
+					openStep(4, "LEG-7/a/2/implementer/2", 3),
+				}},
 			},
 		},
 		{
@@ -541,9 +613,9 @@ func sequences() []sequence {
 					s.Runs = []Run{run(1, Planner, cPlanner, 1), back, run(2, Implementer, cImplementer, 1), run(3, Tester, cTester, 1)}
 					s.Rows = []Row{{Task: "a", Place: 1, Role: Planner, Claim: cPlanner}, implementedRow(), failedRow(300)}
 					s.Owed = []Owed{{Effect: 2, Claim: cPlanner, Task: "a", Place: 1, Role: Planner, Entry: 2}}
-					s.LastEffect = 2
+					s.LastEffect = 3
 				}), []Effect{{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cPlanner, Role: Planner, Task: "a", Place: 1, Phase: Planning,
-					Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}}},
+					Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(3, "LEG-7/a/1/planner/2", 2)}},
 			},
 		},
 		{
@@ -551,15 +623,22 @@ func sequences() []sequence {
 			control: "the return's search for a step that implements reads the places after the failed step too",
 			start:   auditing(),
 			steps: []step{
-				{NewReport(200, auditorReport(VerdictFail)), with(auditing(), func(s *State) {
-					s.Applied = []Applied{{Key: "auditor-fail"}}
-					s.MovedAt = 200
-					s.Tasks[0].State = TaskStopped
-					s.Tasks[0].StoppedReason = "step 1 (auditor) failed and no earlier step of the type implementation can take the work"
-					s.Rows = []Row{{Task: "b", Place: 1, Role: "auditor", Claim: cAuditor, Commit: "h2", Verdict: VerdictFail, Summary: "audited", Completed: 200}}
-					s.LastEffect = 1
-				}), []Effect{{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1,
-					Why: "task b of LEG-7 was stopped: step 1 (auditor) failed and no earlier step of the type implementation can take the work"}}}},
+				{NewReport(200, auditorReport(VerdictFail)), stoppedB(auditing(), 2), []Effect{
+					{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1, Why: stoppedBWords}},
+					openNotice(2, "LEG-7/b", 1),
+				}},
+			},
+		},
+		{
+			name:    "a fail that stops its task withdraws what the task is still owed, as stopped",
+			control: "a stop keeps the task's owed tasks (no moot)",
+			start:   auditingOwed,
+			steps: []step{
+				{NewReport(200, auditorReport(VerdictFail)), with(stoppedB(auditingOwed, 4), func(s *State) { s.Owed = nil }), []Effect{
+					mootStep(2, "LEG-7/b/2/implementer/1", 1, MootTaskStopped),
+					{ID: 3, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "b", Place: 1, Why: stoppedBWords}},
+					openNotice(4, "LEG-7/b", 3),
+				}},
 			},
 		},
 		{
@@ -592,9 +671,39 @@ func sequences() []sequence {
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
 					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 1
+					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
-					Entry: 2, Report: reviewHandoff()}}}},
+					Entry: 2, Report: reviewHandoff()}}, openStep(2, "LEG-7/a/5/implementer/2", 1)}},
+			},
+		},
+		{
+			name:    "a report taken before its task's delivery is applied closes that wait as advanced, and the late delivery changes nothing",
+			control: "a taken report leaves its own run's owed task open (no close)",
+			start:   reviewingOwed,
+			steps: []step{
+				{NewReport(200, reviewerReport()), with(reviewingOwed, func(s *State) {
+					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
+					s.Rows[3] = reviewedRow(DecisionApproved, "h2")
+					s.MovedAt = 200
+					s.Tasks[0].At = 5
+					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
+					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 4
+				}), []Effect{
+					closeStep(2, reviewerSubject, 1, OutcomeAdvanced),
+					{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
+						Entry: 2, Report: reviewHandoff()}},
+					openStep(4, "LEG-7/a/5/implementer/2", 3),
+				}},
+				{NewDelivered(250, 1), with(reviewingOwed, func(s *State) {
+					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
+					s.Rows[3] = reviewedRow(DecisionApproved, "h2")
+					s.MovedAt = 200
+					s.Tasks[0].At = 5
+					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
+					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 4
+				}), nil},
 			},
 		},
 		{
@@ -640,9 +749,9 @@ func sequences() []sequence {
 					s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), back, run(3, Tester, cTester, 1), run(4, Reviewer, cReviewer, 1)}
 					s.Rows = []Row{plannedRow(), {Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}, testedRow(150), reviewedRow(DecisionChangesRequested, "h2")}
 					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
-					s.LastEffect = 1
+					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-					Entry: 2, MovedBack: true, Report: reviewHandoff()}}}},
+					Entry: 2, MovedBack: true, Report: reviewHandoff()}}, openStep(2, "LEG-7/a/2/implementer/2", 1)}},
 			},
 		},
 		{
@@ -657,9 +766,10 @@ func sequences() []sequence {
 					s.Tasks[0].At = 3
 					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
-					s.LastEffect = 1
+					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					openStep(2, "LEG-7/a/3/tester/1", 1)}},
 			},
 		},
 		{
@@ -708,9 +818,9 @@ func sequences() []sequence {
 				{NewReport(300, testerReport(func(r *Report) { r.Key = "tester-again" })),
 					with(afterTesterPass(), func(s *State) {
 						s.Applied = []Applied{{Key: "tester-again", Report: testBody}, {Key: "tester-pass", Report: testBody}}
-						s.LastEffect = 2
+						s.LastEffect = 3
 					}),
-					[]Effect{refuse(2, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase reviewing of LEG-7; this completion changed nothing")}},
+					[]Effect{refuse(3, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase reviewing of LEG-7; this completion changed nothing")}},
 			},
 		},
 		{
@@ -741,9 +851,9 @@ func sequences() []sequence {
 					s.Tasks[0].At = 6
 					s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
 					s.Owed = []Owed{{Effect: 2, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
-					s.LastEffect = 2
+					s.LastEffect = 3
 				}), []Effect{{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
-					Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}}},
+					Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(3, "LEG-7/a/6/merger/1", 2)}},
 			},
 		},
 		{
@@ -802,8 +912,8 @@ func sequences() []sequence {
 					s.Rows[2].Completed = 300
 					s.MovedAt = 300
 					s.Owed[0].Effect = 2
-					s.LastEffect = 2
-				}), []Effect{numbered(oweReviewer(), 2)}},
+					s.LastEffect = 3
+				}), reviewerOwed(2)},
 			},
 		},
 		{
