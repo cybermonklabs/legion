@@ -91,7 +91,7 @@ func TestATopLevelBlockReadAloneReadsAsInItsDocument(t *testing.T) {
 				continue
 			}
 			admitted++
-			alone, inPlace := spanningNode(read.tree, 1, top.To-top.From+1), spanningNode(whole, top.From, top.To)
+			alone, inPlace := spanningNode(read.tree, read.source, 1, top.To-top.From+1), spanningNode(whole, markdown, top.From, top.To)
 			switch {
 			case alone == nil:
 				unplaced++
@@ -142,7 +142,7 @@ func TestATopLevelBlockReadAloneReadsAsInItsDocument(t *testing.T) {
 		if standsAlone(control.markdown, top.From) && read.safe {
 			t.Errorf("%s: %q is admitted to be read alone", control.name, text)
 		}
-		alone, inPlace := spanningNode(read.tree, 1, len(text)+1), spanningNode(whole, top.From, top.To)
+		alone, inPlace := spanningNode(read.tree, read.source, 1, len(text)+1), spanningNode(whole, control.markdown, top.From, top.To)
 		if alone != nil && inPlace != nil && sameReading(alone, inPlace) {
 			t.Errorf("%s: %q reads alone as in its text, so the rule keeps out nothing that differs", control.name, text)
 		}
@@ -223,7 +223,7 @@ func TestANarrowReadPlacesEachBlockAsTheWholeReadDoes(t *testing.T) {
 		}
 		for at, block := range nodes {
 			blocks++
-			inPlace := spanningNode(whole, block.From, block.To)
+			inPlace := spanningNode(whole, markdown, block.From, block.To)
 			now, err := readNow(narrow, nodes, parents, at)
 			if err != nil {
 				t.Fatal(err)

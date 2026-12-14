@@ -59,7 +59,8 @@ func planVersion(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at
 // no pass indexed, a slice its parents leave on two nodes that read apart, a text that calls a
 // footnote, whose reading depends on definitions outside it, and a list that stood indented on its
 // line, whose items alone take other content columns. A respelled block that reads the same counts
-// as the same, and a reworded one as different.
+// as the same, a list in a quote that another block follows among them, whose node the parser ends
+// on the `>` of the blank line after it (ownEnd); and a reworded one counts as different.
 func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 	t.Parallel()
 	type cut = struct{ nodeType, text string }
@@ -82,6 +83,18 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 				tree.Children[1].Children[0].Text = "Closing paragraph, reworded."
 			},
 			want: ReadingCounts{Same: 1, Different: 1},
+		},
+		{
+			name:   "a respelled list in a quote that another block follows reads the same",
+			before: "> {o} a\n> \n>\n> {o} b\n>\n> Para.\n\nClosing paragraph.\n",
+			cuts: []cut{
+				{"blockquote", "> {o} a\n> \n>\n> {o} b\n>\n> Para."}, {"bullet_list", "{o} a\n> \n>\n> {o} b"},
+				{"paragraph", "a"}, {"paragraph", "b"}, {"paragraph", "Para."}, {"paragraph", "Closing paragraph."},
+			},
+			after: func(tree *pmdoc.Node) {
+				tree.Children[1].Children[0].Text = "Closing paragraph, reworded."
+			},
+			want: ReadingCounts{Same: 2, Different: 1},
 		},
 		{
 			name:   "a slice its parents leave on two nodes that read apart",
