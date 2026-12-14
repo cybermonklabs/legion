@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
-import { type CensusSource, type CensusText, type FrozenCensus, readCountShapes, sha256, textHash } from "./key-census-corpus.ts";
+import { type CensusSource, type CensusText, crCount, type FrozenCensus, lfText, type Normalized, readCountShapes, sha256, textHash } from "./key-census-corpus.ts";
 
 const CARET = "\u2038";
 const DATA: Record<string, true> = { ".json": true, ".jsonl": true, ".ndjson": true };
@@ -148,8 +148,11 @@ function main(): void {
   const scratch = required("--scratch");
   const records: CensusSource[] = [];
   const inputs = new Map<string, Map<string, Set<string>>>();
-  const add = (text: string, path: string, label: string) => {
-    text = text.replaceAll(CARET, "");
+  const crTexts = new Map<string, string>();
+  const add = (written: string, path: string, label: string) => {
+    const original = written.replaceAll(CARET, "");
+    const text = lfText(original);
+    if (text !== original) crTexts.set(original, text);
     let sources = inputs.get(text);
     if (sources === undefined) inputs.set(text, sources = new Map());
     let labels = sources.get(path);
@@ -249,14 +252,17 @@ function main(): void {
     add(text, path, "count.ts; textarea-list-source-reading.test.ts; deterministic word salt x");
     records.push({ occurrences: 1, path, role: "read-count-shape", status: "included", texts: 1 });
   }
+  const idOf = (text: string) => `set1/${sha256(text).slice(0, 20)}`;
   const texts: CensusText[] = [...inputs].map(([text, sources]) => ({
-    id: `set1/${sha256(text).slice(0, 20)}`, text,
+    id: idOf(text), text,
     sources: [...sources].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([path, labels]) => ({ labels: [...labels].sort(), path })),
   })).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   if (new Set(texts.map(({ id }) => id)).size !== texts.length) throw new Error("text identifier collision");
+  const normalized: Normalized[] = [...crTexts].map(([original, text]) => ({ crs: crCount(original), from: idOf(original), to: idOf(text) }))
+    .sort((a, b) => a.from < b.from ? -1 : a.from > b.from ? 1 : 0);
   const corpus: FrozenCensus = {
-    definition: "Every UTF-16 caret offset 0 through text.length inclusive (a superset of list item lines); exact-text deduplication; U+2038 removed.",
-    schema: "newline-key-census-set1-v192", sizes: { carets: texts.reduce((n, { text }) => n + text.length + 1, 0), texts: texts.length },
+    definition: "Every UTF-16 caret offset 0 through text.length inclusive (a superset of list item lines) of each text's LF form, CRLF and then each lone CR written as LF as a textarea's value holds them; exact-text deduplication after that; U+2038 removed.",
+    normalized, schema: "newline-key-census-set1-v192", sizes: { carets: texts.reduce((n, { text }) => n + text.length + 1, 0), texts: texts.length },
     sources: records, texts, textsSha256: textHash(texts),
   };
   const out = required("--out");

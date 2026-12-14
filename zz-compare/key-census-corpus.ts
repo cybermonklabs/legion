@@ -21,13 +21,30 @@ export interface CensusText {
   readonly sources: readonly { readonly path: string; readonly labels: readonly string[] }[];
 }
 
+/** A source text that held CR, by the id it had as written and the id of the LF text the census presses, with how many CRs went. */
+export interface Normalized {
+  readonly from: string;
+  readonly to: string;
+  readonly crs: number;
+}
+
 export interface FrozenCensus {
   readonly schema: "newline-key-census-set1-v192";
   readonly definition: string;
   readonly sizes: { readonly texts: number; readonly carets: number };
   readonly textsSha256: string;
   readonly sources: readonly CensusSource[];
+  readonly normalized: readonly Normalized[];
   readonly texts: readonly CensusText[];
+}
+
+/** A textarea's value holds only LF line breaks: HTML turns each CRLF and then each lone CR into LF. The census presses that form. */
+export function lfText(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+export function crCount(text: string): number {
+  return text.match(/\r/g)?.length ?? 0;
 }
 
 export function sha256(value: string | Uint8Array): string {
@@ -69,6 +86,11 @@ export function frozenSet(): { corpus: FrozenCensus; path: string; sha256: strin
   if (new Set(texts.map(({ text }) => text)).size !== texts.length || new Set(texts.map(({ id }) => id)).size !== texts.length) {
     throw new Error("set 1 contains duplicate texts or identifiers");
   }
+  const ids = new Set(texts.map(({ id }) => id));
+  if (texts.some(({ text }) => text.includes("\r")) || !Array.isArray(corpus.normalized) ||
+      corpus.normalized.some(({ from, to, crs }) => typeof from !== "string" || !ids.has(to) || !Number.isInteger(crs) || crs < 1)) {
+    throw new Error("set 1 holds a CR or a normalization record that names no LF text");
+  }
   if (texts.length === 0 || texts.length !== corpus.sizes.texts || texts.reduce((n, { text }) => n + text.length + 1, 0) !== corpus.sizes.carets || textHash(texts) !== corpus.textsSha256) {
     throw new Error("set 1 sizes or text SHA-256 differ from its frozen manifest");
   }
@@ -98,17 +120,27 @@ export function auditInputs(ts: typeof TypeScript): { texts: { id: string; text:
 
 /** Plan v194's set-2 input: the reviewer's probe-data texts, `reviewer-posted-probe-texts.json` of the reviewer's posted census
  *  supplement archive (`reviewer-census-supplement-v192.tar.gz`, sha256 a22bb449c7880208c16acc23ea1462e238ea53b67e3a298a6a68113afca424c0),
- *  byte for byte. Its 149 posted texts, which plan v194 put in set 1, are the set-1 texts of `setOneSource` and are left out here. */
+ *  byte for byte. An entry whose LF form is one of the 149 posted texts, which plan v194 put in set 1 (the set-1 texts of `setOneSource`), is left out here. */
 export const REVIEWER_PROBE_DATA = {
+  entries: 56_421,
   file: "key-census-reviewer-probe-texts.json",
+  inSetOne: 158,
+  lfTexts: 40_813,
   setOneSource: "l2760-census-reviewer/reviewer-tierA-posted.json",
   setOneTexts: 149,
   sha256: "2dce24281d1f222b9e56b5fbd3bd71679e8cf98eca11da22a94ab3cdff6f205a",
-  texts: 56_272,
 } as const;
 
+/** A set-2 input as written: `from` is its id as written, `id` the id of its LF form, and `text` may hold CR. */
+export interface CensusEntry {
+  readonly from: string;
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface ReviewerInputs {
-  readonly texts: readonly { readonly id: string; readonly text: string }[];
+  readonly texts: readonly CensusEntry[];
+  readonly inSetOne: readonly Normalized[];
   readonly source: { readonly path: string; readonly sha256: string; readonly entries: number; readonly inSetOne: number };
 }
 
@@ -121,21 +153,33 @@ export function reviewerInputs(): ReviewerInputs {
   if (typeof parsed !== "object" || parsed === null || !("schema" in parsed) || parsed.schema !== "reviewer-posted-probe-texts/1" || !("texts" in parsed) || !Array.isArray(parsed.texts)) {
     throw new Error(`${path} is not the reviewer's probe-data file`);
   }
-  const posted = new Set(frozenSet().corpus.texts.filter(({ sources }) => sources.some(({ path: source }) => source === REVIEWER_PROBE_DATA.setOneSource)).map(({ text }) => text));
+  const posted = new Map(frozenSet().corpus.texts.filter(({ sources }) => sources.some(({ path: source }) => source === REVIEWER_PROBE_DATA.setOneSource)).map(({ id, text }) => [text, id]));
   if (posted.size !== REVIEWER_PROBE_DATA.setOneTexts) throw new Error(`set 1 holds ${posted.size} of the reviewer's posted texts, not ${REVIEWER_PROBE_DATA.setOneTexts}`);
-  const texts: { id: string; text: string }[] = [];
+  const texts: CensusEntry[] = [];
+  const inSetOne: Normalized[] = [];
+  let setOneEntries = 0;
   for (const [index, entry] of parsed.texts.entries()) {
     if (typeof entry !== "object" || entry === null || !("text" in entry) || typeof entry.text !== "string") throw new Error(`${path}: text ${index} has no text`);
-    if (!posted.has(entry.text)) texts.push({ id: `reviewer/${sha256(entry.text).slice(0, 20)}`, text: entry.text });
+    const written: string = entry.text;
+    const text = lfText(written);
+    const from = `reviewer/${sha256(written).slice(0, 20)}`;
+    const setOneId = posted.get(text);
+    if (setOneId === undefined) texts.push({ from, id: `reviewer/${sha256(text).slice(0, 20)}`, text: written });
+    else {
+      setOneEntries++;
+      if (text !== written) inSetOne.push({ crs: crCount(written), from, to: setOneId });
+    }
   }
-  if (texts.length !== REVIEWER_PROBE_DATA.texts || new Set(texts.map(({ id }) => id)).size !== texts.length) {
-    throw new Error(`${path} gives ${texts.length} distinct probe-data texts, not ${REVIEWER_PROBE_DATA.texts}`);
+  const lfTexts = new Set(texts.map(({ id }) => id)).size;
+  if (parsed.texts.length !== REVIEWER_PROBE_DATA.entries || setOneEntries !== REVIEWER_PROBE_DATA.inSetOne || lfTexts !== REVIEWER_PROBE_DATA.lfTexts ||
+      new Set(texts.map(({ from }) => from)).size !== texts.length) {
+    throw new Error(`${path} gives ${parsed.texts.length} entries, ${setOneEntries} in set 1 and ${lfTexts} LF texts, not ${REVIEWER_PROBE_DATA.entries}, ${REVIEWER_PROBE_DATA.inSetOne} and ${REVIEWER_PROBE_DATA.lfTexts}, or repeats a text`);
   }
-  return { source: { entries: parsed.texts.length, inSetOne: parsed.texts.length - texts.length, path, sha256: digest }, texts };
+  return { inSetOne, source: { entries: parsed.texts.length, inSetOne: setOneEntries, path, sha256: digest }, texts };
 }
 
 export const SAMPLED_LINES =
-  "A list item line is a physical line that GFM, through the checkout's pinned fromMarkdown and GFM extensions, reads as any list item's marker line, or as a line of a paragraph or setext heading held directly by a list item, later paragraphs included; or that the tool's independent markerLinesUnderWords reads as a line of empty-item markers under an item's words. Lines are counted once per text. Carets on each line: words-start at every candidate start of the words, which are the offset right after the line's leading quotes and blanks and the offset after each list marker or task box that follows, with the blanks and quotes after it; words-inside at the midpoint from the first and from the last candidate to the line's end; words-end before CR/LF. A caret that coincides with another on its line is pressed once; repeated input texts are pressed once and their entry ids kept.";
+  "A list item line is a physical line that GFM, through the checkout's pinned fromMarkdown and GFM extensions, reads as any list item's marker line, or as a line of a paragraph or setext heading held directly by a list item, later paragraphs included; or that the tool's independent markerLinesUnderWords reads as a line of empty-item markers under an item's words, in each text's LF form (CRLF and then each lone CR written as LF, as a textarea's value holds them). Lines are counted once per text. Carets on each line: words-start at every candidate start of the words, which are the offset right after the line's leading quotes and blanks and the offset after each list marker or task box that follows, with the blanks and quotes after it; words-inside at the midpoint from the first and from the last candidate to the line's end; words-end before the LF. A caret that coincides with another on its line is pressed once; repeated input texts are pressed once and their entry ids kept.";
 
 /** One list marker or task box that ends at a blank or the line's end, with the blanks and quotes after it. */
 const PREFIX_STEP = /^(?:[-+*]|[0-9]{1,9}[.)]|\[[ xX]\])(?=[ \t]|$)[ \t>]*/;
@@ -162,7 +206,7 @@ export function sampledCarets(text: string, parse: (text: string) => MdNode): Sa
   };
   const tree = parse(text);
   const lines = new Set<number>();
-  const atx = (node: MdNode) => node.type === "heading" && /^#{1,6}(?:[ \t]|\r?\n|$)/.test(text.slice(node.position?.start.offset));
+  const atx = (node: MdNode) => node.type === "heading" && /^#{1,6}(?:[ \t]|\n|$)/.test(text.slice(node.position?.start.offset));
   const visit = (node: MdNode) => {
     if (node.type === "listItem") {
       lines.add(lineOf(node.position?.start.offset));
@@ -181,8 +225,7 @@ export function sampledCarets(text: string, parse: (text: string) => MdNode): Sa
   }
   return [...lines].sort((a, b) => a - b).flatMap((line) => {
     const from = starts[line];
-    let end = line + 1 < starts.length ? starts[line + 1] - 1 : text.length;
-    if (end > from && text[end - 1] === "\r") end--;
+    const end = line + 1 < starts.length ? starts[line + 1] - 1 : text.length;
     const source = text.slice(from, end);
     // A continuation line's words can open with marker-like text (`  2. eggs` under `- Buy milk`), so
     // every container boundary is a candidate start; the first is right after the quotes and blanks.
@@ -207,6 +250,7 @@ export interface SampledSet {
   readonly texts: readonly { readonly id: string; readonly text: string }[];
   readonly carets: ReadonlyMap<string, readonly SampledCaret[]>;
   readonly repeats: ReadonlyMap<string, readonly string[]>;
+  readonly normalized: readonly Normalized[];
   readonly errors: readonly { readonly textId: string; readonly text: string; readonly error: string }[];
   readonly entries: { readonly audit: number; readonly generated: number; readonly reviewer: number; readonly distinct: number };
   readonly lines: number;
@@ -219,13 +263,21 @@ export function sampledSet(ts: typeof TypeScript, generated: readonly { id: stri
   const reviewer = reviewerInputs();
   const first = new Map<string, string>();
   const repeats = new Map<string, string[]>();
+  const normalized: Normalized[] = [...reviewer.inSetOne];
   const texts: { id: string; text: string }[] = [];
-  for (const { id, text } of [...audit.texts, ...generated.map((spec) => ({ id: `generated/${spec.id}`, text: spec.text })), ...reviewer.texts]) {
-    const kept = first.get(text);
+  const entries: CensusEntry[] = [
+    ...audit.texts.map(({ id, text }) => ({ from: id, id, text })),
+    ...generated.map((spec) => ({ from: `generated/${spec.id}`, id: `generated/${spec.id}`, text: spec.text })),
+    ...reviewer.texts,
+  ];
+  for (const { from, id, text: written } of entries) {
+    const text = lfText(written);
+    let kept = first.get(text);
     if (kept === undefined) {
-      first.set(text, id);
+      first.set(text, kept = id);
       texts.push({ id, text });
-    } else repeats.set(kept, [...(repeats.get(kept) ?? []), id]);
+    } else if (from !== kept) repeats.set(kept, [...(repeats.get(kept) ?? []), from]);
+    if (text !== written) normalized.push({ crs: crCount(written), from, to: kept });
   }
   const errors: { textId: string; text: string; error: string }[] = [];
   const carets = new Map<string, readonly SampledCaret[]>();
@@ -247,7 +299,7 @@ export function sampledSet(ts: typeof TypeScript, generated: readonly { id: stri
     };
   });
   return {
-    carets, entries: { audit: audit.texts.length, distinct: texts.length, generated: generated.length, reviewer: reviewer.texts.length }, errors, lines, plans, repeats,
+    carets, entries: { audit: audit.texts.length, distinct: texts.length, generated: generated.length, reviewer: reviewer.texts.length }, errors, lines, normalized, plans, repeats,
     reviewer: reviewer.source, source: audit.source, texts, total: next,
   };
 }

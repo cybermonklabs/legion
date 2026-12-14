@@ -409,15 +409,18 @@ async function census(args: Args) {
         total: frozen.corpus.sizes.carets,
       };
       sourcesOf = new Map(frozen.corpus.texts.map(({ id, sources }) => [id, sources.map(({ path }) => path)]));
-      corpus = { definition: frozen.corpus.definition, path: frozen.path, sha256: frozen.sha256, sizes: frozen.corpus.sizes, sources: frozen.corpus.sources, textsSha256: frozen.corpus.textsSha256 };
+      corpus = {
+        definition: frozen.corpus.definition, normalized: frozen.corpus.normalized, path: frozen.path, sha256: frozen.sha256, sizes: frozen.corpus.sizes,
+        sources: frozen.corpus.sources, textsSha256: frozen.corpus.textsSha256,
+      };
     } else if (args.set === "2") {
       const sampled = sampledSet(ts, generateTexts(), parse);
       generated = sampled.texts;
       set = sampled;
       coverageErrors.push(...sampled.errors.map((each) => `list item lines could not be read: ${JSON.stringify(each)}`));
       corpus = {
-        audit: sampled.source, definition: SAMPLED_LINES, entries: sampled.entries, lines: sampled.lines, repeats: Object.fromEntries(sampled.repeats),
-        reviewer: sampled.reviewer, texts: sampled.plans.length,
+        audit: sampled.source, definition: SAMPLED_LINES, entries: sampled.entries, lines: sampled.lines, normalized: sampled.normalized,
+        repeats: Object.fromEntries(sampled.repeats), reviewer: sampled.reviewer, texts: sampled.plans.length,
       };
     } else {
       generated = generateTexts();
