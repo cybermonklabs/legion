@@ -293,8 +293,13 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * `AskApprovalApproved.carries_version` follows the same rule: the server always writes the
  * review's carried version or null, while requests and retained events from older builds may
  * omit it.
+ *
+ * `MessageDelivery.held_reason` and `MessageDelivery.held_at` are the attempt's held report and
+ * when it was made. The server writes both on every attempt it answers, null where the attempt is
+ * not held, so the document requires them; the bus reads them as optional, because a Dispatch
+ * older than held reports sends neither, and a reader of its answers must still parse them.
  */
-const TOLERATED_ABSENCES = 27;
+const TOLERATED_ABSENCES = 29;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the
