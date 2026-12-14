@@ -13,7 +13,7 @@ import (
 const removalTimelineQuery = `query MergeBotRemoval($owner:String!,$repo:String!,$number:Int!,$after:String){
  repository(owner:$owner,name:$repo){pullRequest(number:$number){
   timelineItems(first:100,after:$after,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){
-   nodes{__typename ... on RemovedFromMergeQueueEvent{id createdAt reason beforeCommit{oid}}}
+   nodes{__typename ... on RemovedFromMergeQueueEvent{id createdAt reason beforeCommit{oid} actor{login}}}
    pageInfo{hasNextPage endCursor}
   }
  }}
@@ -27,6 +27,18 @@ type removalTimelineEvent struct {
 	BeforeCommit *struct {
 		OID string `json:"oid"`
 	} `json:"beforeCommit"`
+	// Actor is who removed the entry; GitHub names none for a deleted account.
+	Actor *struct {
+		Login string `json:"login"`
+	} `json:"actor"`
+}
+
+// actor is the login of the event's actor, "" where the timeline names none.
+func (e removalTimelineEvent) actor() string {
+	if e.Actor == nil {
+		return ""
+	}
+	return e.Actor.Login
 }
 
 type removalTimelinePage struct {
@@ -124,7 +136,7 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 			return fmt.Errorf("removal timeline of %s#%d has an unread event", repo, number)
 		}
 		matches++
-		event = mergebot.RemovalEvent{At: node.CreatedAt.UTC()}
+		event = mergebot.RemovalEvent{At: node.CreatedAt.UTC(), Actor: node.actor()}
 		if node.Reason != nil {
 			event.Reason = *node.Reason
 		}
@@ -170,7 +182,7 @@ func (r Reads) QueueRemovalObservation(ctx context.Context, repo string, number 
 			return fmt.Errorf("removal reason of %s#%d is unread", repo, number)
 		}
 		matches++
-		event = mergebot.RemovalEvent{At: node.CreatedAt.UTC(), Reason: *node.Reason}
+		event = mergebot.RemovalEvent{At: node.CreatedAt.UTC(), Reason: *node.Reason, Actor: node.actor()}
 		return nil
 	})
 	if err != nil {

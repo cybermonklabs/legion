@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -155,6 +156,31 @@ func (s *Store) RecordQueueRemoval(ctx context.Context, repo string, number int,
 		on conflict(repo,staging,number,head,action) do update set reason=excluded.reason
 		where merge_bot_queue_actions.reason=excluded.reason and merge_bot_queue_actions.confirmed_at=excluded.confirmed_at
 		returning id`, repo, number, head, reason, at).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// RecordObservedRemoval journals a removal the bot did not make of staging's confirmed entry of
+// number at head, a manual one included, as a removed row with GitHub's reason and event time and
+// the actor its timeline names: the rollback's dequeue of that entry was overtaken.
+func (s *Store) RecordObservedRemoval(ctx context.Context, repo string, staging uuid.UUID, number int, head, reason, actor string, at time.Time) (bool, error) {
+	if repo == "" || number <= 0 || head == "" || reason == "" || actor == "" || at.IsZero() {
+		return false, errors.New("an observed removal needs a repository, head, reason, actor and event time")
+	}
+	response, err := json.Marshal(map[string]string{"actor": actor})
+	if err != nil {
+		return false, err
+	}
+	var id int64
+	err = s.pool.QueryRow(ctx, `insert into merge_bot_queue_actions(repo,staging,number,head,action,reason,intended_at,confirmed_at,response)
+		select e.repo,e.staging,e.number,e.head,'removed',$5,$6,$6,$7::jsonb
+		from merge_bot_queue_actions e
+		where e.repo=$1 and e.staging=$2 and e.number=$3 and e.head=$4 and e.action='enqueue' and e.confirmed_at is not null
+		on conflict(repo,staging,number,head,action) do update set reason=excluded.reason
+		where merge_bot_queue_actions.reason=excluded.reason and merge_bot_queue_actions.confirmed_at=excluded.confirmed_at
+		returning id`, repo, staging, number, head, reason, at, string(response)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -147,3 +147,29 @@ func TestBothRemovalSelectorsWalkTheTimelineAlike(t *testing.T) {
 		})
 	}
 }
+
+// A removal after an intent names the login of the actor GitHub's timeline gives it, and none
+// where the timeline names no actor (a deleted account).
+func TestQueueRemovalObservationNamesItsActor(t *testing.T) {
+	for _, tc := range []struct{ actor, want string }{
+		{`{"login":"alice"}`, "alice"},
+		{`null`, ""},
+	} {
+		t.Run(tc.actor, func(t *testing.T) {
+			t.Parallel()
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"__typename":"RemovedFromMergeQueueEvent","id":"R1","createdAt":"2026-12-04T19:16:03Z","reason":"MANUAL","actor":%s}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}`, tc.actor)
+			})
+			reader, ok := any(mergebotgithub.New(client)).(interface {
+				QueueRemovalObservation(context.Context, string, int, time.Time) (mergebot.RemovalEvent, bool, error)
+			})
+			if !ok {
+				t.Fatal("queue removal observation is unavailable")
+			}
+			removal, found, err := reader.QueueRemovalObservation(t.Context(), repo, 7, time.Date(2026, 12, 4, 19, 0, 0, 0, time.UTC))
+			if err != nil || !found || removal.Actor != tc.want || removal.Reason != "MANUAL" {
+				t.Fatalf("removal=%+v found=%t err=%v, want reason MANUAL by %q", removal, found, err, tc.want)
+			}
+		})
+	}
+}

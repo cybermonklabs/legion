@@ -442,18 +442,24 @@ func TestMergeBotLandingSettlesAPendingDequeueFromItsTimeline(t *testing.T) {
 	}
 }
 
-// A pending dequeue whose entry GitHub then merged, or removed itself, is settled from GitHub's
-// state, so the failed landing ends instead of holding every later landing of the repository. A
-// manual removal by another actor proves nothing, and the landing stays in flight.
+// A pending dequeue whose entry GitHub then merged, or anyone removed, is settled from GitHub's
+// state, so the failed landing ends instead of holding every later landing of the repository: the
+// rollback wants the entry out of the queue, whoever took it out. A removal the bot did not make
+// is journalled with the actor GitHub's timeline names, or unknown, and a manual one leaves the
+// bot's dequeue unconfirmed, so the writer check still sees a removal the bot did not make. Only
+// a timeline that shows no removal at all keeps the landing in flight.
 func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 	for _, tc := range []struct {
-		name, reason, receipt string
-		refused, merged       bool
-		ended                 bool
+		name, reason, actor, receipt, journalled string
+		refused, merged, unrecorded              bool
+		ended                                    bool
 	}{
 		{name: "merged after an unconfirmed dequeue", merged: true, receipt: `{"observed": "merged"}`, ended: true},
-		{name: "removed by GitHub after a refused dequeue", refused: true, reason: "FAILED_CHECKS", receipt: `{"reason": "FAILED_CHECKS", "observed": "removed"}`, ended: true},
-		{name: "removed by hand after a refused dequeue", refused: true, reason: "MANUAL"},
+		{name: "removed by GitHub after a refused dequeue", refused: true, reason: "FAILED_CHECKS", actor: "github-merge-queue", journalled: "github-merge-queue",
+			receipt: `{"reason": "FAILED_CHECKS", "observed": "removed"}`, ended: true},
+		{name: "removed by a person after a refused dequeue", refused: true, reason: "MANUAL", actor: "alice", journalled: "alice", ended: true},
+		{name: "removed by an actor the timeline cannot name after a lost dequeue", reason: "MANUAL", journalled: "unknown", ended: true},
+		{name: "gone with no removal on the timeline", refused: true, unrecorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, read, writes := newLandingRig(t)
@@ -468,12 +474,13 @@ func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 				t.Fatalf("unfinished dequeue setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
 			}
 			read.queue = nil
-			if tc.merged {
+			switch {
+			case tc.merged:
 				p := read.pull[1]
 				p.Merged, p.Closed = true, true
 				read.pull[1] = p
-			} else {
-				read.removals[1] = mergebot.RemovalEvent{Reason: tc.reason, At: recordEvent(t, read, 1, mergebot.QueueEvent{})}
+			case !tc.unrecorded:
+				read.removals[1] = mergebot.RemovalEvent{Reason: tc.reason, Actor: tc.actor, At: recordEvent(t, read, 1, mergebot.QueueEvent{})}
 			}
 			r.step(t)
 			got := r.first(t)
@@ -493,12 +500,30 @@ func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 			} else if tc.receipt != "" {
 				t.Fatalf("dequeue unconfirmed, want receipt %s", tc.receipt)
 			}
-			var removed int
-			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and number=1 and action='removed' and reason=$2`, stagingRepo, tc.reason).Scan(&removed); err != nil {
+			var actors []string
+			rows, err := r.p.Query(t.Context(), `select coalesce(response->>'actor','') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed' and reason=$2`, stagingRepo, tc.reason)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if want := map[bool]int{true: 1, false: 0}[tc.ended && !tc.merged]; removed != want {
-				t.Fatalf("journal holds %d removed rows of reason %q, want %d", removed, tc.reason, want)
+			for rows.Next() {
+				var actor string
+				if err := rows.Scan(&actor); err != nil {
+					t.Fatal(err)
+				}
+				actors = append(actors, actor)
+			}
+			if rows.Err() != nil {
+				t.Fatal(rows.Err())
+			}
+			if want := tc.journalled; (want == "" && len(actors) != 0) || (want != "" && (len(actors) != 1 || actors[0] != want)) {
+				t.Fatalf("journal holds removed rows of reason %q by %q, want one by %q", tc.reason, actors, want)
+			}
+			if tc.journalled != "" {
+				for _, want := range []string{"repo=" + stagingRepo, "staging=" + got.ID.String(), "number=1", "actor=" + tc.journalled} {
+					if !strings.Contains(r.logs.String(), want) {
+						t.Fatalf("no warning names %s: %s", want, r.logs.String())
+					}
+				}
 			}
 		})
 	}

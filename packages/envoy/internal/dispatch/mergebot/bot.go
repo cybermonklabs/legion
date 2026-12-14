@@ -45,11 +45,13 @@ type PullRequestState struct {
 	MergedAt time.Time
 }
 
-// RemovalEvent is GitHub's authoritative queue-removal reason and time. Its
-// clock is shared with Actions completion times, not database queue snapshots.
+// RemovalEvent is GitHub's authoritative queue-removal reason and time, and the login of the
+// actor its timeline names ("" where it names none). Its clock is shared with Actions completion
+// times, not database queue snapshots.
 type RemovalEvent struct {
 	Reason string
 	At     time.Time
+	Actor  string
 }
 
 // FailedJob keeps a job's evidence and classification together. A nil TargetsFile

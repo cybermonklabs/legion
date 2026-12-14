@@ -366,6 +366,11 @@ lease, it rereads the tested heads, readiness and linked issue gates before the 
 again before each later entry. It records an enqueue intent before sending and records GitHub's
 answer afterward. A changed head, a refusal, or an unexpected queue position stops the staging;
 the bot records the reason and removes its confirmed entries through journalled dequeues.
+A dequeue whose answer is lost or refused settles from GitHub's state once the entry has left the
+queue: through the App's own removal, a merge, or one removal by anyone else after the intent. The
+bot journals such a removal with the actor the timeline names (`unknown` where it names none) and
+logs a warning naming the repository, staging and pull request. A manual removal leaves the bot's
+dequeue unconfirmed, so the `writer` check still reports a removal the bot did not make.
 
 After a lost answer, a full pull-request timeline distinguishes an accepted write from one that
 was not sent. Only GitHub's turning a write down unapplied (`UNPROCESSABLE`, `NOT_FOUND` or

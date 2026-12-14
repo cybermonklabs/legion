@@ -35,6 +35,7 @@ type QueueStore interface {
 	ConfirmQueueActionAt(context.Context, int64, string, time.Time) error
 	RefuseQueueAction(context.Context, int64, string) error
 	RecordQueueRemoval(context.Context, string, int, string, string, time.Time) (bool, error)
+	RecordObservedRemoval(ctx context.Context, repo string, staging uuid.UUID, number int, head, reason, actor string, at time.Time) (bool, error)
 	HeadChecksReady(context.Context, string, uuid.UUID) (bool, error)
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error
