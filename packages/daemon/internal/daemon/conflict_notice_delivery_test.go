@@ -108,7 +108,8 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	publisher.holdBy(func() string { return machine.Claim().Session })
 	drainAt(t, runner, 4*time.Minute, "the reviewer owns the conflicting head")
 	_, delivered := publisher.snapshot()
-	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
+	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base}) +
+		machine.Claim().ReviewContract()
 	var topics []string
 	for _, message := range delivered {
 		if message.message == want {

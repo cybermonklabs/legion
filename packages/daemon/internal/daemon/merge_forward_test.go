@@ -188,16 +188,21 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	t.Run("a queued review is told to the reviewer", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
-		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
+		token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
 		review := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: "sha-1", Landed: "sha-2",
 			Base: "main", Phase: phase.Testing, PullRequest: 86}
 		reviewer := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer))
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", review, time.Now().Add(-time.Minute)))
 
 		drainAt(t, runner, 0, "the row's attempt")
+		machine, ok := sup.Machine(token)
+		if !ok {
+			t.Fatal("the reviewer has no claim")
+		}
+		want := review.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) + machine.Claim().ReviewContract()
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
-			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != want {
+			t.Fatalf("delivered %+v, want the review once to %s, ending with the reviewer's contract", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
 			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)

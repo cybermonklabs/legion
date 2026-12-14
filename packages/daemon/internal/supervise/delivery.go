@@ -633,23 +633,15 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		if !relaunch && !d.RoundNamed {
 			text += reviewround.Sentences("", 0)
 		}
-		var head string
-		if reviewround.IsHead(c.ReviewLaunchHead) {
-			head = c.ReviewLaunchHead
-		}
-		var recorded string
-		if head != "" {
-			recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
-		}
 		if relaunch {
-			text += reviewround.Contract(c.Session, head, c.GivenEntry) + recorded
+			text += c.ReviewContract()
 		} else {
 			body, footer, _ := reviewround.Split(text)
 			entry := reviewround.Entry(footer)
 			if entry == 0 {
 				entry = c.GivenEntry
 			}
-			text = body + reviewround.Contract(c.Session, head, entry) + recorded + footer
+			text = body + c.reviewContract(entry) + footer
 		}
 	}
 	if c.Role == claim.RoleMerger && !relaunch && (d.Phase == phase.Merging || d.Phase == "") {
@@ -685,6 +677,26 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	return d.StartAt.note() + prefix + text, carried
 }
+
+// reviewContract is what each prompt of a reviewer carries before its closing sentences: the rules
+// of a deciding round with the Legion footer filled in with the claim's session, the head its
+// process was launched at and entry (reviewround.Contract), then that head's line where it is a
+// full commit ID.
+func (c Claim) reviewContract(entry int64) string {
+	var head, recorded string
+	if reviewround.IsHead(c.ReviewLaunchHead) {
+		head = c.ReviewLaunchHead
+		recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
+	}
+	return reviewround.Contract(c.Session, head, entry) + recorded
+}
+
+// ReviewContract is reviewContract filled in with the newest entry the claim was given. The
+// relaunch's record ends with it (message), and so does each message the daemon holds for a
+// reviewer outside its tasks (internal/daemon's deliverHeld): a reviewer down while its head moved
+// (a suspension, a release, a pause) can be started again at the new head with no task and no
+// record, and that message is then the first word its process reads of the footer for that head.
+func (c Claim) ReviewContract() string { return c.reviewContract(c.GivenEntry) }
 
 // MergingTask is task as a merger is sent it while it merges (message): followed by its completion
 // before each merge or enqueue, whose receipt the daemon keeps (record.MarkMergerCompletion), and

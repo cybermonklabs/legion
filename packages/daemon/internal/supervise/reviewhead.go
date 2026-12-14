@@ -141,6 +141,27 @@ func (m *Machine) reviewTurnEnded(ctx context.Context) {
 	}
 }
 
+// leftReviewHead is whether the let-go of a reviewer holding no task, for cause, leaves a process
+// launched at a head the record no longer holds: the relaunch raised for the record's head
+// (endReviewHead), or any other end once the record has moved on, a death among them. The next
+// process is launched at the record's head and handed no task, so the record of this end, which
+// its ready hands it (queueRelaunch), is what carries the footer of that head (Delivery.message);
+// without it the reviewer's newest footer names the old head. A record that does not answer is
+// read as no move. The caller holds mu.
+func (m *Machine) leftReviewHead(ctx context.Context, cause string) bool {
+	if m.claim.Role != claim.RoleReviewer || HoldsTask(m.claim.Pending) {
+		return false
+	}
+	if cause == endReviewHead {
+		return true
+	}
+	if m.deps.ReviewHead == nil {
+		return false
+	}
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue)
+	return err == nil && head != "" && !m.launchedAt(head)
+}
+
 // ReviewHeadHolds is reviewHeadHolds for a message the daemon holds for a reviewer outside its
 // tasks (internal/daemon's deliverHeld: a merge forward's hold or landed message): such a message
 // reaches the reviewer's session through Envoy, not through a send of this machine, and is

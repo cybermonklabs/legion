@@ -3,7 +3,7 @@ body: |-
   Role prompts use whole-file composition and task-thread decisions.
   Review guidance avoids unchanged rounds, keeps delivery scope finite and preserves useful parallel work.
   A new root architect's start task asks for the work divided into tasks or necessary independent children, and for each child's release once its work is ready.
-  Each task the reviewer is sent carries the rules of a deciding round and its Legion footer filled in with its session, head and entry, and each task of a merger in merging its completion before a merge, so a repository role file in `mode: replace` no longer drops them; the refusal of an implementer's completion with no pull request names the empty commit a root with no code of its own needs.
+  Each task the reviewer is sent, and each message the daemon holds for it, carries the rules of a deciding round and its Legion footer filled in with its session, head and entry, and each task of a merger of merging or of no phase its completion before a merge, so a repository role file in `mode: replace` no longer drops them; a reviewer started again at another head with no task is told that head's footer; the refusal of an implementer's completion with no pull request names the empty commit a root with no code of its own needs.
 time: 2026-12-13T01:53:47Z
 custom:
   Issue: pr9118

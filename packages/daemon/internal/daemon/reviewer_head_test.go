@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -176,12 +177,15 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 // the one its record holds, the row publishes nothing and waits, the reviewer is started again at
 // the record's head, and the row publishes once that process is ready. The reviewer here is
 // re-adopted from a row that records no launch head, as an earlier release's launch leaves it
-// (supervise.Claim.ReviewLaunchHead), so it is started again too.
+// (supervise.Claim.ReviewLaunchHead), so it is started again too. The message it is told ends with
+// the rules of a deciding round and the footer of the head the new process reads, since it comes
+// back with no task to carry them.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
+	const before, landed = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	publisher := &holderPublisher{}
 	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
-	recorded := &pullRequestHead{head: "sha-2"}
+	recorded := &pullRequestHead{head: landed}
 	sup.deps.ReviewHead = recorded.read
 	sup.deps.Specs = headSpecs{recorded: recorded}
 	rt := sup.deps.Runtime.(*fake.Runtime)
@@ -197,12 +201,12 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	}
 	conns.Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+	payload := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: before, Landed: landed,
 		Base: "main", Phase: phase.Reviewing, PullRequest: 86}
 	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
 	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the merge-forward landed message of LEGION-208",
-		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
+		message: "read what changed since " + before + " and go on at " + landed, attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered"}
 	attempt := func() error {
 		t.Helper()
@@ -211,14 +215,14 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 		return err
 	}
 	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the first attempt = %v, want a wait for the reviewer at sha-2", err)
+		t.Fatalf("the first attempt = %v, want a wait for the reviewer at %s", err, landed)
 	}
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
 		t.Fatalf("the first attempt published %d times to the reviewer at an unknown head, want none", attempts)
 	}
 	resumes := rt.CallsOf("Resume")
-	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != "sha-2" {
-		t.Fatalf("the reviewer was resumed %+v, want once, at sha-2", resumes)
+	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != landed {
+		t.Fatalf("the reviewer was resumed %+v, want once, at %s", resumes, landed)
 	}
 	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the attempt while the reviewer launches = %v, want a wait", err)
@@ -235,10 +239,11 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	}
 	machine.Wait()
 	if err := attempt(); err != nil {
-		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
+		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published", landed, err)
 	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
-		t.Fatalf("delivered %+v, want the message once", delivered)
+	want := held.message + reviewround.Contract(live.Session, landed, live.GivenEntry) + "\n\n" + reviewround.LaunchHeadLabel + ": " + landed + "."
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != want {
+		t.Fatalf("delivered %+v, want once %q: the message, then the contract filled in for the reviewer's session and %s", delivered, want, landed)
 	}
 	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))

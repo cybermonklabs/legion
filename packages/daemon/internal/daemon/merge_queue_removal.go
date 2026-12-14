@@ -218,7 +218,10 @@ type heldMessage struct {
 // session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
 // nothing by a process launched for a head other than the one its record holds now: the row waits
 // while its machine starts it again, on its session, for the record's head
-// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
+// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The message it is then told ends with the
+// rules of a deciding round and the footer of that process's head (supervise's
+// Claim.ReviewContract), since a reviewer down while the head moved comes back with no task to
+// carry them. The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
 // prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
 // advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
@@ -290,12 +293,14 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
 		return nil
 	}
+	message := m.message
 	if m.role == claim.RoleReviewer {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}
+		message += r.supervisedClaim(m.token).ReviewContract()
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
+	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxKey(row.ID))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
