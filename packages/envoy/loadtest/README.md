@@ -6359,31 +6359,55 @@ as for every other site. The proxy pauses only while the holder takes its lock, 
 8 s; it does not extend Dispatch's 5 s listener-call window.
 
 Five more delivery sites drive the writers of a comment list's rows that took no owner lock and,
-at `cceaaed0`, waited at their commit for the list's watermark row (`comment_watermarks`, raised by
+at the base, waited at their commit for the list's watermark row (`comment_watermarks`, raised by
 the deferred watermark triggers) inside their transaction; the head takes the list owner's lock
 before `BEGIN` (`writeHoldingCommentOwners`). Each holder (`watermark-row`) holds, in one
 transaction, the issue's owner lock and then its watermark row `for update`, so the base's writer
 runs its update and waits on the row at its commit, and the head's queues on `owner_lock_hold`
-outside any transaction and writes after the release in another virtualtransaction; a waiter on the
-row pairs with its captured write of the row, a waiter on the owner key with its write under it.
+outside any transaction and writes after the release in another virtualtransaction. Each wait
+pairs by the backend that waited, never by the first later write of the issue: a wait on the row
+with that backend's write of the row and, in the same transaction, of the site's own delivery
+attempt (its comment and target, from the row capture's `comment_deliveries` rows); a wait on the
+owner key with that backend's write of the delivery, or, where it wrote none, with the one other
+backend's (a try begun again on another connection). A request with no such write, or whose
+delivery two other backends wrote, another backend's write of the delivery before the waiting
+call's own, or an intended writer seen reaching the site with no pair leaves the drive without a
+verdict.
 `delivery-resolution` holds a mention's Retry at its lookup of the session
 (`GET /v1/registry/<session>`), after its claim, so `recordCommentDeliveryResolution` is the first
 write to reach the hold; it completes once the Retry's attempt records its session.
 `mention-role-wait` holds the Retry's `POST /v1/messages/send` and answers it as the listener
 answers a marked send that kept nothing (404, `role_not_kept`), so `awaitMentionRoleHolder` gives
-the claim back; it completes once that attempt is pending and unclaimed. Three sites hold a lane
-of the mention sender: a first comment's send stays at the proxy until the site ends, and a second
-comment mentioning the same session queues behind it, claimed. `mention-claim-refresh` waits for
-the sender's refresh of that claim, every 20 s (`refreshMentionClaims`), and completes once the
-claim was written after the hold. `mention-claim-release` stops the auxiliary server: its drain
-gives back the claim of the send it never started (`releaseMentionClaims`) under a 5 s bound of
-its own (`mentionReleaseTimeout`), so its hold drive completes with the claim kept and its second
-drive, released 2 s after the wait is seen, with the claim given back. `mention-queued-claim`
-writes the second comment under an `Idempotency-Key`, stops the auxiliary server so its drain
-leaves that attempt owed, boots it again, and sends the keyed repeat (`replayComment`,
-`claimQueuedMention`); it completes once the attempt is claimed after the hold, or sent. Until the
-diagnostic measures them, each takes the measured time of the drive most like it in the schedule
-(`timedLike`) and stays missing for a counted run.
+the claim back; it completes once that attempt is pending and unclaimed. Three sites park a
+mention's send behind an earlier comment's event that nothing publishes. The copy rule waits only
+in a process whose outbox publishes (`Deps.OutboxPublishes`, on beside NATS), so the auxiliary
+server runs with NATS; the recipe holds the outbox's publisher hold (`dispatch-outbox`, a
+`duty_holds` row, taken while that server is stopped and renewed every second for 6 s, each one
+statement with no transaction open), so the server's outbox stands by, and the intake server is
+stopped and kept out of the site's wave. A renewal or the release that finds the row gone,
+another's or lapsed fails the site, and the record keeps the hold's span and renewals. The send
+makes no try and writes nothing, so the attempt's only writers are the sender's refresh, its
+drain's release, a keyed repeat's claim and, once the attempt is owed, the delivery sweep's; setup
+checks the attempt is claimed, the copy rule is read again (its pattern a PostgreSQL ARE, `\m` for
+a word's start) and no send reaches the listener, which a gate watches until the publisher hold is
+given back. Only a backend blocked in the intended writer's own statement, or in the owner's hold
+while it asks for the issue's owner key, is the reach that starts the 8 s hold.
+`mention-claim-refresh` waits for the sender's refresh of that claim, every 20 s
+(`refreshMentionClaims`), and completes once the claim was written after the hold.
+`mention-claim-release` stops the auxiliary server: a parked lane has no goroutine, so its drain
+gives back the claim at once (`releaseMentionClaims`) under a 5 s bound of its own
+(`mentionReleaseTimeout`), and its hold drive completes with the claim kept and its second drive,
+released 2 s after the wait is seen, with the claim given back. `mention-queued-claim` writes the
+parked comment under an `Idempotency-Key`, stops the auxiliary server so its drain leaves that
+attempt owed, boots it again, and sends the keyed repeat to the server serving when it is sent
+(`replayComment`, `claimQueuedMention`); it completes once the attempt is claimed after the hold.
+The delivery sweep claims and resolves an owed attempt as the repeat does once it is past the claim
+lapse (`created_at` plus `DeliveryClaimLapse`, 60 s, or the run's `dispatch.delivery_claim_lapse`)
+and unclaimed, so this site has a verdict only where its writer reached the site while the repeat
+was in flight, and that reach and every captured write of the delivery came at least 5 s before
+the attempt's lapse, on the database's clock; another backend's write never pairs with its wait.
+Until the diagnostic measures them, each takes the measured time of the drive most like it in the
+schedule (`timedLike`) and stays missing for a counted run.
 
 Three more sites exercise an ask's Rewrite on the auxiliary Dispatch: starting the rewrite,
 applying it, and recording a failed rewrite. The auxiliary process enables the existing
