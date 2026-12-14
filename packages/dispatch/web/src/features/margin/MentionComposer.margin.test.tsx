@@ -944,7 +944,7 @@ test("a Retry pressed while the document is still binding leaves one written mar
 
 // The reader is on no document at all - a page that registers no bridge - so nothing can be
 // read about their words from here. The wait ends with the refusal they can act on: opening
-// the document the draft belongs to (dispatch://INFRA-727).
+// the document the draft belongs to.
 test("a refusal no document binds for ends at the wait's bound, telling the reader to open that document", async () => {
   const bindMs = 247;
   setPeriodForTests("bridgeBindWait", bindMs);

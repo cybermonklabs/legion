@@ -43,8 +43,6 @@ export interface SectionHold {
 /**
  * Holds `column` at its section until its drawing settles, the limit passes, the reader presses,
  * scrolls, touches or types in it, or the hold is released.
- *
- * `limitMs` and `quietMs` default to the `columnLimit` and `columnQuiet` periods.
  */
 export function holdSection(
   column: HTMLElement,

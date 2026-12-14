@@ -70,7 +70,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
@@ -223,8 +223,6 @@ beforeAll(async () => {
 beforeEach(() => {
   // Even after subtracting elapsed time, a background refresh should wait past the row.
   setPeriodForTests("minRefetchInterval", 3_600_000);
-  // Held writes in the real-clock rows do not need to reach the store's late state.
-  setPeriodForTests("sendDeadline", 60 * 60_000);
 });
 
 async function refreshBlocks(queryClient: QueryClient, event: DispatchEvent): Promise<void> {
@@ -562,7 +560,6 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
     await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
     await user.paste("CORE-9");
     jest.useFakeTimers();
-    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     const held = userOnFakeClock();
     await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
     await stopTheLateWrite(queryClient);
@@ -5945,7 +5942,6 @@ test("a stopped repository pick offers its Retry while the issue is open, and sa
     await user.click(await screen.findByRole("combobox", { name: repoControlName("CORE-1") }));
     await user.paste("acme/web");
     jest.useFakeTimers();
-    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     await userOnFakeClock().keyboard("{Enter}");
     await stopTheLateWrite(queryClient);
     const row = detailsRow(PROPERTY_LABELS.repository);
@@ -6996,7 +6992,6 @@ test("a stopped parent save says it can be saved anew while the issue is open, a
     await user.click(await screen.findByLabelText(PROPERTY_LABELS.parent));
     await user.paste("CORE-9");
     jest.useFakeTimers();
-    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
     await stopTheLateWrite(queryClient);
     const line = () =>
@@ -7086,7 +7081,6 @@ test("a route save the reader stopped says in its row that it may have been save
     await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
     await user.paste(route);
     jest.useFakeTimers();
-    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
     await stopTheLateWrite(queryClient);
     expect(within(rowAt("route")).getByRole("alert").textContent).toBe(

@@ -19,7 +19,7 @@ import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { definePeriod, setPeriodForTests } from "../../lib/periods";
+import { definePeriod } from "../../lib/periods";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import type { TextExtent } from "./code-ranges";
@@ -332,12 +332,6 @@ export function setParseWorkerFactory(factory: ParseWorkerFactory | undefined): 
   parseQueue.clear(parseOnThePage);
   answers.clear();
   createParseWorker = factory;
-}
-
-/** Overrides the time the worker may hold one body until the test ends. With no argument,
- *  leaves the deadline alone. */
-export function setParseDeadline(limitMs?: number): void {
-  if (limitMs !== undefined) setPeriodForTests(parseDeadline.periodName, limitMs);
 }
 
 /** What a caller of `renderWithEngine` wants beyond the rendering itself. */

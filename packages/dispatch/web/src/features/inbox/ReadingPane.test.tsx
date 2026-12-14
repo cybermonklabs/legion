@@ -1373,8 +1373,9 @@ test("a same-tick double click on Approve sends only one answer", async () => {
 // The approval's documents read their versions some hundreds of milliseconds after the pane
 // draws, once their own reads answer. A row that runs that long, as each row does on a loaded
 // machine, must answer those reads: "a same-tick double click on Approve sends only one answer"
-// sent GET /api/v1/artifacts/artifact-1/versions/4 unanswered on a slow machine. This row moves
-// the clock on until that read is made and every read has settled, as a slow machine does.
+// sends GET /api/v1/artifacts/artifact-1/versions/4 unanswered when the machine is slow. This
+// row moves the clock on until that read is made and every read has settled, as a slow machine
+// does.
 test("an approval pane's document reads ask nothing the test does not answer", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);

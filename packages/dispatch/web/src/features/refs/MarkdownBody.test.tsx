@@ -21,7 +21,7 @@ import { setPeriodForTests } from "../../lib/periods";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
-import { setParseDeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { warmMarkdownRenderer } from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import {
   flushTasks,
@@ -2864,7 +2864,7 @@ describe("A long body parsed in the worker", () => {
   // the page parsed nothing.
   test("parses nothing on the page when the deadline passes for a body its reader left", async () => {
     const worker = installFakeParseWorker();
-    setParseDeadline(workerDeadlineMs);
+    setPeriodForTests("parseDeadline", workerDeadlineMs);
     const markdown = longBody("A body left with the worker");
     await onFakeClock(async () => {
       const left = render(<MarkdownBody markdown={markdown} />);

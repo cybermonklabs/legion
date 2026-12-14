@@ -4100,10 +4100,8 @@ async function labelGrid(
   const fit = ({ shown, count, place, boxRow }: LabelGridLine) =>
     JSON.stringify([shown, count, place, boxRow]);
   const failures: string[] = [];
-  const kinds = new Map<string, number>();
   // The depth drive already notifies the box after the fit's draw.
   const ownMoves = drive === "stub" ? [true, false] : [true];
-  let states = 0;
   const freshFits = new Map<number, LabelGridLine>();
   for (const room of labelGridRooms) {
     freshFits.set(
@@ -4115,11 +4113,9 @@ async function labelGrid(
     for (const [after, fresh] of freshFits) {
       if (before === after) continue;
       for (const ownMove of ownMoves) {
-        states += 1;
         const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
           await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
         const fail = (kind: string) => {
-          kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
           const variant = ownMove ? "" : " (no own-move notification)";
           failures.push(
             `${drive} | ${kind} | ${name} ${before}->${after}${variant}, ${narrowWhenDrawn} px drawn-only narrowing | read ${labelGridBrief(read)}; changed ${labelGridBrief(changed)}; between ${labelGridBrief(between)}; settled ${labelGridBrief(settled)}; fresh ${labelGridBrief(fresh)}; readings ${afterReading}/${settledAt}/${final}`
@@ -4156,7 +4152,7 @@ async function labelGrid(
       }
     }
   }
-  return { states, failures, kinds };
+  return failures;
 }
 
 // Split the starting widths across rows so each row fits the command's guard under load.
@@ -4173,16 +4169,13 @@ for (const drive of ["stub", "depth"] as const) {
     for (const [name, labels] of Object.entries(labelGridSets)) {
       for (const beforeRooms of labelGridBeforeRooms) {
         test(`the ${drive} label grid fits ${name} with ${narrowWhenDrawn} px drawn-only narrowing from ${beforeRooms.join(", ")} px`, async () => {
-          const { states, failures, kinds } = await labelGrid(
+          const failures = await labelGrid(
             headerClient(),
             drive,
             name,
             labels,
             narrowWhenDrawn,
             beforeRooms
-          );
-          console.log(
-            `GRID ${drive} ${name} ${narrowWhenDrawn} px from ${beforeRooms.join(", ")} px: ${states} states, ${failures.length} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
           );
           expect(
             failures.length,

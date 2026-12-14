@@ -213,10 +213,6 @@ function readVisualInventory(): VisualInventorySnapshot {
   return JSON.parse(run.stdout.toString("utf8")) as VisualInventorySnapshot;
 }
 
-// ---------------------------------------------------------------------------------------------
-// H1: every captured key is classified and every named holder exists
-// ---------------------------------------------------------------------------------------------
-
 test("classifies every key of the deleted table and names a holder that exists", async () => {
   const rawKeys = readFileSync(keysFilePath, "utf8")
     .split(/\r?\n/)
@@ -306,9 +302,7 @@ test("classifies every key of the deleted table and names a holder that exists",
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// H2: every `colour` entry draws its named constant (on each side of NoTooltips where two exist)
-// ---------------------------------------------------------------------------------------------
+// Every `colour` entry draws its named constant (on each side of NoTooltips where two exist).
 
 const source: ArchitectureSource = {
   branch: "main",
@@ -511,10 +505,6 @@ test("draws the named colour of each `colour` entry", async () => {
   answerStatesRequests(LISTENER);
 
   for (const surface of ["outside", "inside"] as const) {
-    // 1. Core shared controls (ApprovalSteps, AssigneeControl, PriorityControl, ClaimChip,
-    //    IssueComponentsLine, IssueLabels, IssuePriorityLine, AgentName, RouteReach, GitHubLink,
-    //    Pill/LabelPill/StatusPill, CopyButton, PinButton, RefusableButton, ConnectionDot,
-    //    MultiSelect, ApprovalChip pills).
     const view = drawSeeded(
       <>
         <div data-case="approval steps">
@@ -752,7 +742,6 @@ test("draws the named colour of each `colour` entry", async () => {
       expect(unknownAgent.container.querySelector('[data-agent-state="unknown"]')).not.toBeNull();
       await settleReads();
 
-      // ApprovalSteps
       const steps = within(caseOf(root, "approval steps"));
       await verify(
         "ApprovalSteps chip",
@@ -775,7 +764,6 @@ test("draws the named colour of each `colour` entry", async () => {
         steps.getByRole("button", { name: "Request changes" })
       );
 
-      // approvalPillClassName (5 states)
       const approvalPills = within(caseOf(root, "approval pills"));
       await verify(
         "approvalPillClassName approved",
@@ -803,7 +791,7 @@ test("draws the named colour of each `colour` entry", async () => {
         approvalPills.getByRole("button", { name: /^Approved v3 ·/ })
       );
 
-      // AssigneeControl & PriorityControl: each badge is the shared list's trigger's (#3729)
+      // Each badge is the shared list's trigger's.
       const badgeOf = (name: string, label: string) =>
         within(caseOf(root, name))
           .getByRole("button", { name: pickNamed(label) })
@@ -826,7 +814,6 @@ test("draws the named colour of each `colour` entry", async () => {
         badgeOf("no priority", "Priority of CORE-3")
       );
 
-      // ClaimChip
       await verify(
         "ClaimChip, held",
         surface,
@@ -838,7 +825,6 @@ test("draws the named colour of each `colour` entry", async () => {
         within(caseOf(root, "lapsed")).getByTestId("issue-claim")
       );
 
-      // IssueComponentsLine
       const compScope = within(caseOf(root, "components"));
       await verify("IssueComponentsLine chip", surface, compScope.getByText("dispatch-server"));
       await verify(
@@ -866,14 +852,12 @@ test("draws the named colour of each `colour` entry", async () => {
         within(caseOf(root, "none attached")).getByText(/None —/)
       );
 
-      // IssueLabels trigger (saving -> aria-disabled)
       await verify(
         "IssueLabels trigger",
         surface,
         within(caseOf(root, "labels saving")).getByRole("button")
       );
 
-      // IssuePriorityLine (outside-only chips and trigger square)
       if (surface === "outside") {
         const advScope = within(caseOf(root, "priorities"));
         const ownLink = await advScope.findByRole("link", { name: /Rocq and Lean/ });
@@ -890,7 +874,6 @@ test("draws the named colour of each `colour` entry", async () => {
         );
       }
 
-      // AgentName marks & AgentUnresponsiveNote
       await verify(
         "AgentName mark, running",
         surface,
@@ -917,7 +900,6 @@ test("draws the named colour of each `colour` entry", async () => {
         within(caseOf(root, "unresponsive note")).getByTestId("agent-unresponsive")
       );
 
-      // RouteReach markers
       const routeScope = within(caseOf(root, "route"));
       await verify("RouteReachUnknownMarker", surface, routeScope.getByTestId("route-unknown"));
       await verify(
@@ -931,7 +913,6 @@ test("draws the named colour of each `colour` entry", async () => {
         routeScope.getByTestId("issue-route-unreachable")
       );
 
-      // GitHubLink chips
       await verify("GitHubLink state", surface, within(caseOf(root, "github")).getByText("open"));
       await verify(
         "GitHubLink state, merged",
@@ -944,7 +925,6 @@ test("draws the named colour of each `colour` entry", async () => {
         within(caseOf(root, "github pr")).getByText(checksMatcher)
       );
 
-      // Pill / LabelPill / StatusPill
       const pillsScope = within(caseOf(root, "pills"));
       await verify("Pill", surface, pillsScope.getByText("label"));
       await verify("LabelPill, selected", surface, pillsScope.getByText("selected"));
@@ -952,7 +932,6 @@ test("draws the named colour of each `colour` entry", async () => {
       await verify("StatusPill", surface, statusEl);
       await verify("StatusPill dot", surface, statusEl.querySelector("span[aria-hidden='true']"));
 
-      // PinButton
       const pinsScope = within(caseOf(root, "pins"));
       await verify(
         "PinButton, pinned",
@@ -970,7 +949,6 @@ test("draws the named colour of each `colour` entry", async () => {
         pinsScope.getByRole("button", { name: "Pin this turn" })
       );
 
-      // RefusableButton
       const refusableScope = within(caseOf(root, "refusable"));
       await verify(
         "RefusableButton primary",
@@ -983,7 +961,6 @@ test("draws the named colour of each `colour` entry", async () => {
         refusableScope.getByRole("button", { name: "Attach" })
       );
 
-      // ConnectionDot
       const dots = within(caseOf(root, "connection")).getAllByRole("status");
       await verify("ConnectionDot connected", surface, dots[0]?.querySelector("span[aria-hidden]"));
       await verify(
@@ -999,7 +976,6 @@ test("draws the named colour of each `colour` entry", async () => {
         dots[3]?.querySelectorAll("span[aria-hidden]")[1]
       );
 
-      // CopyButton copied & failed
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
         value: { writeText: async () => undefined },
@@ -1024,9 +1000,9 @@ test("draws the named colour of each `colour` entry", async () => {
         caseOf(root, "copy labelled").querySelector("[aria-live]")
       );
 
-      // RepoControl refusal: outside `NoTooltips` the repository is the shared list (#3729), which
-      // refuses a name that is not owner/name, written with Enter in its text box, in the open
-      // list; inside it is the box, which draws the refusal as an alert beside it.
+      // Outside `NoTooltips` the repository is the shared list, which refuses a name that is not
+      // owner/name, written with Enter in its text box, in the open list; inside it is the box,
+      // which draws the refusal as an alert beside it.
       const repoScope = within(caseOf(root, "repo"));
       if (surface === "outside") {
         const repoTrigger = repoScope.getByRole("button", {
@@ -1053,7 +1029,6 @@ test("draws the named colour of each `colour` entry", async () => {
       for (const each of drawn) undraw(each);
     }
 
-    // 2. MultiSelect (active row, detail, refusal, empty)
     const pickers = drawSeeded(
       <>
         <MultiSelect
@@ -1101,7 +1076,6 @@ test("draws the named colour of each `colour` entry", async () => {
       undraw(pickers);
     }
 
-    // 3. Refusal lines on IssuePriorityLine & IssueComponentsLine
     answerRequests(
       http.get("/api/v1/priorities", () =>
         Response.json({ code: "INTERNAL", error: "the priorities read failed" }, { status: 500 })
@@ -1191,7 +1165,6 @@ test("draws the named colour of each `colour` entry", async () => {
       undraw(lineRefusals);
     }
 
-    // 4. ApprovalChip dialogs (loading, unread, no reviews, request refused, request button)
     answerRequests(
       http.get("/api/v1/artifacts/:id/reviews", ({ params }) => {
         if (params.id === "artifact-loading") return new Promise<Response>(() => undefined);
@@ -1257,7 +1230,6 @@ test("draws the named colour of each `colour` entry", async () => {
       undraw(chipDialogs);
     }
 
-    // 5. ProofDocument (open decisions count, block references count, repair/rebuild/load failures)
     const refHandler = http.get("/api/v1/references", () =>
       Response.json({ edges: [], node: graphNode({ id: "ask-1", kind: "ask" }) })
     );
@@ -1473,7 +1445,6 @@ test("draws the named colour of each `colour` entry", async () => {
       undraw(unsentView);
     }
 
-    // Compact high-urgency approval ask + submit hint + question changed + changing Cancel
     const approval = openAsk({
       approval: {
         artifact_id: "artifact-1",
@@ -1590,7 +1561,7 @@ test("draws the named colour of each `colour` entry", async () => {
 
   if (failures.length > 0) {
     throw new Error(
-      `H2 colour assertions failed (${failures.length} problems):\n${failures.map((f) => `  - ${f}`).join("\n")}`
+      `colour assertions failed (${failures.length} problems):\n${failures.map((f) => `  - ${f}`).join("\n")}`
     );
   }
 });

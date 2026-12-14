@@ -15,8 +15,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { CreateIssueInput, Issue, Project } from "../../api/types";
 import { setPeriodForTests } from "../../lib/periods";
-import "../conversation/draft-pills";
-import "../conversation/useKeptDrafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -29,8 +27,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  setPeriodForTests("keepDraft", 60_000);
-  setPeriodForTests("draftPillsDebounce", 60_000);
   setPeriodForTests("relatedDebounce", 60_000);
 });
 

@@ -3451,8 +3451,6 @@ async function nextFrames(count: number): Promise<void> {
  * where the box moved since the last one, then the observers of what changed height.
  */
 function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
-  // The scroll cases do not need Steps' background catch-up.
-  setPeriodForTests("catchUpReads", [60_000]);
   const log = drawn.log ?? Promise.resolve([]);
   const heights = new Map([
     ["row-above", 200],

@@ -457,9 +457,8 @@ function holdHighlighter() {
 
 // A code block's colours put a coloured clone in the block's place (`drawCodeHighlights`). Read
 // before they came, the block can leave the page in the task after the read, and a `focus()` on
-// it then does nothing: IssueTree's row of the keys a kept block leaves to the browser failed so,
-// with the focus left on the row (INFRA-7719's R22). Once `codeHighlightsSettled` answers, the
-// page has put in each block's colours, so the block read then is the one the page keeps.
+// it then does nothing. Once `codeHighlightsSettled` answers, the page has put in each block's
+// colours, so the block read then is the one the page keeps.
 test("a kept code block read once codeHighlightsSettled answers is the one the page keeps, and the focus reaches it", async () => {
   const highlighter = holdHighlighter();
   const sheet = wordsScrollSheet();
@@ -484,7 +483,7 @@ test("a kept code block read once codeHighlightsSettled answers is the one the p
     // The colours come in a task of their own, as a worker's answer does.
     setTimeout(() => highlighter.answerAll(), 0);
     await codeHighlightsSettled(view.container);
-    // The testing library's wait ends a task after it is met, as the IssueTree row's did.
+    // The testing library's wait ends a task after it is met.
     const code = await waitFor(kept);
     expect(drawn.isConnected, "the colours did not take the drawn block's place").toBe(false);
     act(() => code.focus());

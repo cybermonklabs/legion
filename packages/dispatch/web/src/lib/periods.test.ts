@@ -35,7 +35,6 @@ test("reached and exceeded keep their boundaries: reached answers past at exactl
 test("a registered schedule reads its injected slots and restores its defaults", () => {
   jest.useFakeTimers();
   const schedule = defineSchedule(crypto.randomUUID(), [0, 30, 80]);
-  expect(schedule.defaults).toEqual([0, 30, 80]);
   setPeriodForTests(schedule.periodName, [0, 1]);
   expect(schedule()).toEqual([0, 1]);
   expect(definedPeriods()).toContainEqual({
@@ -78,7 +77,6 @@ test("unoverridden periods and schedule slots stay past the row's end on the rea
   expect(longer()).toBe(inertMs + 1);
   expect(schedule()).toEqual([inertMs, inertMs + 30, inertMs + 80]);
   expect(period.defaultMs).toBe(80);
-  expect(schedule.defaults).toEqual([0, 30, 80]);
   expect(definedPeriods()).toContainEqual({
     name: period.periodName,
     kind: "period",
@@ -106,7 +104,7 @@ test("unoverridden periods and schedule slots stay past the row's end on the rea
   jest.useFakeTimers();
   expect(period()).toBe(80);
   expect(isPeriodInert(period)).toBe(false);
-  expect(schedule()).toBe(schedule.defaults);
+  expect(schedule()).toEqual([0, 30, 80]);
   expect(period.reached(80)).toBe(true);
   expect(period.exceeded(81)).toBe(true);
 });

@@ -38,7 +38,7 @@ export function collectedDirectory(name: string): boolean {
 }
 
 /** What one walk keeps, each question asked of an entry's own name rather than of its path. */
-export type FileFilter = {
+type FileFilter = {
   /** Whether the walk goes down a directory of this name. */
   readonly directory: (name: string) => boolean;
   /** Whether a file of this name is one of the caller's. */

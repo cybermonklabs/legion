@@ -429,10 +429,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       // as the box's parent's own bottom padding, which the parent keeps empty for the selection
       // bar: a float standing in that band covers nothing the page draws. So the box gives way
       // only to the room a float takes beyond that padding, never to both at once. Taking both
-      // cut the project List's box at 1440x900 from 430 to its 400 px floor as the bar went with
-      // the Pending changes of Take out of epic still up (42 px of room under the section's 96),
-      // and the bar's hand-off then passed over the row at the place of the row marked last,
-      // which that cut had hidden (builds Job `r1b-plantb-lsvdl`).
+      // would cut the box by that band twice and could hide the row that the selection bar's
+      // hand-off lands on.
       const main = box.closest("main");
       const kept = padding(box.parentElement);
       const room = footRoomOf(main);

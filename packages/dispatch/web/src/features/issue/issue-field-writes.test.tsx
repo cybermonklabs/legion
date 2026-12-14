@@ -1093,7 +1093,7 @@ function pendingRow(label: string) {
   return within(row);
 }
 
-// R3: a pick puts a value back only if the page showed it. A pick a reload kept past the resume
+// A pick puts a value back only if the page showed it. A pick a reload kept past the resume
 // window stands refused in the Pending changes list and never joined its line, so nothing
 // showed it. A later pick of P2 lands, and another person's P0 is read. The reader then discards
 // the kept pick: the page keeps P0, Dispatch's newest answer, and reads nothing again.

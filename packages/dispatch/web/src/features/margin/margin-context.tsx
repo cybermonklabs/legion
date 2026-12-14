@@ -160,9 +160,8 @@ const reanchorSendWait = definePeriod("reanchorSendWait", 5000);
  *  reload resumes a margin send pressed within `KEPT_SEND_RESUME_MS`: the refusal of a send on
  *  the document the reader is looking at can land seconds before that document's editor exists.
  *  Long enough for a document to load on a slow connection, and short enough that a reader on no
- *  document at all is not left waiting for a recovery that cannot come. Exported for the margin
- *  row that drives that bound. */
-export const BRIDGE_BIND_WAIT_MS = 10_000;
+ *  document at all is not left waiting for a recovery that cannot come. */
+const BRIDGE_BIND_WAIT_MS = 10_000;
 const bridgeBindWait = definePeriod("bridgeBindWait", BRIDGE_BIND_WAIT_MS);
 
 /** What the composer says when a compose that names its text by quote - a closed issue's

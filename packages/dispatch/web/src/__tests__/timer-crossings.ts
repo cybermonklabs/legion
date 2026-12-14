@@ -1,11 +1,11 @@
 import { jest } from "bun:test";
 import { resolve } from "node:path";
+import { collectedTestFile } from "./source-files";
 
 const root = resolve(import.meta.dir, "../../../../..");
 const modules = "/node_modules/";
 const productPath =
   /^packages\/(?:dispatch\/web\/src|proof-editor\/src|contracts\/src|envoy-client\/src)\//;
-const collectedTestFile = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
 const ROW_GUARD_MS = 60_000;
 
 type Decision = { kind: string; site?: string };

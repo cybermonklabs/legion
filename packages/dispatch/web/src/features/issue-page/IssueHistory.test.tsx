@@ -96,9 +96,6 @@ const KEY = "CORE-1";
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 beforeEach(() => {
   setSystemTime(NOON);
-  // Even after subtracting elapsed time, the background refresh should wait past the row.
-  setPeriodForTests("minRefetchInterval", 3_600_000);
-  setPeriodForTests("catchUpReads", [60_000]);
 });
 afterEach(() => setSystemTime());
 

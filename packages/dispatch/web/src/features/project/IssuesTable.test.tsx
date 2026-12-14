@@ -1982,10 +1982,8 @@ test("the List's box fits its height again each time its selection bar's band ch
 // `main` end room so the page's last content can scroll clear of it (`hooks/useFootInset.ts`).
 // From `sm` up the List's section keeps 96 px empty at its end for the selection bar, and a float
 // that stands within that band covers nothing the List draws: the box keeps its height, and gives
-// way only to the room a float takes beyond the band. Taking both cut the List's box at 1440x900
-// from 430 px to its 400 px floor as the bar went with Take out of epic's Pending changes still up,
-// and the bar's hand-off then passed over the row at the place of the row marked last, which the
-// cut had hidden (builds Job `r1b-plantb-lsvdl`).
+// way only to the room a float takes beyond the band. Taking both would cut the List's box at
+// 1440x900 to its 400 px floor and hide the row the bar's hand-off passes over.
 test("a float at the foot whose room lies within the band the List keeps for its selection bar takes no height from the List's box, and a taller one takes only its room beyond the band", async () => {
   restores.push(windowWidth(1440));
   const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");

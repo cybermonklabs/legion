@@ -1390,8 +1390,7 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
   try {
     const rail = within(plain.container).getByTestId("issue-labels");
     expect(rail).toHaveClass("flex-wrap");
-    // Without it each label is `main`'s pill, which wraps a long label inside its box
-    // (INFRA-5200).
+    // Without it each label is `main`'s pill, which wraps a long label inside its box.
     for (const label of ["api", "frontend"]) {
       const chip = within(rail).getByText(label);
       expect(classOf(chip)).toEqual(expect.arrayContaining(pill));

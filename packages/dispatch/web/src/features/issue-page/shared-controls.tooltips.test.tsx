@@ -1489,10 +1489,10 @@ const EVERY_MOUNT: readonly Mount[] = [
   subscribersAtHeartbeat,
 ];
 
-/** Surviving test rows for mounts of `EVERY_MOUNT` that no key of the deleted class-string table
- *  stands for directly. Every mount of `EVERY_MOUNT` must be named either by an entry's `mount`
- *  in `SHARED_CONTROL_HOLDERS` or here; H1's row below verifies both directions and checks that
- *  each named row still exists in its file. */
+/** Test rows for mounts of `EVERY_MOUNT` that no key of `shared-control-keys.txt` stands for
+ *  directly. Every mount of `EVERY_MOUNT` must be named either by an entry's `mount` in
+ *  `SHARED_CONTROL_HOLDERS` or here; the row "names a holder for every shared-control mount"
+ *  checks both directions and that each named row exists in its file. */
 const mountHolders: Readonly<Record<string, { readonly file: string; readonly title: string }>> = {
   "AgentName as an author: a person, a person acting through an agent, an agent nothing names": {
     file: "web/src/features/issue-page/shared-controls.options.test.tsx",
@@ -3996,7 +3996,7 @@ test("every page colour pair of the ON_PAGE tables is registered in CONTRAST_CHE
   expect([...new Set(unregistered)]).toEqual([]);
 });
 
-// H1's second row: every shared-control mount of `EVERY_MOUNT` must be covered either by a
+// Every shared-control mount of `EVERY_MOUNT` must be covered either by a
 // classification entry's `mount` in `shared-control-holders.ts` or by `mountHolders`, every
 // `mountHolders` row must still exist in its file, and every non-own classification `mount` must
 // name a mount of `EVERY_MOUNT`. Own-mount ids are prefixed with `OWN_MOUNT_PREFIX` (`"own:"`).

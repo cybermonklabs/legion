@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import ts from "typescript";
 import { collectedTestFile } from "./source-files";
 import { relativeImport, resolveRelative } from "./source-imports";
@@ -138,15 +136,4 @@ export function parseListedClockMovers(setupSource: string): string[] {
     }
   }
   return files;
-}
-
-if (import.meta.main && process.argv.includes("--listed")) {
-  // census: checks how source is written: reads the clock-moving test files that setup.ts lists in its head comment
-  const files = parseListedClockMovers(readFileSync(join(import.meta.dir, "setup.ts"), "utf8"));
-  if (files.length === 0) {
-    console.error("setup.ts lists no clock-moving web unit test files");
-    process.exitCode = 1;
-  } else {
-    console.log(files.join("\n"));
-  }
 }

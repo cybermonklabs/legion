@@ -7,7 +7,6 @@ export type Period = (() => number) & {
 
 export type Schedule = (() => readonly number[]) & {
   readonly periodName: string;
-  readonly defaults: readonly number[];
 };
 
 type Definition =
@@ -73,7 +72,7 @@ export function defineSchedule(name: string, defaults: readonly number[]): Sched
     inertValues ??= Object.freeze(values.map((ms) => ms + INERT_MS));
     return inertValues;
   };
-  return Object.freeze(Object.assign(read, { periodName: name, defaults: values }));
+  return Object.freeze(Object.assign(read, { periodName: name }));
 }
 
 export function holdPeriodsInertForTests(isInert: () => boolean): void {
@@ -94,7 +93,6 @@ export function isPeriodInert(period: Period): boolean {
 export function setPeriodForTests(name: string, value: number | readonly number[]): void {
   const entry = entries.get(name);
   if (entry === undefined) throw new Error(`Unknown period: ${name}`);
-  // Narrow on the definition and on the value before assigning the override.
   if (entry.definition.kind === "period" ? typeof value !== "number" : !Array.isArray(value)) {
     throw new TypeError(`Expected a ${entry.definition.kind} override for ${name}`);
   }
