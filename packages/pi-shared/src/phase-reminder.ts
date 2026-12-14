@@ -131,9 +131,7 @@ export interface PhaseReminder {
   readonly restore: (entry: PhaseStallEntry | undefined) => void;
   /** `session_start`, once the claim bootstrap has returned: the resume reminder, armed at every
    * phase worker's boot, for a worker that owes work nothing else will wake it for. The daemon's
-   * answer decides twice: at the boot, where a standing declared wait it names keeps the timer
-   * off, since the daemon wakes the worker at that wait's time; and when the timer is due, whether
-   * the reminder goes out. */
+   * answer when it is due decides whether it goes out. */
   readonly armResumeReminder: () => Promise<void>;
   /** Message storage can happen without a run, so only actual work invalidates armed timers. */
   readonly turnStarted: () => void;
@@ -813,11 +811,18 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     },
     armResumeReminder: async () => {
       const startedAt = generation;
-      // The daemon's answer names the run's standing wait whether or not this process holds a
-      // copy of it: a copy may name a wait that ended while the process was away, and a
-      // declaration whose answer was lost left no copy at all.
-      const check = await owedCheck();
-      if (startedAt !== generation || turnRunning || (check.reminds && check.quiet)) return;
+      // A wait this process restored or declared is its copy of the daemon's, which may have
+      // ended while the process was away, so only the daemon's answer keeps the timer off. With
+      // no wait known, the timer's own read is the only one, and any kept news goes now: where
+      // that read names a standing wait the process holds no copy of, a declaration whose answer
+      // was lost, the timer sends nothing into it (`quietReminderText` of no reply is none).
+      let quiet = false;
+      if (standing === undefined) await sendNews();
+      else {
+        const check = await owedCheck();
+        quiet = check.reminds && check.quiet;
+      }
+      if (startedAt !== generation || turnRunning || quiet) return;
       armReminder("", deps.limits.resumeMs);
     },
     turnStarted: () => {
