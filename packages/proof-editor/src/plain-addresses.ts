@@ -8,7 +8,8 @@
  *
  * Where the plain text of a paragraph, heading or table cell holds what every literal of those
  * pinned readers holds (`@`, or `www.`, `http://` or `https://` in any case: `MAY_HOLD_LITERAL`),
- * the whole writing is read back by `readSyntax`, the engine's own reader with its transforms. A
+ * the whole writing is read back by `readSyntax`, the engine's own reader with its transforms,
+ * with an empty definition of each footnote label the tree calls after it (`standInDefinitions`). A
  * link that reading holds over a range where the textblock holds no link is a literal of its plain
  * text. Inside each such range an empty link goes after the first character of every `www.`,
  * `http://` and `https://`, and before every `@`, where plain text holds the characters on both
@@ -27,6 +28,7 @@ import type { MarkdownNode } from "@milkdown/kit/transformer";
 import type { Processor } from "unified";
 import { emptyLink } from "./empty-links.js";
 import { textblocksOf, withReplaced } from "./without-empty-texts.js";
+import { labelValue } from "./written-footnotes.js";
 
 /** What the text of any literal of the pinned readers holds. */
 const MAY_HOLD_LITERAL = /@|www\.|https?:\/\//i;
@@ -154,6 +156,26 @@ function readsAsBefore(held: Reading, first: Reading, after: Reading): boolean {
 }
 
 /**
+ * An empty footnote definition of each label `tree` calls, each after a blank line, spelled as the
+ * writer spells a call's label (./written-footnotes.ts); "" where it calls none. Read after a
+ * writing of `tree`, every call reads as a call wherever its definition stands. A call whose
+ * definition the writing does not hold, as in a window of a document's blocks that pmdoc's Splice
+ * writes, otherwise reads as its text `[^label]`, which the textblock does not hold: no empty link
+ * could be placed in it, where the whole document's writing places one.
+ */
+function standInDefinitions(tree: MarkdownNode): string {
+  const labels = new Set<string>();
+  const visit = (node: MarkdownNode): void => {
+    if (node.type === "footnoteReference") labels.add(String(node.label ?? ""));
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(tree);
+  let definitions = "";
+  for (const label of labels) definitions += `\n\n[^${labelValue(label)}]:`;
+  return definitions;
+}
+
+/**
  * unified plugin, used after every other plugin that wraps the compiler remark-stringify sets: the
  * writer it sets writes each textblock that a pinned reader would read a literal link into with
  * the empty links that keep its plain text plain (see the module comment). `readSyntax` is the
@@ -173,8 +195,12 @@ export function remarkPlainAddresses(
     const blocks = textblocksOf(tree as MarkdownNode);
     const held = blocks.map(readingOf);
     if (typeof written !== "string" || !held.some(mayHoldLiteral)) return written;
+    const definitions = standInDefinitions(tree as MarkdownNode);
     const readings = (markdown: string): Reading[] | undefined => {
-      const read = textblocksOf(readSyntax(markdown) as MarkdownNode).map(readingOf);
+      const read = textblocksOf(readSyntax(markdown + definitions) as MarkdownNode)
+        // The stand-in of a label no call can name, such as an empty one, reads as a paragraph.
+        .filter((block) => (block.position?.start.offset ?? 0) < markdown.length)
+        .map(readingOf);
       return read.length === held.length ? read : undefined;
     };
     const writtenWith = (at: readonly Set<number>[]): string => {
