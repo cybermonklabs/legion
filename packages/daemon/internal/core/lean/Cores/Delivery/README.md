@@ -66,8 +66,10 @@ its holds maps to a theorem here, to another core's copy, or to the decision tha
 | `delivery_moot_at_withdrawing`: a Moot only at a withdrawing event (`task_withdrawn`, `notice_withdrawn`, a block, an empty render), by its `core.Withdrawal` word, of an obligation the core held | `C5Proofs.lean` | `Faults/MootAtDown.lean` |
 | `delivery_carried_only_at_show`: `notice_carried` only for a recipient's report that a turn showed the notice | `C5Proofs.lean` | `Faults/CarriedAtAcceptance.lean` (the L19 rule: Envoy's acceptance counted as told) |
 | `delivery_work_point_keeps`: at a work point no Close and no Moot, and every obligation stays held | `C5Proofs.lean` | `Faults/CloseAtWorkPoint.lean` |
+| `delivery_opens_at_trigger`: a qualifying `task_ready` opens its deliver obligation first, under the deliver bound when the agent's session is up and the start bound when not; a new non-telling `notice_ready` opens its notice obligation first; a telling or repeated `notice_ready` opens no notice obligation | `C5Triggers.lean` | `Faults/OpenNoTaskReady.lean` (a task owed only once sent) |
+| `delivery_show_carries`: a show of the sent attempt by its recipient's launch emits `notice_carried`, whether or not Envoy has answered the publish | `C5Triggers.lean` | `Faults/ShowNeedsAcceptance.lean` (the rule before 4b10405e) |
 
-The five C5 theorems rest on one lemma, `step_ext`: the step from any state under any `Limits` only
+The first five C5 theorems rest on one lemma, `step_ext`: the step from any state under any `Limits` only
 appends effects, each allowed at its event given what the state held, the Opens naming the next
 episodes, and every obligation the state held is kept by its key or ended by a Close or Moot that
 names it. Each function of the copy has its lemma, from the primitives up through every row of

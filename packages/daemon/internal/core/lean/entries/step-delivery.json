@@ -17,7 +17,8 @@
       "Cores.Delivery.Witnesses", "Cores.Delivery.Faults.L14", "Cores.Delivery.C5Proofs",
       "Cores.Delivery.Faults.OpenUnderNoticeBound", "Cores.Delivery.Faults.CloseAtWithdrawal",
       "Cores.Delivery.Faults.MootAtDown", "Cores.Delivery.Faults.CarriedAtAcceptance",
-      "Cores.Delivery.Faults.CloseAtWorkPoint"],
+      "Cores.Delivery.Faults.CloseAtWorkPoint", "Cores.Delivery.C5Triggers",
+      "Cores.Delivery.Faults.OpenNoTaskReady", "Cores.Delivery.Faults.ShowNeedsAcceptance"],
     "archive": "Cores.Delivery.Link"
   },
   "go": {
@@ -81,7 +82,11 @@
     {"name": "Delivery.delivery_carried_only_at_show", "module": "Cores.Delivery.C5Proofs", "test": "TestLean_delivery_carried_only_at_show",
       "says": "notice_carried only for a recipient's report that a turn showed the notice (C5)"},
     {"name": "Delivery.delivery_work_point_keeps", "module": "Cores.Delivery.C5Proofs", "test": "TestLean_delivery_work_point_keeps",
-      "says": "at a work point no Close and no Moot, and every obligation stays held (C5)"}
+      "says": "at a work point no Close and no Moot, and every obligation stays held (C5)"},
+    {"name": "Delivery.delivery_opens_at_trigger", "module": "Cores.Delivery.C5Triggers", "test": "TestLean_delivery_opens_at_trigger",
+      "says": "a task_ready and a new notice_ready open their obligation first, and a telling or repeated notice_ready opens no notice obligation (C5)"},
+    {"name": "Delivery.delivery_show_carries", "module": "Cores.Delivery.C5Triggers", "test": "TestLean_delivery_show_carries",
+      "says": "a show of the sent attempt by its recipient's launch emits notice_carried (C5)"}
   ],
   "faults": [
     {
@@ -115,6 +120,12 @@
     {"id": "close-at-work-point", "kind": "lean", "module": "Cores.Delivery.Faults.CloseAtWorkPoint",
       "refutes": "Delivery.delivery_work_point_keeps", "witness": "Delivery.Faults.CloseAtWorkPoint.refutes",
       "test": "TestLean_close_at_work_point_breaks_delivery_work_point_keeps"},
+    {"id": "no-open-at-task-ready", "kind": "lean", "module": "Cores.Delivery.Faults.OpenNoTaskReady",
+      "refutes": "Delivery.delivery_opens_at_trigger", "witness": "Delivery.Faults.OpenNoTaskReady.refutes",
+      "test": "TestLean_no_open_at_task_ready_breaks_delivery_opens_at_trigger"},
+    {"id": "show-needs-acceptance", "kind": "lean", "module": "Cores.Delivery.Faults.ShowNeedsAcceptance",
+      "refutes": "Delivery.delivery_show_carries", "witness": "Delivery.Faults.ShowNeedsAcceptance.refutes",
+      "test": "TestLean_show_needs_acceptance_breaks_delivery_show_carries"},
     {
       "kind": "go",
       "name": "a writer and a reader of Task that swap ID and Agent",
