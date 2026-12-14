@@ -158,6 +158,8 @@ func (st *stepping) apply(e Event) {
 		st.progress(e.Agent)
 	case EventWork:
 		st.work(e.Agent, e.Work)
+	case EventReleaseKept:
+		st.releaseKept(e.ReleaseKept)
 	}
 }
 

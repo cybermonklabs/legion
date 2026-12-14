@@ -22,7 +22,8 @@
 //     Admission a park gives back, the Effect in flight, failed Attempts with RetryAt, DrainBy, Final
 //     (a save after a release found unsaved work), Frozen (the pod's writers are held), Back (a new
 //     admission came while a begun effect was in flight), Then (a park to open once a replacement
-//     ends), Cause and the Manifest of the last good save.
+//     ends), Cause, the Manifest of the last good save, and whether the operation told its owner
+//     a save failed (SaveTold) and work is lost unsaved (UnsavedTold).
 //   - Agents, by Key: an agent whose Issue is "" is the project's controller, and a want of reason
 //     controller is eligible for it alone; an agent whose issue has no record reads the zero Issue
 //     (Status "", no admission, operation or pod) in every predicate. What the plan wants (Wants by
@@ -51,7 +52,8 @@
 // pod_ended, inventory, stale. From the agent API: registered, register_refused, ready. Results of
 // this core's effects: spawned, start_refused, stopped, frozen, thawed, saved, released, restored,
 // dropped; begin claims one. From the delivery core: need, no_need, replace, fail, progress, work,
-// wait_ended (cause task). From the composed step: work_point. From the runner: tick, restart.
+// wait_ended (cause task). From the composed step: work_point. From the runner: tick, restart. From
+// a person or the controller: release_kept.
 //
 // A producer applies an issue's issue_facts with the workflow status before the admitted of that
 // run: an admitted of an issue outside the workflow, or of one with no record, is given back at
@@ -60,7 +62,17 @@
 //
 // A result of freeze_pod, save_work, release_pod or thaw_pod may say the executor found another pod
 // than the Target (Moved, or the outcome moved, with Live): the operation takes Live as the issue's
-// pod and drains again, to fix it as the Target, or, with no pod live, releases the absent pod.
+// pod and, when a pod is live, drains again to fix it as the Target. With no pod live:
+//   - a kept volume (Live.Volume) before a good save is never released by the core: the operation
+//     counts a failed try, tells save: once and drains again, so it saves once a pod_seen names a
+//     pod for the volume, or releases it on release_kept (a person's or the controller's word,
+//     refused unless the operation keeps a volume with no effect in flight), which tells unsaved:
+//     once when no good save was made; the park's allocation stays counted meanwhile;
+//   - a kept volume after the good save, or no volume at all, is released; before a good save the
+//     loss is told as unsaved: once.
+//
+// A released park of a closed issue gets no admission: once an agent of the issue is wanted, it
+// restores the pod, and its drop ends the park.
 //
 // An issue_facts that moves an issue from any other status ("" of an issue first known through
 // pod_seen or desired included) to backlog opens a park when the issue has an allocation, a pod, or
@@ -77,8 +89,9 @@
 // To the delivery core: up (ready), down (a stop or a live launch's end; a stop of a busy agent
 // carries its reason as Cause), facts (an agent's computed Facts when they differ from Told), tell
 // (a notice to an owner: failed:<agent>:<launch>, and save:<issue>:<epoch> and
-// unsaved:<issue>:<epoch> with the operation's Epoch), wake (task wait:<agent key>/<wait id>, once
-// a wait's work point finds its agent wanted, or its agent is wanted again after that point).
+// unsaved:<issue>:<epoch> with the operation's Epoch, each at most once in an operation), wake
+// (task wait:<agent key>/<wait id>, once a wait's work point finds its agent wanted, or its agent
+// is wanted again after that point).
 //
 // # Order of a step
 //

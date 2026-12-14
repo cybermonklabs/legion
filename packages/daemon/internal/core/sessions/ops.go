@@ -255,6 +255,12 @@ func (st *stepping) opStep(i int) {
 			st.s.Issues[i].Op.Phase = PhaseReleasing
 			st.emitPhase(i)
 		}
+	case PhaseReleased:
+		// A closed issue gets no admission, so a wanted agent of it ends the park through a restore.
+		if is.Status == Closed && st.agentsOf(is.Key, st.wanted) {
+			st.s.Issues[i].Op.Phase = PhaseRestoring
+			st.emitPhase(i)
+		}
 	}
 }
 
@@ -319,6 +325,28 @@ func (st *stepping) failedTry(i int) {
 	op.RetryAt = st.s.Now + st.opBackoff(op.Attempts)
 }
 
+// tellSave tells issue i's owner, once in its operation, that a save of its work failed.
+func (st *stepping) tellSave(i int, cause string) {
+	is := &st.s.Issues[i]
+	if is.Op.SaveTold {
+		return
+	}
+	is.Op.SaveTold = true
+	st.emit(Effect{Kind: EffectTell, Tell: Tell{Notice: "save:" + is.Key + ":" + strconv.FormatInt(is.Op.Epoch, 10),
+		To: st.ownerOfIssue(is.Key), Issue: is.Key, Cause: "save failed: " + cause}})
+}
+
+// tellUnsaved tells issue i's owner, once in its operation, that work of it is lost unsaved.
+func (st *stepping) tellUnsaved(i int, cause string) {
+	is := &st.s.Issues[i]
+	if is.Op.UnsavedTold {
+		return
+	}
+	is.Op.UnsavedTold = true
+	st.emit(Effect{Kind: EffectTell, Tell: Tell{Notice: "unsaved:" + is.Key + ":" + strconv.FormatInt(is.Op.Epoch, 10),
+		To: st.ownerOfIssue(is.Key), Issue: is.Key, Cause: cause}})
+}
+
 // movedTo records live as issue i's pod: a fenced effect of its op found that pod in place of its
 // target, so the writers a freeze held went with the target and no effect of the op is in flight.
 func (st *stepping) movedTo(i int, live Target) {
@@ -327,17 +355,50 @@ func (st *stepping) movedTo(i int, live Target) {
 	op.Frozen, op.Effect = false, 0
 }
 
-// recapture moves issue i's op, its target moved to live, back to draining, which fixes the live pod
-// as the target; with no pod live, it releases the absent one.
+// recapture moves issue i's op on from a fenced result that found live in place of its target. A
+// live pod is drained again, to fix it as the target. A volume kept with no pod may hold work no
+// good save covers, so before that save it is never released: the owner is told, and the op drains
+// again until a pod holds the volume or a person releases it (release_kept). Otherwise the op
+// releases what is left, telling the owner when the work it had not saved went with the pod.
 func (st *stepping) recapture(i int, live Target) {
+	unsaved := beforeStopping(st.s.Issues[i].Op.Phase)
 	st.movedTo(i, live)
 	op := &st.s.Issues[i].Op
-	if live.Pod != "" {
+	switch {
+	case live.Pod != "":
 		op.Phase = PhaseDraining
+	case live.Volume != "" && unsaved:
+		st.failedTry(i)
+		st.tellSave(i, "no live pod holds its volume")
+		op.Phase = PhaseDraining
+	default:
+		op.Target, op.Phase = live, PhaseReleasing
+		st.emitPhase(i)
+		if unsaved {
+			st.tellUnsaved(i, "its pod and volume went before a save")
+		}
+	}
+}
+
+// keepsVolume says issue's operation keeps a volume that no live pod holds, before a good save of
+// its work. A pod's UID says it is live: issue_facts names a pod without one.
+func keepsVolume(is Issue) bool {
+	return is.Op.Kind != OpNone && is.PodUID == "" && is.Volume != "" && beforeStopping(is.Op.Phase)
+}
+
+// releaseKept releases, on By's word, the volume issue's operation keeps, once no effect of the
+// operation is in flight; work no good save covered is lost with it.
+func (st *stepping) releaseKept(ev ReleaseKept) {
+	i, ok := st.issueAt(ev.Issue)
+	if !ok || !keepsVolume(st.s.Issues[i]) || st.s.Issues[i].Op.Effect != 0 {
 		return
 	}
-	op.Target, op.Phase = live, PhaseReleasing
+	is := &st.s.Issues[i]
+	is.Op.Target, is.Op.Phase = Target{Volume: is.Volume}, PhaseReleasing
 	st.emitPhase(i)
+	if len(is.Op.Manifest) == 0 {
+		st.tellUnsaved(i, "work on the kept volume released unsaved by "+ev.By)
+	}
 }
 
 func (st *stepping) frozen(ev Frozen) {
@@ -380,10 +441,11 @@ func (st *stepping) thawed(ev Thawed) {
 		st.endParkEarly(i)
 		return
 	}
-	is.Op.Phase = PhaseDraining
 	if ev.Moved {
 		st.recapture(i, ev.Live)
+		return
 	}
+	is.Op.Phase = PhaseDraining
 }
 
 func (st *stepping) saved(ev Saved) {
@@ -414,14 +476,9 @@ func (st *stepping) saved(ev Saved) {
 	default:
 		op.Cause = ev.Cause
 		st.failedTry(i)
-		epoch := strconv.FormatInt(op.Epoch, 10)
-		if op.Attempts == 1 {
-			st.emit(Effect{Kind: EffectTell, Tell: Tell{Notice: "save:" + is.Key + ":" + epoch, To: st.ownerOfIssue(is.Key),
-				Issue: is.Key, Cause: "save failed: " + ev.Cause}})
-			if op.Final {
-				st.emit(Effect{Kind: EffectTell, Tell: Tell{Notice: "unsaved:" + is.Key + ":" + epoch, To: st.ownerOfIssue(is.Key),
-					Issue: is.Key, Cause: "work written after the freeze is unsaved"}})
-			}
+		st.tellSave(i, ev.Cause)
+		if op.Final {
+			st.tellUnsaved(i, "work written after the freeze is unsaved")
 		}
 		if op.Frozen {
 			op.Phase = PhaseThawing
@@ -464,8 +521,7 @@ func (st *stepping) released(ev Released) {
 	case ev.Outcome == ReleaseMoved:
 		st.recapture(i, ev.Live)
 	case ev.Outcome == ReleaseUnsaved:
-		// The Final save counts its own tries, so its first failure is told whatever the release cost.
-		op.Phase, op.Final, op.Attempts = PhaseSaving, true, 0
+		op.Phase, op.Final = PhaseSaving, true
 		st.emitPhase(i)
 	default:
 		st.failedTry(i)

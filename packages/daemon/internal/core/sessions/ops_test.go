@@ -196,9 +196,33 @@ func opSequences() []sequence {
 	failedSave := chain(park[3].state,
 		link{NewSaved(65000, Saved{Effect: 14, Cause: "disk full"}), func(s *State) {
 			op := &s.Issues[0].Op
-			op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase = 17, 1, "disk full", 125000, PhaseThawing
+			op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase, op.SaveTold = 17, 1, "disk full", 125000, PhaseThawing, true
 			s.Pending = []Pending{{ID: 17, Kind: EffectThawPod}}
 		}, []Effect{tellEff(16, "save:LEG-7:2", arch, issueKey, "save failed: disk full"), podEff(17, EffectThawPod, 2, false)}},
+	)
+	// kept is a park whose pod was evicted while it froze: its volume is kept, a first save of it
+	// found no pod again, and it drains toward the next retry.
+	kept := chain(park[2].state,
+		link{NewPodEnded(61500, PodEnded{Pod: podName, Ended: []Ended{{Agent: impl, Launch: 1, Cause: "pod evicted"}}}), func(s *State) {
+			a := agentIn(s, impl)
+			a.Proc, a.Effect, a.Recover, a.Told = ProcDown, 0, true, backlogged(false, false)
+		}, []Effect{downEff(14, impl, 1, "pod evicted", false), factsEff(15, impl, backlogged(false, false))}},
+		link{NewFrozen(62000, Frozen{Effect: 12, Moved: true, Live: Target{Volume: "vol-1"}}), func(s *State) {
+			i := &s.Issues[0]
+			i.Pod, i.PodUID = "", ""
+			i.Op.Phase, i.Op.Effect, i.Op.Attempts, i.Op.RetryAt, i.Op.SaveTold = PhaseDraining, 0, 1, 122000, true
+			s.Pending = nil
+		}, []Effect{tellEff(16, "save:LEG-7:2", arch, issueKey, "save failed: no live pod holds its volume"), alarmEff(17, 122000)}},
+		link{NewTick(122000), func(s *State) {
+			op := &s.Issues[0].Op
+			op.Target, op.Phase, op.Effect = Target{Volume: "vol-1"}, PhaseSaving, 18
+			s.Pending = []Pending{{ID: 18, Kind: EffectSaveWork}}
+		}, []Effect{targetEff(18, EffectSaveWork, 2, Target{Volume: "vol-1"}), alarmEff(19, 0)}},
+		link{NewSaved(123000, Saved{Effect: 18, Moved: true, Live: Target{Volume: "vol-1"}}), func(s *State) {
+			op := &s.Issues[0].Op
+			op.Phase, op.Effect, op.Attempts, op.RetryAt = PhaseDraining, 0, 2, 243000
+			s.Pending = nil
+		}, []Effect{alarmEff(20, 243000)}},
 	)
 	return []sequence{
 		{
@@ -327,8 +351,8 @@ func opSequences() []sequence {
 				s.Pending = []Pending{{ID: 14, Kind: EffectFreezePod}}
 			}, []Effect{targetEff(14, EffectFreezePod, 2, target2())}},
 		),
-		seq("a save that finds no live pod releases the absent pod, and that release ends the park",
-			"saved reads no Moved: a save with no pod left fails, tells the owner and thaws a pod that is gone",
+		seq("a save that finds neither pod nor volume tells the owner its work is lost, releases what is left, and that release ends the park",
+			"a save that finds neither pod nor volume releases with no word to the owner that the unsaved work is lost",
 			l, park[3].state,
 			link{NewPodEnded(63000, PodEnded{Pod: podName, Ended: []Ended{{Agent: impl, Launch: 1, Cause: "pod evicted"}}}), func(s *State) {
 				a := agentIn(s, impl)
@@ -337,14 +361,62 @@ func opSequences() []sequence {
 			link{NewSaved(64000, Saved{Effect: 14, Moved: true}), func(s *State) {
 				i := &s.Issues[0]
 				i.Pod, i.PodUID, i.Volume = "", "", ""
-				i.Op.Frozen, i.Op.Target, i.Op.Phase, i.Op.Effect = false, Target{}, PhaseReleasing, 18
+				i.Op.Frozen, i.Op.Target, i.Op.Phase, i.Op.Effect, i.Op.UnsavedTold = false, Target{}, PhaseReleasing, 18, true
 				agentIn(s, impl).Told = backlogged(false, false)
 				s.Pending = []Pending{{ID: 18, Kind: EffectReleasePod}}
-			}, []Effect{targetEff(18, EffectReleasePod, 2, Target{}), factsEff(19, impl, backlogged(false, false))}},
+			}, []Effect{
+				targetEff(18, EffectReleasePod, 2, Target{}),
+				tellEff(19, "unsaved:LEG-7:2", arch, issueKey, "its pod and volume went before a save"),
+				factsEff(20, impl, backlogged(false, false)),
+			}},
 			link{NewReleased(65000, Released{Effect: 18, Outcome: ReleaseReleased}), func(s *State) {
 				s.Issues[0].Op.Effect, s.Issues[0].Op.Phase = 0, PhaseReleased
 				s.Pending = nil
-			}, []Effect{slotEff(20, 5)}},
+			}, []Effect{slotEff(21, 5)}},
+		),
+		{
+			name:    "a freeze that finds the pod evicted and its volume kept tells the owner once and drains until a pod holds the volume, then saves and releases it",
+			control: "a kept volume with no live pod is released at once, though no good save covers its work",
+			limits:  l,
+			start:   park[2].state,
+			steps: slices.Concat(kept, chain(kept[3].state,
+				link{NewPodSeen(130000, PodSeen{Issue: issueKey, Pod: podName, PodUID: "uid-2", Volume: "vol-1"}), func(s *State) {
+					s.Issues[0].Pod, s.Issues[0].PodUID = podName, "uid-2"
+				}, nil},
+				link{NewTick(243000), func(s *State) {
+					op := &s.Issues[0].Op
+					op.Target, op.Phase, op.Effect = Target{Pod: podName, PodUID: "uid-2", Volume: "vol-1"}, PhaseSaving, 21
+					s.Pending = []Pending{{ID: 21, Kind: EffectSaveWork}}
+				}, []Effect{targetEff(21, EffectSaveWork, 2, Target{Pod: podName, PodUID: "uid-2", Volume: "vol-1"}), alarmEff(22, 0)}},
+				link{NewSaved(244000, Saved{Effect: 21, OK: true, Manifest: manifest1()}), func(s *State) {
+					op := &s.Issues[0].Op
+					op.Manifest, op.Attempts, op.Phase, op.Effect = manifest1(), 0, PhaseReleasing, 23
+					s.Pending = []Pending{{ID: 23, Kind: EffectReleasePod}}
+				}, []Effect{targetEff(23, EffectReleasePod, 2, Target{Pod: podName, PodUID: "uid-2", Volume: "vol-1"})}},
+				link{NewReleased(245000, Released{Effect: 23, Outcome: ReleaseReleased}), func(s *State) {
+					i := &s.Issues[0]
+					i.Pod, i.PodUID, i.Volume = "", "", ""
+					i.Op.Phase, i.Op.Effect = PhaseReleased, 0
+					s.Pending = nil
+				}, []Effect{slotEff(24, 5)}},
+			)),
+		},
+		seq("a release that finds the pod gone and its volume kept releases the volume its good save covered",
+			"a kept volume is never released while the op is releasing, so a park whose good save covered its work never gives its slot back",
+			l, park[5].state,
+			link{NewReleased(66000, Released{Effect: 20, Outcome: ReleaseMoved, Live: Target{Volume: "vol-1"}}), func(s *State) {
+				i := &s.Issues[0]
+				i.Pod, i.PodUID = "", ""
+				i.Op.Frozen, i.Op.Target, i.Op.Effect = false, Target{Volume: "vol-1"}, 22
+				agentIn(s, impl).Told = backlogged(false, false)
+				s.Pending = []Pending{{ID: 22, Kind: EffectReleasePod}}
+			}, []Effect{targetEff(22, EffectReleasePod, 2, Target{Volume: "vol-1"}), factsEff(23, impl, backlogged(false, false))}},
+			link{NewReleased(67000, Released{Effect: 22, Outcome: ReleaseReleased}), func(s *State) {
+				i := &s.Issues[0]
+				i.Volume = ""
+				i.Op.Phase, i.Op.Effect = PhaseReleased, 0
+				s.Pending = nil
+			}, []Effect{slotEff(24, 5)}},
 		),
 		{
 			name:    "a thaw that finds the pod moved records the live pod, and the retry freezes that pod",
@@ -563,7 +635,7 @@ func opSequences() []sequence {
 			}, []Effect{podEff(17, EffectSaveWork, 2, false), factsEff(18, impl, backlogged(true, true))}},
 			link{NewSaved(64000, Saved{Effect: 17, Cause: "disk full"}), func(s *State) {
 				op := &s.Issues[0].Op
-				op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase = 20, 1, "disk full", 124000, PhaseThawing
+				op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase, op.SaveTold = 20, 1, "disk full", 124000, PhaseThawing, true
 				s.Pending = []Pending{{ID: 20, Kind: EffectThawPod}}
 			}, []Effect{tellEff(19, "save:LEG-7:2", arch, issueKey, "save failed: disk full"), podEff(20, EffectThawPod, 2, false)}},
 		),
@@ -578,6 +650,7 @@ func opSequences() []sequence {
 			link{NewSaved(67000, Saved{Effect: 22, Cause: "disk full"}), func(s *State) {
 				op := &s.Issues[0].Op
 				op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase = 25, 1, "disk full", 127000, PhaseThawing
+				op.SaveTold, op.UnsavedTold = true, true
 				s.Pending = []Pending{{ID: 25, Kind: EffectThawPod}}
 			}, []Effect{
 				tellEff(23, "save:LEG-7:2", arch, issueKey, "save failed: disk full"),
@@ -602,7 +675,7 @@ func opSequences() []sequence {
 			}, []Effect{alarmEff(30, 248000)}},
 		),
 		seq("a Final save after a failed release still tells the owner its work is unsaved",
-			"released{unsaved} keeps the failed release's Attempts, so the Final save's first failure is not at Attempts 1 and tells nothing",
+			"the save: and unsaved: tells read the retry count, so the failed release's try silences the Final save's first failure",
 			l, park[5].state,
 			link{NewReleased(66000, Released{Effect: 20, Outcome: ReleaseFailed, Cause: "busy"}), func(s *State) {
 				op := &s.Issues[0].Op
@@ -615,18 +688,235 @@ func opSequences() []sequence {
 			}, []Effect{podEff(23, EffectReleasePod, 2, false), alarmEff(24, 0)}},
 			link{NewReleased(127000, Released{Effect: 23, Outcome: ReleaseUnsaved}), func(s *State) {
 				op := &s.Issues[0].Op
-				op.Phase, op.Final, op.Attempts, op.Effect = PhaseSaving, true, 0, 25
+				op.Phase, op.Final, op.Effect = PhaseSaving, true, 25
 				s.Pending = []Pending{{ID: 25, Kind: EffectSaveWork}}
 			}, []Effect{podEff(25, EffectSaveWork, 2, true)}},
 			link{NewSaved(128000, Saved{Effect: 25, Cause: "disk full"}), func(s *State) {
 				op := &s.Issues[0].Op
-				op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase = 28, 1, "disk full", 188000, PhaseThawing
+				op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase = 28, 2, "disk full", 248000, PhaseThawing
+				op.SaveTold, op.UnsavedTold = true, true
 				s.Pending = []Pending{{ID: 28, Kind: EffectThawPod}}
 			}, []Effect{
 				tellEff(26, "save:LEG-7:2", arch, issueKey, "save failed: disk full"),
 				tellEff(27, "unsaved:LEG-7:2", arch, issueKey, "work written after the freeze is unsaved"),
 				podEff(28, EffectThawPod, 2, false),
 			}},
+		),
+		seq("a failed freeze does not silence the first failed save, and a later failed save is not told again",
+			"the save: tell reads the retry count, so the freeze's failed try silences the first failed save",
+			l, park[2].state,
+			link{NewFrozen(62000, Frozen{Effect: 12, Cause: "freeze unavailable"}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Effect, op.Attempts, op.Cause, op.RetryAt = 0, 1, "freeze unavailable", 122000
+				s.Pending = nil
+			}, []Effect{alarmEff(14, 122000)}},
+			link{NewTick(122000), func(s *State) {
+				s.Issues[0].Op.Effect = 15
+				s.Pending = []Pending{{ID: 15, Kind: EffectFreezePod}}
+			}, []Effect{podEff(15, EffectFreezePod, 2, false), alarmEff(16, 0)}},
+			link{NewFrozen(123000, Frozen{Effect: 15, OK: true}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Frozen, op.Phase, op.Effect = true, PhaseSaving, 17
+				agentIn(s, impl).Told = backlogged(true, true)
+				s.Pending = []Pending{{ID: 17, Kind: EffectSaveWork}}
+			}, []Effect{podEff(17, EffectSaveWork, 2, false), factsEff(18, impl, backlogged(true, true))}},
+			link{NewSaved(124000, Saved{Effect: 17, Cause: "disk full"}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Effect, op.Attempts, op.Cause, op.RetryAt, op.Phase, op.SaveTold = 20, 2, "disk full", 244000, PhaseThawing, true
+				s.Pending = []Pending{{ID: 20, Kind: EffectThawPod}}
+			}, []Effect{tellEff(19, "save:LEG-7:2", arch, issueKey, "save failed: disk full"), podEff(20, EffectThawPod, 2, false)}},
+			link{NewThawed(125000, Thawed{Effect: 20}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Frozen, op.Effect, op.Phase = false, 0, PhaseDraining
+				agentIn(s, impl).Told = backlogged(true, false)
+				s.Pending = nil
+			}, []Effect{factsEff(21, impl, backlogged(true, false)), alarmEff(22, 244000)}},
+			link{NewTick(244000), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Phase, op.Effect = PhaseFreezing, 23
+				s.Pending = []Pending{{ID: 23, Kind: EffectFreezePod}}
+			}, []Effect{podEff(23, EffectFreezePod, 2, false), alarmEff(24, 0)}},
+			link{NewFrozen(245000, Frozen{Effect: 23, OK: true}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Frozen, op.Phase, op.Effect = true, PhaseSaving, 25
+				agentIn(s, impl).Told = backlogged(true, true)
+				s.Pending = []Pending{{ID: 25, Kind: EffectSaveWork}}
+			}, []Effect{podEff(25, EffectSaveWork, 2, false), factsEff(26, impl, backlogged(true, true))}},
+			link{NewSaved(246000, Saved{Effect: 25, Cause: "disk full"}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Effect, op.Attempts, op.RetryAt, op.Phase = 27, 3, 486000, PhaseThawing
+				s.Pending = []Pending{{ID: 27, Kind: EffectThawPod}}
+			}, []Effect{podEff(27, EffectThawPod, 2, false)}},
+		),
+		seq("a released park of a closed issue restores the pod for a wanted retro agent, which starts once the drop begins",
+			"a released park waits only for an admission, which a closed issue never gets, so its wanted retro agent is held for ever",
+			l, park[6].state,
+			link{issueFacts(67000, Closed), func(s *State) {
+				i := &s.Issues[0]
+				i.Status, i.Pod = Closed, podName
+				agentIn(s, impl).Told = implFacts(1, func(f *Facts) { f.Recipient = false })
+			}, []Effect{factsEff(24, impl, implFacts(1, func(f *Facts) { f.Recipient = false }))}},
+			link{desire(68000, impl, "implementer", []Want{{Reason: ReasonRetro, Ref: "retro"}}), func(s *State) {
+				s.Issues[0].Op.Phase, s.Issues[0].Op.Effect = PhaseRestoring, 25
+				a := agentIn(s, impl)
+				a.Wants, a.OwedSince = []Want{{Reason: ReasonRetro, Ref: "retro"}}, 68000
+				s.Pending = []Pending{{ID: 25, Kind: EffectRestoreWork}}
+			}, []Effect{savedEff(25, EffectRestoreWork, 2)}},
+			link{NewRestored(69000, Restored{Effect: 25, OK: true, Pod: podName, PodUID: "uid-2", Volume: "vol-2"}), func(s *State) {
+				i := &s.Issues[0]
+				i.PodUID, i.Volume = "uid-2", "vol-2"
+				i.Op.Phase, i.Op.Effect = PhaseDropping, 26
+				a := agentIn(s, impl)
+				a.Proc, a.Launch, a.Effect, a.Deadline, a.Mode = ProcLaunching, 2, 27, 429000, ModeFile
+				a.Told = implFacts(2, func(f *Facts) { f.Recipient = false })
+				s.Holds = []PodHold{{Pod: podName, Agent: impl, Launch: 2, Phase: HoldStarting}}
+				s.Pending = []Pending{{ID: 26, Kind: EffectDropSaved}, {ID: 27, Kind: EffectStartSession}}
+				s.LastSeq = 2
+			}, []Effect{
+				savedEff(26, EffectDropSaved, 2), implStart(27, 2, ModeFile, conv1(), ""),
+				factsEff(28, impl, implFacts(2, func(f *Facts) { f.Recipient = false })), alarmEff(29, 429000),
+			}},
+			link{NewDropped(70000, 26), func(s *State) {
+				s.Issues[0].Op = Op{}
+				s.Pending = []Pending{{ID: 27, Kind: EffectStartSession}}
+			}, nil},
+		),
+		seq("a save that finds the pod moved after a new admission records the live pod and ends the park",
+			"with Back set, a moved save records no live pod, so the park thaws the pod that is gone",
+			l, park[3].state,
+			link{NewBegin(62500, 14), func(s *State) { s.Pending[0].Begun = true }, nil},
+			link{issueFacts(63000, Workflow), func(s *State) {
+				s.Issues[0].Status, s.Issues[0].Epoch = Workflow, 3
+				agentIn(s, impl).Told = implFacts(1, func(f *Facts) { f.Ready, f.Recipient, f.Frozen = true, false, true })
+			}, []Effect{factsEff(16, impl, implFacts(1, func(f *Facts) { f.Ready, f.Recipient, f.Frozen = true, false, true }))}},
+			link{NewAdmitted(63500, issueKey, 6), func(s *State) {
+				s.Issues[0].Admission, s.Issues[0].Op.Back = 6, true
+				s.Pending[0].Cancel = true
+			}, nil},
+			link{NewSaved(64000, Saved{Effect: 14, Moved: true, Live: target2()}), func(s *State) {
+				i := &s.Issues[0]
+				i.PodUID, i.Volume, i.Op = "uid-2", "vol-2", Op{}
+				agentIn(s, impl).Told = readyFacts(1)
+				s.Pending = nil
+			}, []Effect{slotEff(17, 5), factsEff(18, impl, readyFacts(1))}},
+		),
+		seq("a release that finds the pod moved after a new admission records the live pod, ends the park and starts the agent there",
+			"with Back set, a moved release records no live pod, so the park thaws the pod that is gone",
+			l, park[5].state,
+			link{NewBegin(65500, 20), func(s *State) { s.Pending[0].Begun = true }, nil},
+			link{issueFacts(66000, Workflow), func(s *State) {
+				s.Issues[0].Status, s.Issues[0].Epoch = Workflow, 3
+				agentIn(s, impl).Told = implFacts(1, func(f *Facts) { f.Recipient, f.Frozen = false, true })
+			}, []Effect{factsEff(22, impl, implFacts(1, func(f *Facts) { f.Recipient, f.Frozen = false, true }))}},
+			link{NewAdmitted(66500, issueKey, 6), func(s *State) {
+				s.Issues[0].Admission, s.Issues[0].Op.Back = 6, true
+				agentIn(s, impl).OwedSince = 66500
+				s.Pending[0].Cancel = true
+			}, nil},
+			link{NewReleased(67000, Released{Effect: 20, Outcome: ReleaseMoved, Live: target2()}), func(s *State) {
+				i := &s.Issues[0]
+				i.PodUID, i.Volume, i.Op = "uid-2", "vol-2", Op{}
+				a := agentIn(s, impl)
+				a.Proc, a.Launch, a.Effect, a.Deadline, a.Mode, a.Told = ProcLaunching, 2, 24, 427000, ModeFile, implFacts(2, nil)
+				s.Holds = []PodHold{{Pod: podName, Agent: impl, Launch: 2, Phase: HoldStarting}}
+				s.Pending = []Pending{{ID: 24, Kind: EffectStartSession}}
+				s.LastSeq = 2
+			}, []Effect{slotEff(23, 5), implStart(24, 2, ModeFile, conv1(), ""), factsEff(25, impl, implFacts(2, nil)), alarmEff(26, 427000)}},
+		),
+		{
+			name:    "a thaw that finds the pod moved after a new admission records the live pod and ends the park",
+			control: "with Back set, a moved thaw records no live pod, so the issue names the pod that is gone",
+			limits:  l,
+			start:   park[2].state,
+			steps: slices.Concat(back, chain(back[1].state,
+				link{NewFrozen(63000, Frozen{Effect: 12, OK: true}), func(s *State) {
+					op := &s.Issues[0].Op
+					op.Effect, op.Frozen, op.Phase = 15, true, PhaseThawing
+					agentIn(s, impl).Told = implFacts(1, func(f *Facts) { f.Ready, f.Recipient, f.Frozen = true, false, true })
+					s.Pending = []Pending{{ID: 15, Kind: EffectThawPod}}
+				}, []Effect{podEff(15, EffectThawPod, 2, false), factsEff(16, impl, implFacts(1, func(f *Facts) { f.Ready, f.Recipient, f.Frozen = true, false, true }))}},
+				link{NewThawed(64000, Thawed{Effect: 15, Moved: true, Live: target2()}), func(s *State) {
+					i := &s.Issues[0]
+					i.PodUID, i.Volume, i.Op = "uid-2", "vol-2", Op{}
+					agentIn(s, impl).Told = readyFacts(1)
+					s.Pending = nil
+				}, []Effect{slotEff(17, 5), factsEff(18, impl, readyFacts(1))}},
+			)),
+		},
+		seq("a kept volume is never released and its slot never given back by retries alone, past OpRetryMax and long after",
+			"a kept volume is released once its retries reach the backoff's cap, with no good save of it",
+			l, kept[3].state,
+			link{NewTick(243000), func(s *State) {
+				s.Issues[0].Op.Phase, s.Issues[0].Op.Effect = PhaseSaving, 21
+				s.Pending = []Pending{{ID: 21, Kind: EffectSaveWork}}
+			}, []Effect{targetEff(21, EffectSaveWork, 2, Target{Volume: "vol-1"}), alarmEff(22, 0)}},
+			link{NewSaved(244000, Saved{Effect: 21, Moved: true, Live: Target{Volume: "vol-1"}}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Phase, op.Effect, op.Attempts, op.RetryAt = PhaseDraining, 0, 3, 484000
+				s.Pending = nil
+			}, []Effect{alarmEff(23, 484000)}},
+			link{NewTick(484000), func(s *State) {
+				s.Issues[0].Op.Phase, s.Issues[0].Op.Effect = PhaseSaving, 24
+				s.Pending = []Pending{{ID: 24, Kind: EffectSaveWork}}
+			}, []Effect{targetEff(24, EffectSaveWork, 2, Target{Volume: "vol-1"}), alarmEff(25, 0)}},
+			link{NewSaved(485000, Saved{Effect: 24, Moved: true, Live: Target{Volume: "vol-1"}}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Phase, op.Effect, op.Attempts, op.RetryAt = PhaseDraining, 0, 4, 965000
+				s.Pending = nil
+			}, []Effect{alarmEff(26, 965000)}},
+			link{NewTick(965000), func(s *State) {
+				s.Issues[0].Op.Phase, s.Issues[0].Op.Effect = PhaseSaving, 27
+				s.Pending = []Pending{{ID: 27, Kind: EffectSaveWork}}
+			}, []Effect{targetEff(27, EffectSaveWork, 2, Target{Volume: "vol-1"}), alarmEff(28, 0)}},
+			link{NewSaved(966000, Saved{Effect: 27, Moved: true, Live: Target{Volume: "vol-1"}}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Phase, op.Effect, op.Attempts, op.RetryAt = PhaseDraining, 0, 5, 1566000
+				s.Pending = nil
+			}, []Effect{alarmEff(29, 1566000)}},
+			link{NewTick(7566000), func(s *State) {
+				s.Issues[0].Op.Phase, s.Issues[0].Op.Effect = PhaseSaving, 30
+				s.Pending = []Pending{{ID: 30, Kind: EffectSaveWork}}
+			}, []Effect{targetEff(30, EffectSaveWork, 2, Target{Volume: "vol-1"}), alarmEff(31, 0)}},
+		),
+		seq("release_kept releases a kept volume, tells the owner once that its work is lost, and the release gives the slot back",
+			"release_kept releases the kept volume with no word to the owner that its unsaved work is lost",
+			l, kept[3].state,
+			link{NewReleaseKept(124000, issueKey, "operator"), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Target, op.Phase, op.Effect, op.UnsavedTold = Target{Volume: "vol-1"}, PhaseReleasing, 21, true
+				s.Pending = []Pending{{ID: 21, Kind: EffectReleasePod}}
+			}, []Effect{
+				targetEff(21, EffectReleasePod, 2, Target{Volume: "vol-1"}),
+				tellEff(22, "unsaved:LEG-7:2", arch, issueKey, "work on the kept volume released unsaved by operator"),
+				alarmEff(23, 0),
+			}},
+			link{NewReleaseKept(125000, issueKey, "operator"), nil, nil},
+			link{NewReleased(126000, Released{Effect: 21, Outcome: ReleaseFailed, Cause: "busy"}), func(s *State) {
+				op := &s.Issues[0].Op
+				op.Effect, op.Attempts, op.RetryAt = 0, 3, 366000
+				s.Pending = nil
+			}, []Effect{alarmEff(24, 366000)}},
+			link{NewReleaseKept(127000, issueKey, "operator"), nil, nil},
+			link{NewTick(366000), func(s *State) {
+				s.Issues[0].Op.Effect = 25
+				s.Pending = []Pending{{ID: 25, Kind: EffectReleasePod}}
+			}, []Effect{targetEff(25, EffectReleasePod, 2, Target{Volume: "vol-1"}), alarmEff(26, 0)}},
+			link{NewReleased(367000, Released{Effect: 25, Outcome: ReleaseReleased}), func(s *State) {
+				i := &s.Issues[0]
+				i.Volume = ""
+				i.Op.Phase, i.Op.Effect = PhaseReleased, 0
+				s.Pending = nil
+			}, []Effect{slotEff(27, 5)}},
+		),
+		seq("release_kept of a park that keeps no volume changes nothing",
+			"release_kept releases any operation with no effect in flight, so a park draining a live pod releases it unsaved",
+			l, park[0].state,
+			link{NewReleaseKept(51000, issueKey, "operator"), nil, nil},
+		),
+		seq("release_kept of a kept volume whose save is in flight changes nothing",
+			"release_kept reads no effect in flight, so a kept volume's release races the save under way",
+			l, kept[2].state,
+			link{NewReleaseKept(122500, issueKey, "operator"), nil, nil},
 		),
 	}
 }

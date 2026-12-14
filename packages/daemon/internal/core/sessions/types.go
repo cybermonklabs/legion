@@ -52,21 +52,23 @@ type SavedCopy struct {
 }
 
 type Op struct {
-	Kind      OpKind
-	Phase     OpPhase
-	Epoch     int64
-	Target    Target
-	Admission int64
-	Effect    core.EffectID
-	Attempts  int64
-	RetryAt   core.Time
-	DrainBy   core.Time
-	Final     bool
-	Frozen    bool
-	Back      bool
-	Then      OpKind
-	Cause     string
-	Manifest  []SavedCopy
+	Kind        OpKind
+	Phase       OpPhase
+	Epoch       int64
+	Target      Target
+	Admission   int64
+	Effect      core.EffectID
+	Attempts    int64
+	RetryAt     core.Time
+	DrainBy     core.Time
+	Final       bool
+	Frozen      bool
+	Back        bool
+	Then        OpKind
+	Cause       string
+	Manifest    []SavedCopy
+	SaveTold    bool
+	UnsavedTold bool
 }
 
 type Issue struct {

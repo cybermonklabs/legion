@@ -44,6 +44,7 @@ const (
 	EventTick            EventKind = "tick"
 	EventWorkPoint       EventKind = "work_point"
 	EventRestart         EventKind = "restart"
+	EventReleaseKept     EventKind = "release_kept"
 )
 
 type Event struct {
@@ -82,6 +83,7 @@ type Event struct {
 	Fail            Fail
 	Work            Work
 	WorkPoint       WorkPoint
+	ReleaseKept     ReleaseKept
 }
 
 type Desired struct {
@@ -345,6 +347,13 @@ type WorkPoint struct {
 	Episode int64
 }
 
+// ReleaseKept is a person's or the controller's word, By, to release the volume issue's operation
+// keeps for work no good save covers.
+type ReleaseKept struct {
+	Issue string
+	By    string
+}
+
 func NewDesired(at core.Time, d Desired) Event {
 	return Event{Kind: EventDesired, At: at, Desired: d}
 }
@@ -495,4 +504,8 @@ func NewTick(at core.Time) Event {
 
 func NewRestart(at core.Time) Event {
 	return Event{Kind: EventRestart, At: at}
+}
+
+func NewReleaseKept(at core.Time, issue, by string) Event {
+	return Event{Kind: EventReleaseKept, At: at, ReleaseKept: ReleaseKept{Issue: issue, By: by}}
 }
