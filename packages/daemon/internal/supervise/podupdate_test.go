@@ -1375,17 +1375,15 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
-// A restart can leave an answered plugin round holding a previously acknowledged task.
-// Re-registration releases the round; the restart's question may find its agent in a turn.
+// A restart can leave an open plugin round and an acknowledged, unconfirmed task.
+// Re-registration ends the round; the restart's question may find the agent in a turn.
 func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *testing.T) {
 	restored := queuedClaim()
 	restored.State, restored.Generation = StateReady, 3
 	restored.Session, restored.SessionFile = session, sessionFile
 	restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
 		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
-	signalled := epoch
 	restored.UpdateRound = PluginRoundPrefix + "24"
-	restored.UpdateSignalledAt = &signalled
 	restored.Pending = &Delivery{ID: "outbox:47", Task: "continue the work",
 		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true}
 	h := newBareHarness(t)
