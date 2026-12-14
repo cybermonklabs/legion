@@ -421,6 +421,50 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 	}
 }
 
+// The old process's refusal can also land while the relaunched process's send of the task is still
+// in flight, before that send's acknowledgement takes the mark over. The task carries its one id on
+// both prompts, so only the connection the refusal arrived on says it answers the old prompt, which
+// the wait for its turn charged already: it charges nothing more, and the send in flight still
+// waits for its own answer, whose acknowledgement marks the task read.
+func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	base := len(h.prompts())
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
+	first, old := h.wantPrompts(base + 1)[base], h.conn.Sequence()
+	h.advance(2 * testRPC)
+	h.wantBudgets(Budgets{PromptFailures: 1})
+
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {
+		t.Fatal(err)
+	}
+	h.register()
+	if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+		t.Fatal(err)
+	}
+	if resent := waitFor(t, "the relaunched process's send", gated.entered); resent != first.DeliveryID {
+		t.Fatalf("the relaunched process was sent %s, want the task under its id %s", resent, first.DeliveryID)
+	}
+
+	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID,
+		Error: "the model provider refused the request", ConnSequence: old}); err != nil {
+		t.Fatal(err)
+	}
+	if budgets := h.claim().Budgets; budgets.PromptFailures != 1 {
+		t.Fatalf("prompt failures = %d after the old process's refusal, want the one the wait charged", budgets.PromptFailures)
+	}
+
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if p := h.pending(); p.ID != first.DeliveryID || p.DeliveredAt.IsZero() {
+		t.Fatalf("pending after the send's acknowledgement = %+v, want %s marked read by it", p, first.DeliveryID)
+	}
+}
+
 // A re-send can start and never be acknowledged: its adopt step fails, the transport loses it, or
 // the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
 // also as the first send of a relaunched process. None of those marks the task, so the mark still

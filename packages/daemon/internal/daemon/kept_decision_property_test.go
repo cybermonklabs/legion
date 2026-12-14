@@ -100,9 +100,9 @@ type keptTelling struct {
 	prompt bool
 	hears  bool
 	// retold is whether this telling is one the machine's own take-back made a second time: a
-	// prompt under an id minted when a task was taken back (keptRun.resent), which carries the task
-	// of the row it was queued by again. It is the one extra telling to an architect the
-	// invariant accepts (held).
+	// prompt of a task the machine took back from its confirmation (keptRun.resent), which
+	// carries the task of the row it was queued by again. It is the one extra telling to an
+	// architect the invariant accepts (held).
 	retold bool
 	// afterFailedWrite is whether this telling repeats, to the same architect, a catch-up whose own
 	// telling write failed (keptForgetStore.tellingFailed): the publish reached the architect and
@@ -776,10 +776,11 @@ type keptRun struct {
 	sent    map[string]bool
 	keys    map[string]bool
 	applied map[string]bool
-	// resent is the outbox row the task of each delivery the machine minted for itself came from,
-	// by the id it minted: a take-back gives the task a new id the shim has no record of
-	// (supervise's takeBackPending, interrupted), so a prompt under one of these is the task of a
-	// row long finished, told again to the architect that was prompted with it before.
+	// resent is the outbox row the task of each delivery the machine took back from its
+	// confirmation came from, by the delivery's id, which the task keeps: the late refusal ended the
+	// shim's record of the id and a death's relaunch brings a shim with none (supervise's
+	// takeBackPending, interrupted), so the next prompt under the id is the task of a row long
+	// finished, told again to the architect that was prompted with it before.
 	resent map[string]int64
 	// refused is every driven tree whose catch-up a holder's refusal or the listener's grant
 	// finished undelivered while its root heard, which quiesce ends with that architect's relaunch
@@ -876,7 +877,7 @@ type keptRun struct {
 // PostgreSQL, and holds each run to the invariant after every step:
 //
 //   - no decision is told twice (a start task prompt or a published catch-up naming it again),
-//     save for a task the machine itself took back and sent again under a new id, which its
+//     save for a task the machine itself took back from its confirmation and sent again, which its
 //     architect may hear once more and no oftener (tell, held);
 //   - every catch-up telling names the generation its root stood at when the daemon decided to
 //     send it — read where its publish began, not once the publish returned, since the publish is
@@ -3152,7 +3153,6 @@ func (r *keptRun) busyRefusalAfterAConfirmation(tree *keptTree) {
 	// The agent's busy answer to the prompt held open, which takes that confirmation back.
 	close(gate.release)
 	r.waitMachines()
-	r.noteTakeBack(tree, sent)
 	// The turn ends, and its end sends the task again.
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	r.waitMachines()
@@ -3213,9 +3213,10 @@ func (r *keptRun) lateRefusalEnabled(tree *keptTree) bool {
 // task's and confirms, telling every decision the task names (tellKeptDecisions). The agent's own
 // answer to the prompt that task was sent under then arrives from the backlog of the connection
 // that replaced the one it was sent through, and says the agent was busy: that turn was not this
-// task's and the task was never read, so the machine takes the confirmation back under a new id
-// the shim has no record of (supervise's takesBackConfirmed, takeBackPending), and the write that
-// records it puts back every mark the confirmation told. The turn ends and the task goes again:
+// task's and the task was never read, so the machine takes the confirmation back, under the id the
+// task keeps, and the refusal ends the shim's record of that id (supervise's takesBackConfirmed,
+// takeBackPending), and the write that records it puts back every mark the confirmation told. The
+// turn ends and the task goes again:
 // the same decisions reach the same architect a second time, the accepted lesser fault — the
 // daemon cannot know whether the agent read the first (held).
 func (r *keptRun) lateRefusalAfterAConfirmation(tree *keptTree) {
@@ -3264,9 +3265,9 @@ func (r *keptRun) deathEnabled(tree *keptTree) bool {
 // deathInTheTasksTurn is the architect's process dying in the turn on its task, reported by the
 // runtime as the refusal's relaunch is (relaunchAfterRefusal). The turn starts, which confirms the
 // task and tells what it names, and the process is then found gone. Oh My Pi does not go on with
-// an interrupted turn, so the machine takes the task back under a new id the relaunched process's
-// shim has no record of (supervise's interrupted), and the write that records it puts back every
-// mark that confirmation told (putBackARetakenConfirmation). The relaunch's agent comes up and
+// an interrupted turn, so the machine takes the task back under its id, of which the relaunched
+// process's shim has no record (supervise's interrupted), and the write that records it puts back
+// every mark that confirmation told (putBackARetakenConfirmation). The relaunch's agent comes up and
 // its ready sends the task again, which tells the same decisions to the same architect a second
 // time: the accepted lesser fault, since the turn died and nobody can say what of it the agent
 // read.
@@ -3323,27 +3324,27 @@ func (r *keptRun) endTurnUnconfirmed(tree *keptTree, machine *supervise.Machine,
 		what, tree.key, sent, keptPendingID(machine.Claim()), machine.Claim().State)
 }
 
-// noteTakeBack records a task the machine took back under an id of its own: the outbox row that
-// task was queued by, which the new id no longer names, so a prompt under it is read as that
-// row's telling again and as the one extra telling its architect may hear (keptRun.resent,
-// observe, held). A take-back that kept the delivery's id (supervise's refused) records nothing:
-// the send that follows is the same prompt, which the shim answers without a second turn.
+// noteTakeBack records a task the machine took back from its confirmation (a late refusal, a death
+// in its turn) under the id it keeps: the outbox row that task was queued by, and that the next
+// prompt under the id is that row's telling again and the one extra telling its architect may hear
+// (keptRun.resent, observe, held), since the refusal ended the shim's record of the id and a death's
+// relaunch brings a shim with none. A take-back that left the confirmation standing records nothing.
 func (r *keptRun) noteTakeBack(tree *keptTree, before string) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
 		return
 	}
 	pending := machine.Claim().Pending
-	if pending == nil || pending.ID == before {
+	if pending == nil || pending.ID != before || !pending.ConfirmedAt.IsZero() {
 		return
 	}
 	row := keptRowOfDelivery(before)
 	if origin, minted := r.resent[before]; minted {
 		row = origin
 	}
-	r.resent[pending.ID] = row
-	r.tracef("take-back tree=%s delivery=%s waits as %s: the task of row %d, to be sent again", tree.key, before,
-		pending.ID, row)
+	r.resent[before] = row
+	delete(r.sent, before)
+	r.tracef("take-back tree=%s delivery=%s: the task of row %d, to be sent again", tree.key, before, row)
 }
 
 // keptArrived waits for the prompt a gate holds open, false for a send that never came.
@@ -3641,7 +3642,7 @@ func (r *keptRun) report() {
 // to another tree's architect, and any second telling to one architect, is a fault.
 //
 // A task the machine itself took back is the one second telling to one architect that is accepted
-// (retold), and at most one: the task goes again under a new id, naming the same decisions, to
+// (retold), and at most one: the task goes again under its id, naming the same decisions, to
 // the architect that was already prompted with it. The daemon takes a task back where it cannot
 // know whether the agent read it — a confirmation a refusal took back (the agent answered the
 // prompt busy from a turn of its own, or its shim replayed that answer after such a turn had
@@ -3776,9 +3777,9 @@ func keptRefs(decisions []record.ParkedDecision) string {
 // re-send a reconnect or a retried row makes is the same telling; a published notice carries the
 // outbox key of the row it is a copy of (record.Notice.Published), which the listener's role lane
 // and the hosts dedupe on, so a copy published under a key already delivered is too. A prompt
-// under an id the machine minted when it took a task back is a telling of its own, and the task
-// of the row that queued it (keptRun.resent): the shim has no record of that id, so the agent is
-// prompted again, which is the one extra telling the invariant accepts (held).
+// under an id of a task the machine took back from its confirmation is a telling of its own, and the
+// task of the row that queued it (keptRun.resent): the shim holds no record of that id any more, so
+// the agent is prompted again, which is the one extra telling the invariant accepts (held).
 //
 // One prompt comes from no row at all: the daemon's own delivery of what a relaunch ended, which a
 // claim holding no task is given at its ready (supervise's queueRelaunch, dispatch://INFRA-3276
@@ -3876,7 +3877,7 @@ func (r *keptRun) architectToHear(key string) bool {
 //
 // One second telling to one architect is accepted per cause, and only these: the task it was
 // already told is one the machine took back — a confirmation a refusal took back, or a turn its
-// process died in — and sent again under a new id (retold, keptRun.resent); or the catch-up that
+// process died in — and sent again under its id (retold, keptRun.resent); or the catch-up that
 // told it failed its own telling write (afterFailedWrite: its told mark did not commit after the
 // publish, and a drop deleted the untold row before its retry ran, so the decision stood kept and
 // a fresh catch-up named it again), which the architect ruled acceptable

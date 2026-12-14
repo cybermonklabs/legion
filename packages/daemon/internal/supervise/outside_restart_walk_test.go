@@ -725,11 +725,11 @@ func (w *outsideWalk) turnStart() {
 // of, which ran no turn to its end: drawn from results one time in two, the result of a turn that
 // ended in a provider error (providerErrored), and otherwise a result that says no turn ran for
 // it, the turn the task was taken for being another input's (promptFailed). Each takes the task
-// back unconfirmed under a new id (takeBackPending), to go again: the provider error's retry once
+// back unconfirmed under its id (takeBackPending), to go again: the provider error's retry once
 // its wait has passed, the other at the turn's end. It answers the pending task's id, after a
 // restart too, where the daemon no longer waits on that prompt. The take-back is no death's, so
 // the task it names is none a death took back (takenBack), and a task sent again keeps that mark
-// under its new id (EndedWork.SentAgain), which the walk follows.
+// on its id (EndedWork.SentAgain), which the walk follows.
 //
 // It is drawn at any point (beside), its pod read as ended or not. A result can reach the machine
 // after its pod's end is judged as well: the stream queues a prompt_result frame it has read with
