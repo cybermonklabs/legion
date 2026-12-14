@@ -184,6 +184,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Claude Code's bridge owns its delivery journal (`internal/claudebridge`), separate from Claude Code's transcript: writing a frame to stdin proves no native take, and a missing transcript row proves no non-take.
   The journal keeps exact attempt identities and frame bytes, positive take evidence and outstanding receipt obligations so another bridge can continue the protocol without repeating an uncertain delivery.
   Replay additionally needs positive producer-side coverage; absence of an output record after a crash is not coverage.
+  The coverage is the bridge's capture, a loopback proxy that Claude Code's model calls go through (`ANTHROPIC_BASE_URL`) and that records each answer in the journal before Claude Code reads it.
+  The bridge opens the journal and starts the capture before it starts Claude Code; where either fails, Claude Code calls its model directly, no hand-over names a capture, and no restart replays one.
   `internal/ompsessions` implements the journal's durable store beside its local file, and `cmd/legion` connects them because the launcher and the bridge run in separate processes.
   The launcher restores the stored journal before starting the child; store compaction preserves the unsettled records and the sequence high-water mark.
 
