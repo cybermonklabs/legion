@@ -52,9 +52,37 @@ func (b *bridge) trackOutput(op *journalOp, naming []JournalAttempt) {
 	}
 }
 
+// captureChanged takes the capture's newest counts (captureHolds). An answer it holds back is
+// output of the turn that runs, so it holds each unsealed hand-over's output as a pending output
+// record does (trackOutput): shown after outputHeldDelay, at once where its append failed, and
+// cleared once the capture holds none.
+func (b *bridge) captureChanged() {
+	if b.cfg.Held == nil {
+		return
+	}
+	held, failed := b.captureHolds.read()
+	b.captureHeld = held
+	switch {
+	case !held:
+		b.refreshOutputHold()
+	case failed:
+		b.showOutputHold()
+	case b.outputHoldVisible:
+		b.reportSession()
+	case b.outputHoldBound == nil:
+		b.outputHoldBound = b.cfg.clock().After(outputHeldDelay)
+	}
+}
+
+// outputHeld is whether output of f's turn waits for its record: a line whose output record names
+// f, or an answer the capture holds back, which cannot tell the turn it is for.
+func (b *bridge) outputHeld(f unsealedFrame) bool {
+	return b.captureHeld || b.outputBlocks[f.attempt] > 0
+}
+
 func (b *bridge) hasOutputHold() bool {
 	for _, f := range b.unsealed {
-		if b.outputBlocks[f.attempt] > 0 {
+		if b.outputHeld(f) {
 			return true
 		}
 	}
@@ -101,7 +129,7 @@ func (b *bridge) sessionHolds() (int, HeldReason) {
 	}
 	if b.outputHoldVisible {
 		for _, f := range b.unsealed {
-			if b.outputBlocks[f.attempt] > 0 {
+			if b.outputHeld(f) {
 				identities[heldIdentity(f.attempt, f.message)] = struct{}{}
 				reason = HeldOutputUnsaved
 			}

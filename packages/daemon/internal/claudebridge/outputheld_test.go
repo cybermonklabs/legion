@@ -1,10 +1,18 @@
 package claudebridge
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,6 +130,106 @@ func TestOutputSessionHoldsDeduplicateAndRestoreDeliveryHolds(t *testing.T) {
 	}
 }
 
+// responseStore is the journal's store under a test that, while it says so, refuses each batch
+// that holds a capture's response record (refuse), or leaves the first such batch unanswered
+// until release (hold).
+type responseStore struct {
+	journalStore
+	refuse, hold     atomic.Bool
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (s *responseStore) Append(ctx context.Context, data []byte) error {
+	if bytes.Contains(data, []byte(`"kind":"response"`)) {
+		if s.refuse.Load() {
+			return errors.New("the store is unreachable")
+		}
+		if s.hold.Load() {
+			s.once.Do(func() { close(s.entered) })
+			select {
+			case <-s.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	return s.journalStore.Append(ctx, data)
+}
+
+// A model answer the capture holds back, since its record is not durable, is held output of the
+// running turn's hand-over, shown and cleared as a held output record is (trackOutput): at once
+// where the append failed, after outputHeldDelay where the store has not answered it, and cleared
+// once the capture writes the answer to Claude Code.
+func TestACaptureHeldAnswerIsHeldOutputOfTheHandover(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		t.Run(fmt.Sprintf("refused_%t", refused), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			t.Cleanup(upstream.Close)
+			held, clock := &fakeHeld{}, &stopClock{}
+			sink := &responseStore{entered: make(chan struct{}), release: make(chan struct{})}
+			r := startRigWith(t, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), clock, func(cfg *Config) {
+				cfg.Held, cfg.JournalSink = held, sink
+			}, "-p", "--resume", sessionID)
+			release := sync.OnceFunc(func() { close(sink.release) })
+			t.Cleanup(release)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,gate:model,model,echo,assistant,completed,result:self:1"))
+			r.waitFor("the hand-over to reach Claude Code", func() bool { return r.writes(dispatchUUID) == 1 })
+			if refused {
+				sink.refuse.Store(true)
+			} else {
+				sink.hold.Store(true)
+			}
+			r.release("model")
+			shown := heldCall{method: "Session", count: 1, reason: HeldOutputUnsaved}
+			if refused {
+				// The clock has not moved, so no outputHeldDelay has passed.
+				r.reported(held, shown)
+			} else {
+				testwait.Receive(t, "the store's append of the answer's record", sink.entered)
+				if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return slices.Contains(held.taken(), shown) }) {
+					t.Fatal("an append the store has not answered yet showed the hold before outputHeldDelay")
+				}
+				clock.raise(outputHeldDelay)
+				r.reported(held, shown)
+			}
+			if strings.Contains(r.recorded(), "model 200") {
+				t.Fatalf("Claude Code got the answer while its record was not durable:\n%s", r.recorded())
+			}
+			if refused {
+				sink.refuse.Store(false)
+				clock.raise(captureRetryFirst)
+			} else {
+				release()
+			}
+			r.waitFor("the hold to clear once the capture releases the answer", func() bool {
+				calls := held.taken()
+				at := slices.Index(calls, shown)
+				return at >= 0 && slices.Contains(calls[at+1:], heldCall{method: "Session", reason: HeldNone})
+			})
+			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("answer = %+v, want taken", got)
+			}
+			if !strings.Contains(r.recorded(), `model 200 {"ok":true}`) {
+				t.Fatalf("Claude Code did not get the answer once its record was durable:\n%s", r.recorded())
+			}
+			var outputHeld []heldCall
+			for _, call := range held.taken() {
+				if call.reason == HeldOutputUnsaved {
+					outputHeld = append(outputHeld, call)
+				}
+			}
+			if !slices.Equal(outputHeld, []heldCall{shown}) {
+				t.Fatalf("the output_unsaved reports are %+v, want the session count of the one hand-over, once", outputHeld)
+			}
+		})
+	}
+}
+
 func TestShortOutputCommitsDoNotPublishSessionHolds(t *testing.T) {
 	held := &fakeHeld{}
 	b := &bridge{cfg: Config{Held: held, Clock: heldClock{bounds: make(chan chan time.Time, 16)}}}
@@ -188,5 +296,21 @@ func TestOutputUnionIncludesAgentFrameIdentities(t *testing.T) {
 	b.outputBlocks, b.outputHoldVisible = nil, false
 	if count, reason := b.sessionHolds(); count != 1 || reason != HeldRecordUnsaved {
 		t.Fatalf("agent delivery hold after output drained: count=%d reason=%s", count, reason)
+	}
+	for _, row := range []struct {
+		name     string
+		unsealed []unsealedFrame
+		blocks   map[JournalAttempt]int
+		count    int
+	}{
+		{name: "an output record and a capture hold on one hand-over", unsealed: []unsealedFrame{{attempt: a}}, blocks: map[JournalAttempt]int{a: 1}, count: 1},
+		{name: "a capture hold alone", unsealed: []unsealedFrame{{attempt: a}}, count: 1},
+		{name: "a capture hold over two hand-overs, one with an output record", unsealed: []unsealedFrame{{attempt: a}, {attempt: other}},
+			blocks: map[JournalAttempt]int{a: 1}, count: 2},
+	} {
+		captured := &bridge{unsealed: row.unsealed, outputBlocks: row.blocks, captureHeld: true, outputHoldVisible: true}
+		if count, reason := captured.sessionHolds(); count != row.count || reason != HeldOutputUnsaved {
+			t.Fatalf("%s: count=%d reason=%s, want %d %s", row.name, count, reason, row.count, HeldOutputUnsaved)
+		}
 	}
 }

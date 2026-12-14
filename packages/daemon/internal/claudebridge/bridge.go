@@ -318,6 +318,11 @@ type bridge struct {
 	outputBlocks      map[JournalAttempt]int
 	outputHoldBound   <-chan time.Time
 	outputHoldVisible bool
+	// captureHolds is what the capture tells of the answers it holds back, nil where none runs,
+	// and captureHeld the loop's newest reading of it: an answer whose record is not durable
+	// (outputheld.go).
+	captureHolds *captureHolds
+	captureHeld  bool
 	// attempts is what the durable journal holds of each attempt and what the restart decided of
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
 	// recoverRetry the wait for an earlier Claude Code to end before they are.
@@ -598,6 +603,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.retryJournal(ctx)
 		case <-b.outputHoldBound:
 			b.showOutputHold()
+		case <-b.captureHolds.wake():
+			b.captureChanged()
 		case <-b.recoverRetry:
 			b.recoverRetry = nil
 			b.recoverJournal()

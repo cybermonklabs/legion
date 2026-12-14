@@ -23,7 +23,9 @@ package claudebridge
 //
 // While the journal cannot record a batch, Claude Code gets nothing more of that answer: a batch
 // the journal did not write is appended again; one the store has not confirmed is in the file
-// already, so the journal is flushed until the store has it, and it is never appended twice.
+// already, so the journal is flushed until the store has it, and it is never appended twice. Each
+// answer whose batch is not durable yet counts as held for the bridge's loop (captureHolds), which
+// shows the person that output is held as it does for its own output records (outputheld.go).
 //
 // Each answer holds at most HoldLimit bytes Claude Code has not received, and then the capture
 // stops reading it from the provider, so N concurrent answers hold at most N × HoldLimit. The
@@ -109,6 +111,9 @@ type CaptureConfig struct {
 	// Clock is what the waits between journal retries pass on; nil is the wall clock. The
 	// capture waits on no other clock.
 	Clock Clock
+	// holds is where the capture counts the answers it holds back for the bridge's loop; nil
+	// counts none.
+	holds *captureHolds
 
 	transport http.RoundTripper
 	listener  func(net.Listener) net.Listener
@@ -136,7 +141,7 @@ func StartCapture(ctx context.Context, cfg CaptureConfig) (baseURL string, stop 
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	c := &capture{id: cfg.ID, journal: cfg.Journal, gate: cfg.Gate, upstream: cfg.Upstream, log: cfg.Log, limit: cfg.HoldLimit, clock: cfg.Clock, transport: cfg.transport}
+	c := &capture{id: cfg.ID, journal: cfg.Journal, gate: cfg.Gate, upstream: cfg.Upstream, log: cfg.Log, limit: cfg.HoldLimit, clock: cfg.Clock, transport: cfg.transport, holds: cfg.holds}
 	if c.limit == 0 {
 		c.limit = captureHoldDefault
 	}
@@ -203,6 +208,7 @@ type capture struct {
 	limit     int
 	clock     Clock
 	transport http.RoundTripper
+	holds     *captureHolds
 	requests  atomic.Uint64
 
 	mu      sync.Mutex
@@ -354,19 +360,23 @@ func (c *capture) relay(ctx context.Context, conn net.Conn, request uint64, meth
 // forward makes record durable, then writes frame, holding the gate shared from the append that
 // made it durable until the write ends. While the journal refuses, nothing is written and the
 // record is tried again; once Claude Code has dropped the request, nothing more is appended. It
-// answers false where that came first or the write failed.
+// answers false where that came first or the write failed. The answer counts as held until the
+// record is durable or forward gives up, not while the write waits for Claude Code to read it.
 func (c *capture) forward(ctx context.Context, request uint64, record JournalRecord, frame net.Buffers, conn net.Conn) bool {
 	appended := false
 	var since uint64
 	held := false
+	c.holds.hold()
 	for wait := captureRetryFirst; ; wait = min(2*wait, captureRetryMost) {
 		c.gate.forwards.RLock()
 		if ctx.Err() != nil {
 			c.gate.forwards.RUnlock()
+			c.holds.release(held)
 			return false
 		}
 		err := c.durable(&record, &appended, &since)
 		if err == nil {
+			c.holds.release(held)
 			_, err = frame.WriteTo(conn)
 			c.gate.forwards.RUnlock()
 			if held {
@@ -378,9 +388,11 @@ func (c *capture) forward(ctx context.Context, request uint64, record JournalRec
 		if !held {
 			c.log.Printf("capture %s: request %d: holding the answer, since the journal did not record its batch: %v", c.id, request, err)
 			held = true
+			c.holds.fail()
 		}
 		select {
 		case <-ctx.Done():
+			c.holds.release(held)
 			return false
 		case <-c.clock.After(wait):
 		}
@@ -409,6 +421,66 @@ func (c *capture) durable(record *JournalRecord, appended *bool, since *uint64) 
 		record.Data, record.Bytes = nil, 0
 		*appended = false
 	}
+}
+
+// captureHolds is what the capture tells the bridge's loop of the answers it holds back: pending,
+// those whose batch it has not made durable yet, and failing, those of them an append failed for.
+// Each change wakes the loop on changed, which keeps one wake at most, so the capture never waits
+// on the loop, and the loop reads the newest counts (read). hold, fail and release of a nil one do
+// nothing.
+type captureHolds struct {
+	mu               sync.Mutex
+	pending, failing int
+	changed          chan struct{}
+}
+
+func newCaptureHolds() *captureHolds {
+	return &captureHolds{changed: make(chan struct{}, 1)}
+}
+
+// hold counts an answer whose batch is being made durable.
+func (h *captureHolds) hold() { h.add(1, 0) }
+
+// fail counts a held answer whose append failed, once for that answer's batch.
+func (h *captureHolds) fail() { h.add(0, 1) }
+
+// release ends an answer's hold, its batch durable or never to be written; failed is whether fail
+// counted it.
+func (h *captureHolds) release(failed bool) {
+	if failed {
+		h.add(-1, -1)
+		return
+	}
+	h.add(-1, 0)
+}
+
+func (h *captureHolds) add(pending, failing int) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.pending += pending
+	h.failing += failing
+	h.mu.Unlock()
+	select {
+	case h.changed <- struct{}{}:
+	default:
+	}
+}
+
+// read answers whether the capture holds an answer back, and whether an append of one failed.
+func (h *captureHolds) read() (held, failed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pending > 0, h.failing > 0
+}
+
+// wake is what the loop waits on for a change of the counts, nil for a nil one.
+func (h *captureHolds) wake() <-chan struct{} {
+	if h == nil {
+		return nil
+	}
+	return h.changed
 }
 
 // captureFraming is how an answer goes to Claude Code: its head, then its bytes chunked or by
