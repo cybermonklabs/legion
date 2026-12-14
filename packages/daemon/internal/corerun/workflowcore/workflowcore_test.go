@@ -76,8 +76,9 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 			t.Errorf("the implementer's task %q does not say %q", start.Task, said)
 		}
 	}
-	if start.Role != claim.RoleImplementer || start.Entry != 1 || start.Phase != phase.Implementing || start.PlanTask != "default" {
-		t.Errorf("the start is %+v, want the implementer's of task default at implementing, entry 1", start)
+	if start.Role != claim.RoleImplementer || start.Entry != 1 || start.Phase != phase.Implementing || start.PlanTask != "default" ||
+		start.OwedEffect != int64(got.Effects[0].ID) {
+		t.Errorf("the start is %+v, want the implementer's of task default at implementing, entry 1, naming the owe effect %d", start, got.Effects[0].ID)
 	}
 	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2 and run = 'open' and entry = 1 and entry_task = $2 and claim = $3`,
 		issueKey, start.Task, got.Effects[0].Owe.Claim); n != 1 {

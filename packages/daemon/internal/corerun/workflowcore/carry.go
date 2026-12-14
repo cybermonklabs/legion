@@ -144,7 +144,7 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 			c.flow.AttestationReport(on.issue, handoff))
 	}
 	return queueStart(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := c.flow.StartStep(ctx, tx, on.issue, o.Task, claim.Role(o.Role), handoff, from, o.MovedBack, reason); err != nil {
+		if err := c.flow.StartStep(ctx, tx, on.issue, o.Task, claim.Role(o.Role), handoff, from, o.MovedBack, reason, int64(f.ID)); err != nil {
 			return err
 		}
 		return c.raised(ctx, tx, on, o)
@@ -185,7 +185,7 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 	if err != nil {
 		return err
 	}
-	at := on.place.StepPlace(o.Task)
+	at := on.place.StepPlace(on.line.runTask())
 	var entry int64
 	for _, run := range runs {
 		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == o.Role && run.Entry.Entry > entry {
@@ -210,7 +210,7 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, o workflo
 	if err != nil {
 		return err
 	}
-	at := on.place.StepPlace(o.Task)
+	at := on.place.StepPlace(on.line.runTask())
 	for _, run := range runs {
 		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry {
 			continue
@@ -234,7 +234,7 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(s.Task), s.Result, returnedTo, s.Record, s.Commit); err != nil {
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
 		return err
 	}
 	_, err = runStarts(ctx, tx)
