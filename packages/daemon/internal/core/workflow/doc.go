@@ -30,6 +30,12 @@
 //   - Owner: the claim every notice of the issue's tasks is told to (the owning architect).
 //   - Lingers: the tree's root left the workflow and the tree lingers.
 //   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.
+//   - Receipts, by (Claim, Commit, Generation, Entry): each merger's completion the step took in
+//     verifying while MergerOwed (rule 17): the Claim that sent it at Commit, the Generation it was
+//     of, and the Entry of the merger's run it was recorded on. The runner reads and writes them as
+//     the processed_events rows of source "merger-completed:<issue>:<claim>:<commit>", event
+//     "<generation>:<entry>" (record.ReadMergerCompletion, record.MarkMergerCompletion), which
+//     nothing deletes; it may load only those of the event's claim and commit: Step reads no other.
 //   - Attests: the issue's plan attests its tasks' inputs.
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
 //     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
@@ -76,7 +82,8 @@
 //     claim's session it was written under; GitHubUnread, the route could not read GitHub's pull
 //     request of an implementer's completion; Rating and Reason, the plan's rating (0 none);
 //     MustRate, whether the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim
-//     of the issue (claim.NewToken).
+//     of the issue (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no run), what
+//     the claim holds, as the route reads it (api's heldTaskNotCurrent).
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
@@ -121,10 +128,14 @@
 //   - moot: Moot tells the composed step an owed task's wait was withdrawn: By "task stopped" (a
 //     failed step stopped its task) or "entry superseded" (its place was entered again).
 //   - refuse: the caller is answered Refuse: Status, Code and Words.
+//   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next
+//     change waits for the merger's completion of the generation that merged (changeDue). It
+//     carries nothing and opens no wait.
 //
 // Within one step the effects come in this order: closes, then moots, then what the step owes or
 // tells with its opens, then the answer to the caller, where there is one. A report already applied
-// with the same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded).
+// with the same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded), as it
+// answers a merger's repeat its receipt says was taken (rule 3).
 //
 // # Rules of Step
 //
@@ -159,8 +170,14 @@
 //     HANDOFF_RETRY_CHANGED, the state as it was.
 //  2. r.Write is "key_reused": refuse 409 HANDOFF_RETRY_CHANGED; "failed": refuse 502
 //     DISPATCH_WRITE_FAILED. Both unspent.
-//  3. r.Serving or r.Generation is not s.Generation: refuse 409 HANDOFF_STALE_GENERATION, naming
-//     Serving where it differs and Generation otherwise; spent.
+//  3. r.Serving is 0, the claim serves no run, and T exists: where r.Role is the merger, newest is
+//     the receipt of r.Claim at r.Commit of the highest Generation, then the highest Entry, and
+//     another role's is none. Where newest is of s.Generation and T stands at verifying, r repeats
+//     the merger's completion taken then: no effect, and Recorded says so. Where newest is of a
+//     generation above 0 and below s.Generation, refuse 409 HANDOFF_NO_RUN, naming both
+//     generations. Otherwise refuse 409 HANDOFF_NO_RUN, naming r.ClaimHolds, s.Generation and
+//     phase(T). Each unspent. r.Serving above 0, and it or r.Generation is not s.Generation: refuse
+//     409 HANDOFF_STALE_GENERATION, naming Serving where it differs and Generation otherwise; spent.
 //  4. r.Role is the architect: refuse 409 ACCEPTANCE_IS_SIGN_OFF; spent.
 //  5. r's scope is no task of the state: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan);
 //     spent.
@@ -201,8 +218,9 @@
 //  17. Taken: Applied gains (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record,
 //     Version, Body, Session and FailedTasks, Completed t, and the Rating and Reason where r ends the
 //     retro; MovedAt is t; and the wait of a task still owed for entry, the run r reports on, closes
-//     as advanced. Not current, the merger's report at verifying clears MergerOwed, and nothing
-//     moves. Current, by phase(T):
+//     as advanced. Not current, the merger's report at verifying while MergerOwed clears MergerOwed,
+//     Receipts gains (r.Claim, r.Commit, s.Generation, entry's Entry), and judge_close follows;
+//     nothing moves. Current, by phase(T):
 //     planning and retro move on;
 //     implementing moves on where PullRequest lets an implementation move (open, or merged other
 //     than into another issue's branch), but where GitHubUnread and it is open at another head than
@@ -247,7 +265,7 @@
 // # What this step leaves to others
 //
 // Attestation of a task's inputs, the fence of a merge forward, the review round's linked pull
-// requests and deferred technical read, a parent's wait for its children, an owner's retro, the next
-// change a merger's completion lets start, and the Dispatch step records and ratings a run's end
-// writes are not decided here.
+// requests and deferred technical read, a parent's wait for its children, an owner's retro, the
+// judge of a merged issue's close, which judge_close asks for, and the Dispatch step records and
+// ratings a run's end writes are not decided here.
 package workflow

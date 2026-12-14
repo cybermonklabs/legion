@@ -24,11 +24,12 @@ func Step(s State, e Event) (State, []Effect) {
 	return s, nil
 }
 
-// Recorded says whether r is a report already applied with the same body, which Step answers with no
-// effect and the runner answers HANDOFF_ALREADY_RECORDED.
+// Recorded says whether r is a report already applied with the same body, or a merger's repeat its
+// receipt says was taken (rule 3), which Step answers with no effect and the runner answers
+// HANDOFF_ALREADY_RECORDED.
 func Recorded(s State, r Report) bool {
 	a, ok := appliedOf(s.Applied, r.Key)
-	return ok && a.Report == r.Body
+	return ok && a.Report == r.Body || !ok && r.Write != WriteKeyReused && r.Write != WriteFailed && recoversByReceipt(s, r)
 }
 
 // stepping is one step under way: the state it writes and the effects it has emitted, each with the
@@ -73,7 +74,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	case WriteFailed:
 		return st.refuse(502, "DISPATCH_WRITE_FAILED", writeFailedWords(s.Issue))
 	}
-	if r.Serving != s.Generation || r.Generation != s.Generation {
+	if r.Serving == 0 {
+		if ti, found := taskIndex(s.Tasks, r.Task); found {
+			return st.servesNoRun(s.Tasks[ti], r)
+		}
+	} else if r.Serving != s.Generation || r.Generation != s.Generation {
 		reported := r.Serving
 		if reported == s.Generation {
 			reported = r.Generation
@@ -181,6 +186,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if !current {
 		if r.Role == Merger && stands == Verifying && s.MergerOwed {
 			st.s.MergerOwed = false
+			st.mergerCompleted(r, entry)
 		}
 		if row.Record != "" {
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: t.ID, Place: place, Role: r.Role, Claim: row.Claim,

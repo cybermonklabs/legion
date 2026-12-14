@@ -67,6 +67,7 @@ type State struct {
 	Owner       string
 	Lingers     bool
 	MergerOwed  bool
+	Receipts    []MergerReceipt
 	Attests     bool
 	PullRequest PullRequest
 	Implementer string
@@ -196,6 +197,7 @@ type Report struct {
 	Task         string
 	Generation   int64
 	Serving      int64
+	ClaimHolds   string
 	Entry        int64
 	Commit       string
 	Verdict      string
@@ -263,6 +265,9 @@ const (
 	EffectReportStep EffectKind = "report_step"
 	EffectRateRetro  EffectKind = "rate_retro"
 )
+
+// EffectJudgeClose has the close of the issue judged again; it carries no payload.
+const EffectJudgeClose EffectKind = "judge_close"
 
 type Effect struct {
 	ID     core.EffectID
