@@ -156,7 +156,6 @@ func r4PreparedReconcileOrdinary(key string) (int, any) {
 }
 
 func (g *r4PreparedReconcileGitHub) serve(w http.ResponseWriter, r *http.Request) {
-	r4PreparedCaptureRequestClocks(r)
 	key := r4PreparedReconcileKey(r)
 	g.mu.Lock()
 	g.asked[key]++

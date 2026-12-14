@@ -174,10 +174,6 @@ func actRowBindReadExplicit(
 		listPrefix = "$.items"
 	}
 
-	if actRowHasNonNullPath(lRoot, rRoot, "$.as_of") {
-		built.TimestampPaths["$.as_of"] = identifierTimestampBinding{SourceColumn: "response.as_of"}
-	}
-
 	switch {
 	case strings.Contains(pattern, "/broadcasts/{id}"):
 		actRowBindBroadcastByID(ctx, lPool, rPool, lRec.BroadcastID, rRec.BroadcastID, lRoot, rRoot, built, binder)

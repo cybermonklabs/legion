@@ -120,12 +120,6 @@ func r4PreparedObserveRow(obs *r4Observation, table, key string, columns map[str
 
 func r4PreparedObserveLog(obs *r4Observation, name string, lines []string) int {
 	entries := parseR4LogEntries(lines, identifierTimeWindow{})
-	for index, entry := range entries {
-		if value, ok := entry.Attrs["time"]; ok {
-			path := fmt.Sprintf("log:%s[%d].time", name, len(obs.Logs[name])+index)
-			r4PreparedRememberSource(obs, path, r4PreparedSource{Value: value, Source: "raw-handler-log:" + path, Clock: true})
-		}
-	}
 	obs.Logs[name] = append(obs.Logs[name], entries...)
 	return len(entries)
 }
