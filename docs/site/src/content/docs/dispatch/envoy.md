@@ -183,10 +183,17 @@ read a thread with the token
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
 
 ```text
+notifications.dispatch.issue.<PROJECT>.<KEY>.<type>      an issue in a project
 notifications.dispatch.issue.<KEY>.<type>                an issue, e.g. issue.updated, ask.answered
 notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
+
+Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
+Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
+If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
+
+Unlinked project documents and project settings keep their own subjects.
 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
@@ -270,6 +277,7 @@ back as bookkeeping alongside `thread_logins` and `references_changed`.
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
 | `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
+| `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Events of one Dispatch issue in the named project. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
