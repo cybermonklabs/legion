@@ -1779,13 +1779,13 @@ func (r *retroLive) registerTask(key, tree string, role claim.Role) *retroAgent 
 	return agent
 }
 
-// complete plays role's turn on key: it takes the task, writes its handoff record of word to
-// Dispatch under its own session (none for word ""), completes, and ends its turn.
+// complete plays role's turn on key: it takes the task, completes with its handoff report of word
+// (none for word ""), which the daemon writes to Dispatch under its session, and ends its turn.
 func (r *retroLive) complete(key, tree string, role claim.Role, word string, req api.HandoffCompleteRequest) {
 	r.t.Helper()
 	agent := r.registerTask(key, tree, role)
 	if word != "" {
-		req.HandoffID, req.HandoffVersion = r.board.handoff(key, word, agent.session), 1
+		req.Report = handoffReport(key, agent.session, word)
 	}
 	if status, body := agent.complete(req); status != http.StatusOK {
 		r.fail("the %s's completion of %s's %s = %d %s, want 200", role, key, word, status, strings.TrimSpace(body))

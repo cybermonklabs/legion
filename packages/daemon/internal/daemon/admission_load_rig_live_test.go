@@ -1935,14 +1935,14 @@ func (r *loadRig) standin(token claim.Token) standinReport {
 	return report
 }
 
-// complete completes root's planning as its planner does: the planner's handoff record on the
-// board, a grant, and POST /legion/v1/handoff/complete (handoff_records_live_test.go's
-// handoffClaimant.complete), with the session and secret its stand-in reported. It reads the next
-// start's outbox row and the slot's grant from the database as the answer comes.
+// complete completes root's planning as its planner does: a grant, and POST
+// /legion/v1/handoff/complete with its plan report (handoff_records_live_test.go's
+// handoffClaimant.complete), with the session and secret its stand-in reported, which the daemon
+// writes to the board as the plan record. It reads the next start's outbox row and the slot's
+// grant from the database as the answer comes.
 func (r *loadRig) complete(root *loadIssue) loadCompletionTiming {
 	r.t.Helper()
 	report := r.standin(r.token(root.key, claim.RolePlanner))
-	handoff := r.board.handoff(root.key, "plan", report.SessionID)
 	status, body := r.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: report.SessionID, Secret: report.Secret, Tree: root.key, Issue: root.key})
 	if status != http.StatusOK {
 		r.t.Fatalf("the grant of %s's planner = %d %s", root.key, status, body)
@@ -1953,7 +1953,7 @@ func (r *loadRig) complete(root *loadIssue) loadCompletionTiming {
 	}
 	timing := loadCompletionTiming{Issue: root.key, Sent: time.Now()}
 	status, body = r.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: granted.GrantID, Summary: "The plan is written.", HandoffID: handoff, HandoffVersion: 1,
+		GrantID: granted.GrantID, Summary: "The plan is written.", Report: handoffReport(root.key, report.SessionID, "plan"),
 	})
 	timing.Answered, timing.Status = time.Now(), status
 	if status != http.StatusOK {

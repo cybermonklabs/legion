@@ -906,7 +906,7 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented it", Commit: lookIDHead,
-		HandoffID: imp.handoff("implement"), HandoffVersion: 1,
+		Report: imp.report("implement"),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
@@ -2743,7 +2743,7 @@ func (r *lookIDLive) newRunToTesting(f *lookIDFixture, tester *lookIDAgent, impl
 	f.nextPullRequest(f.key, f.number+1, lookIDHead2)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented the next run", Commit: lookIDHead2,
-		HandoffID: imp.handoff("implement"), HandoffVersion: 1,
+		Report: imp.liveSession.report("implement"),
 	}, false)
 	if status != http.StatusOK {
 		f.t.Fatalf("the new run's implementer completion = %d %s, want 200", status, body)
