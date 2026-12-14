@@ -786,6 +786,61 @@ func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, a
 	return true, nil
 }
 
+// LatestHolder is, for block blockID of document artifactID, which the block index holds and its
+// owed version does not, the latest version below owed that holds it: so the block-index
+// reconciliation, which indexes each owed version in order, records the block deleted in the
+// version after that one, and the block part of that one. It reads the versions between the one
+// the index holds and owed from the newest down, each by its write's listing
+// (document_version_listings) where it recorded one and otherwise by its stored markdown (texts),
+// as the reconciliation reads a version with no listing, and stops at the first that holds the
+// block; where none does, it is the version the index holds. Where the index records no version
+// it holds (IndexedThrough), the reconciliation compares the owed version with the rows directly,
+// so there is no history to read, and recorded is false.
+func LatestHolder(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID string, owed int) (holder int, recorded bool, err error) {
+	var indexed *int
+	var listed []byte
+	if err := q.QueryRow(ctx, `
+		with held as (
+			select max(i.version) as version from document_indexed_versions i where i.artifact_id = $1::uuid
+		)
+		select held.version, coalesce((
+			select jsonb_agg(jsonb_build_array(l.version, jsonb_path_exists(l.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', $2::text))))
+			from document_version_listings l
+			where l.artifact_id = $1::uuid and l.version > held.version and l.version < $3
+		), '[]'::jsonb)
+		from held`, artifactID, blockID, owed).Scan(&indexed, &listed); err != nil {
+		return 0, false, fmt.Errorf("read the versions of %s that may hold block %s: %w", artifactID, blockID, err)
+	}
+	if indexed == nil {
+		return 0, false, nil
+	}
+	var rows [][2]json.RawMessage
+	if err := json.Unmarshal(listed, &rows); err != nil {
+		return 0, false, fmt.Errorf("decode the listings of %s after version %d: %w", artifactID, *indexed, err)
+	}
+	holds := make(map[int]bool, len(rows))
+	for _, row := range rows {
+		var version int
+		var held bool
+		if err := errors.Join(json.Unmarshal(row[0], &version), json.Unmarshal(row[1], &held)); err != nil {
+			return 0, false, fmt.Errorf("decode a listing of %s: %w", artifactID, err)
+		}
+		holds[version] = held
+	}
+	for version := owed - 1; version > *indexed; version-- {
+		held, known := holds[version]
+		if !known {
+			if _, held, err = texts.BlockText(ctx, q, artifactID, version, blockID); err != nil {
+				return 0, false, err
+			}
+		}
+		if held {
+			return version, true, nil
+		}
+	}
+	return *indexed, true, nil
+}
+
 // planTextSince is the step of a pass that dates the texts planBlockTexts recorded: a changed
 // block's row and its text are recorded at the version its text stands since (textSince), and a
 // deleted block's text at this version, so the text a reader reads at an indexed version is the
@@ -2216,8 +2271,11 @@ type OwedBlock struct {
 	// empty.
 	Seen bool
 	// Version is the owed version: the document's newest version holding markdown, the one the
-	// block-index reconciliation indexes (owedVersionJoin).
-	Version int
+	// block-index reconciliation indexes (owedVersionJoin). VersionAt and VersionBy are its time
+	// and its authors.
+	Version   int
+	VersionAt time.Time
+	VersionBy []model.Actor
 	// Stated is whether the store holds the node the block resolves through while the index is
 	// owed (writeStatedBlock) and the reader may see it, by the block's predicate (VisibleKind). A
 	// node the reader may not see is not Stated, and nothing of it is answered, so its block
@@ -2295,7 +2353,11 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return OwedBlock{}, true, nil
 	}
 	parent := document.parent()
-	block = OwedBlock{Seen: true, Version: version, Stated: stated, Node: model.GraphNode{
+	versionBy, err := storedActors(authors)
+	if err != nil {
+		return OwedBlock{}, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
+	}
+	block = OwedBlock{Seen: true, Version: version, VersionAt: versionAt, VersionBy: versionBy, Stated: stated, Node: model.GraphNode{
 		Kind: BlockNodeKind, ID: nodeID, BlockID: blockID, IssueKey: document.issueKey, Project: document.project,
 		Ref: BlockRef(parent.Ref, blockID), Document: parent.Ref, Parent: parent,
 	}}
@@ -2309,10 +2371,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	if node.MadeBy, node.MadeAt, err = first.maker(); err != nil {
 		return OwedBlock{}, true, fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 	}
-	if node.ChangedBy, err = storedActors(authors); err != nil {
-		return OwedBlock{}, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
-	}
-	node.ChangedVersion, node.ChangedAt, node.ParentVersion = version, &versionAt, &version
+	node.ChangedBy, node.ChangedVersion, node.ChangedAt, node.ParentVersion = versionBy, version, &versionAt, &version
 	setStored(node, stored)
 	return block, true, nil
 }

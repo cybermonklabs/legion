@@ -746,10 +746,15 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 
 // R12 for a pinned block reference: a pin to a current block carries that block's facts; a pin to
 // a block no current version holds is made as the block was, last changed by the version that
-// removed it, and part of the latest version indexed before that, the last known to hold it. The
-// deletion's write leaves its blocks to the block-index reconciliation, since the index does not
-// hold the version before it, one an older build wrote; the reconciliation indexes that version
-// and the deletion in order, so that version is the last known to hold the block.
+// removed it, and part of the latest version known to hold it.
+//
+// Version 3 is one an older build wrote, so each write after it leaves its blocks to the
+// block-index reconciliation, which indexes the owed versions in order. While the index is owed,
+// the references read and the lens read of a pin read the block as the owed version holds it, as
+// the unpinned read does, never as the earlier index rows leave it: changed where version 4
+// rewords it, and removed and gone in version 5, part of version 4, whose write's listing holds
+// it. Once the reconciliation indexes versions 3 to 5, both reads answer the same: R6's answer,
+// since the intervening versions the index did not read are read now.
 func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -778,21 +783,165 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	`, spec, v2.Number); err != nil {
 		t.Fatalf("write a version as an older build would: %v", err)
 	}
+	reworded := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Ship it now.", "with": "Ship it today."}})
+	if reworded.Number != 4 {
+		t.Fatalf("the rewording is version %d, want 4", reworded.Number)
+	}
+	rewordedAt := versionOf(t, database, spec, reworded.Number).CreatedAt
+	pin := readNode(t, handler, blockRef+"@v2")
+	if pin.Pin == nil || pin.Pin.State != "changed" || pin.Text != ":::callout{#ship_it kind=\"note\" title=\"\"}\nShip it today.\n:::" {
+		t.Fatalf("while the index owes version 4, the pin to version 2 = %#v with text %q, want changed to version 4's text", pin.Pin, pin.Text)
+	}
+	requireFacts(t, "the pinned block version 4 rewords", pin, nodeFacts{
+		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &rewordedAt, Parent: ofSpec, ParentVersion: &reworded.Number,
+	})
+	// lensOn is the lens read's reading of the pinned block (GET /api/v1/lenses?on=).
+	lensOn := func(when string) reasoningEnd {
+		t.Helper()
+		return decodeBody[nodeLenses](t, wantStatus(t, when+", the lens read of the pin to version 2",
+			dispatchRequest(t, handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(blockRef+"@v2"), nil, "alice"), http.StatusOK)).On
+	}
+	if on := lensOn("while the index owes version 4"); on.Address != blockRef || on.State != graphstore.StateLive {
+		t.Fatalf("while the index owes version 4, the lens read of the pin to version 2 is on %+v, want the current block %s, live", on, blockRef)
+	}
+
+	removed := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "delete", "block": "ship_it"}})
+	if removed.Number != 5 {
+		t.Fatalf("the deletion is version %d, want 5", removed.Number)
+	}
+	removedAt := versionOf(t, database, spec, removed.Number).CreatedAt
+	requireRemoved := func(when string) {
+		t.Helper()
+		pin := readNode(t, handler, blockRef+"@v2")
+		if pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number {
+			t.Fatalf("%s, the pin to version 2 = %#v, want removed in version %d", when, pin.Pin, removed.Number)
+		}
+		requireFacts(t, when+", the pin to the removed block", pin, nodeFacts{
+			MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &reworded.Number,
+		})
+	}
+	requireRemoved("while the index owes version 5")
+	removedOn := blockRef + "@v" + strconv.Itoa(reworded.Number)
+	owedOn := lensOn("while the index owes version 5")
+	if owedOn.Address != removedOn || owedOn.State != graphstore.StateGone {
+		t.Fatalf("while the index owes version 5, the lens read of the pin to version 2 is on %+v, want %s, gone", owedOn, removedOn)
+	}
+
+	reconcileBlockIndexPass(t, deps)
+	requireIndexedAt(t, database, spec, removed.Number)
+	requireRemoved("once the reconciliation indexes version 5")
+	if indexedOn := lensOn("once the reconciliation indexes version 5"); indexedOn != owedOn {
+		t.Fatalf("once the reconciliation indexes version 5, the lens read of the pin to version 2 is on %+v, want %+v, as while the index owed it", indexedOn, owedOn)
+	}
+}
+
+// R12 for a pinned reference to a block an owed version deleted after a version no write listed:
+// version 3, which an older build wrote, holds the block and recorded no listing, so the owed read
+// reads it as the reconciliation does, from its stored markdown through the server's version
+// texts (refs.LatestHolder), parsed once for the process as the unpinned owed read parses a
+// version. While the index owes version 4, the references read and the lens read of the pin say
+// the block was removed in version 4 and is part of version 3, gone, as the reconciliation records
+// once it indexes versions 3 and 4; never part of version 2, the latest the index rows record.
+func TestAPinnedRemovalAfterAnUnlistedVersionIsDatedAsThePassDatesIt(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue, blockRef := createShipItSpec(t, handler, "CORE")
+	spec := issue.PrimaryArtifactID
+	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: "dispatch://" + issue.Key + "/spec"}
+	v1At := versionOf(t, database, spec, 1).CreatedAt
+	v2 := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it now."}})
+	// Version 3 is one an older build wrote and no block-aware build indexed or listed.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select artifact_id, 3, markdown, authors from artifact_versions where artifact_id = $1 and number = $2
+	`, spec, v2.Number); err != nil {
+		t.Fatalf("write a version as an older build would: %v", err)
+	}
 	removed := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "delete", "block": "ship_it"}})
 	if removed.Number != 4 {
 		t.Fatalf("the deletion is version %d, want 4", removed.Number)
 	}
+	removedAt := versionOf(t, database, spec, removed.Number).CreatedAt
+	unlisted := removed.Number - 1
+	read := func(when string) (model.GraphNode, reasoningEnd) {
+		t.Helper()
+		pin := readNode(t, handler, blockRef+"@v2")
+		if pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number || pin.State != graphstore.StateGone {
+			t.Fatalf("%s, the pin to version 2 = %#v in state %q, want removed in version %d, gone", when, pin.Pin, pin.State, removed.Number)
+		}
+		requireFacts(t, when+", the pin to the removed block", pin, nodeFacts{
+			MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &unlisted,
+		})
+		on := decodeBody[nodeLenses](t, wantStatus(t, when+", the lens read of the pin to version 2",
+			dispatchRequest(t, handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(blockRef+"@v2"), nil, "alice"), http.StatusOK)).On
+		if want := blockRef + "@v" + strconv.Itoa(unlisted); on.Address != want || on.State != graphstore.StateGone {
+			t.Fatalf("%s, the lens read of the pin to version 2 is on %+v, want %s, gone", when, on, want)
+		}
+		return pin, on
+	}
+	owedPin, owedOn := read("while the index owes version 4")
+
 	reconcileBlockIndexPass(t, deps)
 	requireIndexedAt(t, database, spec, removed.Number)
-	removedAt := versionOf(t, database, spec, removed.Number).CreatedAt
-	pin := readNode(t, handler, blockRef+"@v2")
-	if pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number {
-		t.Fatalf("the pin to version 2 = %#v, want removed in version %d", pin.Pin, removed.Number)
+	indexedPin, indexedOn := read("once the reconciliation indexes version 4")
+	if !reflect.DeepEqual(indexedPin.Pin, owedPin.Pin) || indexedOn != owedOn {
+		t.Fatalf("once indexed the pin reads %#v on %+v, while owed %#v on %+v: want the same", indexedPin.Pin, indexedOn, owedPin.Pin, owedOn)
 	}
-	lastHeld := removed.Number - 1
-	requireFacts(t, "the pin to the removed block", pin, nodeFacts{
-		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &removedAt, Parent: ofSpec, ParentVersion: &lastHeld,
-	})
+}
+
+// R12 for a pinned reference to a block the index records removed and an owed version holds
+// again: while the index is owed, the references read and the lens read of the pin read the block
+// as that version holds it, as TestAPinnedBlockCarriesItsFacts' owed reads do, current and live,
+// with that version's text, made as the block was first recorded, last changed by that version
+// and part of it; never removed in the earlier version the index rows record. The reconciliation
+// then records the same.
+func TestAPinnedBlockAnOwedVersionRestoresReadsAsThatVersionHoldsIt(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue, blockRef := createShipItSpec(t, handler, "CORE")
+	spec := issue.PrimaryArtifactID
+	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: "dispatch://" + issue.Key + "/spec"}
+	v1At := versionOf(t, database, spec, 1).CreatedAt
+	removed := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "delete", "block": "ship_it"}})
+	if pin := readNode(t, handler, blockRef+"@v1"); pin.Pin == nil || pin.Pin.State != "removed" || pin.Pin.RemovedVersion != removed.Number {
+		t.Fatalf("the pin to version 1 = %#v, want removed in version %d", pin.Pin, removed.Number)
+	}
+	// Version 3 is one an older build wrote and no block-aware build indexed.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select artifact_id, 3, markdown, authors from artifact_versions where artifact_id = $1 and number = $2
+	`, spec, removed.Number); err != nil {
+		t.Fatalf("write a version as an older build would: %v", err)
+	}
+	restored := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "insert", "after": "end", "markdown": shipIt("Ship it again.")}})
+	if restored.Number != 4 {
+		t.Fatalf("the restoring write is version %d, want 4", restored.Number)
+	}
+	restoredAt := versionOf(t, database, spec, restored.Number).CreatedAt
+	requireRestored := func(when string) {
+		t.Helper()
+		on := decodeBody[nodeLenses](t, wantStatus(t, when+", the lens read of the pin to version 1",
+			dispatchRequest(t, handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(blockRef+"@v1"), nil, "alice"), http.StatusOK)).On
+		if on.Address != blockRef || on.State != graphstore.StateLive {
+			t.Fatalf("%s, the lens read of the pin to version 1 is on %+v, want the current block %s, live", when, on, blockRef)
+		}
+		pin := readNode(t, handler, blockRef+"@v1")
+		if pin.Pin == nil || pin.Pin.State != "changed" || pin.Text != shipIt("Ship it again.") {
+			t.Fatalf("%s, the pin to version 1 = %#v with text %q, want changed to version 4's text", when, pin.Pin, pin.Text)
+		}
+		requireFacts(t, when+", the restored block", pin, nodeFacts{
+			MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &restoredAt, Parent: ofSpec, ParentVersion: &restored.Number,
+		})
+	}
+	requireRestored("while the index owes version 4")
+
+	reconcileBlockIndexPass(t, deps)
+	requireIndexedAt(t, database, spec, restored.Number)
+	requireRestored("once the reconciliation indexes version 4")
 }
 
 // R12: a block ask belongs to its document at the version that added its block, the version
