@@ -64,6 +64,11 @@ const (
 	idRefListenerBinEnv        = "IDENTIFIER_REFUSALS_E2E_LISTENER_BIN"
 	idRefBaseListenerBinEnv    = "IDENTIFIER_REFUSALS_E2E_BASE_LISTENER_BIN"
 	idRefWarningListenerBinEnv = "IDENTIFIER_REFUSALS_E2E_WARNING_LISTENER_BIN"
+	idRefWAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_W_APIHOST_BIN"
+	idRefBAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_B_APIHOST_BIN"
+	idRefHAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_H_APIHOST_BIN"
+	idRefPreStageSeedBinEnv    = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_BIN"
+	idRefPreStageSeedCommitEnv = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_COMMIT"
 	idRefIssuerBinEnv          = "IDENTIFIER_REFUSALS_E2E_ISSUER_BIN"
 	idRefEvidenceDirEnv        = "IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR"
 	idRefManifestEnv           = "IDENTIFIER_REFUSALS_E2E_MANIFEST"
@@ -386,17 +391,25 @@ type identifierRoleInput struct {
 	DispatchCommit string
 	DispatchCLI    string
 	ListenerBin    string
+	APIHostBin     string
+}
+
+type identifierSeedBuildInput struct {
+	Bin    string
+	Commit string
 }
 
 type identifierRefusalsInputs struct {
-	Mode        string
-	Warning     identifierRoleInput
-	Base        identifierRoleInput
-	Head        identifierRoleInput
-	IssuerBin   string
-	EvidenceDir string
-	Manifest    string
-	DevSelector string
+	Mode               string
+	Warning            identifierRoleInput
+	Base               identifierRoleInput
+	Head               identifierRoleInput
+	PreStageSeed       identifierSeedBuildInput
+	WarningSeedAPIHost identifierSeedBuildInput
+	IssuerBin          string
+	EvidenceDir        string
+	Manifest           string
+	DevSelector        string
 }
 
 func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
@@ -428,7 +441,7 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		in.IssuerBin = requireExecutableFile(t, idRefIssuerBinEnv, in.IssuerBin)
 	}
 
-	loadRole := func(role, binEnv, commitEnv, cliEnv, listenerEnv string) identifierRoleInput {
+	loadRole := func(role, binEnv, commitEnv, cliEnv, listenerEnv, apihostEnv string) identifierRoleInput {
 		commit := strings.TrimSpace(os.Getenv(commitEnv))
 		if !idRefFullCommitRe.MatchString(commit) {
 			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for role %s", commitEnv, commit, role)
@@ -439,18 +452,33 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 			DispatchCommit: commit,
 			DispatchCLI:    requireReadableFile(t, cliEnv, strings.TrimSpace(os.Getenv(cliEnv))),
 			ListenerBin:    requireExecutableFile(t, listenerEnv, strings.TrimSpace(os.Getenv(listenerEnv))),
+			APIHostBin:     requireExecutableFile(t, apihostEnv, strings.TrimSpace(os.Getenv(apihostEnv))),
+		}
+	}
+	loadSeedBuild := func(label, binEnv, commitEnv string) identifierSeedBuildInput {
+		commit := strings.TrimSpace(os.Getenv(commitEnv))
+		if !idRefFullCommitRe.MatchString(commit) {
+			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for %s", commitEnv, commit, label)
+		}
+		return identifierSeedBuildInput{
+			Bin:    requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
+			Commit: commit,
 		}
 	}
 
 	switch mode {
 	case idRefModeWarningOnly:
-		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv)
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv)
 	case idRefModeProduction:
-		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv)
+		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
+		in.WarningSeedAPIHost = loadSeedBuild("warning-stage fixture seeder", idRefWAPIHostBinEnv, idRefWarningCommitEnv)
 	case idRefModeComplete:
-		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv)
-		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv)
-		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv)
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv)
+		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv)
+		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
+		in.WarningSeedAPIHost = identifierSeedBuildInput{Bin: in.Warning.APIHostBin, Commit: in.Warning.DispatchCommit}
 	}
 	return in
 }
@@ -1130,6 +1158,9 @@ type identifierRoleStack struct {
 	startupDur         time.Duration
 	dutyLeaseConn      *pgx.Conn
 	githubWindowStart  time.Time
+	listenerReadyMu    sync.Mutex
+	listenerReadyCount int
+	listenerReadyAt    time.Time
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1282,6 +1313,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	if opts.GitHub {
 		stack.awaitGitHubStartReading(t)
 	}
+	stack.awaitListenerReadyReport(t)
 	stack.Creds = stack.signInAndMintTokens(t)
 	stack.ensureSeedProject(t, idRefProjectKey)
 	stack.ensureListenerSession(t, idRefSharedAgentSess)
@@ -1359,7 +1391,10 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
 	}()
 	// duty.Exclusive uses this two-key session lock on both W and B/H.
 	// Holding the real lease also waits for any boot pass to release it.
-	for _, name := range []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery"} {
+	// Holding settlement-resumption keeps un-armed doc_settlements_pending rows
+	// (such as RebuildDocument's recordLatestEditSource, docs/rebuild.go:299 on W)
+	// from waking on the 1-minute resumption timer inside a later case window.
+	for _, name := range []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption"} {
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
 			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
 		}
@@ -1413,6 +1448,60 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("%s start rate reading did not finish within 30s", s.Role)
+}
+
+// cmd/listener unconditionally publishes a listener_ready wake report on
+// notifications.legion.wake at boot and every listenerReadyInterval (5m;
+// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2528 on HEAD).
+const idRefListenerReadyInterval = 5 * time.Minute
+
+func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
+	for line := range strings.SplitSeq(log, "\n") {
+		if !strings.Contains(line, "legion wake report published") && !strings.Contains(line, "legion wake report was already stored") {
+			continue
+		}
+		if !strings.Contains(line, `"kind":"listener_ready"`) && !strings.Contains(line, "kind=listener_ready") {
+			continue
+		}
+		count++
+		if strings.HasPrefix(strings.TrimSpace(line), "{") {
+			var rec struct {
+				Time string `json:"time"`
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err == nil && rec.Time != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, rec.Time); err == nil {
+					lastAt = parsed
+				}
+			}
+		} else if fields := parseSlogTextLine(line); fields["time"] != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, fields["time"]); err == nil {
+				lastAt = parsed
+			}
+		}
+	}
+	return count, lastAt
+}
+
+func (s *identifierRoleStack) awaitListenerReadyReport(t *testing.T) {
+	t.Helper()
+	if s == nil || s.Listener == nil || s.natsDisabled {
+		return
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > 0 {
+			if at.IsZero() {
+				at = time.Now()
+			}
+			s.listenerReadyMu.Lock()
+			s.listenerReadyCount = count
+			s.listenerReadyAt = at
+			s.listenerReadyMu.Unlock()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s native listener did not publish initial listener_ready wake report within 15s", s.Role)
 }
 
 func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id string, input identifierRoleInput, testHook bool) *identifierRoleStack {
@@ -1731,7 +1820,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_fallback_copies')`).Scan(&hasFallbackCopies)
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'duty_holds')`).Scan(&hasDutyHolds)
 
-	var hasEvents, hasSettlements, hasArtifactDeletions bool
+	var hasEvents, hasSettlements, hasArtifactDeletions, hasAskRewrites bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.events') IS NOT NULL`).Scan(&hasEvents); err != nil {
 		t.Fatalf("%s quiesce (%s) check events table: %v", s.Role, label, err)
 	}
@@ -1743,22 +1832,42 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 			t.Fatalf("%s quiesce (%s) check artifact_deletions table: %v", s.Role, label, err)
 		}
 	}
-	deadline := time.Now().Add(20 * time.Second)
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
+		t.Fatalf("%s quiesce (%s) check ask_rewrites table: %v", s.Role, label, err)
+	}
+	start := time.Now()
+	deadline := start.Add(20 * time.Second)
 	var busy []string
 	for {
 		busy = busy[:0]
+		if hasAskRewrites {
+			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
+			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:23) before writing
+			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48, 666-685).
+			var rewriting int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
+				t.Fatalf("%s quiesce (%s) check ask_rewrites: %v", s.Role, label, err)
+			}
+			if rewriting > 0 {
+				if rewriteDeadline := start.Add(90 * time.Second); rewriteDeadline.After(deadline) {
+					deadline = rewriteDeadline
+				}
+				busy = append(busy, fmt.Sprintf("ask_rewrites(rewriting: %d)", rewriting))
+			}
+		}
 		if hasSettlements {
-			// A mark arms settlement after DefaultSettle (2s); the row remains visible
-			// until clearSettlementPending commits. Deleted documents retain their debt
-			// and resumeOwedSettlements deliberately leaves them alone. W predates
-			// artifact_deletions, so fall back to the full pending count there.
+			// Live edits and restores arm a 2s settle timer (DefaultSettle, docs/service.go:73)
+			// that clears doc_settlements_pending. RebuildDocument writes doc_settlements_pending
+			// via recordLatestEditSource (docs/rebuild.go:299) without arming a timer; because
+			// holdIdleDuties holds settlement-resumption, rows older than 5s cannot wake mid-case.
 			var pending int
 			var oldest *time.Time
-			settlementQuery := `SELECT count(*), min(marked_at) FROM doc_settlements_pending`
+			settlementQuery := `SELECT count(*), min(marked_at) FROM doc_settlements_pending WHERE marked_at > now() - interval '5 seconds'`
 			if hasArtifactDeletions {
 				settlementQuery = `
 				SELECT count(*), min(p.marked_at) FROM doc_settlements_pending p
-				WHERE NOT EXISTS (SELECT FROM artifact_deletions d
+				WHERE p.marked_at > now() - interval '5 seconds'
+				  AND NOT EXISTS (SELECT FROM artifact_deletions d
 					WHERE d.artifact_id = p.artifact_id AND d.deleted_at IS NOT NULL)`
 			}
 			if err := s.Pool.QueryRow(ctx, settlementQuery).Scan(&pending, &oldest); err != nil {
@@ -1766,6 +1875,18 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 			}
 			if pending != 0 {
 				busy = append(busy, fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
+			}
+			var activeSettle int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND query ILIKE '%doc_settlements_pending%'`).Scan(&activeSettle); err != nil {
+				t.Fatalf("%s quiesce (%s) check active settlement queries: %v", s.Role, label, err)
+			}
+			if activeSettle > 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending(active queries: %d)", activeSettle))
 			}
 		}
 		if !s.natsDisabled && hasEvents {
@@ -1840,11 +1961,34 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 				busy = append(busy, fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
 			}
 		}
+		if s.Listener != nil && !s.natsDisabled {
+			s.listenerReadyMu.Lock()
+			if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > s.listenerReadyCount {
+				s.listenerReadyCount = count
+				if !at.IsZero() {
+					s.listenerReadyAt = at
+				} else {
+					s.listenerReadyAt = time.Now()
+				}
+			}
+			readyAt := s.listenerReadyAt
+			readyCount := s.listenerReadyCount
+			s.listenerReadyMu.Unlock()
+			if !readyAt.IsZero() {
+				nextReady := readyAt.Add(idRefListenerReadyInterval)
+				if until := time.Until(nextReady); until <= 20*time.Second {
+					if readyDeadline := nextReady.Add(15 * time.Second); readyDeadline.After(deadline) {
+						deadline = readyDeadline
+					}
+					busy = append(busy, fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
+				}
+			}
+		}
 		if len(busy) == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s quiesce (%s) timed out after 20s; still busy: %s", s.Role, label, strings.Join(busy, "; "))
+			t.Fatalf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

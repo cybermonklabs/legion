@@ -5,11 +5,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func init() {
@@ -1056,4 +1061,629 @@ func (a *actorRowAnswerTee) RoundTrip(r *http.Request) (*http.Response, error) {
 		a.code = rb.Code
 	}
 	return resp, nil
+}
+
+// Verification v9 ("Qualified own-session subscriber controls") qualifies the own-session arm of the
+// four subscriber DELETEs, for a non-browser bearer that proves no session with and without the
+// person scope, on W, B and H stacks of their own. No build accepts and stores a lone-CR form of this
+// arm, so B's later native listener refusal is the failure control: H's field-refusal and no-effect
+// assertions run against B, and each boundary the section names must fail there on its own. The
+// guard-removal mutant this family kills is H without the actor.id lone-CR refusal in
+// bearerSessionActor's unbound branch (server.go:1882, where main only warns), which subscriptionRemover
+// reaches at subscribers.go:392: its fresh H case then reads the listener and answers 404.
+
+const (
+	actorOwnSessRoleW = "W-own-session"
+	actorOwnSessRoleB = "B-own-session"
+	actorOwnSessRoleH = "H-own-session"
+)
+
+func init() {
+	registerIdentifierFamily(identifierFamilyHook{
+		Name:        "own-session-subscriber-controls",
+		Modes:       []string{idRefModeComplete},
+		Implemented: true,
+		Run:         runIdentifierOwnSessionSubscriberControls,
+	})
+}
+
+type actorOwnSessRoute struct {
+	entryID  string
+	name     string
+	v2       bool
+	artifact bool
+}
+
+var actorOwnSessRoutes = []actorOwnSessRoute{
+	{entryID: "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session", name: "v1-issues"},
+	{entryID: "r01-delete-api-v2-issues-key-subscribers-session-id-actor-id-own-session", name: "v2-issues", v2: true},
+	{entryID: "r01-delete-api-v1-artifacts-id-subscribers-session-id-actor-id-own-session", name: "v1-artifacts", artifact: true},
+	{entryID: "r01-delete-api-v2-artifacts-id-subscribers-session-id-actor-id-own-session", name: "v2-artifacts", v2: true, artifact: true},
+}
+
+// actorOwnSessCreds are the two non-browser bearers that prove no session and reach B's own-session
+// arm when the raw body and path sessions match: the shared agent token holds no person scope, the
+// personal token holds it, and on B neither takes the person fallback because the own-session case
+// is answered first (subscribers.go:394).
+var actorOwnSessCreds = []struct {
+	name string
+	cred identifierCredentialKind
+}{
+	{name: "no-person-scope", cred: credSharedAgent},
+	{name: "person-scope", cred: credPersonalPerson},
+}
+
+func runIdentifierOwnSessionSubscriberControls(t *testing.T, h *identifierRefusalsHarness) {
+	inv := actorRowLoadInventory()
+	start := func(role string, input identifierRoleInput) *identifierRoleStack {
+		stack := startIdentifierRoleStackWith(t, role, input, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
+		t.Cleanup(func() { stack.stop(t) })
+		return stack
+	}
+	w := start(actorOwnSessRoleW, h.Inputs.Warning)
+	b := start(actorOwnSessRoleB, h.Inputs.Base)
+	hs := start(actorOwnSessRoleH, h.Inputs.Head)
+
+	for ri, rt := range actorOwnSessRoutes {
+		entry, ok := inv[rt.entryID]
+		if !ok {
+			t.Fatalf("inventory has no own-session subscriber entry %s", rt.entryID)
+		}
+		for _, cr := range actorOwnSessCreds {
+			t.Run(rt.name+"/"+cr.name, func(t *testing.T) {
+				runActorOwnSessCase(t, h, ri+1, rt, entry, cr.name, cr.cred, w, b, hs)
+			})
+		}
+	}
+	t.Run("state-provenance", func(t *testing.T) {
+		entry := inv[actorOwnSessRoutes[0].entryID]
+		for _, stack := range []*identifierRoleStack{w, b, hs} {
+			for _, form := range []string{"leading", "interior", "trailing"} {
+				t.Run(stack.Role+"/"+form, func(t *testing.T) {
+					actorOwnSessStateProvenance(t, h, entry, stack, form)
+				})
+			}
+		}
+	})
+}
+
+func runActorOwnSessCase(
+	t *testing.T,
+	h *identifierRefusalsHarness,
+	routeIdx int,
+	rt actorOwnSessRoute,
+	entry identifierInventoryEntry,
+	credName string,
+	cred identifierCredentialKind,
+	w, b, hs *identifierRoleStack,
+) {
+	baseSeq := h.caseCounter.Add(100) - 99
+	sources := actorRowIssueSources
+	if rt.artifact {
+		sources = actorRowArtifactSources
+	}
+	sum := sha256.Sum256([]byte(rt.entryID + "|" + credName))
+	loneBase := "os" + hex.EncodeToString(sum[:8])
+	ordinarySteps := []string{"ordinary"}
+	if rt.v2 {
+		ordinarySteps = append(ordinarySteps, "ordinary-keyed", "replay")
+	}
+
+	var bObs, hObs map[string]actorReplyObs
+	for _, run := range []struct {
+		kind  string
+		stack *identifierRoleStack
+	}{{"W", w}, {"B", b}, {"H", hs}} {
+		t.Run(run.kind, func(t *testing.T) {
+			obs := actorOwnSessDrive(t, h, run.kind, run.stack, routeIdx, rt, entry, credName, cred, baseSeq, loneBase, sources, ordinarySteps)
+			switch run.kind {
+			case "B":
+				bObs = obs
+			case "H":
+				hObs = obs
+			}
+		})
+	}
+
+	for _, step := range append(append([]string(nil), ordinarySteps...), "lf", "crlf") {
+		t.Run("compare-b-to-h/"+step, func(t *testing.T) {
+			bo, bok := bObs[step]
+			ho, hok := hObs[step]
+			if !bok || !hok {
+				t.Fatalf("missing B or H observation for %s/%s/%s", rt.name, credName, step)
+			}
+			b.quiesce(t, "B before own-session compare "+rt.name+"/"+credName+"/"+step)
+			hs.quiesce(t, "H before own-session compare "+rt.name+"/"+credName+"/"+step)
+			binder := newIdentifierIDBinder()
+			if ho.req.AfterComparison != nil {
+				ho.req.AfterComparison(t, &ho.req, b, hs, bo.ans, ho.ans, binder)
+			}
+			res := compareIdentifierAnswers(
+				identifierObservedAnswer{Method: bo.req.Method, Status: bo.ans.status, Header: bo.ans.header, Body: bo.ans.body, Window: bo.win, BuildCommit: b.Health.Commit},
+				identifierObservedAnswer{Method: ho.req.Method, Status: ho.ans.status, Header: ho.ans.header, Body: ho.ans.body, Window: ho.win, BuildCommit: hs.Health.Commit},
+				identifierComparisonConfig{
+					Mode:           compareBToH,
+					IDBinder:       binder,
+					IDPaths:        ho.req.IDPaths,
+					TimestampPaths: ho.req.TimestampPaths,
+				},
+			)
+			if !res.Equal {
+				t.Errorf("%s/%s (%s) B-to-H comparison failed:\n  %s", rt.name, credName, step, strings.Join(res.Differences, "\n  "))
+			}
+		})
+	}
+}
+
+// actorOwnSessDrive runs one route and credential on one stack: the ordinary own-session removals
+// (on v2 also a keyed first removal and its same-key replay), the LF and CRLF spellings, then each
+// lone-CR form, unkeyed and, on v2, under a fresh key. The ordinary keyed removal runs first, so the
+// lone-CR cases meet request-key records they must leave unchanged.
+func actorOwnSessDrive(
+	t *testing.T,
+	h *identifierRefusalsHarness,
+	kind string,
+	stack *identifierRoleStack,
+	routeIdx int,
+	rt actorOwnSessRoute,
+	entry identifierInventoryEntry,
+	credName string,
+	cred identifierCredentialKind,
+	baseSeq int64,
+	loneBase string,
+	sources []actorRowSource,
+	ordinarySteps []string,
+) map[string]actorReplyObs {
+	t.Helper()
+	c := actorRowNewCase(t, &identifierCaseEnv{Stack: stack, Project: idRefProjectKey, Form: "ordinary", Seq: baseSeq}, entry, "ordinary")
+	version := "v1"
+	if rt.v2 {
+		version = "v2"
+	}
+	var target, prefix, topic string
+	if rt.artifact {
+		doc := c.seedProjectDoc(c.docName("own"))
+		target, prefix = doc.ID, "/api/"+version+"/artifacts/"+doc.ID
+		topic = "notifications.dispatch.document." + c.project + "." + doc.Slug + ".>"
+	} else {
+		issue := c.seedIssue()
+		target, prefix = issue.Key, "/api/"+version+"/issues/"+issue.Key
+		topic = "notifications.dispatch.issue." + issue.Key + ".>"
+	}
+	extra := append(c.extraTables(), "request_keys", "request_key_steps")
+	label := fmt.Sprintf("%s %s/%s", kind, rt.name, credName)
+	userAgent := func(step string) string {
+		return h.nextUserAgent(strings.ToLower(kind) + "-own-" + rt.name + "-" + credName + "-" + step)
+	}
+	obs := map[string]actorReplyObs{}
+
+	keyedSession := fmt.Sprintf("ar1os-%d-%s-keyed", routeIdx, credName)
+	keyedKey := fmt.Sprintf("ar1os-%d-%s-%d-keyed", routeIdx, credName, baseSeq)
+	for i, step := range ordinarySteps {
+		session, key := fmt.Sprintf("ar1os-%d-%s-%s", routeIdx, credName, step), ""
+		if step != "ordinary" {
+			session, key = keyedSession, keyedKey
+		}
+		if step != "replay" {
+			c.registerListenerSession(session, []string{topic})
+		}
+		req := actorOwnSessBuild(t, c, baseSeq+int64(i+1), prefix+"/subscribers/"+url.PathEscape(session), session, cred, key, nil, sources, extra)
+		req.UserAgent = userAgent(step)
+		ans, win, logLines := stack.sendBuilt(t, req)
+		removedSelf, events := actorOwnSessEvents(t, stack, target, session)
+		t.Logf("own-session %s %s: status=%d code=%q key_echo=%v replayed=%q events=[%s]",
+			label, step, ans.status, actorOwnSessCode(ans.body), ans.header.Get("Idempotency-Key") != "", ans.header.Get("Idempotency-Replayed"), events)
+		if kind == "W" {
+			continue
+		}
+		if ans.status != http.StatusNoContent {
+			t.Fatalf("%s %s: status=%d, want the own-session removal's 204 (body=%s)", label, step, ans.status, string(ans.body))
+		}
+		if removedSelf != 1 {
+			t.Errorf("%s %s: %d subscription.removed events record the body session as the remover, want 1", label, step, removedSelf)
+		}
+		if logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n"))); err != nil {
+			t.Errorf("%s %s: parse logs: %v", label, step, err)
+		} else if len(logs.Warnings) != 0 {
+			t.Errorf("%s %s: emitted %d identifier warnings, want 0", label, step, len(logs.Warnings))
+		}
+		obs[step] = actorReplyObs{req: req, ans: ans, win: win}
+	}
+
+	for li, form := range []string{"lf", "crlf"} {
+		val, _ := actorReplyFormValue(loneBase, form)
+		req := actorOwnSessBuild(t, c, baseSeq+int64(4+li), prefix+"/subscribers/"+url.PathEscape(val), val, cred, "", nil, sources, extra)
+		req.UserAgent = userAgent(form)
+		callStart := actorOwnSessCallStart(stack)
+		ans, win, logLines := stack.sendBuilt(t, req)
+		interest, _ := actorOwnSessInterest(actorOwnSessCallsSince(stack, callStart))
+		t.Logf("own-session %s %s: status=%d code=%q interest_reads=%d", label, form, ans.status, actorOwnSessCode(ans.body), interest)
+		if kind == "W" {
+			continue
+		}
+		if logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n"))); err != nil {
+			t.Errorf("%s %s: parse logs: %v", label, form, err)
+		} else if len(logs.Warnings) != 0 {
+			t.Errorf("%s %s: emitted %d identifier warnings, want 0", label, form, len(logs.Warnings))
+		}
+		obs[form] = actorReplyObs{req: req, ans: ans, win: win}
+	}
+
+	keyings := []bool{false}
+	if rt.v2 {
+		keyings = append(keyings, true)
+	}
+	n := 0
+	for _, form := range []string{"leading", "interior", "trailing"} {
+		for _, keyed := range keyings {
+			n++
+			seq := baseSeq + 10 + int64(n)
+			mode := "unkeyed"
+			if keyed {
+				mode = "keyed"
+			}
+			t.Run("lone-cr-"+form+"-"+mode, func(t *testing.T) {
+				val, tokens := actorReplyFormValue(loneBase, form)
+				key := ""
+				if keyed {
+					key = fmt.Sprintf("ar1os-%d-%s-%d-%s", routeIdx, credName, seq, form)
+				}
+				req := actorOwnSessBuild(t, c, seq, prefix+"/subscribers/"+url.PathEscape(val), val, cred, key, tokens, sources, extra)
+				req.UserAgent = userAgent(form + "-" + mode)
+				actorOwnSessLoneCR(t, kind, stack, label+"/"+form+"/"+mode, req, target, val, key, extra)
+			})
+		}
+	}
+	return obs
+}
+
+// actorOwnSessLoneCR sends one lone-CR removal and judges it by its stack. On H every field-refusal
+// and no-effect assertion must hold. On B the same assertions run, and the ones the section names
+// must each fail on their own against B's native listener refusal; W's answer is recorded as its
+// historical path.
+func actorOwnSessLoneCR(t *testing.T, kind string, stack *identifierRoleStack, label string, req identifierBuiltRequest, target, val, key string, extra []string) {
+	t.Helper()
+	preKeys := actorReplyReadKeyRows(t, stack)
+	stack.quiesce(t, stack.Role+" before own-session "+label)
+	before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extra)
+	eventsBefore := actorReplyEventCount(t, stack)
+	pendingBefore := actorRowPendingRemovals(t, stack, target, val)
+	var keyRowsBefore int
+	if key != "" {
+		keyRowsBefore, _, _ = actorRowKeyRow(t, stack, key)
+	}
+	callStart := actorOwnSessCallStart(stack)
+	ans, _, logLines := stack.sendBuilt(t, req)
+	stack.quiesce(t, stack.Role+" after own-session "+label)
+	after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extra)
+	eventsAfter := actorReplyEventCount(t, stack)
+	calls := actorOwnSessCallsSince(stack, callStart)
+	var keyRowsAfter, keyStatus int
+	var keyCode string
+	if key != "" {
+		keyRowsAfter, keyStatus, keyCode = actorRowKeyRow(t, stack, key)
+	}
+	actorReplyAssertPreexistingKeysUnchanged(t, stack, preKeys)
+
+	interest, interestStatus := actorOwnSessInterest(calls)
+	state := "cold"
+	switch {
+	case interestStatus == 0:
+		state = "branch-not-reached"
+	case pendingBefore > 0:
+		state = "pending-removal"
+	case interestStatus == http.StatusOK:
+		state = "listener-answered"
+	}
+	var notRun []string
+	for _, s := range actorRowRemovalStates {
+		if s != state {
+			notRun = append(notRun, s)
+		}
+	}
+	checks := actorOwnSessHChecks(label, req, ans, logLines, calls, before, after, eventsBefore, eventsAfter, keyRowsBefore, keyRowsAfter)
+	var summary []string
+	for _, ch := range checks {
+		verdict := "pass"
+		if !ch.ok {
+			verdict = "fail"
+		}
+		summary = append(summary, ch.name+"="+verdict)
+	}
+	t.Logf("own-session %s: status=%d code=%q keyed=%v key_echo=%v interest_reads=%d (status %d) other_listener_calls=%d events %d->%d request_keys %d->%d own_key_rows %d->%d (status=%d code=%q) state=%s pending_before=%d; states not run: %s",
+		label, ans.status, actorOwnSessCode(ans.body), key != "", ans.header.Get("Idempotency-Key") != "", interest, interestStatus, len(calls)-interest,
+		eventsBefore, eventsAfter, before.Counts["request_keys"], after.Counts["request_keys"], keyRowsBefore, keyRowsAfter, keyStatus, keyCode,
+		state, pendingBefore, strings.Join(notRun, ", "))
+	t.Logf("own-session %s: H assertions: %s", label, strings.Join(summary, " "))
+
+	switch kind {
+	case "W":
+		t.Logf("observed W %s: historical path only, neither accepted W success nor the failure control", label)
+	case "B":
+		if ans.status != http.StatusNotFound || actorOwnSessCode(ans.body) != "SUBSCRIBER_NOT_FOUND" {
+			t.Errorf("B %s: status=%d code=%q, want the native listener refusal 404 SUBSCRIBER_NOT_FOUND", label, ans.status, actorOwnSessCode(ans.body))
+		}
+		if interest == 0 {
+			t.Errorf("B %s: made no listener Interest read, so the own-session arm was not reached", label)
+		}
+		mustFail := []string{"status-code-message", "zero-interest-requests"}
+		if key != "" {
+			mustFail = append(mustFail, "no-key-echo", "no-new-request-key-row")
+			if keyRowsAfter != keyRowsBefore+1 || keyStatus != http.StatusNotFound || keyCode != "SUBSCRIBER_NOT_FOUND" {
+				t.Errorf("B %s: own key rows %d->%d status=%d code=%q, want one new row storing 404 SUBSCRIBER_NOT_FOUND",
+					label, keyRowsBefore, keyRowsAfter, keyStatus, keyCode)
+			}
+		} else {
+			for _, name := range []string{"no-key-echo", "no-new-request-key-row"} {
+				if !actorOwnSessCheckOK(checks, name) {
+					t.Errorf("B %s: unkeyed request failed %s; an unkeyed removal stores and echoes no key", label, name)
+				}
+			}
+		}
+		for _, name := range mustFail {
+			if actorOwnSessCheckOK(checks, name) {
+				t.Errorf("B %s: H assertion %s passed against B's native refusal; it must fail there on its own", label, name)
+			}
+		}
+		t.Logf("observed B %s: no accepted W/B form; native listener refusal %d %s after %d Interest read(s) in state %s, qualifies=%v",
+			label, ans.status, actorOwnSessCode(ans.body), interest, state, state == "cold" && interest > 0)
+	case "H":
+		for _, ch := range checks {
+			if !ch.ok {
+				t.Errorf("H fresh %s: %s: %s", label, ch.name, ch.detail)
+			}
+		}
+	}
+}
+
+type actorOwnSessCheck struct {
+	name   string
+	ok     bool
+	detail string
+}
+
+// actorOwnSessHChecks is H's complete field-refusal and no-effect assertion of a fresh lone-CR
+// removal, each boundary its own check so that one failing cannot stand for another: the listener
+// Interest read and the key layer are judged apart from the status, and the request-key tables
+// apart from every other table.
+func actorOwnSessHChecks(
+	label string,
+	req identifierBuiltRequest,
+	ans httpAnswer,
+	logLines []string,
+	calls []listenerProxyCall,
+	before, after identifierEffectSnapshot,
+	eventsBefore, eventsAfter, keyRowsBefore, keyRowsAfter int,
+) []actorOwnSessCheck {
+	var out []actorOwnSessCheck
+	add := func(name string, problems []string) {
+		out = append(out, actorOwnSessCheck{name: name, ok: len(problems) == 0, detail: strings.Join(problems, "; ")})
+	}
+
+	var refusal []string
+	if ans.status != http.StatusBadRequest {
+		refusal = append(refusal, fmt.Sprintf("status=%d, want 400", ans.status))
+	}
+	if rb, err := parseRefusalBody(ans.body); err != nil {
+		refusal = append(refusal, fmt.Sprintf("not a refusal body: %v", err))
+	} else {
+		if rb.Code != "ACTOR_KIND" {
+			refusal = append(refusal, fmt.Sprintf("code=%q, want ACTOR_KIND", rb.Code))
+		}
+		low := strings.ToLower(rb.Error)
+		if !strings.Contains(low, "actor.id") || !strings.Contains(low, "lone carriage return") || !strings.Contains(low, "remove") {
+			refusal = append(refusal, "message must name actor.id, say it holds a lone carriage return and tell the caller to remove it")
+		}
+	}
+	add("status-code-message", refusal)
+
+	interest, _ := actorOwnSessInterest(calls)
+	var problems []string
+	if interest != 0 {
+		problems = append(problems, fmt.Sprintf("%d listener Interest read(s)", interest))
+	}
+	add("zero-interest-requests", problems)
+
+	problems = nil
+	if other := len(calls) - interest; other != 0 {
+		problems = append(problems, fmt.Sprintf("%d other listener call(s)", other))
+	}
+	add("no-other-listener-calls", problems)
+
+	problems = nil
+	if ans.header.Get("Idempotency-Key") != "" {
+		problems = append(problems, "the refusal echoed Idempotency-Key")
+	}
+	add("no-key-echo", problems)
+
+	problems = nil
+	if keyRowsAfter != keyRowsBefore {
+		problems = append(problems, fmt.Sprintf("own key rows %d->%d", keyRowsBefore, keyRowsAfter))
+	}
+	if before.Counts["request_keys"] != after.Counts["request_keys"] {
+		problems = append(problems, fmt.Sprintf("request_keys %d->%d", before.Counts["request_keys"], after.Counts["request_keys"]))
+	}
+	add("no-new-request-key-row", problems)
+
+	add("no-row-effects", identifierSnapshotTableDiffs(before, after, map[string]bool{
+		"request_keys": true, "request_key_steps": true, "message_send_request_keys": true,
+	}))
+
+	problems = nil
+	if eventsBefore != eventsAfter {
+		problems = append(problems, fmt.Sprintf("events %d->%d", eventsBefore, eventsAfter))
+	}
+	add("no-events", problems)
+
+	add("no-probe-effects", identifierSnapshotProbeDiffs(before, after, map[string]bool{"listener_requests": true}))
+
+	problems = nil
+	if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{CaseID: label, Tokens: req.SideTokens}); len(findings) != 0 {
+		problems = append(problems, "layered R4 scanner detected leak: "+formatLeakFindingsSummary(findings))
+	}
+	add("protected-output", problems)
+	return out
+}
+
+func actorOwnSessCheckOK(checks []actorOwnSessCheck, name string) bool {
+	for _, ch := range checks {
+		if ch.name == name {
+			return ch.ok
+		}
+	}
+	return false
+}
+
+// actorOwnSessStateProvenance tries to reach, through the native listener alone, the two removal
+// states besides the cold one: an interest the listener answers for the lone-CR session, and a
+// removal of it left pending. Each is recorded as established or not with the answers that bound
+// it; a state no native path reaches is never built with SQL or a cache row. Only the v1 issue
+// route is driven: all four routes read the session's interest through the same call
+// (unsubscribeSession, subscribers.go:600), so one listener's answer bounds them all.
+func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, entry identifierInventoryEntry, stack *identifierRoleStack, form string) {
+	t.Helper()
+	seq := h.caseCounter.Add(1)
+	c := actorRowNewCase(t, &identifierCaseEnv{Stack: stack, Project: idRefProjectKey, Form: "ordinary", Seq: seq}, entry, "ordinary")
+	issue := c.seedIssue()
+	sum := sha256.Sum256([]byte(fmt.Sprintf("state|%s|%s|%d", stack.Role, form, seq)))
+	val, _ := actorReplyFormValue("st"+hex.EncodeToString(sum[:8]), form)
+	trimmed := strings.TrimSpace(val)
+	auth := http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}
+	jsonAuth := auth.Clone()
+	jsonAuth.Set("Content-Type", "application/json")
+	epoch := sha256.Sum256([]byte(val))
+	sub := doHTTPRequest(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/interests/subscribe"), "", jsonAuth, actorRowMarshal(t, map[string]any{
+		"session_id":   val,
+		"dir":          "/work/idref-actor-row",
+		"title":        "own-session state provenance",
+		"host":         "idref-actor-row",
+		"topics":       []string{"notifications.dispatch.issue." + issue.Key + ".>"},
+		"capabilities": []string{"aside", "btw", "steer"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + hex.EncodeToString(epoch[:6])},
+	}))
+	read := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Listener.url("/v1/interests/"+url.PathEscape(val)), "", auth, "")
+	var listedRaw, listedTrimmed bool
+	if list := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Listener.url("/v1/sessions"), "", auth, ""); list.status == http.StatusOK {
+		if sessions, err := parseNativeListenerSessions(list.body); err == nil {
+			for _, s := range sessions {
+				listedRaw = listedRaw || s.SessionID == val
+				listedTrimmed = listedTrimmed || s.SessionID == trimmed
+			}
+		}
+	}
+	cached := read.status == http.StatusOK
+	t.Logf("state %s %s cached-interest: established=%v (subscribe=%d interest_read=%d listed_raw=%v listed_trimmed=%v); source: unsubscribeSession reads the interest (subscribers.go:600), which the listener answers from its cache or its bucket (cmd/listener/api.go:2578, internal/store/interest_reads.go:186-195)",
+		stack.Role, form, cached, sub.status, read.status, listedRaw, listedTrimmed)
+
+	path := "/api/v1/issues/" + issue.Key + "/subscribers/" + url.PathEscape(val)
+	remove := func(step string) {
+		hdr := stack.credentialHeaders(t, credSharedAgent, http.MethodDelete, path)
+		hdr.Set("Content-Type", "application/json")
+		hdr.Set("User-Agent", h.nextUserAgent("own-state-"+form+"-"+step))
+		ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodDelete, stack.Process.url(path), idRefCanonicalHost, hdr, actorRowMarshal(t, map[string]any{"actor": actorRowSession(val)}))
+		t.Logf("state %s %s %s removal: status=%d code=%q", stack.Role, form, step, ans.status, actorOwnSessCode(ans.body))
+	}
+	if cached {
+		remove("listener-answered")
+	}
+	pending := actorRowPendingRemovals(t, stack, issue.Key, val)
+	if pending > 0 {
+		remove("pending-removal")
+	}
+	t.Logf("state %s %s pending-removal: established=%v (pending=%d); source: unsubscribeSession writes a pending subscription.remove_requested only after the interest it read matched this owner (subscribers.go:606-640), so it needs the cached-interest state",
+		stack.Role, form, pending > 0, pending)
+	if !cached && pending == 0 {
+		t.Logf("state %s %s: listener-answered and pending-removal have no native provenance for this lone-CR session; they are not control rows, not accepted-W fallbacks and not passed cases, and no row was built to stand for them", stack.Role, form)
+	}
+}
+
+func actorOwnSessBuild(
+	t *testing.T,
+	c *actorRowCase,
+	seq int64,
+	path, actorID string,
+	cred identifierCredentialKind,
+	key string,
+	tokens []identifierSideTokenPair,
+	sources []actorRowSource,
+	extra []string,
+) identifierBuiltRequest {
+	t.Helper()
+	stepCase := *c
+	stepCase.t = t
+	stepCase.env = &identifierCaseEnv{Stack: c.stack, Project: c.env.Project, Form: "ordinary", Seq: seq}
+	stepCase.form = "ordinary"
+	stepCase.actorID = actorID
+	stepCase.sideTokens = tokens
+	req := stepCase.built(actorRowReq{
+		path:    path,
+		body:    map[string]any{"actor": actorRowSession(actorID)},
+		cred:    cred,
+		sources: sources,
+	})
+	req.IdempotencyKey = key
+	req.ExtraTables = extra
+	return req
+}
+
+// actorOwnSessEvents reads the subscription events of session on target, as kinds and flags that
+// carry no protected value, and counts the removals recorded as made by the body session itself.
+func actorOwnSessEvents(t *testing.T, stack *identifierRoleStack, target, session string) (removedSelf int, summary string) {
+	t.Helper()
+	rows, err := stack.Pool.Query(context.Background(), `
+		SELECT type, coalesce(actor->>'kind', ''), coalesce(actor->>'id', '') = $2 FROM events
+		WHERE (issue_key = $1 OR artifact_id::text = $1) AND type LIKE 'subscription.%' AND payload->>'session_id' = $2
+		ORDER BY id`, target, session)
+	if err != nil {
+		t.Fatalf("read %s subscription events: %v", stack.Role, err)
+	}
+	defer rows.Close()
+	var parts []string
+	for rows.Next() {
+		var typ, actorKind string
+		var self bool
+		if err := rows.Scan(&typ, &actorKind, &self); err != nil {
+			t.Fatalf("scan %s subscription event: %v", stack.Role, err)
+		}
+		parts = append(parts, fmt.Sprintf("%s(actor=%s self=%v)", typ, actorKind, self))
+		if typ == "subscription.removed" && actorKind == "session" && self {
+			removedSelf++
+		}
+	}
+	return removedSelf, strings.Join(parts, " ")
+}
+
+func actorOwnSessCode(body []byte) string {
+	if rb, err := parseRefusalBody(body); err == nil {
+		return rb.Code
+	}
+	return ""
+}
+
+func actorOwnSessCallStart(stack *identifierRoleStack) int {
+	lp := stack.Probes.ListenerProxy
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	return len(lp.calls)
+}
+
+func actorOwnSessCallsSince(stack *identifierRoleStack, start int) []listenerProxyCall {
+	lp := stack.Probes.ListenerProxy
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	return append([]listenerProxyCall(nil), lp.calls[start:]...)
+}
+
+// actorOwnSessInterest counts the listener Interest reads among calls and gives the first one's
+// status, 0 where none was made.
+func actorOwnSessInterest(calls []listenerProxyCall) (reads, firstStatus int) {
+	for _, call := range calls {
+		if call.Method == http.MethodGet && strings.HasPrefix(call.Path, "/v1/interests/") {
+			if reads == 0 {
+				firstStatus = call.Status
+			}
+			reads++
+		}
+	}
+	return reads, firstStatus
 }
