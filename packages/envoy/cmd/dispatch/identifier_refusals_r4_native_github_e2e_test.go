@@ -690,6 +690,67 @@ func r4NativeWorkflowViewControls(t *testing.T, caseID, wfPath, repo string, win
 	}
 }
 
+// r4NativePassListings is, in the order the stand-in received them, the created window and the
+// receipt of each listing that record's pass sent of a workflow whose path holds token: the windows
+// walkWindowed asked GitHub for, each timestamps alone.
+func r4NativePassListings(gh *r4NativeGitHubStandIn, record *identifierPassRecord, token string) []string {
+	calls := gh.exchanges()
+	slices.SortStableFunc(calls, func(a, b r4NativeGitHubExchange) int { return cmp.Compare(a.receipt.Mono, b.receipt.Mono) })
+	var listings []string
+	for _, call := range calls {
+		if !strings.Contains(call.target, token) || !gh.launchedAt(record.started, call.receipt) {
+			continue
+		}
+		created := "no one created window"
+		if windows, err := identifierTargetWindows(call.target); err == nil && len(windows) == 1 {
+			created = "created=" + windows[0].Window.From + ".." + windows[0].Window.To
+		}
+		listings = append(listings, created+" received "+call.receipt.Wall.Format(time.RFC3339Nano))
+	}
+	return listings
+}
+
+// r4NativeLogWindowWalks logs how record's pass reached each window fragment text prints: the
+// fragment with its step's scope left out, every walk of a step that reaches it, each window walked
+// down to it at the earliest sample that explains the text, and those samples
+// (identifierFragmentWalks); then each listing of the capped workflow the pass sent, as the
+// stand-in received it (r4NativePassListings).
+func r4NativeLogWindowWalks(t *testing.T, record *identifierPassRecord, text string, listings []string) {
+	t.Helper()
+	walks, err := identifierFragmentWalks(text, record.pass())
+	if err != nil || len(walks) == 0 {
+		t.Errorf("%s: no walk of its pass reaches a window its last_error prints: %v", record.role, err)
+	}
+	for _, walk := range walks {
+		f := walk.Fragment
+		sample := walk.Samples[0].From
+		for _, interval := range walk.Samples {
+			if interval.From.Before(sample) {
+				sample = interval.From
+			}
+		}
+		t.Logf("window walk of %s: %q reached by %s after %d halvings; explaining samples=%s; windows at sample %s",
+			record.role, "<scope of "+walk.Step+">"+text[len(f.Before):f.ToAt+len(f.To)+1], walk.Step, len(walk.Halves), walk.Samples,
+			sample.UTC().Format(time.RFC3339Nano))
+		for depth, window := range walk.Windows {
+			how := "the top-level window, from stepSince's since to the sample"
+			switch {
+			case walk.Backfill:
+				how = "the window the backfill stopped at, as walkWindowed reads it"
+			case depth > 0 && walk.Halves[depth-1]:
+				how = "the second half of the window before"
+			case depth > 0:
+				how = "the first half of the window before"
+			}
+			t.Logf("window walk of %s: window %d of %d [%s, %s], %s", record.role, depth, len(walk.Windows)-1,
+				window.From.UTC().Format(time.RFC3339Nano), window.To.UTC().Format(time.RFC3339Nano), how)
+		}
+	}
+	for index, listing := range listings {
+		t.Logf("window walk of %s: listing %d of %d of the capped workflow that the pass sent: %s", record.role, index+1, len(listings), listing)
+	}
+}
+
 func r4NativePutDeliverySettings(t *testing.T, s *identifierRoleStack, deployRepo, deployWF, prWF string) httpAnswer {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
@@ -845,6 +906,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		allLogs      []string
 		pass         *identifierPassRecord
 		obs          r4Observation
+		listings     []string
 	}
 
 	driveMode := func(t *testing.T, role string, input identifierRoleInput, mode wfMode) wfObs {
@@ -967,6 +1029,10 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("%s %s reconcile log line for %q not written", role, mode.name, step)
 		}
 		passLog := r4NativePassLogRows(r4NativePassLogs(t, eph.Stack, gh))
+		var listings []string
+		if mode.name == "window-result-cap" {
+			listings = r4NativePassListings(gh, pass, leftTok)
+		}
 		end := time.Now()
 		// One pass wrote every copy, so each is the stored value or its notified cut exactly.
 		if *settingsRead.LastError != lastErr || *tlResp.Freshness.LastError != lastErr {
@@ -1024,6 +1090,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			allLogs:      append(setLogs, output...),
 			pass:         pass,
 			obs:          obs,
+			listings:     listings,
 		}
 	}
 
@@ -1098,6 +1165,13 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 					return check
 				})
 				r4NativeAssertCompareTripleWitnessed(t, "r4/github/workflow/"+mode.name, &wObs.obs, bObs.obs, hObs.obs, wToB, bToH)
+			}
+			if mode.name == "window-result-cap" {
+				for _, side := range []wfObs{wObs, bObs, hObs} {
+					if side.pass != nil {
+						r4NativeLogWindowWalks(t, side.pass, side.lastErr, side.listings)
+					}
+				}
 			}
 
 			tokens := []identifierSideTokenPair{{FieldID: "workflow_path", Left: leftTok, Right: rightTok}}
@@ -1661,6 +1735,9 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 				r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
 				r4NativePassLogConfig(&bToH, &bOut.obs, &hOut.obs, bOut.pass, hOut.pass, true)
 				r4NativeAssertCompareTripleWitnessed(t, "r4/github/response/"+tc.name, &wOut.obs, bOut.obs, hOut.obs, wToB, bToH)
+				if strings.HasPrefix(tc.name, "workflow-page-") {
+					identifierWrongPassControls(t, "r4/github/response/"+tc.name, bOut.lastErr, hOut.lastErr, bOut.pass, hOut.pass)
+				}
 			}
 		})
 	}
@@ -2351,6 +2428,40 @@ func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 	}
 }
 
+// r4NativePerRunReadFinding is, from the product source at each revision the permanent jobs cases
+// run (W 6cece6d2, B e8f2b35d and H, the tree under test, with paths under
+// packages/envoy/internal/dispatch), why none of the values they compare derives from a reconcile
+// window, so that they need no pass witness. r4NativeRequireNoPassValue checks it against the
+// values each case captures.
+var r4NativePerRunReadFinding = []string{
+	"delivery_runs.jobs_unfetchable_reason: reconcileRun marks a run whose jobs listing GitHub answers 404 with that listing's error " +
+		"(delivery/reconcile.go MarkRunJobsUnfetchable, H :981 through githubapp.PreparedError, W and B :991), which readRunPages writes as " +
+		`"list %s (page %d): %w" (delivery/github_runs.go H :498, B :460, W :405) with what "jobs of %s/%s run %d" (H :453, B :415, W :360) ` +
+		`over checkActionsAnswer's not-found error (H :408, B :370, W :317) and StatusError's "status <n>: <body>" (githubapp/deliveries.go:469 and :671 at W, B and H): ` +
+		"a repository, a run id, a page, a status and GitHub's body, no window and no clock value",
+	"nil_return.last_error and .cause: reconcileRun returns nil after the mark (delivery/reconcile.go H :984, W and B :994), so the jobs failure reaches neither; " +
+		"H must hold neither, and B and W compare to H exactly",
+	`unlisted_default_renderer.error: the GitHub proxy route's "GitHub installation token: " + err.Error() (githubapi/proxy.go:275 at W, B and H) over the token mint's ` +
+		`"POST %s: %s" (githubapp/client.go:1227 at W, B and H): a URL, a status and GitHub's body, written by a route outside any reconcile pass`,
+	"jobs_requests: a count of the jobs requests the stand-in received",
+}
+
+// r4NativeRequireNoPassValue checks r4NativePerRunReadFinding against obs: no value it holds prints
+// a reconcile window, a created window or a held limit (identifierFragmentPaths), which only a pass
+// witness could bind.
+func r4NativeRequireNoPassValue(t *testing.T, caseID string, obs r4Observation) {
+	t.Helper()
+	found := map[string]bool{}
+	for table, rows := range obs.Tables {
+		for _, row := range rows {
+			identifierFragmentPaths("table:"+table+"["+row.Key+"]", row.Columns, found)
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(found)) {
+		t.Errorf("%s %s: %s prints a pass value, which the per-run read finding says no compared value holds", caseID, obs.Role, path)
+	}
+}
+
 func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		repo    = "acme/r4permjobs"
@@ -2465,6 +2576,9 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		return reason, lastErr, cause, jobCalls, unlisted
 	}
 
+	for _, line := range r4NativePerRunReadFinding {
+		t.Logf("per-run read finding of r4/github/permanent-jobs: %s", line)
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var wReason, bReason string
@@ -2492,6 +2606,9 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			wObs := observation("W", wReason, wLastErr, wCause, wCalls, wUnlisted)
 			bObs := observation("B", bReason, bLastErr, bCause, bCalls, bUnlisted)
 			hObs := observation("H", hReason, hLastErr, hCause, hCalls, hUnlisted)
+			for _, obs := range []r4Observation{wObs, bObs, hObs} {
+				r4NativeRequireNoPassValue(t, "r4/github/permanent-jobs/"+tc.name, obs)
+			}
 			if hUnlisted["status"] != float64(http.StatusBadGateway) || !strings.Contains(hUnlisted["error"].(string), "status 422") {
 				t.Errorf("H %s: unlisted GitHub proxy did not answer the token mint's 422 through its default renderer", tc.name)
 			}
