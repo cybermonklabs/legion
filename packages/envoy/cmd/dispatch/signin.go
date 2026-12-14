@@ -350,18 +350,28 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 		})
 }
 
+// identityPeople is the people store requestIdentityFor names people through: the PeopleStore that
+// header and IAP identity record people in and Membership renews sign-ins in, and the read of a
+// session with its person's membership that cookie identity judges each request by
+// (auth.SessionMembershipReader). main serves store.PgPeopleStore.
+type identityPeople interface {
+	auth.PeopleStore
+	auth.SessionMembershipReader
+}
+
 // requestIdentityFor is how a browser request names its person under boot: a header-identity
 // server takes the header's email; an IAP server verifies the assertion Identity-Aware Proxy signs
 // for each request, against IAP's key set at boot.IAPKeySetURL, and admits the people of
 // DISPATCH_SIGNIN_DOMAIN (signInRule); a cookie server verifies its signed session cookie and, with
-// sign-in configured, confirms at least hourly that the person is still in DISPATCH_SIGNIN_GROUP
-// or DISPATCH_SIGNIN_DOMAIN (signInRule). A cookie server with no sign-in setting names nobody
+// sign-in configured, reads its session with its person's membership in one statement (people) and
+// confirms at least hourly that the person is still in DISPATCH_SIGNIN_GROUP or
+// DISPATCH_SIGNIN_DOMAIN (signInRule). A cookie server with no sign-in setting names nobody
 // (identity.NoBrowserIdentity): nobody can sign in there, and a cookie minted while sign-in was on
 // would otherwise go on naming its person for its thirty days, signed by the deployment's own
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
-// cookie: it mints that cookie itself. That case is read from boot, which says what the
-// deployment configured, and not from signIn.
-func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
+// cookie: it mints that cookie itself, and its session generation alone (sessions) judges it. That
+// case is read from boot, which says what the deployment configured, and not from signIn.
+func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people identityPeople, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
 	if boot.IdentityHeader != "" {
 		return identity.HeaderIdentity{People: people}
 	}
@@ -378,6 +388,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
 	if signIn != nil {
 		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
+		cookieIdentity.Reader = people
 	}
 	return cookieIdentity
 }

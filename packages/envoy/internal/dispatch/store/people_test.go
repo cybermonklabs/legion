@@ -87,6 +87,80 @@ func confirmedBetween(membership auth.PersonMembership, staged time.Duration, be
 	return membership.Confirmed && membership.ConfirmedAge >= staged && membership.ConfirmedAge <= staged+after.Sub(before)
 }
 
+// The session and the membership a cookie is judged by come in one read (SessionMembership), and
+// each absence reads as itself. A login with no session row reads no session, though people holds a
+// signed-in row for it; a session row reads its generation, zero included. A session whose login has
+// no people row reads no membership; one whose person never signed in through the issuer reads a
+// membership with no refresh token or confirmation; and a signed-in person's reads the refresh token
+// it opened, the subject, and a confirmation the database's clock ages, as Membership answers them.
+func TestPgPeopleStoreReadsASessionWithItsMembership(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	sessions := NewPgSessionStore(database.Pool)
+	suffix := randomDatabaseSuffix(t)
+	email := func(name string) string { return name + "-" + suffix + "@d.example" }
+	read := func(login string) auth.SessionMembership {
+		t.Helper()
+		got, err := people.SessionMembership(ctx, login)
+		if err != nil {
+			t.Fatalf("read the session and membership of %s: %v", login, err)
+		}
+		return got
+	}
+	session := func(login string, revocations int) {
+		t.Helper()
+		if _, err := sessions.EnsureSession(ctx, login); err != nil {
+			t.Fatalf("establish the session of %s: %v", login, err)
+		}
+		for range revocations {
+			if err := sessions.RevokeSessions(ctx, login); err != nil {
+				t.Fatalf("revoke the sessions of %s: %v", login, err)
+			}
+		}
+	}
+
+	noSession := email("no-session")
+	if err := people.SignInSubject(ctx, noSession, "google-subject", "refresh-no-session", ""); err != nil {
+		t.Fatalf("sign %s in: %v", noSession, err)
+	}
+	if got := read(noSession); got != (auth.SessionMembership{}) {
+		t.Errorf("a signed-in person with no session row reads %#v, want no session and nothing else", got)
+	}
+
+	noPerson := email("no-person")
+	session(noPerson, 0)
+	if got, want := read(noPerson), (auth.SessionMembership{Generation: 0, SessionFound: true}); got != want {
+		t.Errorf("a session at generation zero with no people row reads %#v, want %#v", got, want)
+	}
+
+	recorded := email("recorded")
+	if err := people.Record(ctx, recorded); err != nil {
+		t.Fatalf("record %s: %v", recorded, err)
+	}
+	session(recorded, 2)
+	if got, want := read(recorded), (auth.SessionMembership{Generation: 2, SessionFound: true, MembershipFound: true}); got != want {
+		t.Errorf("a session at generation 2 whose person never signed in through the issuer reads %#v, want %#v", got, want)
+	}
+
+	signedIn := email("signed-in")
+	if err := people.SignInSubject(ctx, signedIn, "google-subject", "refresh-signed-in", ""); err != nil {
+		t.Fatalf("sign %s in: %v", signedIn, err)
+	}
+	session(signedIn, 1)
+	before := databaseNow(t, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '90 minutes' where email = $1`, signedIn); err != nil {
+		t.Fatalf("date the confirmation ninety minutes back: %v", err)
+	}
+	got := read(signedIn)
+	after := databaseNow(t, database.Pool)
+	if !got.SessionFound || got.Generation != 1 || !got.MembershipFound || got.Membership.RefreshToken != "refresh-signed-in" || got.Membership.Subject != "google-subject" || !confirmedBetween(got.Membership, 90*time.Minute, before, after) {
+		t.Errorf("a signed-in person's session at generation 1, confirmed ninety minutes back, reads %#v, want generation 1 with refresh-signed-in under google-subject, confirmed ninety minutes ago and at most %s more (the database's clock from before the update to after the read)",
+			got, after.Sub(before))
+	}
+}
+
 // People are named by lowercase email; the table refuses any other spelling, so no writer can
 // make one person two rows.
 func TestPeopleTableRefusesAnEmailThatIsNotLowercase(t *testing.T) {
@@ -187,9 +261,11 @@ func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 
 // A refresh token that does not open is no refresh token: one sealed under another signing key (the
 // key rotated), one sealed for another person (a value moved between rows), and one stored in plain
-// text. Each read answers none, so the person signs in again, and logs that, naming the person and
-// never the value; the read writes nothing and asks the pool nothing. The person's next sign-in
-// replaces the value, revoking one in plain text first; a sealed value is never sent to the pool.
+// text. Each read answers none, the read of the person alone (Membership) and the read of a session
+// with its person (SessionMembership) alike, so the person signs in again, and logs that, naming the
+// person and never the value; the read writes nothing and asks the pool nothing. The person's next
+// sign-in replaces the value, revoking one in plain text first; a sealed value is never sent to the
+// pool.
 func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line the people store logs for a token that does not open.
 	ctx := context.Background()
@@ -226,11 +302,18 @@ func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 			if stored == nil {
 				t.Fatal("the row holds no refresh token to read")
 			}
+			if _, err := NewPgSessionStore(database.Pool).EnsureSession(ctx, email); err != nil {
+				t.Fatalf("establish the session: %v", err)
+			}
 			logs := captureLogs(t)
 			for read := range 2 {
 				membership, found, err := people.Membership(ctx, email)
 				if err != nil || !found || membership.RefreshToken != "" || membership.Confirmed {
 					t.Fatalf("read %d: membership = %#v found=%t err=%v, want the person with no refresh token or confirmation", read, membership, found, err)
+				}
+				joined, err := people.SessionMembership(ctx, email)
+				if want := (auth.SessionMembership{SessionFound: true, MembershipFound: true}); err != nil || joined != want {
+					t.Fatalf("read %d: session and membership = %#v err=%v, want %#v: the session at generation zero and the person with no refresh token or confirmation", read, joined, err, want)
 				}
 			}
 			if kept := storedRefreshToken(t, database, email); kept == nil || *kept != *stored {
@@ -240,8 +323,8 @@ func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 				t.Errorf("the reads sent %q to the sign-in pool, want nothing", got)
 			}
 			out := logs.String()
-			if count := strings.Count(out, "a stored refresh token did not open"); count != 2 || !strings.Contains(out, email) {
-				t.Errorf("logged %d lines naming the unopened token, want one per read naming %s:\n%s", count, email, out)
+			if count := strings.Count(out, "a stored refresh token did not open"); count != 4 || !strings.Contains(out, email) {
+				t.Errorf("logged %d lines naming the unopened token, want one per read, four, naming %s:\n%s", count, email, out)
 			}
 			if strings.Contains(out, token) || strings.Contains(out, *stored) {
 				t.Errorf("the log carries the stored value:\n%s", out)

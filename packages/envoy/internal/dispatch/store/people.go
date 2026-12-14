@@ -171,34 +171,70 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 
 // Membership reads email's membership; found is false for a person who never signed in. The
 // confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
-// process's clock takes part and every process judges a confirmation alike. A refresh token that
-// does not open (sealed under no key of the signing key set, for another person, or stored in plain
-// text) is no refresh token: the read answers none, so the person signs in again, and logs that
-// without the value. The read writes nothing: the next boot retires a token stored in plain text
-// (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
-// subject is read whatever the refresh token holds.
+// process's clock takes part and every process judges a confirmation alike. The refresh token is
+// opened as membershipOf opens it. The read writes nothing: the next boot retires a token stored in
+// plain text (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row
+// holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration
-	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	var subject string
+	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
 	}
+	return s.membershipOf(email, sealed, age, subject), true, nil
+}
+
+// SessionMembership reads login's session generation and, in the same statement, the membership of
+// the person it names (auth.SessionMembershipReader): user_sessions left join people, so a login
+// with no session row reads no session whatever people holds for it. The membership is read as
+// Membership reads it, aged by the database's clock and its refresh token opened by membershipOf,
+// and the read writes nothing.
+func (s *PgPeopleStore) SessionMembership(ctx context.Context, login string) (auth.SessionMembership, error) {
+	var read auth.SessionMembership
+	var sealed *string
+	var age *time.Duration
+	var subject string
+	err := s.pool.QueryRow(ctx, `
+		select s.generation, p.email is not null, p.refresh_token, now() - p.confirmed_at, coalesce(p.sub, '')
+		from user_sessions s left join people p on p.email = s.login
+		where s.login = $1
+	`, login).Scan(&read.Generation, &read.MembershipFound, &sealed, &age, &subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auth.SessionMembership{}, nil
+	}
+	if err != nil {
+		return auth.SessionMembership{}, fmt.Errorf("read a login's session and membership: %w", err)
+	}
+	read.SessionFound = true
+	if read.MembershipFound {
+		read.Membership = s.membershipOf(login, sealed, age, subject)
+	}
+	return read, nil
+}
+
+// membershipOf is the membership email's people row holds: its stored refresh token (nil for
+// none), the confirmation's age the database measured, and its subject, which is kept whatever the
+// refresh token holds. A refresh token that does not open (sealed under no key of the signing key
+// set, for another person, or stored in plain text) is no refresh token: the membership holds none
+// and no confirmation, so the person signs in again, and membershipOf logs that without the value.
+func (s *PgPeopleStore) membershipOf(email string, sealed *string, age *time.Duration, subject string) auth.PersonMembership {
+	membership := auth.PersonMembership{Subject: subject}
 	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
-		return membership, true, nil
+		return membership
 	}
 	refreshToken, err := s.seal.open(email, *sealed)
 	if err != nil {
 		slog.Warn("dispatch: a stored refresh token did not open; the person signs in again", "email", email, "reason", err.Error())
-		return membership, true, nil
+		return membership
 	}
 	membership.RefreshToken, membership.Confirmed, membership.ConfirmedAge = refreshToken, true, *age
-	return membership, true, nil
+	return membership
 }
 
 // Confirm records a refresh that confirmed email's Cognito-pool membership at the database's
@@ -288,7 +324,10 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 	return nil
 }
 
-var _ auth.PeopleStore = (*PgPeopleStore)(nil)
+var (
+	_ auth.PeopleStore             = (*PgPeopleStore)(nil)
+	_ auth.SessionMembershipReader = (*PgPeopleStore)(nil)
+)
 
 // EndSubject ends email's domain-mode sign-in only while its row records subject, empty meaning
 // none (auth.PeopleStore.EndSubject). It locks the row, compares its subject, and only then

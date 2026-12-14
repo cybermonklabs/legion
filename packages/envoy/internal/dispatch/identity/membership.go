@@ -72,12 +72,19 @@ func (m *Membership) Confirm(ctx context.Context, email string) error {
 	if err != nil {
 		return err
 	}
+	return m.confirm(ctx, email, membership, found)
+}
+
+// confirm is Confirm on email's membership as its caller read it, found false for a person who
+// never signed in: CookieIdentity.Login passes what it read with the session. A fresh confirmation
+// stands; any other is refreshed, once at a time per person in this process.
+func (m *Membership) confirm(ctx context.Context, email string, membership auth.PersonMembership, found bool) error {
 	if found && m.fresh(membership) {
 		return nil
 	}
 	// The refresh belongs to the person, not to the request that found it due: a browser
 	// hanging up must neither cancel it nor have its cancellation read as the issuer's refusal.
-	_, err, _ = m.refreshes.Do(email, func() (any, error) {
+	_, err, _ := m.refreshes.Do(email, func() (any, error) {
 		c := m.Clock
 		if c == nil {
 			c = clock.Real()

@@ -22,6 +22,27 @@ type PersonMembership struct {
 	Subject      string
 }
 
+// SessionMembership is what one read answers of a login's session and of the person it names
+// (SessionMembershipReader): the session's generation (SessionStore.CurrentSessionGeneration) and
+// the person's membership (PeopleStore.Membership). SessionFound is false where no session row holds
+// the login, which is not a session at generation zero, and the rest is then zero. MembershipFound
+// is false where the login names no person, which is not a person whose membership holds no
+// confirmation.
+type SessionMembership struct {
+	Generation      int64
+	SessionFound    bool
+	Membership      PersonMembership
+	MembershipFound bool
+}
+
+// SessionMembershipReader reads a login's session and the membership of the person it names in one
+// statement, so a cookie's request makes one round trip to the database for both;
+// store.PgPeopleStore is the one Dispatch uses. It writes nothing and judges nothing: its caller
+// (identity.CookieIdentity) judges both on every request and keeps neither.
+type SessionMembershipReader interface {
+	SessionMembership(ctx context.Context, login string) (SessionMembership, error)
+}
+
 // PeopleStore persists the people who have signed in to Dispatch, keyed by lowercase email: the
 // assignee picker's options, and each sign-in's membership. Every sign-in and confirmation is
 // dated by the store's own clock (the database's now()), not by the caller's.

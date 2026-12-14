@@ -2,6 +2,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,36 +43,61 @@ type Identity interface {
 // CookieIdentity resolves a signed Dispatch session cookie, signed with any key of SigningKey.
 type CookieIdentity struct {
 	SigningKey auth.SigningKeys
-	Sessions   auth.SessionStore
+	// Sessions holds the generation that judges a cookie where Membership is nil.
+	Sessions auth.SessionStore
 	// Membership confirms, at least hourly, that the person a cookie names may still use Dispatch,
 	// and ends their session when the sign-in issuer no longer says so. It is nil only on the local
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
+	// Reader reads, where Membership is set, a cookie's session generation and its person's
+	// membership in one statement (the people store, store.PgPeopleStore), in place of Sessions.
+	Reader auth.SessionMembershipReader
 }
 
 // Login returns the email of a valid session cookie whose generation is current and whose person
 // is still a member; otherwise ErrNoIdentity, an error matching ErrSignInUnavailable when a lapsed
-// confirmation could not be renewed (Membership.Confirm), or the store's own error.
+// confirmation could not be renewed (Membership), or the store's own error. With Membership set,
+// each request reads the session and the membership together (Reader) and keeps neither, so a
+// session any process ends refuses the cookie's next request; a session that is missing or of
+// another generation is refused before the membership is used. With Membership nil the generation
+// alone decides.
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	session, ok := auth.SessionFromRequest(r, i.SigningKey)
 	if !ok {
 		return "", ErrNoIdentity
 	}
+	if i.Membership == nil {
+		return i.loginByGeneration(r.Context(), session)
+	}
+	if i.Reader == nil {
+		return "", ErrNoIdentity
+	}
+	read, err := i.Reader.SessionMembership(r.Context(), session.Login)
+	if err != nil {
+		return "", err
+	}
+	if !read.SessionFound || read.Generation != session.Generation {
+		return "", ErrNoIdentity
+	}
+	if err := i.Membership.confirm(r.Context(), session.Login, read.Membership, read.MembershipFound); err != nil {
+		return "", err
+	}
+	return session.Login, nil
+}
+
+// loginByGeneration is Login on the local dev sign-in server, whose cookie identity has no
+// Membership: a current session generation alone admits the cookie.
+func (i CookieIdentity) loginByGeneration(ctx context.Context, session auth.Session) (string, error) {
 	if i.Sessions == nil {
 		return "", ErrNoIdentity
 	}
-	generation, found, err := i.Sessions.CurrentSessionGeneration(r.Context(), session.Login)
+	generation, found, err := i.Sessions.CurrentSessionGeneration(ctx, session.Login)
 	if err != nil {
 		return "", err
 	}
 	if !found || generation != session.Generation {
 		return "", ErrNoIdentity
-	}
-	if i.Membership != nil {
-		if err := i.Membership.Confirm(r.Context(), session.Login); err != nil {
-			return "", err
-		}
 	}
 	return session.Login, nil
 }

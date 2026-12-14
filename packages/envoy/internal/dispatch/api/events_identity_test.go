@@ -320,6 +320,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	person := identity.CookieIdentity{
 		SigningKey: testSigningKey,
 		Sessions:   rig.sessions,
+		Reader:     rig.people,
 		Membership: &identity.Membership{
 			People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"},
 			Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),

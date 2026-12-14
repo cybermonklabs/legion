@@ -116,7 +116,8 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 // holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does; a
 // store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
 // each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
-// clock provided, confirmations stay at one fixed moment.
+// clock provided, confirmations stay at one fixed moment. It reads a login's session in sessions
+// with its membership (SessionMembership), as store.PgPeopleStore does.
 type memoryPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]memoryPerson
@@ -198,12 +199,37 @@ func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, r
 func (s *memoryPeopleStore) Membership(_ context.Context, email string) (auth.PersonMembership, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	membership, found := s.membershipOf(email)
+	return membership, found, nil
+}
+
+// SessionMembership reads login's session from sessions and its membership as Membership does,
+// holding the people store's lock and then the session store's, the order SignInSubject takes
+// them in; a store with no sessions has no session to read.
+func (s *memoryPeopleStore) SessionMembership(_ context.Context, login string) (auth.SessionMembership, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions == nil {
+		return auth.SessionMembership{}, errors.New("memoryPeopleStore: no sessions to read a login's session from")
+	}
+	s.sessions.mu.Lock()
+	generation, found := s.sessions.generations[login]
+	s.sessions.mu.Unlock()
+	if !found {
+		return auth.SessionMembership{}, nil
+	}
+	membership, person := s.membershipOf(login)
+	return auth.SessionMembership{Generation: generation, SessionFound: true, Membership: membership, MembershipFound: person}, nil
+}
+
+// membershipOf is email's membership, with the store's lock held.
+func (s *memoryPeopleStore) membershipOf(email string) (auth.PersonMembership, bool) {
 	person, found := s.people[email]
 	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, Subject: person.Subject}
 	if !person.ConfirmedAt.IsZero() {
 		membership.Confirmed, membership.ConfirmedAge = true, s.clock().Sub(person.ConfirmedAt)
 	}
-	return membership, found, nil
+	return membership, found
 }
 
 func (s *memoryPeopleStore) Confirm(_ context.Context, email, refreshToken string) error {
@@ -305,7 +331,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 		SigningKey: testSigningKey,
 		People:     rig.people,
 		Sessions:   rig.sessions,
-		Identity:   identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership},
+		Identity:   identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Reader: rig.people, Membership: rig.membership},
 		SignIn:     flow,
 		SignInRule: rule,
 		ServerURL:  serverURL,
@@ -345,7 +371,7 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	t.Helper()
 	options := r.options
 	options.SigningKey = keys
-	options.Identity = identity.CookieIdentity{SigningKey: keys, Sessions: r.sessions, Membership: r.membership}
+	options.Identity = identity.CookieIdentity{SigningKey: keys, Sessions: r.sessions, Reader: r.people, Membership: r.membership}
 	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build another process's context: %v", err)

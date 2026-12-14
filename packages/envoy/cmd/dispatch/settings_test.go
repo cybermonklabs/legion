@@ -452,20 +452,29 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 // testSigningKey is the one-key set appContextFor gives the router.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
-// appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
-// and the request identity main builds for boot (requestIdentityFor) filled in, so a request
-// carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
-// document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// appContextFor is routes.BuildAppContext as main calls it, with the signing key and the request
+// identity main builds for boot (requestIdentityFor) filled in. built.People is a store with no
+// database unless the case's requests record people (dev sign-in, a pool sign-in, header identity).
+// built.Sessions is the session store a case gives on its people store's database where its
+// cookies must name a session row there, as a pool sign-in's do (signInRouter); with none, every
+// login's session is at generation 0 (currentSessions), so a request carrying signedIn's cookie is
+// that person's where the generation alone judges a cookie. A case that gives no document service
+// (built.Docs) gets one over the router's store, event broker, identity and server URL, which is
+// shut down once t ends.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	built.SigningKey = testSigningKey
 	if built.People == nil {
 		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
-	built.Sessions = currentSessions{}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	people, ok := built.People.(identityPeople)
+	if !ok {
+		t.Fatalf("the people store %T reads no session with its membership (auth.SessionMembershipReader), as main's does", built.People)
+	}
+	if built.Sessions == nil {
+		built.Sessions = currentSessions{}
+	}
+	built.Identity = requestIdentityFor(boot, built.SigningKey, people, built.Sessions, built.SignIn)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -484,8 +493,9 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 }
 
 // testPeople is a people store over a fresh test database, with the pool it writes through, so a
-// test can date a confirmation back in SQL (ageConfirmation): the store dates every confirmation
-// by the database's clock.
+// test can date a confirmation back in SQL (ageConfirmation), the store dating every confirmation
+// by the database's clock, and keep the sessions its cookies name on the same database
+// (signInRouter).
 type testPeople struct {
 	*store.PgPeopleStore
 	pool *store.Pool
@@ -544,15 +554,16 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 }
 
 // signInRouter is the router main serves for boot over people, with the sign-in pool's code flow
-// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), and a store of its own, whose
-// event log's head GET /auth/whoami answers.
-func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
+// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), the session store main builds on
+// the people store's database, which cookie identity reads each cookie's session from with its
+// person's membership, and a store of its own, whose event log's head GET /auth/whoami answers.
+func signInRouter(t *testing.T, boot bootConfig, people testPeople) http.Handler {
 	t.Helper()
 	flow := signInFlow(boot)
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Sessions: store.NewPgSessionStore(people.pool), Store: storetest.Open(t)})
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization

@@ -1050,8 +1050,8 @@ p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
   where it has no request line in the window, where it lacks an opening another client has, where
   one of its openings has no request line in its time, or where its sent requests and its request
   lines differ. Every person request of a scenario step was admitted by its session cookie, and
-  the report says so: its polls' rows carry the cookie path's two identity statements, which a
-  header step's do not.
+  the report says so: its polls' rows carry the cookie path's reads of the session and its
+  person's membership, which a header step's do not.
 - A step that `summary.json` or `scenario-summary.json` sets aside takes no verdict: each row's
   verdict is the set-aside reason.
 - `--control` judges the step as a negative control, one run on a build whose question-map handler

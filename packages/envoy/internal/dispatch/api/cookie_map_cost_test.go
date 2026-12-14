@@ -38,7 +38,8 @@ import (
 )
 
 // Header identity can serve the same map, so a successful response alone does not prove that
-// the request exercised production's live cookie admission.
+// the request exercised production's live cookie admission: each fresh cookie read sends exactly
+// one authentication statement, the read of its session with its person's membership.
 func TestPageScenarioUsesProductionCookieMembership(t *testing.T) {
 	t.Parallel()
 	rig := newCookieMapRig(t, documentSocketSigningKey(t))
@@ -90,8 +91,8 @@ func TestPageScenarioUsesProductionCookieMembership(t *testing.T) {
 	if err := json.Unmarshal(refused.body, &refusal); err != nil || refused.status != http.StatusUnauthorized || refusal.Code != "NO_IDENTITY" {
 		t.Fatalf("the cookie's read after the second replica ended its sign-in: status=%d body=%s, want 401 NO_IDENTITY", refused.status, refused.body)
 	}
-	if got := refused.request.of(cookieMapGeneration).statements; got != 1 || refused.refreshes != 0 {
-		t.Fatalf("the refused read ran %d %ss and %d refreshes at the sign-in issuer, want 1 and 0 (it ran %s)", got, cookieMapGeneration, refused.refreshes, refused.request)
+	if got := refused.request.of(cookieMapSessionMembership).statements; got != 1 || refused.refreshes != 0 {
+		t.Fatalf("the refused read ran %d %ss and %d refreshes at the sign-in issuer, want 1 and 0 (it ran %s)", got, cookieMapSessionMembership, refused.refreshes, refused.request)
 	}
 	if _, err := replica.Login(asked); !errors.Is(err, identity.ErrNoIdentity) {
 		t.Fatalf("the second replica reads the cookie of the sign-in it ended with %v, want %v", err, identity.ErrNoIdentity)
@@ -239,9 +240,9 @@ func (rig *cookieMapRig) codeFlow(tb testing.TB) *oidc.CodeFlow {
 }
 
 func cookieMapIdentity(tb testing.TB, pool *store.Pool, flow identity.Refresher) identity.CookieIdentity {
-	sessions := store.NewPgSessionStore(pool)
-	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: &identity.Membership{
-		People: store.NewPgPeopleStore(pool, testSigningKey, nil), Sessions: sessions, SignIn: flow,
+	people, sessions := store.NewPgPeopleStore(pool, testSigningKey, nil), store.NewPgSessionStore(pool)
+	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Reader: people, Membership: &identity.Membership{
+		People: people, Sessions: sessions, SignIn: flow,
 		Rule: identity.GroupRule{Group: "dispatch-members"}, Clock: clocktest.TimeoutsAtGiveUp(tb, clock.Real()),
 	}}
 }
@@ -465,7 +466,7 @@ func productionCookieAdmission(request *cookieMapRequest, refreshes int) error {
 	for _, read := range []struct {
 		op   cookieMapOp
 		want int
-	}{{cookieMapGeneration, 1}, {cookieMapMembership, 1}, {cookieMapRecord, 0}} {
+	}{{cookieMapSessionMembership, 1}, {cookieMapGeneration, 0}, {cookieMapMembership, 0}, {cookieMapRecord, 0}} {
 		if got := request.of(read.op).statements; got != read.want {
 			differs = append(differs, fmt.Sprintf("%d %ss, want %d", got, read.op, read.want))
 		}
@@ -491,15 +492,17 @@ func reportCookieMapBurst(b *testing.B, requests []*cookieMapRequest, latencies 
 		handling += request.handled
 	}
 	count := float64(len(requests))
-	generation, membership, route := spent[cookieMapGeneration], spent[cookieMapMembership], spent[cookieMapRoute]
+	sessionMembership, generation, membership, route := spent[cookieMapSessionMembership], spent[cookieMapGeneration], spent[cookieMapMembership], spent[cookieMapRoute]
+	b.ReportMetric(float64(sessionMembership.trips())/count, "auth_trips/req")
 	b.ReportMetric(float64(generation.trips())/count, "gen_trips/req")
 	b.ReportMetric(float64(membership.trips())/count, "member_trips/req")
+	b.ReportMetric(sessionMembership.meanHoldMicros(), "auth_hold_us")
 	b.ReportMetric(generation.meanHoldMicros(), "gen_hold_us")
 	b.ReportMetric(membership.meanHoldMicros(), "member_hold_us")
 	b.ReportMetric(float64(route.statements)/count, "map_stmts/req")
 	b.ReportMetric(micros(route.elapsed)/count, "map_stmt_us/req")
 	b.ReportMetric(micros(route.held)/count, "map_hold_us/req")
-	b.ReportMetric(100*float64(generation.held+membership.held)/float64(handling), "ident_hold_pct_of_srv")
+	b.ReportMetric(100*float64(sessionMembership.held+generation.held+membership.held)/float64(handling), "ident_hold_pct_of_srv")
 	slices.Sort(latencies)
 	slices.Sort(handled)
 	for _, quantile := range []struct {
@@ -522,7 +525,8 @@ func micros(d time.Duration) float64 { return float64(d) / float64(time.Microsec
 type cookieMapOp int
 
 const (
-	cookieMapGeneration cookieMapOp = iota
+	cookieMapSessionMembership cookieMapOp = iota
+	cookieMapGeneration
 	cookieMapMembership
 	cookieMapRecord
 	cookieMapRoute
@@ -530,11 +534,13 @@ const (
 )
 
 func (op cookieMapOp) String() string {
-	return [...]string{"session-generation read", "membership read", "people Record insert", "route statement"}[op]
+	return [...]string{"session-and-membership read", "session-generation read", "membership read", "people Record insert", "route statement"}[op]
 }
 
 func cookieMapOpOf(sql string) cookieMapOp {
 	switch {
+	case strings.Contains(sql, "from user_sessions s left join people p"):
+		return cookieMapSessionMembership
 	case strings.Contains(sql, "select generation from user_sessions where login"):
 		return cookieMapGeneration
 	case strings.Contains(sql, "now() - confirmed_at") && strings.Contains(sql, "from people where email"):
