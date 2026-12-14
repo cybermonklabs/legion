@@ -47,6 +47,7 @@ func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 	delete(h.supervisor.machines, token)
 	h.supervisor.mu.Unlock()
 	check(request)
+	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherSession, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	unknown := request
 	unknown.ClaimToken = "legion-legion-legion-999-implementer"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", unknown, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
