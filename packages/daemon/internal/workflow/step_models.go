@@ -245,8 +245,10 @@ type spanRead struct {
 // starting. A launch counts from zero where it started after the start. Its end is the read
 // usedRead gives where it is live now. Where it ended, or is live with no such read, its end is the
 // final totals its shim sent, if any. A launch is live a moment after its shim sent them and closed,
-// until its claim's locator is cleared, and its final totals cannot change. A launch still starting
-// has no end. used is each read the end used.
+// until its claim's locator is cleared, and its final totals cannot change. A launch that ended
+// with no final totals kept yet, which the fact read while it was live, ends at that read: the
+// fact read it at the step's end, and its final totals' write can still be under way. A launch
+// still starting has no end. used is each read the end used.
 func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads) (spans []launchSpan, used []spanRead) {
 	var generations []uint64
 	if began.Live {
@@ -273,11 +275,15 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		}
 		var end *record.LaunchRead
 		final := false
-		if now.Live && generation == now.Generation {
+		liveNow := now.Live && generation == now.Generation
+		if liveNow {
 			end = usedRead(reads, key, launch)
 		}
 		if end == nil && launch != nil && launch.Final != nil {
 			end, final = launch.Final, true
+		}
+		if end == nil && !liveNow {
+			end = usedRead(reads, key, launch)
 		}
 		if end != nil {
 			span.end = &end.Totals
