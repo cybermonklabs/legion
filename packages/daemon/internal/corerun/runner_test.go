@@ -43,6 +43,27 @@ func TestADuplicateEventAppliesOnce(t *testing.T) {
 	}
 }
 
+// The runner's subjects are each subject its core applied an event to, once and by subject, and no
+// subject of another core.
+func TestTheSubjectsAreEverySubjectOfTheRunnersCore(t *testing.T) {
+	t.Parallel()
+	pool := tallyPool(t)
+	r := newTally(pool, clocktest.New(epoch))
+	if subjects, err := r.Subjects(t.Context()); err != nil || len(subjects) != 0 {
+		t.Fatalf("the subjects before any apply = %q, %v; want none", subjects, err)
+	}
+	apply(t, r, "b", "add-1", tallyEvent{Kind: "add", N: 1})
+	apply(t, r, "a", "add-1", tallyEvent{Kind: "add", N: 1})
+	apply(t, r, "b", "add-2", tallyEvent{Kind: "add", N: 2})
+	if _, err := pool.Exec(t.Context(), `insert into core_subjects (core, subject, now, minted) values ('another', 'c', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	subjects, err := r.Subjects(t.Context())
+	if err != nil || !reflect.DeepEqual(subjects, []string{"a", "b"}) {
+		t.Fatalf("the subjects = %q, %v; want [a b]", subjects, err)
+	}
+}
+
 // A write that fails after the step rolls back the whole apply: the core's state, the carried
 // effect's queue row, the kept effects, the subject's time and minted id, and the key. The same
 // event applied again without the fault applies as if the first never ran, minting the same ids.
