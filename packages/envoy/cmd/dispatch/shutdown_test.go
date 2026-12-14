@@ -2084,15 +2084,24 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 		defer cancel()
 	}
 	var failed error
-	// The whole output is copied to find the listening line only until it is found: a start at
-	// scale can take minutes to listen.
+	// Each look for the listening line copies the whole output, which a start at scale grows for
+	// minutes before it listens, so it looks every 200 ms rather than at the shared wait's pace,
+	// and stops looking once it has found the line.
 	listened := false
+	var nextLook time.Time
 	err := testwait.InHelper("dispatchProcess.healthyOrGiveUp", "Dispatch to serve on its own port", func() bool {
 		if exited() {
 			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
 			return true
 		}
-		listened = listened || strings.Contains(p.Output.String(), listening)
+		if !listened {
+			now := time.Now()
+			if now.Before(nextLook) {
+				return false
+			}
+			nextLook = now.Add(200 * time.Millisecond)
+			listened = strings.Contains(p.Output.String(), listening)
+		}
 		if listened {
 			request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 			if err != nil {
