@@ -2737,7 +2737,9 @@ want(
   [
     "- a\n  - b\n\n    | c | d |\n    | - | - |\nx | y",
     "- Alpha\n1. Bravo\n\n   para",
-    "- Alpha\n>\n>",
+    // The emptied quoted line keeps the quote's space, as table v35's O7 row `"> - One\n> - ‸"`
+    // → `"> - One\n>\n> ‸"` writes it.
+    "- Alpha\n>\n> ",
     "- Alpha\n\n- \n  - Charlie",
     "- [ ] Alpha\n\n- [ ] \n\n  - [ ] Charlie",
   ]
