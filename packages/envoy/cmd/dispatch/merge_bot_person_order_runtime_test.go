@@ -78,6 +78,9 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 		{name: "failed-pr-title", mode: "land", failedTitle: true},
 		{name: "stage-mode", mode: "stage"},
 	} {
+		if !runtimeSelect(t, "person-order", tc.name) {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			var orderedHead, askID string
 			scenario := runtimeScenario{Name: "person-order-" + tc.name, Repo: personOrderRepo, Members: 2}
@@ -113,23 +116,12 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 				}
 			}
 			h := startMergeBotRuntime(t, tc.mode, scenario, true)
-			if tc.follow {
-				testwait.Until(t, "the window to hold #2 behind #1", func() (string, bool) {
-					var conclusion, title string
-					err := h.database.Pool.QueryRow(t.Context(), `select conclusion,title from merge_window_verdicts where repo=$1 and head_sha=$2`, personOrderRepo, h.pulls[1].Head).Scan(&conclusion, &title)
-					return fmt.Sprintf("conclusion=%s title=%s err=%v", conclusion, title, err), err == nil && conclusion == "failure" && strings.Contains(title, "Held by #1")
-				})
-			}
+			testwait.Until(t, "the window to hold #2 behind #1", func() (string, bool) {
+				var conclusion, title string
+				err := h.database.Pool.QueryRow(t.Context(), `select conclusion,title from merge_window_verdicts where repo=$1 and head_sha=$2`, personOrderRepo, h.pulls[1].Head).Scan(&conclusion, &title)
+				return fmt.Sprintf("conclusion=%s title=%s err=%v", conclusion, title, err), err == nil && conclusion == "failure" && strings.Contains(title, "Held by #1")
+			})
 			if !tc.follow {
-				var group mergebot.Group
-				testwait.Until(t, "the window and bot to judge both heads", func() (withOutput[string], bool) {
-					got, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), personOrderRepo)
-					group = got
-					return readWith(fmt.Sprintf("group=%+v err=%v", got, err), h.process.Output), err == nil && found && len(got.Members)+len(got.LeftOut) == 2
-				})
-				if slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 }) {
-					t.Fatalf("%s followed an ineligible order: %+v", tc.name, group)
-				}
 				testwait.Until(t, "the higher-ranked head to finish staging", func() (withOutput[string], bool) {
 					rows := h.stagings()
 					for _, s := range rows {
@@ -139,6 +131,23 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 					}
 					return readWith(fmt.Sprintf("%+v", rows), h.process.Output), false
 				})
+				// The window lists no held head as an admission, so the bot's group names #2 only when an
+				// order lifts its hold; a lifted hold still leaves #2 out for any readiness it lacks.
+				group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), personOrderRepo)
+				if err != nil || !found {
+					t.Fatalf("last group: found=%t err=%v", found, err)
+				}
+				if slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 }) {
+					t.Fatalf("%s followed an ineligible order: %+v", tc.name, group)
+				}
+				left := slices.IndexFunc(group.LeftOut, func(l mergebot.LeftOut) bool { return l.Number == 2 })
+				if tc.failedTitle {
+					if left < 0 || group.LeftOut[left].Reason != mergebot.LeftOutCheckNotPassed || group.LeftOut[left].Check != "pr-title" {
+						t.Fatalf("%s did not leave #2 out for its failed pr-title: %+v", tc.name, group)
+					}
+				} else if left >= 0 {
+					t.Fatalf("%s judged held #2 into the group: %+v", tc.name, group)
+				}
 				for _, s := range h.stagings() {
 					if slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 2 }) {
 						t.Fatalf("%s staged an ineligible order: %+v", tc.name, s)
@@ -212,6 +221,9 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 				return fmt.Sprintf("actions=%d (%v) orders=%d (%v)", actions, actionErr, orders, orderErr), actionErr == nil && orderErr == nil && actions == 1 && orders > 0
 			})
 		})
+	}
+	if !runtimeSelect(t, "person-order", "next-keeps-inflight-staging") {
+		return
 	}
 	t.Run("next-keeps-inflight-staging", func(t *testing.T) {
 		scenario := runtimeScenario{Name: "person-order-inflight", Repo: personOrderRepo, Members: 1, HoldCI: true, HoldStaging: true}

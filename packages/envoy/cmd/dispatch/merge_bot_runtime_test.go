@@ -73,6 +73,26 @@ var runtimeControls = map[string]runtimeControl{
 	"exact-hides-prefix":          {"tree", "two-candidates", "server", []runtimeMutation{{runtimeBot + "tree_check.go", `if c.Verdict != TreeTestedTree && hasPrefix {`, `if c.Verdict != TreeTestedTree && hasPrefix && !hasExact {`}}},
 	"attempt-start-moved":         {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
 	"recovery-stops-ci":           {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {", "if err := error(nil); err != nil {"}}},
+	// c-person-order's planted faults, each run alone against its named TestMergeBotPersonOrderRuntime case.
+	"order-ignored":          {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "placements[o.Number] = PersonOrderPlacement{", "_ = PersonOrderPlacement{"}}},
+	"order-recheck-end":      {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)", "_, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)"}}},
+	"order-recheck-queue":    {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "landing.go", "admission, err := b.personOrderAdmission(ctx, s.Repo, seen, admission)", "_, err := b.personOrderAdmission(ctx, s.Repo, seen, admission)"}}},
+	"order-base-merge":       {"person-order", "base-merge-only", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil", "return false, nil"}}},
+	"order-any-change":       {"person-order", "new-change", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil", "return true, nil"}}},
+	"order-no-scope":         {"person-order", "no-approve-scope", "server", []runtimeMutation{{runtimeBot + "person_order.go", "|| !answer.Act.Holds(model.ScopeApprove) {", "|| !answer.Act.Holds(model.ScopeApprove) && false {"}}},
+	"order-text":             {"person-order", "answer-text", "server", []runtimeMutation{{runtimeBot + "person_order.go", `if answer.Text != nil && *answer.Text != "" {`, `if false && answer.Text != nil && *answer.Text != "" {`}}},
+	"order-failed-title":     {"person-order", "failed-pr-title", "server", []runtimeMutation{{runtimeBot + "group.go", "readiness := Ready(in.Repo, pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)", "readiness := Ready(in.Repo, pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)\n\t\tif _, ordered := in.PersonOrders[admission.Number]; ordered {\n\t\t\treadiness = Readiness{Ready: true}\n\t\t}"}}},
+	"order-cancels-inflight": {"person-order", "next-keeps-inflight-staging", "server", []runtimeMutation{{runtimeBot + "staging.go", "if found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {", `if found && slices.ContainsFunc(group.Members, func(m Member) bool { return m.OrderLink != "" }) || found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {`}}},
+	"order-holder-stays":     {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_placement.go", "ok && order.Next {", "ok && order.Next && false {"}}},
+	"order-comment-unnamed":  {"person-order", "next", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", `if left.Detail != "" {`, `if false && left.Detail != "" {`}}},
+	"order-kept-hold":        {"person-order", "withdrawn", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "if o.Decision == PersonOrderKeepHold {", "if false && o.Decision == PersonOrderKeepHold {"}}},
+	"order-in-stage": {"person-order", "stage-mode", "server", []runtimeMutation{
+		{runtimeBot + "person_order_decision.go", `if b.Modes.Of(repo) != ModeLand || repo != "cybermonklabs/legion" || !ok {`, `if repo != "cybermonklabs/legion" || !ok {`},
+		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tadmissions = heldAdmissions(", "if true {\n\t\tadmissions = heldAdmissions("},
+		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tordered = placePersonOrders(", "if true {\n\t\tordered = placePersonOrders("},
+		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\t\tif order, ok := in.PersonOrders[admission.Number]", "if true {\n\t\t\tif order, ok := in.PersonOrders[admission.Number]"},
+		{runtimeBot + "group.go", "ok && order.Head == pr.Head && in.Mode == ModeLand {", "ok && order.Head == pr.Head {"},
+	}},
 }
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
