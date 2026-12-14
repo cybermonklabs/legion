@@ -680,7 +680,15 @@ function toolSchema(pi: PiApi): unknown {
     event: phaseOp.event,
     body: phaseOp.body,
     comments: phaseOp.comments,
-    pull_request: phaseOp.pull_request,
+    // submit_review's pull request is an object naming repo and number, assign_review's a number.
+    // Oh My Pi's pi.zod builds no union of the two, so the field takes any value here and each
+    // operation holds it to its own form: the phase ops' parse, and assign_review's check below.
+    pull_request: z
+      .unknown()
+      .describe(
+        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
+      )
+      .optional(),
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -753,18 +761,11 @@ function toolSchema(pi: PiApi): unknown {
         "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
-    // assign_review's repository and pull request, each required and checked before its grant is
-    // minted, beside `head`, the phase ops' own field.
+    // assign_review's repository, required and checked before its grant is minted.
     repo: z
       .string()
       .describe(
         "assign_review's repository: the reviewer's issue's own repository, as owner/name, which holds the pull request"
-      )
-      .optional(),
-    pull_request: z
-      .number()
-      .describe(
-        "assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
       )
       .optional(),
   });
