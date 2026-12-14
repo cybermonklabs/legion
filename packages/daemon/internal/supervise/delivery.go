@@ -2502,10 +2502,11 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // run to its bound, so the send asks again once the write ends, whether it landed or failed: a
 // send an answer reached during the write writes no prompt either, its outcome is that answer
 // (errSendAnswered), and where the write landed it records its result as that answer, which the
-// lane reads as not delivered. Otherwise a prompt the lane could not record is not sent: the
-// outcome is that failure, marked as the store's (runtime.ErrWorkerEventUnavailable) so that it is
-// logged by that name rather than as the transport's silence, and no prompt reaches a worker that
-// the lane does not hold.
+// lane reads as not delivered. A write that failed is logged where it failed (writeWorkerEvent),
+// whatever the send's outcome. Otherwise a prompt the lane could not record is not sent: the
+// outcome is that failure, marked as the store's (runtime.ErrWorkerEventUnavailable) so that its
+// refusal is logged by that name rather than as the transport's silence, and no prompt reaches a
+// worker that the lane does not hold.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2585,6 +2586,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 				m.mu.Unlock()
 				m.recordPromptResult(working, workerEvent, err)
 			}
+		}
+		if m.sendAsked != nil {
+			m.sendAsked()
 		}
 		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started}
 		if err != nil {

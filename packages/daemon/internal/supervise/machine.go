@@ -2392,6 +2392,12 @@ type Machine struct {
 	// decision and a read of the claim made after it. Only a test sets it, to run such a decision
 	// there (TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim); it is nil otherwise.
 	turnOutcomeDecided func()
+	// sendAsked, when it is set, runs in startSend's goroutine after the send's last ask for an
+	// answer of its task (answeredBeforePrompt) and its prompt, if it wrote one, and before its
+	// outcome is handed to the machine: the moment an answer decided after that ask can come. Only
+	// a test sets it, to decide such an answer there
+	// (TestAFailedLaneWriteOfAPromptIsLoggedWhateverAnswersItsSend); it is nil otherwise.
+	sendAsked func()
 	// askFirst is a restored claim whose agent an earlier daemon was talking to: a pending
 	// delivery it may already have sent, or a turn it saw start and may not have seen end. The
 	// machine asks the agent (get_state) before it acts on either. On a working claim it is one of

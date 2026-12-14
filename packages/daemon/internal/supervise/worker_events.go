@@ -224,22 +224,25 @@ func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) 
 }
 
 // recordWorkerEvent queues a worker event whose loss leaves the lane short of one fact and
-// changes nothing the machine does, so a failed write is logged and nothing else. It reports
-// whether the write landed, so a caller marks a fact recorded only then.
+// changes nothing the machine does, so a failed write is logged (writeWorkerEvent) and nothing
+// else. It reports whether the write landed, so a caller marks a fact recorded only then.
 func (m *Machine) recordWorkerEvent(ctx context.Context, event WorkerEvent) bool {
-	if err := m.writeWorkerEvent(ctx, event); err != nil {
-		m.log.Error("supervise: recording a worker event", "kind", event.Kind, "session", event.Session,
-			"delivery", event.Delivery, "error", err)
-		return false
-	}
-	return true
+	return m.writeWorkerEvent(ctx, event) == nil
 }
 
 // writeWorkerEvent queues event under the bound of one store call of a decision (bounded): a
 // refusal's write runs under the machine's lock, and a database that stopped answering must not
-// hold that lock, or a send waiting on the prompt's write, for the length of the outage.
+// hold that lock, or a send waiting on the prompt's write, for the length of the outage. A write
+// that fails is logged here, at Error, whatever its caller then makes of the failure: a send whose
+// prompt the lane could not record can end as an answer of its task, or be dropped at the fence,
+// and neither logs the store's error.
 func (m *Machine) writeWorkerEvent(ctx context.Context, event WorkerEvent) error {
 	bounded, cancel := m.bounded(ctx)
 	defer cancel()
-	return m.deps.WorkerEvent(bounded, event)
+	err := m.deps.WorkerEvent(bounded, event)
+	if err != nil {
+		m.log.Error("supervise: recording a worker event", "kind", event.Kind, "session", event.Session,
+			"delivery", event.Delivery, "send", event.Send, "error", err)
+	}
+	return err
 }

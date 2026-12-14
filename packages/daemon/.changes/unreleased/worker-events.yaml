@@ -8,7 +8,7 @@ body: |-
   the frame was written. Both read unknown until a `prompt_confirmed`, which the worker's result
   names, or a refusal names the send. Every refusal a worker gives after it accepted a
   send, and every refusal of a send left written and unanswered, is recorded once under that send,
-  a refusal the shim replays included. A prompt the daemon's store cannot record is not sent, and
-  is logged as the store's failure.
+  a refusal the shim replays included. A worker event the daemon's store cannot record is logged
+  where its write fails, with the store's error, and a prompt it cannot record is not sent.
 custom:
   Issue: worker-events

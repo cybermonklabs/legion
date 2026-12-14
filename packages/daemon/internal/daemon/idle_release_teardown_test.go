@@ -322,6 +322,10 @@ func refusePodReleaseRecordOnce(t *testing.T, pool *store.Pool) {
 //     no ERROR line, the mark stands, and the resume and the start are as the wake left them. The
 //     attempt after it, a minute later and still past the bound, gives up again and ends as (a)
 //     does, with the one ERROR line of the whole run.
+//   - (a3) is the test of a give-up whose release events cannot be queued either: a trigger on the
+//     outbox refuses every worker event. The attempt at the bound gives up and ends as (a) does,
+//     but for the lane, which holds no release event, and a second ERROR line, which names the
+//     issue, the release, the pod and the queue's error.
 //   - (b) is the control of (a) and (a2). The next attempt runs a second before the bound. It fails
 //     as the first did: it logs its row's failure and no line of a give-up, the mark stands, the
 //     row stays, the resume and the start are as the wake left them, the lane holds no release
@@ -339,10 +343,14 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 		// holdEndFails is whether that attempt's end of the pod's hold fails once, so the attempt
 		// a minute after it is the one that finishes.
 		holdEndFails bool
+		// eventsRefused is whether the outbox refuses the worker lane's events from that attempt on.
+		eventsRefused bool
 	}{
 		{name: "(a) the test: the attempt at the bound gives up on the record", next: workflow.WakeHeldForRelease, givesUp: true},
 		{name: "(a2) the test: an attempt at the bound whose next step fails writes nothing of the give-up, and the attempt after it gives up",
 			next: workflow.WakeHeldForRelease, givesUp: true, holdEndFails: true},
+		{name: "(a3) the test: a give-up whose release events cannot be queued logs it and still finishes",
+			next: workflow.WakeHeldForRelease, givesUp: true, eventsRefused: true},
 		{name: "(b) the control: an attempt a second before the bound fails", next: workflow.WakeHeldForRelease - time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -431,14 +439,17 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 					t.Fatalf("the claim = %s by %s after %d resumes; want it released and not resumed in the pod the teardown took",
 						got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes)
 				}
-				if releases := rig.releaseEvents(t); len(releases) != 0 {
-					t.Fatalf("release events = %+v, want none: no record and no give-up", releases)
+				if published, queued := rig.releaseEvents(t); len(published)+len(queued) != 0 {
+					t.Fatalf("release events published %+v and queued %+v, want none: no record and no give-up", published, queued)
 				}
 			}
 
 			failing(1, attempt(workflow.WakeHeldForRelease-time.Minute), podReleasesRefused)
 			if tc.holdEndFails {
 				rig.runner.trees = &podEndFaults{outboxTrees: rig.st}
+			}
+			if tc.eventsRefused {
+				refuseWorkerEvents(t, rig.pool)
 			}
 			logged := attempt(tc.next)
 			if !tc.givesUp {
@@ -454,11 +465,23 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 			}
 
 			errorLines := loggedLines(t, logged, `"level":"ERROR"`)
-			if len(errorLines) != 1 || !strings.HasPrefix(fmt.Sprint(errorLines[0]["msg"]), idleRigRecordGivenUp) ||
+			wantErrors := 1
+			if tc.eventsRefused {
+				wantErrors = 2
+			}
+			if len(errorLines) != wantErrors || !strings.HasPrefix(fmt.Sprint(errorLines[0]["msg"]), idleRigRecordGivenUp) ||
 				errorLines[0]["issue"] != rig.issue.Key || errorLines[0]["release"] != float64(mark) ||
 				!strings.Contains(fmt.Sprint(errorLines[0]["error"]), podReleasesRefused) {
-				t.Fatalf("the attempt that gave up logged the ERROR lines %v; want one, %q, naming issue %s, release %d and the record's error %q",
-					errorLines, idleRigRecordGivenUp, rig.issue.Key, mark, podReleasesRefused)
+				t.Fatalf("the attempt that gave up logged the ERROR lines %v; want %d, the first %q, naming issue %s, release %d and the record's error %q",
+					errorLines, wantErrors, idleRigRecordGivenUp, rig.issue.Key, mark, podReleasesRefused)
+			}
+			if tc.eventsRefused {
+				if line := errorLines[1]; !strings.HasPrefix(fmt.Sprint(line["msg"]), idleRigReleaseEventsUnqueued) ||
+					line["issue"] != rig.issue.Key || line["release"] != float64(mark) || line["pod"] != releasedPodUID ||
+					!strings.Contains(fmt.Sprint(line["error"]), workerEventsRefused) {
+					t.Fatalf("the attempt's second ERROR line is %v; want %q, naming issue %s, release %d, pod %s and the queue's error %q",
+						line, idleRigReleaseEventsUnqueued, rig.issue.Key, mark, releasedPodUID, workerEventsRefused)
+				}
 			}
 			if given := loggedMessages(t, logs.String(), idleRigRecordGivenUp); len(given) != 1 {
 				t.Fatalf("the teardown logged %v, want the one ERROR line of the attempt that gave up", given)
@@ -472,7 +495,17 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 				t.Fatalf("after the attempt that gave up the teardown rows = %d (%v) and the mark stands = %t; want the row finished and the mark cleared",
 					rows, err, rig.marked(t))
 			}
-			rig.wantOneReleaseEvent(t)
+			published, queued := rig.releaseEvents(t)
+			if tc.eventsRefused {
+				if len(published)+len(queued) != 0 {
+					t.Fatalf("release events published %+v and queued %+v, want none: the outbox refused them", published, queued)
+				}
+				if _, err := rig.pool.Exec(ctx, `drop trigger refuse_worker_events on outbox`); err != nil {
+					t.Fatalf("let the worker lane be written again: %v", err)
+				}
+			} else {
+				rig.wantOneReleaseEvent(t, slices.Concat(published, queued))
+			}
 			if releases := rig.records(t).Releases; len(releases) != 1 || releases[0].ID != earlier {
 				t.Fatalf("releases = %+v, want the earlier release %d alone: the give-up writes no pod release", releases, earlier)
 			}
@@ -711,6 +744,33 @@ func refusePodReleaseRecords(t *testing.T, pool *store.Pool) {
 	} {
 		if _, err := pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("refuse every record of a release: %v", err)
+		}
+	}
+}
+
+// idleRigReleaseEventsUnqueued is the start of the second ERROR line a teardown that gave up on its
+// record logs when the release events of that release could not be queued either
+// (outbox.settleGivenUp).
+const idleRigReleaseEventsUnqueued = "outbox: the worker lane's release events of a release whose record could not be written could not be queued either"
+
+// workerEventsRefused is the error the trigger of refuseWorkerEvents raises.
+const workerEventsRefused = "the outbox refuses every worker event"
+
+// refuseWorkerEvents makes the database refuse every worker event: a trigger on outbox raises
+// workerEventsRefused at each insert of a worker_event row, which the test drops by its name,
+// refuse_worker_events, to let the lane be written again.
+func refuseWorkerEvents(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	for _, statement := range []string{
+		`create function refuse_worker_events() returns trigger language plpgsql as $$
+		begin
+			raise exception '` + workerEventsRefused + `';
+		end $$`,
+		`create trigger refuse_worker_events before insert on outbox
+			for each row when (new.kind = 'worker_event') execute function refuse_worker_events()`,
+	} {
+		if _, err := pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("refuse every worker event: %v", err)
 		}
 	}
 }

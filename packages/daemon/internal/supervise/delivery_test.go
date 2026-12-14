@@ -2212,53 +2212,13 @@ func TestAnAnswerDuringTheLanesWriteOfTheResendLeavesItsPromptUnsent(t *testing.
 	}
 }
 
-// The road of TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt, where the
-// result lands while the resend records its prompt on the worker lane and that write then fails.
-// The send asks again once the write ends, so its outcome is the answer (errSendAnswered) and not
-// the store's failure, which the fence would pass for a send the rebuild forgot and read as a lost
-// prompt, sending the task again (refused). It writes no prompt, records no send failure, and
-// leaves the task as the rebuild left it.
-func TestAnAnswerDuringAFailedLaneWriteLeavesTheForgottenResendUnsent(t *testing.T) {
-	t.Parallel()
-	h, gated, handle := adoptionGatedReady(t)
-	_, held, release := heldLaneWrite(h, errors.New("the store could not take the prompt"))
-
-	first := resendUnderANewID(t, h, gated, handle)
-	gated.release <- struct{}{}
-	<-held
-	handle(StreamTurnStart{Claim: testToken})
-	handle(StreamTurnEnd{Claim: testToken})
-	h.store.fail("MarkDeliveryRan", checkRefusal())
-	_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
-	h.store.fail("MarkDeliveryRan", nil)
-	rebuilt := h.pending()
-	if rebuilt.ID == first || rebuilt.ConfirmedAt.IsZero() || rebuilt.Ran {
-		t.Fatalf("after the rebuild the claim holds %+v, want the task under its new id, confirmed with no result", rebuilt)
-	}
-
-	gated.release <- struct{}{} // a send of the task again adopts at once, so the wait below ends
-	release()
-	h.m.Wait()
-	if prompts := h.prompts(); len(prompts) != 1 {
-		t.Fatalf("the task was prompted %d times, %+v, want once: the resend's failed lane write read as a lost prompt", len(prompts), prompts)
-	}
-	if p := h.pending(); p.ID != rebuilt.ID || !p.ConfirmedAt.Equal(rebuilt.ConfirmedAt) || p.SendFailures != 0 {
-		t.Fatalf("after the send's outcome the claim holds %+v, want %s confirmed at %v as the rebuild left it, with no send failure",
-			p, rebuilt.ID, rebuilt.ConfirmedAt)
-	}
-}
-
-// The resend under a new id (resendUnderANewID), where the store refuses the write of the result's
-// mark (Delivery.Ran): the decision ends by building the machine again over the row
-// (settleRefusal), which forgets the send still adopting (giveBackHeld) and holds the task
-// confirmed with no result of it. The send then writes no prompt (errSendAnswered), and its
-// outcome is of a send the machine no longer holds. No prompt went out, so the outcome is no
-// transport loss, records no send failure and leaves the task as the rebuild left it.
-func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *testing.T) {
-	t.Parallel()
-	h, gated, handle := adoptionGatedReady(t)
-
-	first := resendUnderANewID(t, h, gated, handle)
+// rebuildOverARefusedMark has the first prompt's late turn run and its result come, under id
+// first, while the store refuses the write of the result's mark (Delivery.Ran): the decision ends
+// by building the machine again over the row (settleRefusal), which forgets the send still in
+// flight (giveBackHeld) and holds the task confirmed with no result of it. It answers the task as
+// the rebuild left it.
+func rebuildOverARefusedMark(t *testing.T, h *harness, handle func(Event), first string) Delivery {
+	t.Helper()
 	handle(StreamTurnStart{Claim: testToken})
 	handle(StreamTurnEnd{Claim: testToken})
 	h.store.fail("MarkDeliveryRan", checkRefusal())
@@ -2271,11 +2231,16 @@ func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *te
 	if rebuilt.ID == first || rebuilt.ConfirmedAt.IsZero() || rebuilt.Ran {
 		t.Fatalf("after the rebuild the claim holds %+v, want the task under its new id, confirmed with no result", rebuilt)
 	}
+	return rebuilt
+}
 
-	gated.release <- struct{}{}
-	h.m.Wait()
-	if lines := h.logs.lines("the prompt was lost to the transport"); len(lines) != 0 {
-		t.Fatalf("lines of a lost prompt = %v, want none: the send wrote no prompt", lines)
+// wantAsTheRebuildLeftIt fails t unless the task was prompted once, by its first send, and the
+// claim holds it as the rebuild left it (rebuilt): under the same id, confirmed at the same moment,
+// with no send failure.
+func wantAsTheRebuildLeftIt(t *testing.T, h *harness, rebuilt Delivery) {
+	t.Helper()
+	if prompts := h.prompts(); len(prompts) != 1 {
+		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
 	}
 	p := h.pending()
 	if p.SendFailures != 0 {
@@ -2284,9 +2249,125 @@ func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *te
 	if p.ID != rebuilt.ID || !p.ConfirmedAt.Equal(rebuilt.ConfirmedAt) {
 		t.Fatalf("after the send's outcome the claim holds %+v, want %s confirmed at %v as the rebuild left it", p, rebuilt.ID, rebuilt.ConfirmedAt)
 	}
-	if prompts := h.prompts(); len(prompts) != 1 {
-		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
+}
+
+// laneWriteRefused is the store's error in the tests whose worker lane refuses the resend's prompt
+// (heldLaneWrite).
+var laneWriteRefused = errors.New("the store could not take the prompt")
+
+// wantLaneWriteLogged fails t unless the refused write of the resend's prompt was logged once,
+// where it failed (writeWorkerEvent), with the store's error.
+func wantLaneWriteLogged(t *testing.T, h *harness) {
+	t.Helper()
+	if lines := h.logs.lines("supervise: recording a worker event", "kind=prompt", laneWriteRefused.Error()); len(lines) != 1 {
+		t.Fatalf("lines of the refused lane write = %v, want one naming the store's error", lines)
 	}
+}
+
+// The road of TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt, where the
+// result lands while the resend records its prompt on the worker lane and that write then fails.
+// The send asks again once the write ends, so its outcome is the answer (errSendAnswered) and not
+// the store's failure, which the fence would pass for a send the rebuild forgot and read as a lost
+// prompt, sending the task again (refused). It writes no prompt, records no send failure, and
+// leaves the task as the rebuild left it. The write's failure is logged where it happened, though
+// the outcome no longer names it.
+func TestAnAnswerDuringAFailedLaneWriteLeavesTheForgottenResendUnsent(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+	_, held, release := heldLaneWrite(h, laneWriteRefused)
+
+	first := resendUnderANewID(t, h, gated, handle)
+	gated.release <- struct{}{}
+	<-held
+	rebuilt := rebuildOverARefusedMark(t, h, handle, first)
+
+	gated.release <- struct{}{} // a send of the task again adopts at once, so the wait below ends
+	release()
+	h.m.Wait()
+	wantAsTheRebuildLeftIt(t, h, rebuilt)
+	wantLaneWriteLogged(t, h)
+}
+
+// The resend under a new id (resendUnderANewID), whose lane write of its prompt fails while an
+// answer of the task reaches it, of a send the machine still holds: during the write, which the
+// send's last ask then reads (errSendAnswered), or after that ask, which the fence reads
+// (sending.resulted, fenceOutcome). Either way the outcome is dropped as the answer's, and neither
+// names the store's error, so the failure is logged where the write failed (writeWorkerEvent).
+func TestAFailedLaneWriteOfAPromptIsLoggedWhateverAnswersItsSend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// afterTheAsk is whether the answer comes after the send's last ask (Machine.sendAsked)
+		// rather than during its lane write.
+		afterTheAsk bool
+	}{
+		{name: "an answer during the write"},
+		{name: "an answer after the send's last ask", afterTheAsk: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, gated, handle := adoptionGatedReady(t)
+			_, held, release := heldLaneWrite(h, laneWriteRefused)
+			first := resendUnderANewID(t, h, gated, handle)
+			answer := func() error {
+				for _, ev := range []Event{StreamTurnStart{Claim: testToken}, StreamTurnEnd{Claim: testToken},
+					StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true}} {
+					if err := h.m.Handle(h.ctx, ev); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+
+			gated.release <- struct{}{}
+			<-held
+			var answered error
+			if tc.afterTheAsk {
+				var once sync.Once
+				h.m.sendAsked = func() { once.Do(func() { answered = answer() }) }
+			} else {
+				answered = answer()
+			}
+			release()
+			h.m.Wait()
+			if answered != nil {
+				t.Fatalf("the answer of the task: %v", answered)
+			}
+			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+				t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+			}
+			if prompts := h.prompts(); len(prompts) != 1 {
+				t.Fatalf("the task was prompted %d times, %+v, want once: the resend's lane write failed", len(prompts), prompts)
+			}
+			// The send's last ask reads an answer that came during the write, and none that came after
+			// the ask, which the fence alone reads.
+			asked := h.logs.lines("an answer of the task reached its send before the prompt was written")
+			if read := len(asked) == 1; read == tc.afterTheAsk {
+				t.Fatalf("lines of the send's ask reading an answer = %v; want one only for an answer during the write", asked)
+			}
+			wantLaneWriteLogged(t, h)
+		})
+	}
+}
+
+// The resend under a new id (resendUnderANewID), where the store refuses the write of the result's
+// mark (rebuildOverARefusedMark): the send still adopting is forgotten, and then writes no prompt
+// (errSendAnswered), and its outcome is of a send the machine no longer holds. No prompt went out,
+// so the outcome is no transport loss, records no send failure and leaves the task as the rebuild
+// left it.
+func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+
+	first := resendUnderANewID(t, h, gated, handle)
+	rebuilt := rebuildOverARefusedMark(t, h, handle, first)
+
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if lines := h.logs.lines("the prompt was lost to the transport"); len(lines) != 0 {
+		t.Fatalf("lines of a lost prompt = %v, want none: the send wrote no prompt", lines)
+	}
+	wantAsTheRebuildLeftIt(t, h, rebuilt)
 }
 
 // A prompt's turn ends in a provider error, and the store does not take the write of the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -452,6 +453,63 @@ func TestAnUnrecordedReleaseQueuesItsReleaseEvents(t *testing.T) {
 			}
 			assertReleaseEvents(t, s, events)
 		})
+	}
+}
+
+// A release that suspended two sessions, whose give-up queues the first release event and fails at
+// the second: the settle rolls both back and commits the rest, and the after-commit hook the first
+// event's queue registered (the daemon's wake of the worker lane, projectRecords.Enqueue) does not
+// run, since the row it would wake the lane for is gone.
+func TestAGiveUpWhoseSecondReleaseEventFailsLeavesNoWakeForTheFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	openRunningTree(t, s)
+	var queued, woken atomic.Int32
+	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+		if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
+			return err
+		}
+		OnCommit(ctx, func() { woken.Add(1) })
+		if queued.Add(1) == 2 {
+			return errors.New("the second release event could not be queued")
+		}
+		return nil
+	})
+	claims := []supervise.Claim{}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+		c := supervise.Claim{Token: rootToken(role), Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: role,
+			TreeEpoch: 1, Generation: 1, State: supervise.StateReady, Session: string(role) + "-session"}
+		if err := s.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		claims = append(claims, c)
+	}
+	boundary, stop, _ := releaseTwoRolesThroughTheStore(t, s)
+	suspendReleaseEventClaim(t, s, claims[0], boundary)
+	suspendReleaseEventClaim(t, s, claims[1], stop)
+	var mark int64
+	if err := s.Pool().QueryRow(ctx, `select id from issue_releases where project = 'legion' and issue = $1`, rootIssue).Scan(&mark); err != nil {
+		t.Fatal(err)
+	}
+	rel := PodRelease{Project: "legion", Issue: rootIssue, Release: mark, PodUID: "pod-1", At: time.Now().UTC(),
+		Claims: []string{string(rootToken(claim.RoleArchitect)), string(rootToken(claim.RoleImplementer))}}
+
+	recorded, unqueued, err := s.SettleUnrecordedRelease(ctx, rel)
+	if err != nil || recorded || unqueued == nil {
+		t.Fatalf("settle = recorded %t, unqueued %v, err %v; want the give-up settled and its events answered unqueued", recorded, unqueued, err)
+	}
+	var events, givenUp int
+	if err := s.Pool().QueryRow(ctx, `select
+		(select count(*) from outbox where kind = 'worker_event'),
+		(select count(*) from pod_release_give_ups where issue_release_id = $1)`, mark).Scan(&events, &givenUp); err != nil || events != 0 || givenUp != 1 {
+		t.Fatalf("worker events %d and give-ups %d (%v), want none of the first and the one give-up", events, givenUp, err)
+	}
+	if queued.Load() != 2 {
+		t.Fatalf("the settle queued %d release events, want both tried: the case needs a first that was queued", queued.Load())
+	}
+	if got := woken.Load(); got != 0 {
+		t.Fatalf("after-commit hooks run = %d, want none: the rolled-back events' wakes ran for rows that do not exist", got)
 	}
 }
 
