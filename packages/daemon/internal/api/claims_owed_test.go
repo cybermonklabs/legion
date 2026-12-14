@@ -928,7 +928,7 @@ func positionOf(issue *record.Issue) completionPosition {
 // The merger merges (dispatch://INFRA-714): merging is its working phase, with no wait for the
 // daemon's merge after it, so a merger whose issue stands in merging with its pull request open
 // owes that phase, and the answer names it. The merged pull request is what finishes merging
-// (workflow.PhaseFinished) until the merge moves the issue on to verifying, so once its pull
+// (workflow.StepFinished) until the merge moves the issue on to verifying, so once its pull
 // request is merged the merger owes nothing though the issue still stands in merging.
 func TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged(t *testing.T) {
 	h, _, _ := newEntryHarness(t)

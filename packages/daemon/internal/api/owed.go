@@ -244,7 +244,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //   - The claim's role works the phase the issue stands on (a running step of the role there,
 //     record.Issue.RunningAt, which at step is the role the plan names), the tree has not left the workflow,
 //     where a completion moves nothing, and the phase is not merging with its pull request merged
-//     (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
+//     (record.MergedInMerging), which is what finishes merging (workflow.StepFinished) until the
 //     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
 //     another issue's branch as no merge of the issue, which moves nothing
 //     (record.MergedIntoIssueBranch). So a

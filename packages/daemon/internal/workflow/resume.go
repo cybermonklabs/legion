@@ -278,10 +278,11 @@ type phaseOwners struct {
 // than the root's row because a row says the daemon has started that one issue and nothing about
 // the tree: a root that arrived from another tree carries one while the tree of its own has still
 // to be opened (record.KeepsSlot).
-// A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
-// root whose pull request merged into another issue's branch stands in merging, since that merge
-// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and resuming
-// its merger there would hand it the same phase again at every boot, for days.
+// A step whose phase its own terminating fact has already met is given no owner either
+// (StepFinished, on the step's own task): a task whose pull request merged into another issue's
+// branch stands at its merge, since that merge moves nothing (record.PullRequest.MergedIntoIssueBase),
+// until a person or the controller ends the issue, and resuming its merger there would hand it the
+// same phase again at every boot, for days. Another task's step is judged on its own pull request.
 // The owner of admitted and of accepting is an architect and no phase worker, so no issue in
 // either is given one. On a root it is the root's own architect, which admission starts with the
 // tree. On a child it is the architect that owns it: its own while that claim holds its role,
@@ -321,13 +322,6 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		if _, runs := owners.running[root.Key]; !runs {
 			continue
 		}
-		finished, err := e.phaseFinished(ctx, tx, issue)
-		if err != nil {
-			return phaseOwners{}, err
-		}
-		if finished {
-			continue
-		}
 		// Each running step's worker is an owner of its own, on the scope of its step's task at the
 		// phase the step runs as (scopeOfStepOn), under the claim of that step's open run
 		// (StepWorker, over one read of the issue's open runs; a step whose run is not open is its
@@ -361,14 +355,18 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			if err != nil {
 				return phaseOwners{}, err
 			}
-			if slices.Contains(answered, token) {
+			run, ok := suspended[token]
+			if !ok || slices.Contains(answered, token) {
+				continue
+			}
+			finished, err := StepFinished(ctx, e.store, e.cfg.RepositoryRenames, tx, issue, stored, step)
+			if err != nil {
+				return phaseOwners{}, err
+			}
+			if finished {
 				continue
 			}
 			answered = append(answered, token)
-			run, ok := suspended[token]
-			if !ok {
-				continue
-			}
 			scope, err := scopeOfStepOn(issue, stored, step)
 			if err != nil {
 				return phaseOwners{}, err

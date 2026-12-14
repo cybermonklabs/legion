@@ -152,7 +152,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 		open, merged func(t *testing.T, m mergingIssue)
 	}{
 		{
-			reader: "PhaseFinished",
+			reader: "StepFinished",
 			open: func(t *testing.T, m mergingIssue) {
 				if mergingFinished(t, m) {
 					t.Fatal("LEGION-209's merging is finished while b's pull request #45 is open, want it not: a's #43 is the work of a task that does not merge")
@@ -300,12 +300,20 @@ func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Is
 	return e.openChecksIfMerged(ctx, tx, child, merges, paths, false)
 }
 
-// mergingFinished is whether LEGION-209's merging is finished (PhaseFinished).
+// mergingFinished is whether the merge step of LEGION-209's task b is finished (StepFinished).
 func mergingFinished(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var finished bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) (err error) {
-		finished, err = PhaseFinished(ctx, m.engine.store, m.engine.RepositoryRenames(), tx, child)
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+		step, open := readyStep(child, claim.RoleMerger)
+		if !open || step.Task != "b" {
+			t.Fatalf("premise: LEGION-209's merger step is %+v (open %t), want b's merge", step, open)
+		}
+		stored, err := m.engine.store.Plan(ctx, tx, child.Key, child.Generation)
+		if err != nil {
+			return err
+		}
+		finished, err = StepFinished(ctx, m.engine.store, m.engine.RepositoryRenames(), tx, child, stored, step)
 		return err
 	})
 	return finished

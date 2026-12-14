@@ -1561,7 +1561,7 @@ func (e *Engine) closedAfterMerge(ctx context.Context, tx pgx.Tx, issue record.I
 // passes, ownOfRow), the fact records nothing of the pull request, as the read of its link records
 // nothing of it (pullRequestLinkRead, earlierRunCause): its row goes as a clear takes a row
 // (record.Store.ClearEarlierRunPullRequest), so no reader of a merged or closed row meets it, not
-// the leave, not PhaseFinished, not pickOwnRow, and where the issue links it, its link is marked
+// the leave, not StepFinished, not pickOwnRow, and where the issue links it, its link is marked
 // read with nothing recorded (record.PullRequestLink.ClearedRead), so no later read of the link
 // records that change either, and the wait of the issue's merge is judged again (judgeMergeWait),
 // since a link whose row stood open held the close. The change itself moves nothing, opens no check

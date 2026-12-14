@@ -847,8 +847,8 @@ func (d *lateIssueRow) IssueRow(ctx context.Context, key string) (dispatch.Issue
 // #87, and what each row does after it, has been applied: the merge is recorded and the child
 // stands in merging. Once the read lands and the boot's fact is applied:
 //   - CAPTURE-2 in merging with no link recorded, where Dispatch links acme/deploy#86, open on
-//     GitHub: the child is still in merging with its merge in hand and its phase unfinished
-//     (workflow.PhaseFinished), held by that link;
+//     GitHub: the child is still in merging with its merge in hand and its merge step unfinished
+//     (workflow.StepFinished), held by that link;
 //   - the same, where Dispatch's answer fails: the boot's sweep takes the merge by the links the
 //     record holds, none, and the child waits in verifying, not in merging for ever;
 //   - CAPTURE-2 in merging with its link of acme/deploy#86 recorded open, which GitHub closes
@@ -871,8 +871,8 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 	ctx := context.Background()
 	const deployURL = "https://github.com/acme/deploy/pull/86"
 	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "Dispatch is unavailable"}
-	// heldByTheLink fails unless CAPTURE-2 stands in merging with its merge in hand unfinished
-	// (workflow.PhaseFinished) and the record holds acme/deploy#86 open and CAPTURE-2's.
+	// heldByTheLink fails unless CAPTURE-2 stands in merging with its merge in hand and its merge
+	// step unfinished (workflow.StepFinished), and the record holds acme/deploy#86 open and CAPTURE-2's.
 	heldByTheLink := func(t *testing.T, pool *store.Pool) {
 		t.Helper()
 		child := linkedIssue(t, pool, "CAPTURE-2")
@@ -884,14 +884,22 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 		}
 		var finished bool
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			finished, err = workflow.PhaseFinished(ctx, record.NewStore(), ghrepo.Renames{}, tx, child)
+			at := slices.IndexFunc(workflow.OpenStepsOf(child), func(step record.RunningStep) bool { return step.Role == claim.RoleMerger })
+			if at < 0 {
+				t.Fatalf("CAPTURE-2 has no running merger step after the boot: %+v", child.Running)
+			}
+			records := record.NewStore()
+			stored, err := records.Plan(ctx, tx, child.Key, child.Generation)
+			if err != nil {
+				return err
+			}
+			finished, err = workflow.StepFinished(ctx, records, ghrepo.Renames{}, tx, child, stored, workflow.OpenStepsOf(child)[at])
 			return err
 		}); err != nil {
-			t.Fatalf("read whether CAPTURE-2's merging is finished: %v", err)
+			t.Fatalf("read whether CAPTURE-2's merge step is finished: %v", err)
 		}
 		if finished {
-			t.Fatal("CAPTURE-2's merging is finished by its own merge after the boot, want it unfinished: the open acme/deploy#86 it links holds its close")
+			t.Fatal("CAPTURE-2's merge step is finished by its own merge after the boot, want it unfinished: the open acme/deploy#86 it links holds its close")
 		}
 	}
 	// mergerStarts is how many starts of CAPTURE-2's merger the outbox holds.

@@ -63,17 +63,17 @@ type ArchitectStart struct {
 	// The reader reads it with Carried.
 	GateCarried bool
 	// PhaseFinished says the phase a carried root stands in is over by its own terminating fact
-	// (PhaseFinished): it stands in merging and its pull request has merged, so the daemon starts
-	// no worker of that phase again: the promotion that opens its tree passes it over (admit's
-	// startMidPhaseMembers). The reader reads it for a carried root alone, the one root whose task
-	// names that phase's worker.
+	// on every open step of it (StepFinished): it stands in merging and the own pull request of
+	// each task at its merge has merged, so the daemon starts no worker of that phase again: the
+	// promotion that opens its tree passes each such step over (admit's startMidPhaseMembers). The
+	// reader reads it for a carried root alone, the one root whose task names that phase's worker.
 	PhaseFinished bool
 	// StackedMerge is the pull request whose merge finished a carried root's phase (PhaseFinished)
 	// where that merge went into another issue's branch (record.MergedIntoIssueBranch),
 	// nil for every other root. Such a merge is no merge of the root: it closes nothing and moves no
 	// phase (merged, transition), so the root stays in merging until a person closes it, and its
 	// task says so in the words the merge's notice uses (otherIssueBaseReason). The reader reads it
-	// with PhaseFinished, from the one row that answers both (phaseFinishedBy).
+	// with PhaseFinished, from the one row that answers both (carriedPhaseFinishedBy).
 	StackedMerge *record.PullRequest
 	// Runs is the root's open runs (record.Store.OpenRuns), which say the role that works the phase
 	// a carried root stands in (record.Issue.RunWorkerAt), whose start its task names. The reader
@@ -133,9 +133,9 @@ type ArchitectStart struct {
 // root's generation before its promotion. A root whose mark says it left another tree without its
 // run (record.Issue.HandedOverFrom) holds no row, and it stands at phase.Admitted, where Carried
 // decides nothing. So the row gives the promotion the answer the mark gave it, and every reader
-// after the promotion, whose write clears the mark, the same answer again. The pull request
-// PhaseFinished reads is read for a carried root alone, and only in merging, the one phase it
-// answers for, and StackedMerge is read from that same row.
+// after the promotion, whose write clears the mark, the same answer again. The pull requests
+// PhaseFinished reads are read for a carried root alone, and only in merging, the one phase it
+// answers for, and StackedMerge is read from the same rows.
 //
 // Whether a member runs is read in the caller's transaction, at the moment the task is composed,
 // by each of the three that compose it. Admission's promotion composes it (StartArchitect) after
@@ -181,7 +181,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		if start.Runs, err = store.OpenRuns(ctx, tx, []string{root.Key}); err != nil {
 			return ArchitectStart{}, err
 		}
-		finishedBy, err := phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
+		finishedBy, err := carriedPhaseFinishedBy(ctx, store, renames, tx, root)
 		if err != nil {
 			return ArchitectStart{}, err
 		}
@@ -191,6 +191,34 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		}
 	}
 	return start, nil
+}
+
+// carriedPhaseFinishedBy is the pull request whose merge finished the merging phase root stands
+// in, by StepFinished's rule on each of root's open steps, the steps the promotion would start:
+// nil while any of them is not finished, the first one's own merge where all are. So another task
+// that merges by itself, its pull request merged into another issue's branch, ends nothing of a
+// task whose own pull request is open. A root that stands in no merging, or one with no open step
+// (a root held there), reads phaseFinishedByRun's issue-wide row.
+func carriedPhaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, root record.Issue) (*record.PullRequest, error) {
+	steps := OpenStepsOf(root)
+	if root.Phase != phase.Merging || len(steps) == 0 {
+		return phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
+	}
+	stored, err := store.Plan(ctx, tx, root.Key, root.Generation)
+	if err != nil {
+		return nil, err
+	}
+	var first *record.PullRequest
+	for _, step := range steps {
+		pr, err := taskPhaseFinishedOn(ctx, store, renames, tx, root, stored, step.Task, step.Phase)
+		if err != nil || pr == nil {
+			return nil, err
+		}
+		if first == nil {
+			first = pr
+		}
+	}
+	return first, nil
 }
 
 // ArchitectStartTask is what a root architect is given with the start its admission queues: the

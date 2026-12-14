@@ -130,12 +130,20 @@ func mergerKeepsWorking(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 		if err != nil || issue == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		finished, err := PhaseFinished(t.Context(), engine.store, engine.RepositoryRenames(), tx, *issue)
+		step, open := readyStep(*issue, claim.RoleMerger)
+		if !open {
+			t.Fatalf("premise: %s has no running merger step: %+v", key, issue.Running)
+		}
+		stored, err := engine.store.Plan(t.Context(), tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		finished, err := StepFinished(t.Context(), engine.store, engine.RepositoryRenames(), tx, *issue, stored, step)
 		if err != nil {
 			return err
 		}
 		if finished {
-			t.Errorf("%s's merging is finished, want not finished while a pull request of its set holds its close", key)
+			t.Errorf("%s's merge step is finished, want not finished while a pull request of its set holds its close", key)
 		}
 		s, err := engine.mergingScope(t.Context(), tx, *issue)
 		if err != nil {

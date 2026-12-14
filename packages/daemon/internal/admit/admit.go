@@ -4388,20 +4388,28 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return nil
 		}
 		// Accepting's architect comes back with the member's other claims, not with the workers
-		// of steps that take work. Nor is a phase its terminating fact already met started again:
-		// a root whose pull request merged into another issue's branch can still stand in merging
-		// (record.PullRequest.MergedIntoIssueBase), but its merger has no work left.
-		var owners []workflow.OpenStepWorker
-		if len(workflow.OpenStepsOf(member)) > 0 {
-			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
+		// of steps that take work. Nor is a step whose phase its terminating fact already met
+		// started again (workflow.StepFinished, on the step's own task): a task whose pull request
+		// merged into another issue's branch can still stand at its merge
+		// (record.PullRequest.MergedIntoIssueBase), but its merger has no work left there, while
+		// another task's merger still works its own. Such a step is dropped before the workers are
+		// named, since one claim that works two steps is named once, for the first
+		// (workflow.OpenStepWorkers).
+		var open []record.RunningStep
+		for _, step := range workflow.OpenStepsOf(member) {
+			finished, err := workflow.StepFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member, steps.plans[member.Key], step)
 			if err != nil {
 				return err
 			}
 			if !finished {
-				owners, err = workflow.OpenStepWorkers(member, steps.plans[member.Key], steps.rows[member.Key], steps.runs)
-				if err != nil {
-					return err
-				}
+				open = append(open, step)
+			}
+		}
+		var owners []workflow.OpenStepWorker
+		if len(open) > 0 {
+			var err error
+			if owners, err = workflow.OpenStepWorkers(member, open, steps.plans[member.Key], steps.rows[member.Key], steps.runs); err != nil {
+				return err
 			}
 		}
 		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}

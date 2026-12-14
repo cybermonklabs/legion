@@ -1117,7 +1117,7 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				workers, err := OpenStepWorkers(issue, stored, rows, runs)
+				workers, err := OpenStepWorkers(issue, OpenStepsOf(issue), stored, rows, runs)
 				if err != nil {
 					return nil, err
 				}

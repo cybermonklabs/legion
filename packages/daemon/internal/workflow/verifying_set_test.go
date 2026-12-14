@@ -332,7 +332,7 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 //
 // The faults it catches: a read or a merge event that records the merge of an earlier run, of a
 // row the record holds open or closed, under which the row stands merged for every reader of a
-// merged row (the leave, PhaseFinished, pickOwnRow), the architect is told of it, and the entry
+// merged row (the leave, StepFinished, pickOwnRow), the architect is told of it, and the entry
 // into merging takes a merge that counts for no leave of the run (closeMerged with
 // newestMergeOfRun finding none) as main does, under which the issue waits in verifying on that
 // merge and the read there opens the check of #43; and a merge event with no merged_at placed by

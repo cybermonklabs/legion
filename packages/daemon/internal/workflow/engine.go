@@ -329,7 +329,7 @@ const phaseHeldLine = "workflow: a phase is held"
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
 // RepositoryRenames is the deployment's repository equivalence (Config.RepositoryRenames), which
-// admission hands the reads of the record it makes outside the engine (PhaseFinished,
+// admission hands the reads of the record it makes outside the engine (StepFinished,
 // PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
 // are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
@@ -3620,7 +3620,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return refused("BACKWARD_REFUSED", why), nil
 	}
 	// The merge of the task's own pull request refuses the move in every phase: in merging, which
-	// the merged pull request has finished (PhaseFinished) and which the merge leaves for verifying
+	// the merged pull request has finished (StepFinished) and which the merge leaves for verifying
 	// (closeMerged), and in an earlier phase whose pull request merged early, which the architect is
 	// told of (merged). A merge into another issue's branch that is no merge of the issue
 	// (record.MergedIntoIssueBranch) refuses nothing.
@@ -5296,14 +5296,16 @@ type OpenStepWorker struct {
 	Row   record.PhaseRow
 }
 
-// OpenStepWorkers reads workers from the supplied open runs, never from a role's latest phase row.
-func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, runs []record.Run) ([]OpenStepWorker, error) {
+// OpenStepWorkers reads the workers of steps, running steps of issue (OpenStepsOf, or those of them
+// the caller keeps), from the supplied open runs, never from a role's latest phase row. One claim
+// that works two of steps is named once, for the first.
+func OpenStepWorkers(issue record.Issue, steps []record.RunningStep, stored *record.StoredPlan, rows []record.PhaseRow, runs []record.Run) ([]OpenStepWorker, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
 	}
 	var workers []OpenStepWorker
-	for _, step := range OpenStepsOf(issue) {
+	for _, step := range steps {
 		s, err := scopeOfStepOn(issue, stored, step)
 		if err != nil {
 			return nil, err

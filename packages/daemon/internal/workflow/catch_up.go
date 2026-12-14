@@ -287,7 +287,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // A matching completion record suppresses the automatic resume only for the same registered
 // session and assignment. A worker whose phase is over is given nothing: the issue has
 // left the phase for one its role does not work (the step's own task stands elsewhere), or the
-// phase's terminating fact has come (PhaseFinished). The ready does not read a phase row's
+// phase's terminating fact has come (taskPhaseFinishedOn). The ready does not read a phase row's
 // completion (record.PhaseRow.CompletedAt), which the silence repair reads (PhaseWorkerOwedTurn):
 // a merger that the boot relaunches with a READY completion still on its row is owed its merging
 // task at its ready (cutoverMergerRepair).
@@ -351,7 +351,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || root == nil || root.Left() {
 		return err
 	}
-	finished, err := taskPhaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue, scope.Task(), at)
+	finished, err := taskPhaseFinishedOn(ctx, e.store, e.cfg.RepositoryRenames, tx, issue, scope.plan, scope.Task(), at)
 	if err != nil || finished != nil {
 		return err
 	}

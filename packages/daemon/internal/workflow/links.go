@@ -678,7 +678,7 @@ func (h heldLink) named() string {
 // is done, and the merge or the close it found is no part of the run, one the clear deleted with
 // the earlier run (D3) or one GitHub made before the run began (D6). It is the one
 // statement of which links hold a close, a read of the store alone under the deployment's renames
-// (renames, the engine's Config.RepositoryRenames), as PhaseFinished reads it outside the engine:
+// (renames, the engine's Config.RepositoryRenames), as StepFinished reads it outside the engine:
 // the move into verifying asks it (closeMerged), and so does the close in verifying, whose
 // predicate takes it as a term (closeWaitFrom, record.CloseFacts.PullRequests).
 func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue string) ([]heldLink, error) {

@@ -134,7 +134,7 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			owners, err := workflow.OpenStepWorkers(member, steps.plans[key], steps.rows[key], steps.runs)
+			owners, err := workflow.OpenStepWorkers(member, workflow.OpenStepsOf(member), steps.plans[key], steps.rows[key], steps.runs)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -217,7 +217,7 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold
 		if err != nil {
 			t.Fatal(err)
 		}
-		workers, err := workflow.OpenStepWorkers(current, steps.plans[member], steps.rows[member], steps.runs)
+		workers, err := workflow.OpenStepWorkers(current, workflow.OpenStepsOf(current), steps.plans[member], steps.rows[member], steps.runs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -322,6 +322,123 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 		if run := record.EntryRunAt(runs, member, 1, owner.role, owner.place, true); run.Entry.Entry == 0 || run.Ref.Place() != owner.place {
 			t.Fatalf("the %s's run of %s at %+v = %+v, want its own task's entry", owner.role, member, owner.place, run)
 		}
+	}
+}
+
+// A promotion takes up one task's merge whatever another task that merges by itself holds.
+// LEGION-306's plan holds two tasks, each of one implementer step and needing nothing, so each
+// merges by itself, and both stand at their merges with the merger's claim suspended. One task's
+// pull request is open; the other's merged into the branch of another issue, which moves nothing,
+// so that task stays at its merge with nothing left for the merger there. The promotion starts the
+// merge of the task whose pull request is open, and that start waits for the issue's one merger,
+// which the other task's merge holds (workflow's waitForAgent): the open merge stands in line for
+// the merger, which its agent's hand-on gives it once the other merge lets it go, and is not passed
+// over. Two orders:
+//   - the open task a first, the other task b held there by its owner's escalation: b, the last
+//     unfinished task in id order, is the task the issue-wide merge row names;
+//   - the other task a first, still running at its merge, and the open task b after it: one claim
+//     works both merges, so the worker of a's merge, which has no work, is the one the steps'
+//     workers name first (workflow.OpenStepWorkers).
+//
+// The faults it catches are the promotion's owners judged on the issue-wide merge (its control:
+// startMidPhaseMembers skipping the member while the issue-wide merge row's pull request is merged,
+// the former workflow.PhaseFinished, under which in the first order b's merged #45 leaves a's merge
+// with no start and no wait, so no hand-on ever reaches it while #42 is open), and a finished
+// merge's worker answering for the claim before it is passed over (its control: startMidPhaseMembers
+// dropping finished steps from the workers OpenStepWorkers names, under which in the second order
+// a's finished merge takes the merger's one worker and b's merge is given neither a start nor a
+// wait).
+func TestAPromotionTakesUpOneTasksMergeBesideAnotherTasksMergeIntoAnotherIssuesBranch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		open, stacked string
+		stackedHeld   bool
+	}{
+		{name: "the open task first, the other held at its merge", open: "a", stacked: "b", stackedHeld: true},
+		{name: "the other task first, still running at its merge", open: "b", stacked: "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Clock: func() time.Time { return fixedNow }}, log)
+			admission := New(records, engine, 1, testProject, log)
+			admission.now = func() time.Time { return fixedNow }
+			runningTree(t, pool, false)
+			const member = "LEGION-306"
+			merge := record.TaskPlace{Kind: record.PlaceMerge}
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx := context.Background()
+				project, err := claim.ProjectToken(testProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				architect, err := claim.NewToken(project, member, claim.RoleArchitect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+					GivenBy: architect, GivenAt: fixedNow}
+				var tasks []record.PlanTask
+				var steps []record.PlanStep
+				for _, task := range []string{"a", "b"} {
+					tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+						State: record.TaskRunning, Place: merge})
+					steps = append(steps, record.PlanStep{Issue: member, Generation: 1, Task: task, Position: 1, Role: string(claim.RoleImplementer),
+						Type: plan.TypeImplementation, Agent: claim.Agent("implementer-" + task)})
+				}
+				if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+					t.Fatalf("seed the plan of %s: %v", member, err)
+				}
+				if tc.stackedHeld {
+					if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, member, 1, tc.stacked), record.HoldEscalated); err != nil {
+						t.Fatalf("hold %s's merge for its escalation: %v", tc.stacked, err)
+					}
+				}
+			})
+			parent := rmRoot
+			putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+				Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro",
+				DispatchStatus: "retro", Rank: "B6", LastDispatchSeq: 1})
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx := context.Background()
+				for task, pr := range map[string]record.PullRequest{
+					tc.open: {Number: 42, Base: "main", HeadSHA: "head-open", State: record.PullRequestOpen},
+					tc.stacked: {Number: 45, Base: "legion/LEGION-999", HeadSHA: "head-stacked", State: record.PullRequestMerged,
+						MergeSHA: "merge-stacked", MergedAt: fixedNow, MergedIntoIssueBase: true},
+				} {
+					branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, member, 1, task))
+					if err != nil {
+						t.Fatal(err)
+					}
+					pr.Issue, pr.Repo, pr.Branch, pr.Failing = member, "acme/widgets", branch, []string{}
+					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+						t.Fatalf("record task %s's #%d: %v", task, pr.Number, err)
+					}
+				}
+			})
+			putClaimRow(t, pool, rmRoot, member, "", claim.RoleMerger, 1, "suspended")
+
+			promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
+			inTx(t, pool, func(tx pgx.Tx) {
+				stored, err := records.Plan(t.Context(), tx, member, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				open, ok := stored.TaskOf(tc.open)
+				if !ok || open.State != record.TaskRunning || open.Place != merge || open.StepWait != record.StepWaitAgent {
+					t.Fatalf("after the promotion task %s of %s reads %+v, want its merge running and waiting for the merger %s's merge holds: its #42 is open",
+						tc.open, member, open, tc.stacked)
+				}
+			})
+			_, runs := enteredRoles(t, pool, member)
+			if run := record.EntryRunAt(runs, member, 1, claim.RoleMerger, merge.StepPlace(tc.stacked), true); run.Entry.Entry != 0 {
+				t.Fatalf("the merger's run of %s at %s's merge = %+v, want none: its #45 merged into another issue's branch", member, tc.stacked, run)
+			}
+		})
 	}
 }
 

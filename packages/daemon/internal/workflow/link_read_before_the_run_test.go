@@ -57,7 +57,7 @@ import (
 //
 // The faults it catches: a read that records the merge or the close of a pull request GitHub made
 // before the run began, under which the earlier run's #41 is the task's own by its lower number
-// (pickOwnRow), so merging reads as merged already (PhaseFinished) and no merger is started, and the
+// (pickOwnRow), so merging reads as merged already (StepFinished) and no merger is started, and the
 // architect is told of a merge that is no part of the run (mergedNotOwn); a read that records
 // nothing of an earlier run's merge yet leaves a kept open row standing, under which #6990 holds the
 // close for ever; a read that weighs a close by its updated_at alone; a read that takes no pull
