@@ -445,8 +445,7 @@ func (w *roomLoads) count() int {
 // projecting comment records.
 // Under -race the walk of the live tree is a data race with the other writers.
 func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
-	// Not parallel: its fixed 2 s window gets too few projections beside other tests: 198 peer
-	// writes and 4 projections, under its bound of 5, in a run beside 25 others under -race.
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -467,13 +466,27 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	}
 	ctx := context.Background()
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	deadline := time.Now().Add(2 * time.Second)
+	// The writers stop once the peers have written 1,200 times and the service has projected 75
+	// marks, about what a fast machine does in two seconds, however long the machine takes over
+	// them: a span of the clock that ends in time on a fast machine leaves a loaded one too few
+	// projections to judge, with nothing wrong. The wait gives up only near the test binary's
+	// deadline (testwait.Until).
+	enough := make(chan struct{})
+	haveEnough := sync.OnceFunc(func() { close(enough) })
+	writing := func() bool {
+		select {
+		case <-enough:
+			return false
+		default:
+			return true
+		}
+	}
 	failures := make(chan error, 3)
 	var writes, projections atomic.Int64
 	var writers sync.WaitGroup
 	peer := func(first int) {
 		defer writers.Done()
-		for round := first; time.Now().Before(deadline); round++ {
+		for round := first; writing(); round++ {
 			tree := trees[round%len(trees)]
 			var updateErr error
 			err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -488,11 +501,17 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 		}
 	}
 	writers.Add(3)
+	// A wait below that gives up still stops the writers and joins them before the service
+	// closes.
+	testcleanup.Add(t, func() {
+		haveEnough()
+		testwait.Returns(t, "the two peers and the projector to stop", writers.Wait)
+	})
 	go peer(0)
 	go peer(1)
 	go func() {
 		defer writers.Done()
-		for round := 0; time.Now().Before(deadline); round++ {
+		for round := 0; writing(); round++ {
 			if err := joinedProjectMark(service, artifactID, fmt.Sprintf("projection-%d", round), MarkRecord{
 				Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
 			}, bob); err != nil {
@@ -502,13 +521,16 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 			projections.Add(1)
 		}
 	}()
+	testwait.Until(t, "1,200 peer writes and 75 projections", func() (string, bool) {
+		done, projected := writes.Load(), projections.Load()
+		// A writer that stopped on an error ends the wait; its error is reported below.
+		return fmt.Sprintf("%d peer writes and %d projections", done, projected), len(failures) > 0 || done >= 1200 && projected >= 75
+	})
+	haveEnough()
 	writers.Wait()
 	close(failures)
 	for err := range failures {
 		t.Fatal(err)
-	}
-	if writes.Load() < 20 || projections.Load() < 5 {
-		t.Fatalf("%d peer writes and %d projections, too few to say anything", writes.Load(), projections.Load())
 	}
 
 	if logged := logs.String()[mark:]; logged != "" {
@@ -518,14 +540,7 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	// (consumeUpdateClass), so a peer write applied before this one could still be assigned a
 	// later version if it is still draining. Waiting for every earlier write to settle first
 	// guarantees this one's version, once assigned, is the newest.
-	drained, cancelDrain := context.WithTimeout(ctx, 30*time.Second)
-	defer cancelDrain()
-	if err := service.waitForPendingUpdates(drained, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.waitForDurableAppends(drained, artifactID); err != nil {
-		t.Fatal(err)
-	}
+	waitForLandedAppends(t, service, artifactID)
 	// The observer's last rendering is the room's: an update that changes nothing a rendering
 	// carries, made once the writers have stopped, is recorded as no content change.
 	if err := joinedProjectMark(service, artifactID, "after-the-writers", MarkRecord{
@@ -533,14 +548,7 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	}, bob); err != nil {
 		t.Fatal(err)
 	}
-	stored, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(stored, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.waitForDurableAppends(stored, artifactID); err != nil {
-		t.Fatal(err)
-	}
+	waitForLandedAppends(t, service, artifactID)
 	var changed bool
 	if err := service.store.Pool.QueryRow(ctx, `
 		select content_changed from doc_updates where artifact_id = $1 order by version desc limit 1
