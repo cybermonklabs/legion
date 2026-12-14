@@ -1212,9 +1212,11 @@ func claudeStandinEnvironment(url string) []string {
 // startRuntime builds the local runtime every pane of the run is a child of. It takes the shim and
 // Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
 // It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
-// which the driver stands in for.
+// which the driver stands in for. Each issue's panes work where Provision puts the issue's working
+// copy, the one directory the legion tool completes a step from.
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
+	r.rt.canonicalWorkspaces(liveRepo)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}

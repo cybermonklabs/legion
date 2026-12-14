@@ -12,15 +12,16 @@ import (
 )
 
 // TestCaptureTheStepsReadOfEachStateTableRow writes the answer of GET /api/v1/issues/{key}/steps
-// for each row of the Steps model's state table while two tasks run, into STEPS_CAPTURE_DIR, one
-// file per row. Each row seeds its own issue through the route's own writes, as the daemon writes
-// them (plan records and step runs over the daemon's credential). It skips unless
-// STEPS_CAPTURE_DIR is set.
+// for each row of the Steps model's state table while two tasks run, one file per row. Each row
+// seeds its own issue through the route's own writes, as the daemon writes them (plan records and
+// step runs over the daemon's credential). It writes into STEPS_CAPTURE_DIR where that is set, and
+// otherwise into a directory of its own, so every run with a database takes each row through the
+// writes and the read a capture depends on.
 func TestCaptureTheStepsReadOfEachStateTableRow(t *testing.T) {
 	t.Parallel()
 	dir := os.Getenv("STEPS_CAPTURE_DIR")
 	if dir == "" {
-		t.Skip("STEPS_CAPTURE_DIR is not set")
+		dir = t.TempDir()
 	}
 	handler := newTestHandler(t)
 	daemon := daemonSessionOf("LEG")

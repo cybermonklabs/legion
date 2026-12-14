@@ -154,10 +154,9 @@ func fixtureCredential(kind string) string {
 	return strings.Repeat(kind, 8)
 }
 
-// setupRC is the ~/.bazelrc that setup-bazel's first step writes on a bare runner before the cache
-// starts: the start adds its lines after these and does not change them.
-const setupRC = "common --repository_cache=/tmp/legion-bazel/repository-cache\n" +
-	"common --downloader_config=/home/runner/work/_temp/bazel-downloader.cfg\n"
+// setupRC is the ~/.bazelrc that setup-bazel's first step writes before the cache starts: the
+// start adds its lines after this one and does not change it.
+const setupRC = "common --repository_cache=/tmp/legion-bazel/repository-cache\n"
 
 func baseEnv(t *testing.T) map[string]string {
 	t.Helper()

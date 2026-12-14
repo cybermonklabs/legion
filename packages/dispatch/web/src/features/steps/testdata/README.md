@@ -23,7 +23,7 @@ From `packages/envoy`, in a copy of the code that holds the test and with a Post
 GOWORK=off DISPATCH_TEST_DATABASE_URL=<a Postgres server URL> STEPS_CAPTURE_DIR=<out dir> go test -count=1 -v -run '^TestCaptureTheStepsReadOfEachStateTableRow$' ./internal/dispatch/api/
 ```
 
-The test skips unless `STEPS_CAPTURE_DIR` is set, and writes one `<row>.json` there for each row.
+The test writes one `<row>.json` for each row into `STEPS_CAPTURE_DIR`. Without it, the test writes them into a temporary directory of its own, so each CI run that gives it a database still takes every row through the writes and the read.
 Copy the files to `../fixtures/`, and from `packages/dispatch` run `bunx biome format --write web/src/features/steps/fixtures`: the test indents with `json.Indent`, and the repository's formatter writes a short array on one line.
 Each file's value is the captured one; only the layout of those arrays differs from the bytes the test wrote.
 

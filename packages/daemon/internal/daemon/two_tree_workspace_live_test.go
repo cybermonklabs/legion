@@ -88,20 +88,6 @@ func (r *lateCompletionLive) twoTreeClaude(launch tmux.ClaudeLaunch, work string
 	return launch
 }
 
-func (r *lateCompletionLive) canonicalLocalWorkspace() {
-	repository, err := ghrepo.Parse("the proof's repository", liveRepo)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.rt.workspaceDir = func(issue string) string {
-		located, err := workspace.Location(r.cfg.StateDir, repository, issue)
-		if err != nil {
-			panic(err)
-		}
-		return located.Dir
-	}
-}
-
 func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
 	r.t.Helper()
 	token := r.token(role)
