@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -681,6 +682,317 @@ func TestCRLFOffsetsCountTheStoredBytes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// paragraphLineEndingRows are texts a CR LF or a lone CR breaks inside a paragraph: a paragraph
+// whose code span and link the line ending parts, which reads with one space between them, and a
+// code span the line ending breaks, which keeps it as the line feed its line-feed form holds. Each
+// row names the runs its paragraph reads as, in the document and in the syntax tree, and the
+// syntax child placed at the bytes placed holds in the stored text, with the words it holds.
+var paragraphLineEndingRows = []struct {
+	name, markdown string
+	runs, syntax   []string
+	placedAt       int
+	placed         string
+	placedWords    []string
+}{
+	{
+		name: "a paragraph a CR LF breaks", markdown: "ses_`evil`\r\n[a link](https://evil.example/x)",
+		runs:     []string{`text "ses_"`, `text "evil" inlineCode`, `text " "`, `text "a link" link https://evil.example/x`},
+		syntax:   []string{`text "ses_"`, `inlineCode "evil"`, `text " "`, `link "https://evil.example/x"`},
+		placedAt: 3, placed: "[a link](https://evil.example/x)", placedWords: []string{`text "a link"`},
+	},
+	{
+		name: "a paragraph a lone CR breaks", markdown: "ses_`evil`\r[a link](https://evil.example/x)",
+		runs:     []string{`text "ses_"`, `text "evil" inlineCode`, `text " "`, `text "a link" link https://evil.example/x`},
+		syntax:   []string{`text "ses_"`, `inlineCode "evil"`, `text " "`, `link "https://evil.example/x"`},
+		placedAt: 3, placed: "[a link](https://evil.example/x)", placedWords: []string{`text "a link"`},
+	},
+	{
+		name: "a code span a CR LF breaks", markdown: "ses `ev\r\nil` x",
+		runs:     []string{`text "ses "`, `text "ev\nil" inlineCode`, `text " x"`},
+		syntax:   []string{`text "ses "`, `inlineCode "ev\nil"`, `text " x"`},
+		placedAt: 1, placed: "`ev\r\nil`",
+	},
+	{
+		name: "a code span a lone CR breaks", markdown: "ses `ev\ril` x",
+		runs:     []string{`text "ses "`, `text "ev\nil" inlineCode`, `text " x"`},
+		syntax:   []string{`text "ses "`, `inlineCode "ev\nil"`, `text " x"`},
+		placedAt: 1, placed: "`ev\ril`",
+	},
+}
+
+// A CR LF or a lone CR inside a paragraph is a line ending, as a line feed is, and every reader of
+// stored text through the engine reads the text as it reads the text's line-feed form: the
+// paragraph's runs (paragraphLineEndingRows), with no carriage return in any text, a soft break
+// read as one space and a code span's line ending kept as a line feed. A reader that places a node
+// places it at its bytes in the stored text, the CR LF's two bytes counted. The browser's readings
+// of the same texts are packages/proof-editor/tests/line-ending-in-a-paragraph.test.ts.
+func TestACRLFOrALoneCRInsideAParagraphReadsAsALineFeedDoes(t *testing.T) {
+	t.Parallel()
+	lineFeeds := strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	for _, row := range paragraphLineEndingRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, markdown := range []string{row.markdown, lineFeeds.Replace(row.markdown)} {
+				type treeReading struct {
+					reader string
+					tree   *Node
+					err    error
+				}
+				var trees []treeReading
+				for _, reader := range storedTreeReaders {
+					tree, err := reader.read(markdown)
+					trees = append(trees, treeReading{reader.name, tree, err})
+				}
+				for _, mode := range []struct {
+					name string
+					mode DisplayMode
+				}{{"DisplayLatest", DisplayLatest}, {"DisplayVersion", DisplayVersion}, {"DisplayBody", DisplayBody}} {
+					trees = append(trees, treeReading{"ReadForDisplay " + mode.name, ReadForDisplay(markdown, mode.mode), nil})
+				}
+				withSyntax, renderedSyntax, renderedErr := ParseRenderingWithSyntax(markdown)
+				trees = append(trees, treeReading{"ParseRenderingWithSyntax", withSyntax, renderedErr})
+				for _, reading := range trees {
+					if reading.err != nil {
+						t.Errorf("%s(%q): %v", reading.reader, markdown, reading.err)
+						continue
+					}
+					if runs := paragraphRuns(reading.tree); !slices.Equal(runs, row.runs) {
+						t.Errorf("%s(%q) reads %q, want one paragraph of %q", reading.reader, markdown, runs, row.runs)
+					}
+					Walk(reading.tree, func(node *Node) bool {
+						if strings.Contains(node.Text, "\r") {
+							t.Errorf("%s(%q) keeps a carriage return in the text %q", reading.reader, markdown, node.Text)
+						}
+						return true
+					})
+				}
+
+				readSyntax, err := ReadSyntax(markdown)
+				for _, reading := range []struct {
+					reader string
+					root   *SyntaxNode
+					err    error
+				}{{"ReadSyntax", readSyntax, err}, {"ParseRenderingWithSyntax", renderedSyntax, renderedErr}} {
+					if reading.err != nil {
+						t.Errorf("%s(%q): %v", reading.reader, markdown, reading.err)
+						continue
+					}
+					if len(reading.root.Children) != 1 || reading.root.Children[0].Type != "paragraph" {
+						t.Errorf("%s(%q) reads %d blocks, want one paragraph", reading.reader, markdown, len(reading.root.Children))
+						continue
+					}
+					paragraph := reading.root.Children[0]
+					if syntax := syntaxRuns(paragraph.Children); !slices.Equal(syntax, row.syntax) {
+						t.Errorf("%s(%q) reads the paragraph as %q, want %q", reading.reader, markdown, syntax, row.syntax)
+						continue
+					}
+					placed := paragraph.Children[row.placedAt]
+					if words := syntaxRuns(placed.Children); row.placedWords != nil && !slices.Equal(words, row.placedWords) {
+						t.Errorf("%s(%q) reads the %s's words as %q, want %q", reading.reader, markdown, placed.Type, words, row.placedWords)
+					}
+					if markdown == row.markdown && (placed.From < 0 || placed.To > len(markdown) || placed.From > placed.To || markdown[placed.From:placed.To] != row.placed) {
+						t.Errorf("%s(%q) places the %s at [%d, %d), want the bytes that hold %q", reading.reader, markdown, placed.Type, placed.From, placed.To, row.placed)
+					}
+					WalkSyntax(reading.root, func(node *SyntaxNode) bool {
+						if node.Value != nil && strings.Contains(*node.Value, "\r") {
+							t.Errorf("%s(%q) keeps a carriage return in the %s %q", reading.reader, markdown, node.Type, *node.Value)
+						}
+						return true
+					})
+				}
+			}
+		})
+	}
+}
+
+// lineEndingPositions are the places a line ending can stand in, each written with {E} where it
+// stands, which TestEveryPositionReadsACRLFOrALoneCRAsItsLineFeedForm reads with each ending.
+var lineEndingPositions = []struct{ name, form string }{
+	{"a paragraph", "ses_`evil`{E}[a link](https://evil.example/x)"},
+	{"a heading", "a{E}b{E}==="},
+	{"a mark", "*a{E}b*"},
+	{"a link's words", "see [a{E}link](https://evil.example/x)"},
+	{"a code span", "ses `ev{E}il` x"},
+	{"a fenced code block", "```{E}a{E}b{E}```{E}"},
+	{"an indented code block", "    a{E}    b{E}"},
+	{"inline raw HTML", "a <b{E}c>d</b> e"},
+	{"a picture's words", "![a{E}b](u)"},
+	{"a link's title", `[a](u "t{E}u")`},
+	{"a picture's title", `![a](u "t{E}u")`},
+}
+
+// syntaxWithoutPlaces is node as JSON without its places (From, To and the facts in Data), which
+// count the text as given, so two spellings of one text read alike compare equal.
+func syntaxWithoutPlaces(t *testing.T, node *SyntaxNode) string {
+	t.Helper()
+	var strip func(node SyntaxNode) SyntaxNode
+	strip = func(node SyntaxNode) SyntaxNode {
+		node.From, node.To, node.Data = 0, 0, nil
+		children := make([]SyntaxNode, len(node.Children))
+		for index, child := range node.Children {
+			children[index] = strip(child)
+		}
+		node.Children = children
+		return node
+	}
+	data, err := json.Marshal(strip(*node))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// A CR LF or a lone CR is a line ending, as a line feed is, wherever it stands
+// (lineEndingPositions): every reader of stored text through the engine reads a text holding one
+// as it reads the text's line-feed form, with no carriage return anywhere in the tree, and the
+// tree writes the bytes the line-feed form's tree writes and reads back as itself. A block of raw
+// HTML, which the document refuses, is refused with the words it is refused with in its line-feed
+// form.
+func TestEveryPositionReadsACRLFOrALoneCRAsItsLineFeedForm(t *testing.T) {
+	t.Parallel()
+	type treeReader struct {
+		name string
+		read func(markdown string) (*Node, error)
+	}
+	var readers []treeReader
+	for _, reader := range storedTreeReaders {
+		readers = append(readers, reader)
+	}
+	for _, mode := range []struct {
+		name string
+		mode DisplayMode
+	}{{"DisplayLatest", DisplayLatest}, {"DisplayVersion", DisplayVersion}, {"DisplayBody", DisplayBody}} {
+		readers = append(readers, treeReader{"ReadForDisplay " + mode.name, func(markdown string) (*Node, error) {
+			return ReadForDisplay(markdown, mode.mode), nil
+		}})
+	}
+	readers = append(readers, treeReader{"ParseRenderingWithSyntax", func(markdown string) (*Node, error) {
+		tree, _, err := ParseRenderingWithSyntax(markdown)
+		return tree, err
+	}})
+	syntaxReaders := []struct {
+		name string
+		read func(markdown string) (*SyntaxNode, error)
+	}{
+		{"ReadSyntax", ReadSyntax},
+		{"ParseRenderingWithSyntax", func(markdown string) (*SyntaxNode, error) {
+			_, syntax, err := ParseRenderingWithSyntax(markdown)
+			return syntax, err
+		}},
+	}
+	endings := []struct{ name, ending string }{{"a CR LF", "\r\n"}, {"a lone CR", "\r"}}
+	for _, position := range lineEndingPositions {
+		lineFeedForm := strings.ReplaceAll(position.form, "{E}", "\n")
+		for _, ending := range endings {
+			markdown := strings.ReplaceAll(position.form, "{E}", ending.ending)
+			t.Run(ending.name+" in "+position.name, func(t *testing.T) {
+				t.Parallel()
+				for _, reader := range readers {
+					tree, err := reader.read(markdown)
+					lineFeedTree, lineFeedErr := reader.read(lineFeedForm)
+					if err != nil || lineFeedErr != nil {
+						t.Errorf("%s(%q): %v; of its line-feed form: %v", reader.name, markdown, err, lineFeedErr)
+						continue
+					}
+					data, err := tree.JSON()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !tree.Equal(lineFeedTree) || strings.Contains(string(data), `\r`) {
+						lineFeedData, _ := lineFeedTree.JSON()
+						t.Errorf("%s(%q) reads %s, want its line-feed form's reading %s", reader.name, markdown, data, lineFeedData)
+					}
+				}
+				for _, reader := range syntaxReaders {
+					syntax, err := reader.read(markdown)
+					lineFeedSyntax, lineFeedErr := reader.read(lineFeedForm)
+					if err != nil || lineFeedErr != nil {
+						t.Errorf("%s(%q): %v; of its line-feed form: %v", reader.name, markdown, err, lineFeedErr)
+						continue
+					}
+					got, want := syntaxWithoutPlaces(t, syntax), syntaxWithoutPlaces(t, lineFeedSyntax)
+					if got != want || strings.Contains(got, `\r`) {
+						t.Errorf("%s(%q) reads %s, want its line-feed form's reading %s", reader.name, markdown, got, want)
+					}
+				}
+				tree, err := Parse(markdown)
+				if err != nil {
+					t.Fatalf("Parse(%q): %v", markdown, err)
+				}
+				lineFeedTree, err := Parse(lineFeedForm)
+				if err != nil {
+					t.Fatalf("Parse(%q): %v", lineFeedForm, err)
+				}
+				written, lineFeedWritten := mustRender(t, tree), mustRender(t, lineFeedTree)
+				if written != lineFeedWritten {
+					t.Errorf("Render(Parse(%q)) = %q, want the line-feed form's %q", markdown, written, lineFeedWritten)
+				}
+				back, err := ParseRendering(written)
+				if err != nil {
+					t.Fatalf("ParseRendering(%q): %v", written, err)
+				}
+				if !back.Equal(tree) {
+					backData, _ := back.JSON()
+					treeData, _ := tree.JSON()
+					t.Errorf("ParseRendering(%q) reads %s, want the tree written, %s", written, backData, treeData)
+				}
+			})
+		}
+	}
+
+	const blockHTML = "<div>{E}a{E}</div>{E}"
+	_, lineFeedRefusal := Parse(strings.ReplaceAll(blockHTML, "{E}", "\n"))
+	if lineFeedRefusal == nil {
+		t.Fatal("Parse takes a block of raw HTML, which the document refuses")
+	}
+	t.Logf("a block of raw HTML with line feeds is refused: %v", lineFeedRefusal)
+	for _, ending := range endings {
+		markdown := strings.ReplaceAll(blockHTML, "{E}", ending.ending)
+		_, refusal := Parse(markdown)
+		t.Logf("with %s: %v", ending.name, refusal)
+		if refusal == nil || refusal.Error() != lineFeedRefusal.Error() {
+			t.Errorf("Parse(%q) answers %v, want its line-feed form's refusal %q", markdown, refusal, lineFeedRefusal)
+		}
+	}
+}
+
+// paragraphRuns is each child of doc's one block, which must be a paragraph, by its type, its text
+// and its marks, a link's with its address; nil where doc holds anything else.
+func paragraphRuns(doc *Node) []string {
+	if doc == nil || len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" {
+		return nil
+	}
+	runs := make([]string, 0, len(doc.Children[0].Children))
+	for _, child := range doc.Children[0].Children {
+		run := fmt.Sprintf("%s %q", child.Type, child.Text)
+		for _, mark := range child.Marks {
+			run += " " + mark.Type
+			if mark.Type == "link" {
+				run += " " + attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value()
+			}
+		}
+		runs = append(runs, run)
+	}
+	return runs
+}
+
+// syntaxRuns is each of nodes by its type and its value, a link's address standing for its value.
+func syntaxRuns(nodes []SyntaxNode) []string {
+	runs := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		value := node.Value
+		if node.URL != nil {
+			value = node.URL
+		}
+		if value == nil {
+			runs = append(runs, node.Type)
+			continue
+		}
+		runs = append(runs, fmt.Sprintf("%s %q", node.Type, *value))
+	}
+	return runs
 }
 
 // The upload's list and quote keep the ranges of the stored character references, not the

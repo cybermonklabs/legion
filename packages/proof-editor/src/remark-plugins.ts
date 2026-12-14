@@ -226,8 +226,82 @@ function remarkSoftBreakAsInline() {
   };
 }
 
-/** remark plugin: the soft-break step of the list (`SoftBreakPolicy`). */
-function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakPolicy }) {
+/** A place in the parsed text, as mdast-util-from-markdown's compiler places a node. */
+interface CompiledPoint {
+  readonly line: number;
+  readonly column: number;
+  readonly offset?: number;
+}
+
+/** A node on the compiler's stack, as `exitLineEnding` reads and builds one. */
+interface CompiledNode {
+  readonly type: string;
+  value?: string;
+  readonly children?: CompiledNode[];
+  position?: { readonly start: CompiledPoint; end?: CompiledPoint };
+}
+
+/** The part of mdast-util-from-markdown's compile context `exitLineEnding` reads. */
+interface LineEndingContext {
+  readonly stack: readonly CompiledNode[];
+  readonly config: { readonly canContainEols: readonly string[] };
+  readonly data: { atHardBreak?: boolean; setextHeadingSlurpLineEnding?: boolean };
+}
+
+interface LineEndingToken {
+  readonly start: CompiledPoint;
+  readonly end: CompiledPoint;
+}
+
+function placeOf(point: CompiledPoint): CompiledPoint {
+  return { line: point.line, column: point.column, offset: point.offset };
+}
+
+/**
+ * The compiler's own handling of a line ending (`onexitlineending` in mdast-util-from-markdown),
+ * except that the line ending is added as a line feed, so a text reads as its line-feed form
+ * does wherever a line ending stands in it: a paragraph's or a heading's text, a mark, a link's
+ * words, a code span, a code block, raw HTML, a picture's words, a title, front matter. micromark
+ * reads a CR LF and a lone CR as the line ending a line feed is, but the compiler adds each to the
+ * value as written, and the space and line readings of a soft break (./dispatch-soft-breaks.ts)
+ * take a text's "\n" alone for one: added as written, a CR LF in a paragraph would read as a
+ * carriage return and a space, and a lone CR as a carriage return. A carriage return a character
+ * reference writes is no line ending and stays. The value's place still ends where the line
+ * ending ends in the text as given, so every place after it counts a CR LF as the two characters
+ * it is.
+ */
+function exitLineEnding(this: LineEndingContext, token: LineEndingToken): undefined {
+  const context = this.stack[this.stack.length - 1];
+  if (this.data.atHardBreak) {
+    const hardBreak = context?.children?.at(-1);
+    if (hardBreak?.position !== undefined) hardBreak.position.end = placeOf(token.end);
+    this.data.atHardBreak = undefined;
+    return;
+  }
+  if (
+    context?.children === undefined ||
+    this.data.setextHeadingSlurpLineEnding ||
+    !this.config.canContainEols.includes(context.type)
+  ) {
+    return;
+  }
+  let text = context.children.at(-1);
+  if (text?.type !== "text") {
+    text = { type: "text", value: "", position: { start: placeOf(token.start) } };
+    context.children.push(text);
+  }
+  text.value = `${text.value ?? ""}\n`;
+  if (text.position !== undefined) text.position.end = placeOf(token.end);
+}
+
+/** remark plugin: the soft-break step of the list (`SoftBreakPolicy`), whose every reading takes a
+ *  soft break's line ending as a line feed (`exitLineEnding`). */
+function remarkSoftBreakPolicy(this: Processor, options: { readonly softBreaks: SoftBreakPolicy }) {
+  const data = this.data();
+  data.fromMarkdownExtensions ??= [];
+  data.fromMarkdownExtensions.push({
+    exit: { lineEnding: exitLineEnding },
+  } as NonNullable<typeof data.fromMarkdownExtensions>[number]);
   switch (options.softBreaks) {
     case "space":
       return remarkSoftBreakAsSpace();
