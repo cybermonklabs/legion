@@ -595,11 +595,11 @@ type relayRun struct {
 	unanswered  []*relayFrame
 	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
 	// its connection (relayReconnected) or failed (relayRetry), or a frame publish on its
-	// connection failed (bus.ErrReconnecting or nats.ErrConnectionClosed), or it was ended by the
-	// term it was held to, at its bound, past which another pod may hold the lease
-	// (bus.ErrSessionPullBound), or at the term's end (relayNATS): kept with the run's frames until
-	// the run's next restart starts a pull, which forgets those frames and stops it (relayNATS), or
-	// until the run returns, which hands them over when the run lost its session
+	// connection failed (bus.ErrReconnecting or nats.ErrConnectionClosed), or it or a frame's
+	// publish was ended by the term it was held to, at its bound, past which another pod may hold
+	// the lease (bus.ErrSessionPullBound), or at the term's end (relayNATS): kept with the run's
+	// frames until the run's next restart starts a pull, which forgets those frames and stops it
+	// (relayNATS), or until the run returns, which hands them over when the run lost its session
 	// (sessionRelays.relay, sessionRelays.handOver); nil otherwise. It is detached at once where
 	// its connection is connected, and otherwise by the run's next restart once that connection is
 	// back, before the restart reads the consumer (sessionRelays.restart), or by a hand-over. Only
@@ -1661,13 +1661,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// stopping, or a new epoch replaced the run. Such a run returns everything it holds
 	// (handOver). One whose pull itself ended (endedByPull), lost with its connection or failed,
 	// whose frame publish failed on its connection (bus.ErrReconnecting or
-	// nats.ErrConnectionClosed), or whose pull was ended by the term it was held to (its bound or
-	// its end), keeps the pull and its frames, since the run can still lose its session before its
-	// next restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any
-	// other reason of its own - a pause, the session having answered no frame within the receipt
-	// wait, the stream's identity unread, a frame publish that failed for any reason but a
-	// connection error, a message too large to relay that it could not acknowledge - leaves them
-	// where they are.
+	// nats.ErrConnectionClosed), or whose pull or frame publish was ended by the term it was held
+	// to (its bound or its end), keeps the pull and its frames, since the run can still lose its
+	// session before its next restart starts a pull (relayRun.lost, sessionRelays.relay); one that
+	// ended for any other reason of its own - a pause, the session having answered no frame within
+	// the receipt wait, the stream's identity unread, a frame publish that failed for any other
+	// reason, a message too large to relay that it could not acknowledge - leaves them where they
+	// are.
 	endedByPull := false
 	defer func() {
 		if ctx.Err() == nil {
@@ -2141,7 +2141,8 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // frame takes its mark (relayFrame.sentMark) before it is published, so a registration heard after
 // the publish always holds a higher one. The run awaits the frame from before its publish, and the
 // publish sends it only while the pull's bound holds (pullBound, bus.SessionConsumers.Publish): a
-// frame the bound refuses stays awaited, unsent, for the run's end to settle and hand back.
+// frame the bound refuses stays awaited, unsent, until the run's end settles it and hands it back,
+// or the run's next restart forgets it and delivers its message again (relayNATS).
 //
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) never went out, so no
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the

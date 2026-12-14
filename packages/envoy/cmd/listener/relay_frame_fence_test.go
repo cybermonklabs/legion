@@ -56,9 +56,12 @@ func TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextH
 	})
 }
 
-// The row above, for a term that ends as durableReceiver.end ends it: the term's end reaches the
-// relays (sessionRelays.setOwned(nil)), then the term's context ends, while the relay loop, held in
-// its lookup of another session (relayLoopGate), has not yet cancelled the run.
+// The row above, for a term whose context ends, as a lost lease or the pod's stop ends it
+// (durableReceiver.serveTerm), while the relay loop, held in its lookup of another session
+// (relayLoopGate), has not yet cancelled the run. The row clears the relays' term
+// (sessionRelays.setOwned(nil)) before it ends the context, where durableReceiver.end clears it
+// after; the publish sends nothing in either order, since the context's end ends its wait for the
+// connection (relayNATS's pullCtx) and leaves the bound at zero (sessionRelays.currentTerm).
 func TestARelayWhoseFramePublishWaitedPastItsTermsEndSendsNothingAndTheNextHolderDeliversIt(t *testing.T) {
 	// Not parallel: it reads every goroutine's trace to see the frame's publish wait for its
 	// connection, and to hold the relay loop (relayLoopGate).

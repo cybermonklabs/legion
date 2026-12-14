@@ -59,8 +59,10 @@ body: |-
     holder. If no restart comes, the server delivers it again after the consumer's 60 s ack wait.
     A frame that the pod forwarded before its term ended keeps the 750 ms settle grace as before.
     A frame whose send waits for the pod's session-consumer connection is not sent if the term
-    ended or the loss deadline passed before the connection came back: the pod keeps the frame
-    unanswered for that settle, then gives its message back for the next holder to deliver.
+    ended or the loss deadline passed before the connection came back. When the term ends, the pod
+    keeps the frame unanswered for that settle, then gives its message back for the next holder to
+    deliver; when a renewal that landed late makes the term current again, the pod restarts the
+    session's consumer at its ack floor, which hands the pod the message again.
     Before this change, the old pod sent such a frame once its connection was back, if the pod had
     not stopped that relay by then, and the next holder delivered the message again.
     The session reaper and the session consumer sweep follow the same rule when they delete a
