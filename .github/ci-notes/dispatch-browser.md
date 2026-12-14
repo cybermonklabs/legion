@@ -1217,7 +1217,9 @@ artifact attempts (120 s each), the 435 s above for the steps without a budget a
 Bazel steps at their maxima, 26 s and 62 s ([the Bazel steps' section](#bazel-budgets)):
 1,483 s, 24 min 43 s. The job's ceiling stays 18 minutes, since no change raises a ceiling,
 so the sum is 403 s over it, where the 6-minute bound before the timing row's change left it
-283 s over. Each leg's browser step still fires first.
+283 s over. The browser step's 8-minute bound expires before the 18-minute job ceiling only
+if the step starts before 600 s. The counted pre-browser path is 994 s, leaving only 86 s
+before the job ceiling cancels the leg; those maxima and bounds do not describe one measured run.
 
 ## Bus leg
 
