@@ -7232,7 +7232,8 @@ where that tip already holds the copy's commit, the run says so and moves nothin
 Any other tip refuses that copy, one that already holds its commits included, and you push its commits by hand to a branch of another name.
 Every push leases the tip the run read (`--force-with-lease`), so it creates the branch or fast-forwards it from that tip, and is never a force.
 So a second run of the same day in the same `--work-dir` adds what the first did not have.
-Commits that change a file under `.github/workflows/` are listed and not pushed, because your own credential may push a workflow that the agents' App could not.
+Commits that change a file under `.github/workflows/` and are not held by an origin branch or tag are listed and not pushed, because your own credential may push a workflow that the agents' App could not.
+A pull request head alone does not establish that the base repository has accepted its workflow.
 
 A working copy that is a jj workspace has a working-copy commit, which jj makes of the files it snapshotted.
 The run finds it in jj's view under the workspace's name, which Legion takes from the copy's directory.
@@ -7245,9 +7246,11 @@ A push goes only to the repository that the daemon's record of the pod's issue n
 a role writes the directories of its pod's disk, and could plant a clone of any repository your credential may push to.
 A clone of any other repository is neither fetched nor pushed.
 The run reports it as not read, and lists each working copy's HEAD and each ref and jj head of it that no remote-tracking ref of that clone names, for you to read and push by hand.
-Each push names its commit by id, after the leak guard that a pod's own push passes (`internal/leakguard`, which the worker image's pre-push hook runs) has cleared it, so what goes is what the guard read.
-The guard runs the shared public leak check that your environment names, as `legion leak-check` finds it (`PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on `PATH`, or its pointer file), and the private-name rules of the file `LEGION_PRIVATE_NAME_RULES_FILE` names or, where your environment names none, of the file the daemon's settings name (`private_name_rules_file`).
-A rule file this machine cannot read refuses every push, as it refuses a pod's.
+Each push names its commit by id, after the leak guard (`internal/leakguard`) has cleared it, so what goes is what the guard read.
+The guard requires a shared public leak check resolvable on the operator's machine (`PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on `PATH`, or its pointer file).
+It also reads the private-name rules of the file `LEGION_PRIVATE_NAME_RULES_FILE` names or, where your environment names none, of the file the daemon's settings name (`private_name_rules_file`).
+A missing shared check or a rule file this machine cannot read refuses every push.
+The run does not establish that the resolved shared check is the one installed in the pod.
 A copy whose commits the guard refuses is listed with the guard's report and not pushed.
 
 Beside the working copies, the run compares with origin each commit that a ref of a clone or jj names:

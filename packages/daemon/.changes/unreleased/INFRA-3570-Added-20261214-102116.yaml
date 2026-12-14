@@ -8,7 +8,8 @@ body: >-
   workspace whose snapshot holds an edit. It creates that branch, or takes one only where a run in
   the same work directory pushed its tip and moves it only by a fast-forward, since the name can
   also be a task's branch. It pushes only to the repository the daemon's record of the issue names,
-  by commit id, once the leak guard a pod's own push passes has cleared the commits. It saves
+  by commit id, once the leak guard clears them. The operator's machine must resolve a shared
+  leak check, or the run refuses every push. It saves
   commits alone: it lists each edited tracked file without saving it, and a new file jj has not
   snapshotted is neither saved nor listed. It also lists each commit that a clone's HEAD, any ref
   but origin's and jj's own, a stash, a git worktree's own ref or HEAD, or a head jj shows holds and

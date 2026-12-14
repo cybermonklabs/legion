@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
@@ -329,6 +330,42 @@ func TestProjectSaveWorkspacesPushesNothingOfAClonesOfAnotherRepository(t *testi
 	}
 }
 
+// A PR head does not grant permission to push a workflow to the base repository.
+func TestProjectSaveWorkspacesWithholdsWorkflowOnlyOnPullRequestHead(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	dir := f.copyOf(one, "wid-1", "legion/WID-1")
+	workflow := f.commit(dir, ".github/workflows/ci.yaml", "on: [push, workflow_dispatch]\n")
+	f.git(one.clone(), "push", "-q", f.origin, workflow+":refs/pull/5/head")
+	head := f.commit(dir, "work.txt", "work after the pull request head\n")
+	one.asMounted(t)
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 1 || !strings.Contains(stdout, "its commits change .github/workflows/ci.yaml") {
+		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant workflow refusal", code, stdout, stderr)
+	}
+	if f.originHas(head) {
+		t.Fatalf("origin holds %s after the refused push", head)
+	}
+}
+
+// The save must not push when no shared leak check can be resolved.
+func TestProjectSaveWorkspacesRefusesWhenSharedCheckIsAbsent(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	head := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "work.txt", "work\n")
+	one.asMounted(t)
+	f.gitEnv = append(slices.Clone(f.env), "PATH=/usr/bin:/bin", leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+t.TempDir())
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 1 || !strings.Contains(stdout, leakguard.WhyNoCheck) {
+		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant missing shared-check refusal", code, stdout, stderr)
+	}
+	if f.originHas(head) {
+		t.Fatalf("origin holds %s after the refused push", head)
+	}
+}
+
 // A commit the leak guard refuses is not pushed: the copy's line says the guard refused its commits
 // and the guard's own report follows it, naming the rule that matched, and the run exits 1. Every
 // push passes the guard first, so another copy's clean commit still goes to its branch.
@@ -342,7 +379,7 @@ func TestProjectSaveWorkspacesPushesNoCommitTheLeakGuardRefuses(t *testing.T) {
 	clean1 := f.git(f.origin, "rev-parse", "legion/WID-1")
 
 	code, stdout, stderr := f.run(f.daemon(true))
-	line := "  acme/widgets wid-1 at " + leaked + ": 1 commit origin lacks, not pushed: the leak guard a pod's push passes refused them, so read them and push them by hand once it clears them; no uncommitted change to a tracked file"
+	line := "  acme/widgets wid-1 at " + leaked + ": 1 commit origin lacks, not pushed: the leak guard refused the push, so read its report and retry once it clears the commits; no uncommitted change to a tracked file"
 	wantLines(t, code, stdout, stderr, 1, line)
 	lines := strings.Split(stdout, "\n")
 	at := slices.Index(lines, line)

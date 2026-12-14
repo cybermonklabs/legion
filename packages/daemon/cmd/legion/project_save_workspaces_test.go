@@ -64,7 +64,8 @@ func newSaveFixture(t *testing.T) *saveFixture {
 func newSaveFixtureOf(t *testing.T, format string) *saveFixture {
 	t.Helper()
 	base := realDir(t, t.TempDir())
-	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()),
+		leakguard.CheckVar+"="+leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 	f := &saveFixture{t: t, env: env, origin: filepath.Join(base, "origin.git"),
 		work: realDir(t, t.TempDir()), pods: &fakeProjectPods{t: t}}
 	f.git(base, "init", "-q", "--bare", "--object-format="+format, "-b", "main", f.origin)

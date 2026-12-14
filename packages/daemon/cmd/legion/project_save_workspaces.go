@@ -52,9 +52,9 @@ for a task's copy. Where the copy is a jj workspace whose working-copy commit ho
 description, the commits go up to that commit, so what jj snapshotted is saved too. An unrelated
 git HEAD is reported separately if origin lacks its work. A branch of that name counts only where
 a run in this --work-dir pushed its tip, and is moved only by a fast-forward from that tip, since
-it can be a task's branch. A push goes only to the
-repository the daemon's record of the pod's issue names, by the commit's id, once the leak guard a
-pod's own push passes has cleared it.
+it can be a task's branch. A push goes only to the repository the daemon's record of the pod's
+issue names, by commit id, after the leak guard clears it. The operator's machine must have a
+resolvable shared leak check, or the run withholds the push.
 
 Listed and not saved: each ref of a clone (a branch, a tag, refs/stash and the stashes before it,
 refs/notes, any other, a git worktree's own refs, the clone's HEAD) and each head jj shows whose
@@ -785,7 +785,7 @@ func (r *saveRun) origin(ctx context.Context, repo ghrepo.Repository) (*originCl
 	if !ok {
 		dir := filepath.Join(r.workDir, "clones", repo.Owner(), repo.Name()+".git")
 		o = &originClone{dir: dir, env: r.gitEnv, url: r.remote(repo),
-			guard: leakguard.New(leakguard.Options{Env: append(slices.Clip(r.guardEnv()), "GIT_DIR="+dir), Curl: leakguardCurl, RoleState: ghRoleStateBase, Stderr: r.stderr})}
+			guard: leakguard.New(leakguard.Options{Env: append(slices.Clip(r.guardEnv()), "GIT_DIR="+dir), RequireCheck: true, Curl: leakguardCurl, RoleState: ghRoleStateBase, Stderr: r.stderr})}
 		r.origins[repo] = o
 	}
 	r.mu.Unlock()
@@ -1057,12 +1057,11 @@ func (o *originClone) holdsChildOf(ctx context.Context, tip, commit string) bool
 	return err == nil && strings.TrimSpace(parent) == commit
 }
 
-// workflowsChanged is each file under .github/workflows/ that the commits under commit origin lacks
-// change.
+// workflowsChanged is each workflow changed by commits not held by an origin branch or tag.
 func (o *originClone) workflowsChanged(ctx context.Context, commit string) ([]string, error) {
 	// --diff-merges=first-parent: without it a merge shows no diff, and a workflow a merge brought
 	// into the branch would pass this guard unseen.
-	out, err := o.git(ctx, slices.Concat([]string{"log", "--format=", "--name-only", "--diff-merges=first-parent", commit, "--not"}, originRefs, []string{"--", ".github/workflows/"})...)
+	out, err := o.git(ctx, "log", "--format=", "--name-only", "--diff-merges=first-parent", commit, "--not", "--branches", "--tags", "--", ".github/workflows/")
 	if err != nil {
 		return nil, err
 	}
@@ -1123,7 +1122,7 @@ func (o *originClone) save(ctx context.Context, commit, branch string) (pushed, 
 		}
 	}
 	if err := o.leakCheck(ctx, commit, branch, tip); err != nil {
-		return "", "the leak guard a pod's push passes refused them, so read them and push them by hand once it clears them", strings.Split(err.Error(), "\n"), nil
+		return "", "the leak guard refused the push, so read its report and retry once it clears the commits", strings.Split(err.Error(), "\n"), nil
 	}
 	pushed, err = o.push(ctx, commit, branch, tip)
 	if err != nil || pushed == branchHeldIt {
@@ -1135,10 +1134,8 @@ func (o *originClone) save(ctx context.Context, commit, branch string) (pushed, 
 	return pushed, "", nil, nil
 }
 
-// leakCheck is the leak guard that a pod's own push passes (internal/leakguard, which the worker
-// image's pre-push hook runs) over the push of commit to branch while origin's branch is at
-// expect, "" for none. Its error is the guard's refusal, or a check it could not make: either
-// refuses the push.
+// leakCheck uses the operator's shared check and private-name rules on this commit before pushing.
+// A missing shared check or a guard refusal prevents the push.
 func (o *originClone) leakCheck(ctx context.Context, commit, branch, expect string) error {
 	return o.guard.Push(ctx, leakguard.PushRequest{Dir: o.dir, Remote: "origin", URL: o.url, Updates: []leakguard.Update{{
 		LocalRef: commit, LocalSHA: commit, RemoteRef: "refs/heads/" + branch, RemoteSHA: cmp.Or(expect, strings.Repeat("0", len(commit))),

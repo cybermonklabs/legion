@@ -210,12 +210,8 @@ func (r sharedRun) remove() {
 	}
 }
 
-// sharedCheck is the shared check a write of what runs (Resolve), or a sharedRun with no path and
-// no error where none is named and the environment names no deployment checker (CheckerVar): a
-// deployment that runs no shared leak check of its own (Setting.Configured) refuses no write for
-// the check's absence, and the write gets the rest of the guard, the visibility read and the
-// private-name pass. Under a deployment that names one, and wherever a check is named but cannot
-// be resolved, the answer is the setup failure WhyNoCheck, which refuses the write.
+// sharedCheck resolves the shared check for each write. A deployment that names no checker may
+// run without one unless RequireCheck is set; a named check that cannot be resolved is refused.
 //
 // Under a deployment's manifest digest the check found must be that check too: the manifest digest
 // of its four files (readHeldCheck: the launcher script, the program, the must-pass lines and the
@@ -246,7 +242,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 	checker := value(base, CheckerVar)
 	check, err := g.Resolve()
 	if err != nil {
-		if NoneNamed(err) && checker == "" {
+		if NoneNamed(err) && checker == "" && !g.opts.RequireCheck {
 			return sharedRun{}, nil
 		}
 		return sharedRun{}, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}

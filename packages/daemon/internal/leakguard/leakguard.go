@@ -98,6 +98,8 @@ type Options struct {
 	// resolved for that call, so its guard resolves none of its own; a test fills it with a
 	// stand-in.
 	Check string
+	// RequireCheck refuses a write when no shared check resolves.
+	RequireCheck bool
 	// Visibility is the REST read of what GitHub reports a repository slug ("owner/name"). Nil is
 	// the ordinary case, gh's REST read with headers (Guard.ghVisibility). It replaces that first
 	// read alone: a read it refuses for a spent rate limit still goes on to the GraphQL read and
