@@ -1,6 +1,6 @@
 package checkrunjob
 
-//ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile, TestAStripOfEveryNameFailsTheAloneRow and TestJobOfCalledReadsLargePRLanes
+//ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile and TestAStripOfEveryNameFailsTheAloneRow
 //ci:reads .github/workflows/ci.yaml repositoryFile reads it under ../../../../.., the workflow file of TestJobOfReadsCIYamlBesideItsJobsNamedByAnExpression
 
 import (
@@ -67,9 +67,10 @@ func envoyGoJobs(t *testing.T) Jobs {
 	return jobs
 }
 
-// envoyGoRows are R5's examples over ci-job-envoy-go.yaml (Verification's c-r-signin), the name
-// of its leg in large-pr-lanes.yaml's run, where `approval` calls ci.yaml and ci.yaml's job
-// `envoy-go` calls the file, and names in parentheses that no matrix job of the file makes.
+// envoyGoRows are R5's examples over ci-job-envoy-go.yaml (Verification's c-r-signin): the names
+// of its jobs where ci.yaml's job `envoy-go` calls the file, the name of its leg where the calling
+// job is `approval / envoy-go`, which JobOf keeps whole before the job's own name, and names in
+// parentheses that no matrix job of the file makes.
 var envoyGoRows = []row{
 	{"envoy-go / envoy-go (leg 3)", "envoy-go / envoy-go"},
 	{"envoy-go / envoy-go (alone share)", "envoy-go / envoy-go (alone share)"},
@@ -650,89 +651,6 @@ func TestJobOfReadsNoJobOfAFileThatIsNoWorkflow(t *testing.T) {
 	job, err := JobOf("lint", jobs)
 	if job != "" || err == nil || !strings.Contains(err.Error(), "it does not read as a workflow file") {
 		t.Errorf("JobOf over a file that is no YAML = %q, %v; want no job and the file's problem", job, err)
-	}
-}
-
-// largePRLanes is a caller of ci.yaml in the shape of a large pull request's approval workflow,
-// whose pull_request_review run names each check run of ci.yaml's jobs under `approval / `: its
-// jobs ci-ok and lead, named by expressions, call no workflow, and approval calls ci.yaml.
-const largePRLanes = `name: Large PR lanes
-on:
-  pull_request_review:
-    types: [submitted]
-jobs:
-  ci-ok:
-    name: ${{ github.event.review.state == 'approved' && 'ci-ok' || 'ci-ok (not run)' }}
-    runs-on: ubuntu-24.04
-  lead:
-    name: ${{ github.event.review.state == 'approved' && 'lead' || 'lead (not run)' }}
-    runs-on: ubuntu-24.04
-  approval:
-    needs: lead
-    if: needs.lead.outputs.run == 'true'
-    uses: ./.github/workflows/ci.yaml
-`
-
-// JobOfCalled over largePRLanes, whose job approval calls ci.yaml, and ci-job-envoy-go.yaml, the
-// file ci.yaml's envoy-go calls: a check run of its pull_request_review run maps as a check run of
-// a run of ci.yaml, after `approval / `, and a name that does not start so maps to no job, the
-// name of a run of ci.yaml itself among them.
-func TestJobOfCalledReadsLargePRLanes(t *testing.T) {
-	t.Parallel()
-	caller := ReadCaller([]byte(largePRLanes))
-	if caller != (Caller{Job: "approval"}) {
-		t.Fatalf("largePRLanes reads as %+v: want its job approval, which calls %s", caller, CICall)
-	}
-	jobs := envoyGoJobs(t)
-	for _, r := range []row{
-		{"approval / envoy-go / envoy-go (leg 3)", "envoy-go / envoy-go"},
-		{"approval / envoy-go / envoy-go (alone share)", "envoy-go / envoy-go (alone share)"},
-		{"approval / envoy-go / lint (leg 3)", ""},
-		{"envoy-go / envoy-go (leg 3)", ""},
-		{"lead / envoy-go / envoy-go (leg 3)", ""},
-		{"approval / ", ""},
-	} {
-		job, err := JobOfCalled(r.checkRun, caller, jobs)
-		if job != r.job || (err == nil) != (r.job != "") {
-			t.Errorf("JobOfCalled(%q) = %q, %v; want %q", r.checkRun, job, err, r.job)
-		}
-	}
-	_, err := JobOfCalled("envoy-go / envoy-go (leg 3)", caller, jobs)
-	if want := `"envoy-go / envoy-go (leg 3)" does not start with "approval", the name of the caller workflow file's job that calls ./.github/workflows/ci.yaml, and " / "`; err == nil || err.Error() != want {
-		t.Errorf("JobOfCalled(envoy-go / envoy-go (leg 3)) refuses with %v; want %q", err, want)
-	}
-}
-
-// ReadCaller names the job that calls ci.yaml by its `name:`, else its id, and a caller file with
-// no such job, with two, or whose such job is named by an expression, names none, so JobOfCalled
-// maps every name to no job and says why.
-func TestReadCaller(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, yaml string
-		want       Caller
-	}{
-		{"a job named by its key", "jobs:\n  lead:\n    runs-on: ubuntu-24.04\n  approval:\n    uses: ./.github/workflows/ci.yaml\n", Caller{Job: "approval"}},
-		{"a job of a name of its own", "jobs:\n  approval:\n    name: slow lanes\n    uses: ./.github/workflows/ci.yaml\n", Caller{Job: "slow lanes"}},
-		{"no job that calls ci.yaml", "jobs:\n  approval:\n    uses: ./.github/workflows/ci-job-test.yaml\n", Caller{Problem: "no job of it calls ./.github/workflows/ci.yaml"}},
-		{"two jobs that call ci.yaml", "jobs:\n  approval:\n    uses: ./.github/workflows/ci.yaml\n  again:\n    uses: ./.github/workflows/ci.yaml\n",
-			Caller{Problem: `2 jobs of it call ./.github/workflows/ci.yaml, ["again" "approval"], so the name of a check run does not say which one ran it`}},
-		{"a job named by an expression", "jobs:\n  approval:\n    name: ${{ inputs.name }}\n    uses: ./.github/workflows/ci.yaml\n",
-			Caller{Problem: `its job "approval", which calls ./.github/workflows/ci.yaml, is named by something a run evaluates`}},
-	} {
-		got := ReadCaller([]byte(c.yaml))
-		if got != c.want {
-			t.Errorf("%s: ReadCaller = %+v, want %+v", c.name, got, c.want)
-		}
-		if c.want.Problem == "" {
-			continue
-		}
-		if job, err := JobOfCalled("approval / lint", got, ReadJobs([]byte("jobs:\n  lint:\n    runs-on: ubuntu-24.04\n"))); job != "" || err == nil || !strings.Contains(err.Error(), c.want.Problem) {
-			t.Errorf("%s: JobOfCalled = %q, %v; want no job and the caller file's problem", c.name, job, err)
-		}
-	}
-	if got := ReadCaller([]byte("jobs: [\n")); !strings.HasPrefix(got.Problem, "it does not read as a workflow file") {
-		t.Errorf("ReadCaller of a file that is no YAML = %+v, want its problem", got)
 	}
 }
 

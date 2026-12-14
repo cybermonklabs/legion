@@ -3,12 +3,10 @@
 // file that job ran (ReadJobs), to the job a check's test part names, or to no job: it is R5's
 // reading of the check run of a GitHub Actions token's job, which the results route judges that
 // token's result by, and the reading by which spec-check and the reporter pick the checks of a
-// check run's job. JobOfCalled is the same reading for a run that entered through a caller of
-// ci.yaml, large-pr-lanes.yaml's pull_request_review run: it first removes the name of the
-// caller's job that calls ci.yaml (ReadCaller). It is not the only reading of such a name: the
-// result of a broker results token is judged by specresults.Reads.JobOfCheckRun, a second
-// reading with rules of its own. JobOf maps a name only where exactly one job of the file that it
-// counts can make it and no other job shares that job's job name (JobOf's doc gives R5's one
+// check run's job. It is not the only reading of such a name: the result of a broker results
+// token is judged by specresults.Reads.JobOfCheckRun, a second reading with rules of its own.
+// JobOf maps a name only where exactly one job of the file that it counts can make it and no
+// other job shares that job's job name (JobOf's doc gives R5's one
 // rule). It counts no matrix job whose name holds an expression outside the `<P> (…)` shape and no
 // job whose whole name is one expression (fileJob.makes), so a check run such a job makes under
 // the name of a job JobOf counts maps to that job. The package is also the one reader of a
@@ -447,87 +445,6 @@ func judgeCandidate(checkRun, candidate string, makers []int, all []fileJob) (st
 		return "", fmt.Errorf("%q can be made only by %s, whose name holds an expression, so it has no job name to map to", candidate, maker)
 	}
 	return checkRun[:len(checkRun)-len(candidate)] + maker.jobName, nil
-}
-
-// CICall is the `uses:` of the job of a caller workflow file that calls ci.yaml, as
-// large-pr-lanes.yaml's job approval writes it.
-const CICall = "./.github/workflows/ci.yaml"
-
-// Caller is what a caller workflow file says of its job that calls ci.yaml (ReadCaller): Job, the
-// name GitHub gives that job's check runs, its `name:` where it sets one and else its id; or
-// Problem, why the file names no one such job.
-type Caller struct {
-	Job     string `json:"job,omitempty"`
-	Problem string `json:"problem,omitempty"`
-}
-
-// ReadCaller reads content, the workflow file a run entered through, for its job whose `uses:` is
-// CICall (R5). A file that YAML cannot read into jobs, that holds no such job or two, or whose
-// such job is named by something a run evaluates (an expression, or a name that is no scalar) is
-// a problem of the file: GitHub names the check runs of the jobs ci.yaml runs for that job
-// `<its name> / …`, and no name of the file's own says which name that is.
-func ReadCaller(content []byte) Caller {
-	var workflow struct {
-		Jobs map[string]struct {
-			Name yaml.Node `yaml:"name"`
-			Uses yaml.Node `yaml:"uses"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(content, &workflow); err != nil {
-		return Caller{Problem: fmt.Sprintf("it does not read as a workflow file: %v", err)}
-	}
-	var callers []string
-	for id, job := range workflow.Jobs {
-		if uses := YAMLValue(&job.Uses); uses.Kind != yaml.ScalarNode || uses.Value != CICall {
-			continue
-		}
-		name := id
-		if node := YAMLValue(&job.Name); node.Kind != 0 && node.Tag != "!!null" {
-			if node.Kind != yaml.ScalarNode || strings.Contains(node.Value, "${{") {
-				return Caller{Problem: fmt.Sprintf("its job %q, which calls %s, is named by something a run evaluates", id, CICall)}
-			}
-			name = node.Value
-		}
-		callers = append(callers, name)
-	}
-	slices.Sort(callers)
-	switch len(callers) {
-	case 0:
-		return Caller{Problem: fmt.Sprintf("no job of it calls %s", CICall)}
-	case 1:
-		return Caller{Job: callers[0]}
-	}
-	return Caller{Problem: fmt.Sprintf("%d jobs of it call %s, %q, so the name of a check run does not say which one ran it", len(callers), CICall, callers)}
-}
-
-// CalledName is the name that checkRun, the check run of a job of a run that entered through a
-// caller workflow file whose job that calls ci.yaml is caller's (ReadCaller), as of
-// large-pr-lanes.yaml's pull_request_review run (R5), has as the check run of a run of ci.yaml:
-// checkRun with `<caller.Job> / ` removed from its start. A name that does not start so, or holds
-// nothing after it, is an error, and so is every name where the caller file names no one job that
-// calls ci.yaml.
-func CalledName(checkRun string, caller Caller) (string, error) {
-	if caller.Problem != "" {
-		return "", fmt.Errorf("the caller workflow file does not say which of its jobs calls %s: %s", CICall, caller.Problem)
-	}
-	rest, ok := strings.CutPrefix(checkRun, caller.Job+CalledJobSeparator)
-	if !ok || rest == "" {
-		return "", fmt.Errorf("%q does not start with %q, the name of the caller workflow file's job that calls %s, and %q", checkRun, caller.Job, CICall, CalledJobSeparator)
-	}
-	return rest, nil
-}
-
-// JobOfCalled is the job of the check run named checkRun, of a job of a run that entered through a
-// caller workflow file whose job that calls ci.yaml is caller's (R5): the name CalledName gives,
-// mapped by JobOf with jobs, the jobs of the file the job ran, as the check run of a run of
-// ci.yaml. So `approval / envoy-go / envoy-go (leg 3)` maps to `envoy-go / envoy-go`. A name
-// CalledName refuses maps to no job, with CalledName's error.
-func JobOfCalled(checkRun string, caller Caller, jobs Jobs) (string, error) {
-	named, err := CalledName(checkRun, caller)
-	if err != nil {
-		return "", err
-	}
-	return JobOf(named, jobs)
 }
 
 // JobFlagsProblem is why the flags by which spec-check's checks and ci-report name the job whose
