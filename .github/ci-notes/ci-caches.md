@@ -1147,7 +1147,7 @@ A sign-in that does not succeed fails setup; a job that uses R2 signs in to noth
 Setup reports `remote-cache=true` only after bazel-remote starts.
 
 The credential action sets `output-env-credentials: false`.
-The bucket's credentials, the S3 session's or the R2 key, reach only the step that starts bazel-remote and bazel-remote's own environment, never its command line, `$GITHUB_ENV` or a Bazel command; a later process of the job that runs as the same user can read that environment.
+The bucket's credentials reach only setup-bazel's own steps and bazel-remote's environment, never its command line, `$GITHUB_ENV` or a Bazel command: the S3 session reaches the step that starts bazel-remote, and the R2 key reaches that step and the cache decision; a later process of the job that runs as the same user can read bazel-remote's environment.
 The S3 session lasts 3600 seconds (`role-duration-seconds`, the role's maximum) and bazel-remote does not renew it, so in a job that runs longer, the cache's lookups fail and their actions run on the runner, and its uploads fail, which the drain counts.
 The step of `.github/actions/bazel-test` that runs the unit's Bazel commands, its queries among them, removes `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` from its shell before them, since the build events it writes, which the job uploads, record the client environment.
 No other Bazel command of a job writes build events, and the sign-in that needs both variables runs earlier, in setup.
@@ -1157,8 +1157,9 @@ The cache is the pinned `bazel-remote` row for the runner's architecture, fetche
 It listens on loopback, keeps each blob Bazel writes in its own directory, and queues the blob for the bucket; 16 uploaders send the queue to the bucket over HTTPS in the background.
 For R2 it signs for the region `auto` and names the bucket in the request path, which minio-go, its S3 client, does for any host that is not Amazon's, Google's or Aliyun's.
 Its check of an action result's outputs stays on (its default; no `--disable_grpc_ac_deps_check`): it answers a lookup with a result only when every output blob the result names is in its directory or the bucket, so a result whose outputs did not all upload is a miss.
-With R2 it keeps each CAS blob zstd-compressed (`--storage_mode=zstd`), in its directory and in the bucket alike, where the key of a CAS blob starts `cas.v2/` and that of an action result `ac/`, a fraction of the bytes each blob costs to store and to download; Bazel sends and reads its blobs zstd-compressed too (`--remote_cache_compression`).
-With S3 it keeps them uncompressed (`--storage_mode=uncompressed`), under `cas/`, the form the bucket's entries already have, and Bazel sends and reads them uncompressed.
+With R2 it keeps each CAS blob zstd-compressed (`--storage_mode=zstd`), in its directory and in the bucket alike, where the key of a CAS blob starts `cas.v2/` and that of an action result `ac/`, a fraction of the bytes each blob costs to store and to download.
+With S3 it keeps them uncompressed (`--storage_mode=uncompressed`), under `cas/`, the form the bucket's entries already have.
+Bazel sends and reads uncompressed blobs either way (no `--remote_cache_compression`): bazel-remote runs on the runner, so compressing between them saves no byte to the bucket.
 Bazel gets `--remote_upload_local_results=true`, a 10-second timeout, one retry with at most a one-second delay, and the failure circuit breaker: once at least 10 remote calls were made in 60 seconds and more than 10 percent of them failed, Bazel rejects every later remote call of the command.
 
 A failing cache does not always leave a job to run its actions on the runner.
@@ -1180,6 +1181,8 @@ When a blob is not shown finished, one failed or one was dropped, the drain warn
 The runner bounds the post step by the `timeout-minutes` of the step that added it (`Timeout` in actions/runner's `src/Runner.Worker/ActionRunner.cs`), and no setup-bazel step of a job that uses the cache sets one, so only the job's limit bounds it: its wait adds at most 60 seconds to a job whose uploads stay queued, its count of the job's hits below reads each entry it served once, through one `xargs grep`, and its count of the job's downloads lists bazel-remote's directory once, through one `find`.
 Then the drain prints one line of the job's remote hits, `setup-bazel remote-cache-hits: build=<n> test=<n> unread=<n>`: the action cache entries the job read (`GRPC AC GET … OK`) and did not write itself (`GRPC AC PUT … OK`), each counted once, as test where the entry names an output under `testlogs/`, as build otherwise, and as unread where bazel-remote's directory no longer holds the entry.
 And it prints one line of what the job downloaded from the bucket, `setup-bazel remote-cache-s3-downloads: downloads=<n> bytes=<n> unread=<n>`: each `S3 DOWNLOAD … OK` line is one GET, counted in downloads, of an object bazel-remote then keeps byte for byte in its directory, whose size bytes sums; a download whose object the directory no longer holds is counted unread, and its bytes are not in the sum.
+The size is the one the directory holds at the drain, so two cases miscount: an action cache entry that a later write of the job replaced counts at the replacement's size, and since bazel-remote logs `OK` before it reads the body, a download whose copy failed counts at the size a later fetch of that key stored.
+The bucket's bill is the measure of what the cache costs; the line is each job's estimate of its share.
 Like the warning, the lines hold counts alone.
 `remote-cache.sh stop` stops only the recorded PID with the recorded Linux process start time: it is start's cleanup when a start fails, and the tests' entry point; no workflow step runs it.
 

@@ -472,7 +472,8 @@ func TestSignInSucceedsOrFailsSetup(t *testing.T) {
 
 // The start runs bazel-remote against the bucket the decision chose: the S3 bucket with the job's
 // session and uncompressed storage, or the R2 bucket with its key in the environment, region auto
-// and zstd storage, which Bazel then sends and reads compressed.
+// and zstd storage. Bazel sends and reads uncompressed blobs either way: bazel-remote runs on the
+// runner, so compressing between them saves no byte to the bucket.
 func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 	for _, c := range []struct{ backend, event, ref, prefix string }{
 		{"aws", "pull_request", "refs/pull/7/merge", ""},
@@ -517,8 +518,8 @@ func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 			if !strings.HasPrefix(rc, setupRC) {
 				t.Errorf("the start changed setup-bazel's own lines of ~/.bazelrc:\n%s", rc)
 			}
-			if compressed := strings.Contains(rc, "common --remote_cache_compression\n"); compressed != (want.StorageMode == "zstd") {
-				t.Errorf("~/.bazelrc has Bazel compress its blobs: %t, with bazel-remote's %s storage", compressed, want.StorageMode)
+			if strings.Contains(rc, "--remote_cache_compression") {
+				t.Errorf("~/.bazelrc has Bazel compress the blobs it sends bazel-remote on the runner:\n%s", rc)
 			}
 			for _, option := range []string{
 				"--remote_cache=grpc://" + addr,
@@ -571,8 +572,8 @@ func TestStartupFailuresKeepNoRemoteConfiguration(t *testing.T) {
 			if mode == "silent" {
 				cache = wrapper(t, "silent")
 			}
-			// A backend that names no bucket, or R2 with a setting missing, fails before bazel-remote
-			// runs: the stand-in that would start is a working one, so only the start can fail them.
+			// A backend that names no bucket, or R2 with a setting missing, is refused before
+			// bazel-remote starts: the stand-in that would start is a working one, which records its start.
 			switch mode {
 			case "missing-credentials":
 				env["AWS_SESSION_TOKEN"] = ""
@@ -596,6 +597,21 @@ func TestStartupFailuresKeepNoRemoteConfiguration(t *testing.T) {
 			out, code := command(t, env, []*os.File{fd}, "start", cache, "2.6.4")
 			if code == 0 {
 				t.Fatalf("startup failure passed: %s", out)
+			}
+			refusals := map[string]struct {
+				code    int
+				message string
+			}{
+				"missing-r2-credentials": {2, "needs LEGION_CACHE_R2_SECRET_ACCESS_KEY, which is empty"},
+				"no-backend":             {1, "LEGION_CACHE_BACKEND is '', not r2 or aws"},
+			}
+			if want, refused := refusals[mode]; refused {
+				if code != want.code || !strings.Contains(out, want.message) {
+					t.Fatalf("exit %d, output %q; want exit %d naming %q", code, out, want.code, want.message)
+				}
+				if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote", "observed.json")); !os.IsNotExist(err) {
+					t.Fatal("bazel-remote started before the refusal")
+				}
 			}
 			if rc := read(t, filepath.Join(env["HOME"], ".bazelrc")); rc != setupRC {
 				t.Fatalf("failed startup configured Bazel:\n%s", rc)

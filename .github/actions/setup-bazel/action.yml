@@ -39,11 +39,12 @@ description: >-
   in the background. At the job's end, pass or fail, a post step waits a bounded time for that
   queue and prints the job's remote cache hits and the bytes it downloaded from the bucket
   (.github/actions/remote-cache-drain). A fork or a missing input starts no cache and fails
-  nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The
-  bucket's credentials reach only the start step and bazel-remote. A cache lookup that misses or
-  fails runs the action on the runner; an output of a cache hit that a later action needs and
-  cannot download makes Bazel run the command again, up to 5 times by its default, and then fail
-  it (.github/ci-notes/ci-caches.md#the-remote-cache).
+  nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The S3
+  session's credentials reach only the start step and bazel-remote; the R2 key reaches the cache
+  decision, the start step and bazel-remote. A cache lookup that misses or fails runs the action
+  on the runner; an output of a cache hit that a later action needs and cannot download makes Bazel
+  run the command again, up to 5 times by its default, and then fail it
+  (.github/ci-notes/ci-caches.md#the-remote-cache).
 inputs:
   cache-bucket:
     description: >-

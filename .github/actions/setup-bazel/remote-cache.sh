@@ -243,8 +243,6 @@ start() {
     echo "common --experimental_remote_failure_rate_threshold=10"
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
-    # With zstd storage, bazel-remote serves a CAS blob to a compressed read as the frames it keeps.
-    if [ "$storage" = zstd ]; then echo "common --remote_cache_compression"; fi
   } >> "$HOME/.bazelrc"
   trap - EXIT
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the $LEGION_CACHE_BACKEND bucket over HTTPS, $storage storage"
@@ -375,7 +373,11 @@ drain_hits() {
 # cas.v2/<first two digits>/<hash>-<size>-<random> in zstd storage mode, an action cache entry at
 # ac.v2/<first two digits>/<hash>-<random>); and unread, the downloads whose object is no longer in
 # the directory to size. One find lists the directory, since a job can download thousands of
-# objects. It prints no line of the log: they name the bucket.
+# objects. The size is the one the directory holds at the drain, so two cases miscount: an action
+# cache entry that a later write of the job replaced counts at the replacement's size, and bazel-remote
+# logs OK before it reads the body, so a download whose copy failed counts at the size a later
+# fetch of that key stored. The bucket's bill is the measure; this line is the job's estimate.
+# It prints no line of the log: they name the bucket.
 drain_downloads() {
   awk "$log_awk"'
     # The listing: <path under the directory> <size in bytes>.
