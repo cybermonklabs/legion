@@ -63,7 +63,7 @@ theorem refutes_held : ¬ ValidReportAdvances silentHeld := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hH, -, -⟩ := h heldPlan 200 heldReport
   obtain ⟨-, ⟨hv, hnl, hh, he, -⟩⟩ := silences
-  obtain ⟨pre, hS, -, -, -, -, -, hSame⟩ := hH hv rfl hnl hh
+  obtain ⟨pre, hS, -, -, -, -, -, hSame, -⟩ := hH hv rfl hnl hh
   exact settled_ne hS (same_ne hSame (by simp)) he
 
 /-- info: 'Workflow.Faults.AttestingSilent.refutes_merger' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -98,7 +98,9 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_13", "Workflow.valid_report_advances_coverage_14",
 	"Workflow.valid_report_advances_coverage_15", "Workflow.valid_report_advances_coverage_16",
 	"Workflow.valid_report_advances_coverage_17", "Workflow.valid_report_advances_coverage_19",
-	"Workflow.valid_report_advances_coverage_21",
+	"Workflow.valid_report_advances_coverage_21", "Workflow.valid_report_advances_coverage_22",
+	"Workflow.valid_report_advances_coverage_24", "Workflow.valid_report_advances_coverage_25",
+	"Workflow.valid_report_advances_coverage_26", "Workflow.valid_report_advances_coverage_27",
 )
 
 func TestLean_valid_report_advances(t *testing.T) { proofs.Check(t, "Workflow.valid_report_advances") }
@@ -181,6 +183,21 @@ func TestLean_valid_report_advances_coverage_19(t *testing.T) {
 func TestLean_valid_report_advances_coverage_21(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_21")
 }
+func TestLean_valid_report_advances_coverage_22(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_22")
+}
+func TestLean_valid_report_advances_coverage_24(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_24")
+}
+func TestLean_valid_report_advances_coverage_25(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_25")
+}
+func TestLean_valid_report_advances_coverage_26(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_26")
+}
+func TestLean_valid_report_advances_coverage_27(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_27")
+}
 
 var l15 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.L15", "Workflow.Faults.L15.refutes",
 	"Workflow.Faults.L15.refuses_the_valid_pass")
@@ -242,6 +259,71 @@ func TestLean_Faults_AttestingSilent_refutes_held(t *testing.T) {
 }
 func TestLean_Faults_AttestingSilent_silences(t *testing.T) {
 	attestingSilent.Check(t, "Workflow.Faults.AttestingSilent.silences")
+}
+
+var attestingMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingMoves",
+	"Workflow.Faults.AttestingMoves.refutes_still", "Workflow.Faults.AttestingMoves.refutes_stuck",
+	"Workflow.Faults.AttestingMoves.refutes_defer", "Workflow.Faults.AttestingMoves.cases")
+
+func TestLean_Faults_AttestingMoves_refutes_still(t *testing.T) {
+	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.refutes_still")
+}
+func TestLean_Faults_AttestingMoves_refutes_stuck(t *testing.T) {
+	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.refutes_stuck")
+}
+func TestLean_Faults_AttestingMoves_refutes_defer(t *testing.T) {
+	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.refutes_defer")
+}
+func TestLean_Faults_AttestingMoves_cases(t *testing.T) {
+	attestingMoves.Check(t, "Workflow.Faults.AttestingMoves.cases")
+}
+
+var attestingFail = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingFail",
+	"Workflow.Faults.AttestingFail.refutes_normal", "Workflow.Faults.AttestingFail.refutes_inputs",
+	"Workflow.Faults.AttestingFail.cases", "Workflow.Faults.AttestingFail.refutes_empty",
+	"Workflow.Faults.AttestingFail.empty_case")
+
+func TestLean_Faults_AttestingFail_refutes_normal(t *testing.T) {
+	attestingFail.Check(t, "Workflow.Faults.AttestingFail.refutes_normal")
+}
+func TestLean_Faults_AttestingFail_refutes_inputs(t *testing.T) {
+	attestingFail.Check(t, "Workflow.Faults.AttestingFail.refutes_inputs")
+}
+func TestLean_Faults_AttestingFail_cases(t *testing.T) {
+	attestingFail.Check(t, "Workflow.Faults.AttestingFail.cases")
+}
+func TestLean_Faults_AttestingFail_refutes_empty(t *testing.T) {
+	attestingFail.Check(t, "Workflow.Faults.AttestingFail.refutes_empty")
+}
+func TestLean_Faults_AttestingFail_empty_case(t *testing.T) {
+	attestingFail.Check(t, "Workflow.Faults.AttestingFail.empty_case")
+}
+
+var attestingReviewGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingReviewGate",
+	"Workflow.Faults.AttestingReviewGate.refutes", "Workflow.Faults.AttestingReviewGate.adjacent")
+
+func TestLean_Faults_AttestingReviewGate_refutes(t *testing.T) {
+	attestingReviewGate.Check(t, "Workflow.Faults.AttestingReviewGate.refutes")
+}
+func TestLean_Faults_AttestingReviewGate_adjacent(t *testing.T) {
+	attestingReviewGate.Check(t, "Workflow.Faults.AttestingReviewGate.adjacent")
+}
+
+var attestingApprovalRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingApprovalRefused",
+	"Workflow.Faults.AttestingApprovalRefused.refutes", "Workflow.Faults.AttestingApprovalRefused.adjacent",
+	"Workflow.Faults.AttestingApprovalRefused.refutes_reject", "Workflow.Faults.AttestingApprovalRefused.adjacent_reject")
+
+func TestLean_Faults_AttestingApprovalRefused_refutes(t *testing.T) {
+	attestingApprovalRefused.Check(t, "Workflow.Faults.AttestingApprovalRefused.refutes")
+}
+func TestLean_Faults_AttestingApprovalRefused_adjacent(t *testing.T) {
+	attestingApprovalRefused.Check(t, "Workflow.Faults.AttestingApprovalRefused.adjacent")
+}
+func TestLean_Faults_AttestingApprovalRefused_refutes_reject(t *testing.T) {
+	attestingApprovalRefused.Check(t, "Workflow.Faults.AttestingApprovalRefused.refutes_reject")
+}
+func TestLean_Faults_AttestingApprovalRefused_adjacent_reject(t *testing.T) {
+	attestingApprovalRefused.Check(t, "Workflow.Faults.AttestingApprovalRefused.adjacent_reject")
 }
 
 var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", Names: []string{

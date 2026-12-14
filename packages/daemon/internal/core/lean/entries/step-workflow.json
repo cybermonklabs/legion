@@ -100,6 +100,69 @@
       "witness": "Workflow.Faults.AttestingSilent.refutes_held"
     },
     {
+      "id": "attesting-still-report-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingMoves.refutes_still"
+    },
+    {
+      "id": "attesting-stuck-round-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingMoves.refutes_stuck"
+    },
+    {
+      "id": "attesting-deferred-read-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingMoves.refutes_defer"
+    },
+    {
+      "id": "attesting-normal-fail-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingFail.refutes_normal"
+    },
+    {
+      "id": "attesting-failed-input-return-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingFail.refutes_inputs"
+    },
+    {
+      "id": "attesting-empty-failed-inputs-moved",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingFail.refutes_empty"
+    },
+    {
+      "id": "attesting-approved-review-gate-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingReviewGate",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingReviewGate.refutes"
+    },
+    {
+      "id": "attesting-approval-refused-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingApprovalRefused.refutes"
+    },
+    {
+      "id": "attesting-rejection-refused-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingApprovalRefused.refutes_reject"
+    },
+    {
       "id": "c5-open-twice",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.OpenTwice",

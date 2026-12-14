@@ -220,8 +220,8 @@ theorem refutes : ¬ ValidReportAdvances step := by
       ¬ (Case.task twoTesters (tester VerdictPass)).«at» + 1 >
         Int64.ofNat (Case.task twoTesters (tester VerdictPass)).line.length := by
     decide
-  have h7 := ((h twoTesters 200 (tester VerdictPass)).2.2.2.2.2.2.2.2.2.2.2.2.1 hcase.1 hcase.2.1 hcase.2.2.1).2.2
-    hcase.2.2.2
+  have h7 := (((h twoTesters 200 (tester VerdictPass)).2.2.2.2.2.2.2.2.2.2.2.2.1 hcase.1 hcase.2.2.1).1
+    hcase.2.1).2.2 hcase.2.2.2
   have htasks := (h7.2.2.2 (by decide) (by decide) (by decide)).1
   exact absurd htasks (by decide)
 
