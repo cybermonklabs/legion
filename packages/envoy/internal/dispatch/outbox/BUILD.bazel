@@ -76,6 +76,7 @@ go_test(
         "claim_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
+        "delivery_held_test.go",
         "delivery_point_facts_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",

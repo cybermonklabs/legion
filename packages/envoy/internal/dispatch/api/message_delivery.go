@@ -693,7 +693,8 @@ func (s *server) recordPendingMessageDelivery(
 			// `mine`, and if the agent answered the frame it already held it would append a
 			// SECOND message.delivery receipt for this attempt.
 			if err := tx.QueryRow(ctx, `
-				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
+				update message_deliveries set state = 'failed', error = $3, claimed_at = now(),
+					held_reason = null, held_at = null
 				where message_id = $1 and attempt = $2 and state = 'pending'
 				returning attempt
 			`, message.ID, stranded.Attempt, failure).Scan(&stranded.Attempt); err != nil {
@@ -933,7 +934,9 @@ func (s *server) completeMessageDelivery(
 			return scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4,
 					state = case when accepted_at is not null and $5 = 'failed' then 'sent' else $5 end,
-					error = case when accepted_at is null then $6 end, duplicate = $7, session_id = $8
+					error = case when accepted_at is null then $6 end, duplicate = $7, session_id = $8,
+					held_reason = case when accepted_at is null and $5 = 'failed' then null else held_reason end,
+					held_at = case when accepted_at is null and $5 = 'failed' then null else held_at end
 				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
 				returning `+messageDeliveryColumns,
 				message.ID, pending.attempt, pending.claimedAt, envelopeID, written, writtenFailure, reported.Duplicate,
@@ -1656,7 +1659,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// evidence and leave legacy receipt metadata null.
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
-				write_receipt_expired_at = null
+				write_receipt_expired_at = null, held_reason = null, held_at = null
 			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, attempt.Attempt, *input.Error,
@@ -1694,7 +1697,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
 				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
-					write_receipt_expired_at = null
+					write_receipt_expired_at = null, held_reason = null, held_at = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, attempt.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
