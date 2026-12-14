@@ -69,6 +69,7 @@ type walker struct {
 	active  map[resKey]int
 	cut     int
 	funcIDs map[*types.Func]int
+	starts  []*types.Func
 }
 
 // litKey names a function literal in one package: the variants of a package a listing holds share

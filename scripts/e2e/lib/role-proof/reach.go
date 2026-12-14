@@ -254,7 +254,7 @@ func (w *walker) call(wn *walkNode, en *env, call *ast.CallExpr) {
 }
 
 // unresolved records a call that does not resolve. Outside a bubble it is also kept as a call
-// that may hide a bubble when it passes a function value.
+// that may start a bubble unseen when its callee has the type of synctest.Test or synctest.Run.
 func (w *walker) unresolved(wn *walkNode, call *ast.CallExpr, pos token.Pos, what, why string) {
 	if call != nil {
 		what = types.ExprString(call)
@@ -264,14 +264,39 @@ func (w *walker) unresolved(wn *walkNode, call *ast.CallExpr, pos token.Pos, wha
 	if wn.bubble || call == nil {
 		return
 	}
-	for _, arg := range call.Args {
-		if t := wn.fn.pkg.info.TypeOf(arg); t != nil {
-			if _, ok := t.Underlying().(*types.Signature); ok {
-				wn.add(item{kind: kindHidden, pos: pos, text: what + ": " + why, in: in})
-				return
-			}
+	callee := wn.fn.pkg.info.TypeOf(call.Fun)
+	if callee == nil {
+		return
+	}
+	for _, start := range w.synctestStarts() {
+		if types.Identical(callee.Underlying(), start.Type()) {
+			wn.add(item{kind: kindHidden, pos: pos, text: fmt.Sprintf("%s: %s; its callee has the type of testing/synctest.%s", what, why, start.Name()), in: in})
+			return
 		}
 	}
+}
+
+// synctestStarts are testing/synctest's Test and Run as the listing's importer reads them, so
+// their types are identical to the types the listing's packages use; none where the listing
+// holds no testing/synctest.
+func (w *walker) synctestStarts() []*types.Func {
+	if w.starts != nil {
+		return w.starts
+	}
+	w.starts = []*types.Func{}
+	if w.l.pkgs["testing/synctest"] == nil {
+		return w.starts
+	}
+	pkg, err := w.l.gc.Import("testing/synctest")
+	if err != nil {
+		return w.starts
+	}
+	for _, name := range []string{"Test", "Run"} {
+		if fn, ok := pkg.Scope().Lookup(name).(*types.Func); ok {
+			w.starts = append(w.starts, fn)
+		}
+	}
+	return w.starts
 }
 
 // outsideCall classifies a call of a function outside the repository: a socket operation, a
@@ -321,7 +346,9 @@ func (w *walker) outsideCall(wn *walkNode, en *env, call *ast.CallExpr, fn *type
 	}
 }
 
-// bubble walks a synctest bubble's callback in the bubble.
+// bubble walks a synctest bubble's callback in the bubble. A callback made outside the
+// repository, such as an unbound parameter of a body walked as a value, runs code the walk
+// cannot see.
 func (w *walker) bubble(wn *walkNode, en *env, call *ast.CallExpr, callback ast.Expr) {
 	in := wn.fn.holder()
 	res := w.resolve(callback, en, wn.fn.pkg)
@@ -341,6 +368,8 @@ func (w *walker) bubble(wn *walkNode, en *env, call *ast.CallExpr, callback ast.
 			}
 		case v.lit != nil:
 			w.enter(wn, callback.Pos(), types.ExprString(callback), v.lit, w.intern(v.lit, nil, v.env, true), true)
+		default:
+			wn.add(item{kind: kindClockUnresolved, pos: call.Pos(), text: fmt.Sprintf("%s: its callback %s is a value made outside the repository, so the walk cannot see what runs in the bubble", types.ExprString(call), types.ExprString(callback)), in: in})
 		}
 	}
 }
@@ -641,7 +670,7 @@ func (w *walker) reachOf(test *funcNode, changed map[string]string) reached {
 			case kindClockUnresolved:
 				found.bubbleUnresolved[where] = true
 			case kindHidden:
-				found.hidden[where+"; it passes a function value, and the test binary links testing/synctest, so a bubble may start where the walk cannot see"] = true
+				found.hidden[where+", and the test binary links testing/synctest, so it may start a bubble the walk cannot see"] = true
 			}
 		}
 	}

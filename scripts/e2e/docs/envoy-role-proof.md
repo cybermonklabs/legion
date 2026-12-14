@@ -110,7 +110,10 @@ So is each call in a bubble that does not resolve, since what it reaches cannot 
 A call that resolves to `testing/synctest`'s `Test` or `Run` starts a bubble, and its callback, argument 1 of `Test` and argument 0 of `Run`, resolves by the rules below and is walked in the bubble.
 A wrapper such as `testwait.Bubble` that passes its own parameter to `synctest.Test` is followed through that parameter's binding, so the callback its caller gives it is walked in the bubble, while a setup callback the wrapper calls before `synctest.Test` stays outside it.
 A callback that does not resolve is a finding.
-A bubble the walk cannot see cannot be judged, so two more calls are findings: one that passes `synctest.Test` or `synctest.Run` itself to code outside the repository, and, in a test whose test binary links `testing/synctest`, a call that does not resolve and passes a function value.
+A bubble the walk cannot see cannot be judged, so three more are findings.
+One is a call that passes `synctest.Test` or `synctest.Run` itself to code outside the repository.
+Another is a bubble whose callback resolves to a value made outside the repository, such as an unbound parameter of a body walked as a value, since the walk cannot see what runs in it.
+The third is, in a test whose test binary links `testing/synctest`, a call outside a bubble that does not resolve and whose callee's type has the signature of `synctest.Test` or `synctest.Run`, a named function type of that underlying signature included.
 
 A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:
 
@@ -187,6 +190,7 @@ A changed non-test file outside `packages/envoy/cmd/listener` that imports a NAT
 
 The affected tests are each top-level test (`TestXxx`, one parameter) of a changed `_test.go` file the head holds, and each test of a directory with a changed non-test Go file that reaches a function or method whose declaration that file added or whose text it changed against the base.
 Each test records why it was selected.
+A changed Go file whose build constraint is `ignore` alone is read by no build, so it holds no test and no function a test reaches, and it makes no directory affected.
 
 For each Go module of the head tree that holds an affected directory, the inventory runs `go list -e -test -deps -export -compiled -json=<fields> <the affected directories' import paths>` once, through the head's `go.work` where it uses that module, and keeps its arguments, output and exit status as `logs/go-list-deps-<module>.*`.
 A directory in no module is a finding on the boundary and clock rows.

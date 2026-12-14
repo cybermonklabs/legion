@@ -132,17 +132,19 @@ type testEntry struct {
 
 // testInventory reads the affected tests: every top-level test of a changed _test.go file the
 // head holds, and every test of a directory with a changed non-test Go file whose reach takes in
-// a function or method that file's change added or altered. Each module's affected directories
-// are listed and type-checked in the default build, and again in each build that brings in test
-// files the default build leaves out, whose tests alone that build inventories. For each test it
-// walks what the test reaches and records what reaches real NATS, a socket, testing/synctest,
+// a function or method that file's change added or altered. A changed file whose build
+// constraint is ignore alone is read by no build, holds no test and no function a test reaches,
+// and makes no directory affected. Each module's affected directories are listed and
+// type-checked in the default build, and again in each build that brings in test files the
+// default build leaves out, whose tests alone that build inventories. For each test it walks what
+// the test reaches and records what reaches real NATS, a socket, testing/synctest,
 // clocktest.Fake and a call that does not resolve.
 func (r *runner) testInventory(changes []change) []testEntry {
 	changedTests := map[string]bool{}
 	changedSymbols := map[string]map[string]string{}
 	dirs := map[string]bool{}
 	for _, c := range changes {
-		if c.status[0] == 'D' || path.Ext(c.path) != ".go" {
+		if c.status[0] == 'D' || path.Ext(c.path) != ".go" || r.readByNoBuild(c.path) {
 			continue
 		}
 		dir := path.Dir(c.path)
@@ -417,6 +419,13 @@ func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 		}
 		r.logic[dir] = logicInfo{logic: len(boundary) == 0, boundary: boundary}
 	}
+}
+
+// readByNoBuild reports whether a Go file of the head tree has the build constraint ignore alone.
+// A file it cannot read or parse is kept, so the step that reads it reports why.
+func (r *runner) readByNoBuild(file string) bool {
+	parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(r.headTree, filepath.FromSlash(file)), nil, parser.PackageClauseOnly|parser.ParseComments)
+	return err == nil && buildConstraint(parsed) == "ignore"
 }
 
 // hasNonTestGoFile reports whether the head tree's directory holds a non-test Go file whose build
