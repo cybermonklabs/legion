@@ -2639,14 +2639,93 @@ test("a removed holder's report stops its observation without counting a change"
       expect(intersection.observed().includes(later)).toBe(true);
       later.remove();
       await batchesRun();
-      intersection.hide(later);
+      // The removal is a mutation the watch counts; its sample runs before the report arrives.
+      page.frame(248);
+      await batchesRun();
+      expect(page.screen.pendingFrame).toBeUndefined();
+      // A report that still finds the removed holder in view counts nothing.
+      intersection.show(later);
       expect(intersection.observed().includes(later)).toBe(false);
+      expect(page.screen.pendingFrame).toBeUndefined();
     });
   } finally {
     intersection.restore();
     restore();
   }
 });
+
+test("a holder that only touches the view's edge counts no change, and its first overlap does", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { later, target } = await laterBelowScreen(page);
+      page.frame(232);
+      await batchesRun();
+      expect(page.screen.pendingFrame).toBeUndefined();
+      intersection.cross(later, { touching: true });
+      expect(page.screen.pendingFrame).toBeUndefined();
+      later.setAttribute("data-top", "0");
+      intersection.cross(later, { visible: 20 });
+      expect(page.screen.pendingFrame).toBeDefined();
+      page.frame(248);
+      await batchesRun();
+      expect(target()?.textContent).toBe("Later paragraph");
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test.each(["completes", "is cancelled"] as const)(
+  "an Inbox open removes its load, transition and animation listeners when it %s",
+  async (end) => {
+    const restore = layOutByTop();
+    const intersection = installIntersectionObserver(onScreen);
+    try {
+      await withNativeInboxOpen(async (page) => {
+        const root = document.getElementById("main-content") as HTMLElement;
+        const added = spyOn(root, "addEventListener");
+        const removed = spyOn(root, "removeEventListener");
+        try {
+          const { cancel, later, target } = await laterBelowScreen(page);
+          const types = ["load", "transitionend", "animationend"];
+          const listeners = types.map(
+            (type) =>
+              added.mock.calls.find(([name, , capture]) => name === type && capture === true)?.[1]
+          );
+          expect(listeners.every((listener) => listener !== undefined)).toBe(true);
+          if (end === "is cancelled") {
+            cancel?.();
+          } else {
+            later.setAttribute("data-top", "0");
+            intersection.show(later);
+            page.frame(232);
+            await batchesRun();
+            const fresh = target() as HTMLElement;
+            page.to(250);
+            page.screen.emit([elementPaint(fresh, 240)]);
+            expect(page.screen.mark).toHaveBeenCalledTimes(1);
+          }
+          const removedEach = types.map((type, index) =>
+            removed.mock.calls.some(
+              ([name, listener, capture]) =>
+                name === type && listener === listeners[index] && capture === true
+            )
+          );
+          expect(removedEach).toEqual([true, true, true]);
+        } finally {
+          added.mockRestore();
+          removed.mockRestore();
+        }
+      });
+    } finally {
+      intersection.restore();
+      restore();
+    }
+  }
+);
 
 test.each(["completes", "is cancelled"] as const)(
   "an Inbox open stops observing its holders when it %s",
@@ -2963,6 +3042,54 @@ test("the next press completes natively on a body drawn while no open waited", a
       screen.emit([elementPaint(fresh as HTMLElement, 530)]);
       expect(screen.mark).toHaveBeenCalledTimes(2);
       expect(screen.mark.mock.calls[1]?.[1]).toMatchObject({ render_source: "element" });
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("the next press completes natively on a completed body its earlier open untagged", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { body, renewals, target } = markdownBody(result, content, [["Opening paragraph", 0]]);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const first = target() as HTMLElement;
+      to(250);
+      screen.emit([elementPaint(first, 240)]);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      expect(first.isConnected).toBe(true);
+      expect(body.querySelector("[elementtiming]")).toBeNull();
+      to(400);
+      const next = timings.beginNamedPress("dispatch.inbox.open", {
+        isTrusted: true,
+        target: result,
+        timeStamp: 400,
+        type: "click",
+      });
+      if (next?.name !== "dispatch.inbox.open") throw new Error("The next open was not timed");
+      timings.armInboxOpenBound(
+        next,
+        () => true,
+        () => undefined
+      );
+      to(500);
+      timings.drawInboxOpenResult(next, OPEN_RESULT, () => true, false, "row-1");
+      frame(516);
+      await batchesRun();
+      expect(renewals()).toBe(2);
+      const fresh = body.querySelector<HTMLElement>("[elementtiming]");
+      expect(fresh?.getAttribute("elementtiming")).toBe("inbox-open:row-1:body:paint:1:text:0");
+      expect(fresh?.textContent).toBe("Opening paragraph");
+      expect(fresh === first).toBe(false);
+      to(540);
+      screen.emit([elementPaint(fresh as HTMLElement, 530)]);
+      expect(screen.mark).toHaveBeenCalledTimes(2);
+      expect(screen.mark.mock.calls[1]?.[1]).toMatchObject({
+        duration_ms: 130,
+        render_source: "element",
+      });
     });
   } finally {
     restore();

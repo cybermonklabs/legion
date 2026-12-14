@@ -16,6 +16,7 @@ import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { myRepliesOwnerQuery } from "../../api/queries";
 import type { Artifact, Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { claimInboxOpenRenewal } from "../../lib/inbox-open-paint";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -346,6 +347,8 @@ test("a successful document places the already drawn thread without replacing it
   const held = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation(() => held.promise);
   getComment.mockResolvedValue(THREAD_READ);
+  // The pane draws the thread as the Inbox open that selected it, which waits for its paint.
+  const releaseRenewal = claimInboxOpenRenewal();
   const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
   try {
     // The completed text takes a fresh block once, for Chromium to time its paint: the block the
@@ -372,6 +375,7 @@ test("a successful document places the already drawn thread without replacing it
       "comment-1"
     );
   } finally {
+    releaseRenewal();
     view.unmount();
   }
 });

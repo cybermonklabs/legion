@@ -58,7 +58,8 @@ export function InboxOpenInlinePaintOwner({
     (bodyId: string) => {
       if (completed.current.generation !== generation) return;
       completed.current.bodies.add(bodyId);
-      if (completed.current.bodies.size >= parts) setReady(generation);
+      // Like a body's renewal, the fresh tagged text serves only an open that waits for its paint.
+      if (completed.current.bodies.size >= parts && claims > 0) setReady(generation);
     },
     [generation, parts]
   );
@@ -66,6 +67,7 @@ export function InboxOpenInlinePaintOwner({
     <span
       className={className}
       key={identifier === undefined ? undefined : `${identifier}:${ready === generation}`}
+      ref={ready === generation ? keepTagged : undefined}
       {...{
         elementtiming: identifier !== undefined && ready === generation ? identifier : undefined,
       }}
@@ -126,11 +128,12 @@ interface Candidate {
 }
 
 /** One completed generation's recovery: the holder its last decision chose (none when nothing
- *  was usable), the renewal waiting for the batch, and what its last rescan saw. A renewed
- *  target awaits its native paint until the watch reports that paint clipped. */
+ *  was usable) and in which wait, the renewal waiting for the batch, and what its last rescan saw.
+ *  A renewed target awaits its native paint until the watch reports that paint clipped. */
 interface Recovery {
   queued: RenewalReason | undefined;
   candidate: Candidate | undefined;
+  wait: number | undefined;
   layout: number | undefined;
   reader: readonly unknown[] | undefined;
 }
@@ -139,16 +142,36 @@ let batch: QueuedRenewal[] | undefined;
 /** The pending Inbox opens' claims on renewal: an open claims it from its press until its paint
  *  hold is released and its result watch has stopped, whichever comes later. */
 let claims = 0;
+/** Each wait, from the first claim to the last release, counts once: a later wait's rescan renews
+ *  the holder an earlier wait chose, whose tag that wait's end removed. */
+let waits = 0;
+/** The elements renewal and inline owners tagged while an open waited. A tag lives only while an
+ *  open waits, so a later redraw of the body moves and rewrites no timed element. */
+const tagged = new Set<HTMLElement>();
+
+/** An inline owner's tagged text joins the tags the last release removes; text that mounts after
+ *  that release, from a completion an open claimed, loses its tag before it paints. */
+function keepTagged(element: HTMLElement | null): void {
+  if (element === null) return;
+  if (claims > 0) tagged.add(element);
+  else element.removeAttribute("elementtiming");
+}
 
 /** Lets renewals serve an Inbox open until the returned release: a body that completes, or is
- *  drawn again, while no open waits keeps its nodes, so a live refresh adds no work to its frame. */
+ *  drawn again, while no open waits keeps its nodes, so a live refresh adds no work to its frame.
+ *  The last release removes every tag added while an open waited, so that write falls at the
+ *  open's end. */
 export function claimInboxOpenRenewal(): () => void {
+  if (claims === 0) waits++;
   claims++;
   let released = false;
   return () => {
     if (released) return;
     released = true;
     claims--;
+    if (claims > 0) return;
+    for (const element of tagged) element.removeAttribute("elementtiming");
+    tagged.clear();
   };
 }
 
@@ -168,7 +191,13 @@ const clipAnswered = new WeakMap<
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {
   let recovery = recoveries.get(renewal);
   if (recovery === undefined) {
-    recovery = { candidate: undefined, layout: undefined, queued: undefined, reader: undefined };
+    recovery = {
+      candidate: undefined,
+      layout: undefined,
+      queued: undefined,
+      reader: undefined,
+      wait: undefined,
+    };
     recoveries.set(renewal, recovery);
   }
   return recovery;
@@ -333,8 +362,15 @@ function renewBatch(): void {
   for (const [renewal, reason] of renewals) {
     const { candidate, target } = decisions[index++];
     const recovery = recoveryOf(renewal);
-    if (reason === "rescan" && sameCandidate(recovery.candidate, candidate)) continue;
+    if (
+      reason === "rescan" &&
+      recovery.wait === waits &&
+      sameCandidate(recovery.candidate, candidate)
+    ) {
+      continue;
+    }
     recovery.candidate = candidate;
+    recovery.wait = waits;
     if (target === null) {
       if (reason === "complete") renewal.done(undefined);
       continue;
@@ -432,6 +468,7 @@ function renew(
     const { display, retained: element } = target;
     const style = element.getAttribute("style");
     element.setAttribute("elementtiming", identifier);
+    tagged.add(element);
     // A computed-style read rebuilds the box without laying out the transient display, so the
     // next frame lays out the original style in a box Chromium has not reported yet. A CSSOM
     // write would leave an empty style attribute behind on a holder that had none.
@@ -452,6 +489,7 @@ function renew(
       ? root.ownerDocument.createElement("div")
       : (target.cloneNode(false) as HTMLElement);
   fresh.setAttribute("elementtiming", identifier);
+  tagged.add(fresh);
   if (target !== undefined) holders.set(fresh, holders.get(target) ?? target);
   renewedAt.set(fresh, performance.now());
   if (target === undefined) {
@@ -460,6 +498,7 @@ function renew(
   } else {
     fresh.append(...target.childNodes);
     target.replaceWith(fresh);
+    tagged.delete(target);
   }
   renewed(target, fresh);
   return fresh;

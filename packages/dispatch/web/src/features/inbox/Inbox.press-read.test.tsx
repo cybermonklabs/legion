@@ -896,6 +896,7 @@ for (const failure of ["lead", "nonlead"] as const) {
             readonly done: (HTMLElement | undefined)[];
             renewed: number;
           }[] = [];
+          const readied: Element[] = [];
           const taggedBefore = new Set(pane.querySelectorAll("[elementtiming]"));
           if (afterBound) {
             const register = paint.renewInboxOpenContent;
@@ -921,6 +922,12 @@ for (const failure of ["lead", "nonlead"] as const) {
               }
             );
             restores.push(() => registering.mockRestore());
+            const ready = paint.renewInboxOpenBodies;
+            const readying = spyOn(paint, "renewInboxOpenBodies").mockImplementation((bodies) => {
+              readied.push(...bodies);
+              ready(bodies);
+            });
+            restores.push(() => readying.mockRestore());
           }
           await reads.refuse(
             failedId,
@@ -947,19 +954,21 @@ for (const failure of ["lead", "nonlead"] as const) {
           let result: HTMLElement;
           if (afterBound) {
             // The press and its watch ended at the bound, so no open waits for this result's
-            // paint: a body it completes is neither renewed nor tagged.
+            // paint: a body it completes, or whose readiness changes, is neither renewed nor tagged.
             result =
               within(pane).queryByTestId(`ask-${approvalId}`) ??
               within(pane).getByTestId("pane-approval-question");
-            if (failure === "lead") {
-              await onRealTurns(
-                () =>
-                  completions.some(
-                    (completion) => result.contains(completion.root) && completion.done.length > 0
-                  ),
-                "the lead failure's question card completed"
-              );
-            }
+            // The lead failure completes its question card's body; the nonlead one's documents
+            // change its result's readiness.
+            await onRealTurns(
+              () =>
+                failure === "lead"
+                  ? completions.some(
+                      (completion) => result.contains(completion.root) && completion.done.length > 0
+                    )
+                  : readied.some((body) => result.contains(body)),
+              "the terminal result's body completed or changed readiness"
+            );
             await tick(1);
             const finished = completions.flatMap((completion) => completion.done);
             expect(finished.filter((fresh) => fresh !== undefined).length).toBe(0);

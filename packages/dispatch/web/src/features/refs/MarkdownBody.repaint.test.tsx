@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { claimInboxOpenRenewal, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { drawnSources } from "./drawn-sources";
@@ -356,6 +356,8 @@ test("Inbox completion keeps the decision card's portal hosts and recorded optio
       </TextAskCard.Provider>
     </MemoryRouter>
   );
+  // The body draws as the selected result of an Inbox open that waits for its paint.
+  const releaseRenewal = claimInboxOpenRenewal();
   const view = renderWithQueries(draw(markdown));
   try {
     await waitFor(() =>
@@ -377,6 +379,7 @@ test("Inbox completion keeps the decision card's portal hosts and recorded optio
     expect(footer?.textContent).toContain("first");
     expect(footer?.textContent).toContain("second");
   } finally {
+    releaseRenewal();
     view.unmount();
   }
 });

@@ -453,3 +453,24 @@ for (const shape of [
     });
   }
 }
+
+test("only the last claim's release untags the renewal's targets", async () => {
+  const root = document.createElement("div");
+  root.innerHTML = "<p>The completed body.</p>";
+  document.body.append(root);
+  const releaseSecond = claimInboxOpenRenewal();
+  try {
+    const target = await renewed(root);
+    expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+    releaseRenewal?.();
+    releaseRenewal = undefined;
+    expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+    releaseSecond();
+    expect(target?.hasAttribute("elementtiming")).toBe(false);
+    expect(target?.isConnected).toBe(true);
+    expect(target?.textContent).toBe("The completed body.");
+  } finally {
+    releaseSecond();
+    root.remove();
+  }
+});

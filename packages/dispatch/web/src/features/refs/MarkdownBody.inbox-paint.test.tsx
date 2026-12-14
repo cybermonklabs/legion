@@ -368,6 +368,58 @@ test("an inline option renews its blockified text holder after both parts finish
   }
 });
 
+/** An option whose label waits for the parse worker, drawn as the selected result's. */
+function delayedOption() {
+  const worker = installFakeParseWorker();
+  const view = render(
+    <InboxOpenPaintScope threadId="thread-1">
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ label: `Delayed option${" words".repeat(400)}` }}
+        renderText={markdownText}
+      />
+    </InboxOpenPaintScope>
+  );
+  const input = view.getByRole("radio");
+  const completes = async () => {
+    await act(() => worker.answer(0));
+    await waitFor(() => expect(view.container.querySelector("[data-markdown-pending]")).toBeNull());
+  };
+  return { completes, input, view };
+}
+
+test("an inline option that completes while no open waits keeps its text holder untagged", async () => {
+  releaseRenewal?.();
+  releaseRenewal = undefined;
+  const { completes, input, view } = delayedOption();
+  try {
+    const holder = input.nextElementSibling;
+    await completes();
+    expect(input.nextElementSibling === holder).toBe(true);
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an inline option's tag ends with the last claim on renewal", async () => {
+  const { completes, input, view } = delayedOption();
+  try {
+    await completes();
+    const holder = input.nextElementSibling;
+    expect(holder?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
+    releaseRenewal?.();
+    releaseRenewal = undefined;
+    expect(input.nextElementSibling === holder).toBe(true);
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a deleted standalone body keeps its line while previews and unscoped surfaces keep their inline DOM", () => {
   const deleted = { at: "2026-12-12T00:00:00Z", by: null };
   const view = render(
@@ -481,3 +533,62 @@ test("a staged single paragraph keeps its completed target and the reader's alre
     tasks.restore();
   }
 });
+
+/** Each added, removed or rewritten element under `root` that carries an Element Timing
+ *  identifier, until the returned read. */
+function timedMutations(root: HTMLElement): () => string[] {
+  const seen: string[] = [];
+  const timed = (node: Node) =>
+    node instanceof Element &&
+    (node.hasAttribute("elementtiming") || node.querySelector("[elementtiming]") !== null);
+  const note = (records: MutationRecord[]) => {
+    for (const record of records) {
+      if (record.type === "attributes") seen.push(`changed ${record.oldValue}`);
+      for (const node of record.addedNodes) if (timed(node)) seen.push("added");
+      for (const node of record.removedNodes) if (timed(node)) seen.push("removed");
+    }
+  };
+  const observer = new MutationObserver(note);
+  observer.observe(root, {
+    attributeFilter: ["elementtiming"],
+    attributeOldValue: true,
+    childList: true,
+    subtree: true,
+  });
+  return () => {
+    note(observer.takeRecords());
+    observer.disconnect();
+    return seen;
+  };
+}
+
+for (const preservePaintedNodes of [false, true]) {
+  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} Inbox body drawn again after its open moves and rewrites no timed element`, async () => {
+    const draw = (reply: string) => (
+      <InboxOpenPaintScope threadId="thread-1">
+        <MarkdownBody
+          markdown={`The turn opens with its first words.\n\n${reply}`}
+          preservePaintedNodes={preservePaintedNodes}
+        />
+      </InboxOpenPaintScope>
+    );
+    const view = render(draw("A reply the refresh changes."));
+    try {
+      await taskEnds();
+      const body = bodyOf(view.container);
+      const target = witness(body);
+      releaseRenewal?.();
+      releaseRenewal = undefined;
+      expect(target.isConnected).toBe(true);
+      const mutations = timedMutations(body);
+      view.rerender(draw("A reply the refresh changed."));
+      await waitFor(() => expect(body.textContent).toContain("refresh changed."));
+      await taskEnds();
+      expect(mutations()).toEqual([]);
+      expect(target.hasAttribute("elementtiming")).toBe(false);
+      expect(body.querySelector("[elementtiming]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}

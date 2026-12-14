@@ -38,6 +38,7 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { claimInboxOpenRenewal } from "../../lib/inbox-open-paint";
 import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -4329,6 +4330,8 @@ test("a decision's early question is its own open's result, with its painted tex
   );
   const asks = mockAskReads([first, next]);
   getArtifact.mockImplementation(() => new Promise(() => {}));
+  // Each decision draws as the Inbox open that selected it, which waits for its paint.
+  const releaseRenewal = claimInboxOpenRenewal();
   const { rerender, view } = renderPane({ ask: first });
   try {
     const witnessOf = async (question: string) =>
@@ -4350,6 +4353,7 @@ test("a decision's early question is its own open's result, with its painted tex
     expect(firstQuestion.closest(inboxOpenResultSelector(next.id, "ask"))).toBeNull();
     expect(nextQuestion.closest(inboxOpenResultSelector(first.id, "ask"))).toBeNull();
   } finally {
+    releaseRenewal();
     view.unmount();
     readiness.mockRestore();
     asks.mockRestore();
