@@ -266,7 +266,7 @@ func (r *productionCounterRig) seedKnown(t *testing.T, chunked bool) {
 
 func (r *productionCounterRig) reap(t *testing.T) {
 	t.Helper()
-	if _, err := r.harness.registry.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace); err != nil {
+	if _, err := r.harness.registry.Reap(testwait.Context(t), func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -553,7 +553,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		before := productionCounterSamples(t, r.met, false)
 		r.resetWrites()
 		judged := make(map[string]bool, len(keys))
-		sweep, err := r.harness.registry.Reap(func(id string) (bool, error) {
+		sweep, err := r.harness.registry.Reap(testwait.Context(t), func(id string) (bool, error) {
 			judged[id] = true
 			return false, nil
 		}, interestLastWrite(r.harness.registry), store.InterestReapGrace)
@@ -630,8 +630,9 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				r.stamp.Advance(age)
 				result := make(chan error, 1)
 				returned = result
+				ctx := testwait.Context(t)
 				go func() {
-					_, err := r.harness.registry.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace)
+					_, err := r.harness.registry.Reap(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace)
 					result <- err
 				}()
 			case "InterestChunksCollected":

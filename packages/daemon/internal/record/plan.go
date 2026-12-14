@@ -295,7 +295,10 @@ type PlanTask struct {
 // waited for nothing. StepWaitFrom is the phase the start moved the issue from, which its entry
 // names (PhaseRow.EntryFrom), and StartMovedBack whether that move was a move back
 // (PhaseRow.EntryMovedBack). StartReport is what the start tells between where the work stands and
-// its reason: the report of the step before it and the task's pull request, as the move read them;
+// its reason: the report of the step before it and the task's pull request, as the move read them.
+// After a step of a role the deployment defines whose verdict and summary the standing names
+// (workflow's deploymentReportInStanding), it keeps only that step's commit, and a task composed
+// from it reads the verdict and summary in the standing it is composed with;
 // StartReason is the start's reason, a move back's or a restart's (store migration
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. Readmission is the

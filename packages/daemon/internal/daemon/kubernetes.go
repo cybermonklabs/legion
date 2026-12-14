@@ -419,7 +419,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch: credential,
+		Dispatch:               credential,
+		ControllerOnlyExchange: cfg.ControllerOnlyExchange,
 		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
@@ -549,11 +550,12 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // before each credential expires; no person approves any of it, a restart included. Every login
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
-// machines' Registrar too (newRegistrar), which registers each role's session for its pod; unset,
-// the Registrar is nil and no registration is ever made. The client itself is returned too,
-// read-only, so the state route can show the login's current status (source.State,
-// cipher.Client.LoginStatus). Never part of launchSecrets, so no pod is ever handed the
-// daemon's key, token or credential. Nil, nil, nil without the block.
+// machines' Registrar too (newRegistrar), which registers each session a machine asks for its pod:
+// every role's, or under controller_only_exchange the controller's alone
+// (supervise.Deps.ControllerOnlyExchange); unset, the Registrar is nil and no registration is ever
+// made. The client itself is returned too, read-only, so the state route can show the login's
+// current status (source.State, cipher.Client.LoginStatus). Never part of launchSecrets, so no pod
+// is ever handed the daemon's key, token or credential. Nil, nil, nil without the block.
 func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, supervise.Registrar, *cipher.Client) {
 	k := cfg.Runtime.Kubernetes
 	if k == nil || k.AgentSecrets == nil {

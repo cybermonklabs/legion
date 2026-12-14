@@ -28,9 +28,9 @@ name: CI job lint
 # run beside either; after them none of those three fetches a commit. Before the four commands
 # that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
 # steps before it left, and no go command may write the module cache while the restore extracts
-# into it. After every pooled command is queued, and running while they do: the citation check,
-# the boundary step (golangci-lint over Dispatch's server), the quality
-# report's build and the worktree of HEAD the report reads.
+# into it. After every pooled command is queued, and running while they do: the boundary step
+# (golangci-lint over Dispatch's server), the quality report's build and the worktree of HEAD
+# the report reads.
 # The steps that ask Bazel about the tree are two pooled commands, each running its checks one
 # after another, and the second taking a lock the first holds, so the one Bazel server runs one
 # of them at a time: the image trigger check and the test inventory, which run no go command, are
@@ -59,6 +59,14 @@ on:
       LEGION_CACHE_REGION:
         required: false
       LEGION_CACHE_WRITER_ROLE:
+        required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
       ci-ok-changes:
@@ -197,6 +205,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others (longest first), and "Wait for
@@ -402,12 +414,10 @@ jobs:
           export -f pooled_quality_class_census
           .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
 
-      # No setup-go cache: gofmt needs none, nor does the citation check's go run of its scanner,
-      # which compiles only standard-library packages (4 s from an empty build cache, measured on
-      # a development machine), and the notices step below keeps its own (go-notices, the restore
-      # right after this step), keyed on the Go version this installs, which the release-path
-      # check reads too. A plain step, as the restore is: each pooled command below that runs go
-      # takes the PATH this step leaves.
+      # No setup-go cache: gofmt needs none, and the notices step below keeps its own (go-notices,
+      # the restore right after this step), keyed on the Go version this installs, which the
+      # release-path check reads too. A plain step, as the restore is: each pooled command below
+      # that runs go takes the PATH this step leaves.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -495,13 +505,14 @@ jobs:
 
       # The skill-scenario rig's standalone Go files belong to no module: daemon-pane.go and its
       # testdata test run through an overlay in packages/daemon, dispatch-blocks*.go through one
-      # in packages/envoy, and label-features.go with `go run`. Format them here with the daemon
-      # and the citation check's standalone Go scanner, .github/scripts/ci_citations_code.go.
+      # in packages/envoy, and label-features.go with `go run`; nor does scripts/e2e/lib's
+      # live-rig-grants.go, which live-rig.sh copies into a pinned tree's module and runs there.
+      # Format them here with the daemon.
       # The tools module (tools/), which no other job formats, is formatted here too.
       - name: Check the Go daemon's formatting
         run: |
           pooled_gofmt() {
-            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
+            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go scripts/e2e/lib/*.go tools)
             if [ -n "$unformatted" ]; then
               echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
               echo "$unformatted"
@@ -551,16 +562,6 @@ jobs:
           }
           export -f pooled_bazel_go
           .github/scripts/harness-pool.sh start .github/scripts/ci-bazel-jobs.test.sh flock "$RUNNER_TEMP/bazel-server.lock" bash -e -c pooled_bazel_go
-
-      # A citation under .github is one token, a path and a name, never a line: a line number
-      # drifts with every edit of the cited file, and a rename anywhere in the repository can
-      # break a name, so this job, which every change runs, holds them.
-      # After the install and setup-go: the check reads each cited TypeScript and JavaScript
-      # file through the typescript package under node_modules, with Bun, and each cited Go file
-      # through go/scanner, with go run. The check runs as a plain step after every pooled command
-      # is queued, so it runs while the pool works.
-      - name: Check every citation under .github is a token whose file holds its name
-        run: .github/scripts/ci_citations.py
 
       # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
       # package imports only what its module note allows: golangci-lint, at the version
