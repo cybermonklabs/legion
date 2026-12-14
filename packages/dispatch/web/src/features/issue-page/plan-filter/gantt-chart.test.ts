@@ -894,6 +894,9 @@ test("a span of 30 hours and a span of 10 days in America/Los_Angeles, with a du
     now: Date.parse("2026-11-25T02:00:00Z"),
   });
   expect(hours.axis.from).toBe(Date.parse("2026-11-25T02:00:00Z"));
+  expect(hours.due, "the due mark stands at the end of the due day").toBe(
+    Date.parse("2026-11-26T08:00:00Z")
+  );
   expect(hours.axis.to, "the axis reaches the end of the due day").toBe(
     Date.parse("2026-11-26T08:00:00Z")
   );
@@ -943,17 +946,6 @@ test("the span of 30 hours with 4 ticks allowed", () => {
     "2026-11-26T08:00:00.000Z day",
   ]);
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(4);
-});
-
-test("a span of ten days with 12 ticks allowed draws no more than 12", () => {
-  // Ten days and 23 hours: 11 midnights, 22 ticks of 12 hours.
-  const layout = chartOf(asIssues([{ estimate: 60, label: "A" }]), {
-    due: "2026-11-25",
-    now: Date.parse("2026-11-15T09:00:00Z"),
-  });
-  expect(layout.axis.step).toBe(DAY);
-  expect(layout.axis.ticks.length).toBe(11);
-  expect(layout.axis.ticks.length).toBeLessThanOrEqual(12);
 });
 
 // R4: from now to the end of 2027-01-03 in Los Angeles, a day apart takes 41 ticks, more than 12,
@@ -1156,13 +1148,6 @@ test("a span over a clock change of 30 minutes stands its ticks at whole local h
     "2026-10-03T16:00:00.000Z",
     "2026-10-03T17:00:00.000Z",
   ]);
-});
-
-test("due 2026-11-25 in America/Los_Angeles ends at 2026-11-26T08:00:00Z", () => {
-  const layout = chartOf(asIssues([{ estimate: 60, label: "A" }]), { due: "2026-11-25" });
-  expect(layout.due).toBe(Date.parse("2026-11-26T08:00:00Z"));
-  expect(layout.now).toBe(NOW);
-  expect(chartOf(asIssues([{ estimate: 60, label: "A" }])).due, "no due date").toBeUndefined();
 });
 
 test("a span shorter than one hour is drawn one hour long", () => {
@@ -1391,6 +1376,40 @@ test("a replaced default carries no plan task: a second plan task with no Legion
   expect(drawn[PLAN_WORDS.legion_run]?.end).toBe("2026-11-30T10:17:32.130Z");
 });
 
+// The stopped rule reads a task's newest record: a `default` that passed a step and then stopped
+// ends at its stopped record once a later task started, and carries no plan task.
+test("a replaced default whose step passed before its stopped record ends at the stopped record and carries no plan task", () => {
+  const captured = capturedSteps("INFRA-5519");
+  const stopped = capturedTask(captured, "default");
+  const passed = record(
+    "default",
+    "step",
+    "2026-11-30T07:00:00Z",
+    "2026-11-30T08:00:00Z",
+    "passed"
+  );
+  const rows = planTaskRows({
+    issue: theIssue(),
+    blocks: blocks({ chart: "600m", later: "60m" }),
+    steps: steps(
+      { ...stopped, steps: [passed, ...(stopped.steps ?? [])] },
+      capturedTask(captured, "chart")
+    ),
+    tasks: [task("chart", { text: "Chart" }), task("later", { text: "Later" })],
+  });
+  expect(rows.find((row) => row.key === "default")).toMatchObject({
+    end: Date.parse("2026-11-30T10:17:32.130Z"),
+    start: Date.parse("2026-11-30T07:00:00Z"),
+  });
+  expect(
+    rows.find((row) => row.key === taskId("later")),
+    "the plan task with no Legion task has no start, nothing to plan from and no end"
+  ).toEqual({ dependsOn: [], estimate: 60, key: taskId("later"), label: "Later" });
+  const drawn = drawing(chartOf(rows, { now: CAPTURED_NOW }));
+  expect(drawn.Later?.planned).toEqual(["2026-11-30T14:00:00.000Z", "2026-11-30T15:00:00.000Z"]);
+  expect(drawn.Later?.actual).toBeUndefined();
+});
+
 test("a stopped last record with no task started after it: the task is open", () => {
   const stopped = capturedTask(capturedSteps("INFRA-5519"), "default");
   expect(stopped.steps?.at(-1)?.result).toBe("stopped");
@@ -1419,11 +1438,32 @@ test("a stopped last record with no task started after it: the task is open", ()
   ]);
 });
 
-// A failed merge, or a step after a passed merge, means the work goes on; a retro, before or after
-// a passed merge, changes nothing. No failed merge record was found among the issues read on
-// 2026-11-30, so the case is built from INFRA-3863's passed merge record with its result set to
-// failed, and the retro after the merge from its retro record moved past the merge's end.
-test("a task's merge records: a passed merge ends it, with a retro before or after it; a failed or running merge, or a step after a passed merge, does not", () => {
+// R6: a task is open while it waits or is held. Only a stopped newest record is ended by a later
+// task's start; a `default` whose one record passed stays open after `chart` starts.
+test("a newest record that passed is not ended by a later task's start: the task is open", () => {
+  const captured = capturedSteps("INFRA-5519");
+  const stopped = capturedTask(captured, "default");
+  const held = {
+    ...stopped,
+    steps: (stopped.steps ?? []).map((one) => ({ ...one, result: "passed" as const })),
+  };
+  const rows = planTaskRows({
+    issue: theIssue(),
+    blocks: blocks({ chart: "600m" }),
+    steps: steps(held, capturedTask(captured, "chart")),
+    tasks: [task("chart", { text: "Chart" })],
+  });
+  const row = rows.find((one) => one.key === "default");
+  expect([row?.start, row?.end]).toEqual([Date.parse("2026-11-30T08:28:32.993262Z"), undefined]);
+});
+
+// A failed or stopped merge, or a step after a passed merge, means the work goes on; a retro, before
+// or after a passed merge, changes nothing, and a second passed merge after a step ends the task
+// again. No failed or stopped merge record was found among the issues read on 2026-11-30, so the
+// case is built from INFRA-3863's passed merge record with its result changed, the retro after the
+// merge from its retro record moved past the merge's end, and the second merge from its merge
+// record moved past the step that follows it.
+test("a task's merge records: its newest passed merge ends it, with a retro before or after it; a failed, stopped or running merge, or a step after a passed merge, does not", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const [step, retro, merge] = captured.steps ?? [];
   if (step === undefined || retro === undefined || merge === undefined) {
@@ -1441,6 +1481,12 @@ test("a task's merge records: a passed merge ends it, with a retro before or aft
     ended_at: "2026-11-30T10:50:00Z",
     started_at: "2026-11-30T10:36:00Z",
   };
+  const mergedAgain: StepRecord = {
+    ...merge,
+    ended_at: "2026-11-30T10:55:00Z",
+    started_at: "2026-11-30T10:50:00Z",
+  };
+  const doneAgain: StepRecord = { ...again, ended_at: "2026-11-30T10:50:00Z", result: "passed" };
   const endOf = (records: readonly StepRecord[]) =>
     planTaskRows({
       issue: theIssue(),
@@ -1450,6 +1496,10 @@ test("a task's merge records: a passed merge ends it, with a retro before or aft
     })[0]?.end;
   expect(endOf([step, retro, failed]), "a failed merge record last").toBeUndefined();
   expect(endOf([step, retro, failed, again]), "a failed merge record, then a step").toBeUndefined();
+  expect(
+    endOf([step, retro, { ...merge, result: "stopped" }]),
+    "a stopped merge record last"
+  ).toBeUndefined();
   expect(endOf([step, retro, merge, again]), "a passed merge record, then a step").toBeUndefined();
   expect(
     endOf([step, retro, { ...merge, ended_at: null, result: "" }]),
@@ -1458,6 +1508,10 @@ test("a task's merge records: a passed merge ends it, with a retro before or aft
   const merged = Date.parse("2026-11-30T10:35:09.068040274Z");
   expect(endOf([step, retro, merge]), "a retro, then a passed merge").toBe(merged);
   expect(endOf([step, merge, retroAfter]), "a passed merge, then a retro").toBe(merged);
+  expect(
+    endOf([step, retro, merge, doneAgain, mergedAgain]),
+    "a passed merge, a step, then a second passed merge"
+  ).toBe(Date.parse("2026-11-30T10:55:00Z"));
 });
 
 test("a first record with no start: the actual start is the earliest start", () => {

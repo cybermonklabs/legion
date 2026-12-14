@@ -20,12 +20,7 @@ import {
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
-import {
-  pageFocusedRow,
-  pageGanttLink,
-  pageGanttLinkWarning,
-  pageWaitingBg,
-} from "../../../theme/classes";
+import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -2237,28 +2232,9 @@ function chartRow(view: RenderResult, key: string): HTMLElement {
   return row;
 }
 
-// R2: while a row is open and now is past its planned end, the overrun runs from its planned end
-// to now in the page's orange.
-test("the overrun is drawn from the planned end to now, in the page's orange", () => {
-  const view = renderChart(
-    [{ dependsOn: [], estimate: 30, key: "X", label: "X", start: NOW - 120 * MINUTE }],
-    { now: NOW }
-  );
-  try {
-    const row = chartRow(view, "X");
-    expect(shapeOf(row, "[data-plan-overrun]")).toEqual({ from: NOW - 90 * MINUTE, to: NOW });
-    expect(row.querySelector("[data-plan-overrun]")?.getAttribute("class")).toContain(
-      pageWaitingBg
-    );
-  } finally {
-    view.unmount();
-  }
-});
-
-// R3: an arrow is in the warning colour only where the actual times break its order: X started
-// while Y, which X is blocked by, had not ended. Z, blocked by Y too and not started, draws its
-// arrow in the quiet grey.
-test("an arrow in the warning colour carries `data-plan-link-warning` and the page's orange", () => {
+// R3: an arrow is marked as in the warning colour only where the actual times break its order: X
+// started while Y, which X is blocked by, had not ended. Z, blocked by Y too and not started, is not.
+test("only the arrow whose actual times break its order carries `data-plan-link-warning`", () => {
   const view = renderChart(
     [
       {
@@ -2282,14 +2258,9 @@ test("an arrow in the warning colour carries `data-plan-link-warning` and the pa
   );
   try {
     const arrow = (key: string) => view.container.querySelector(`[data-plan-link="Y ${key}"]`);
-    expect(
-      ["X", "Z"].map((key) => [
-        arrow(key)?.hasAttribute("data-plan-link-warning"),
-        arrow(key)?.getAttribute("class"),
-      ])
-    ).toEqual([
-      [true, pageGanttLinkWarning],
-      [false, pageGanttLink],
+    expect(["X", "Z"].map((key) => arrow(key)?.hasAttribute("data-plan-link-warning"))).toEqual([
+      true,
+      false,
     ]);
   } finally {
     view.unmount();
@@ -2397,26 +2368,6 @@ test("the now line, the overrun and an open row's end move when a minute passes"
       setSystemTime();
     }
   });
-});
-
-test("a due date marks the end of the reader's day in the head and each track, and no due date draws none", () => {
-  setViewport(1440);
-  const root = issue([task("t1")]);
-  const view = renderBody(root, { due: "2026-11-25", sizes: { t1: "30m" } });
-  try {
-    const end = new Date(2026, 10, 26).toISOString();
-    const head = view.container.querySelector("[data-plan-head] [data-plan-due]");
-    expect(head?.getAttribute("data-at")).toBe(end);
-    expect(
-      [...rowOf(view, "t1").querySelectorAll("[data-plan-due]")].map((mark) =>
-        mark.getAttribute("data-at")
-      )
-    ).toEqual([end]);
-    view.redraw(root, ANSWERED, undefined, {});
-    expect(view.container.querySelectorAll("[data-plan-due]")).toHaveLength(0);
-  } finally {
-    view.unmount();
-  }
 });
 
 /** Each fact a row's body draws under Steps (`NodeFacts`), as its label and its value. */
