@@ -153,7 +153,7 @@ type treeSnapshot struct {
 // tellAtOnce) and, where no role runs the checks after the merge, on an open next change too
 // (tellAtOnce, through judgeOpenChange). The delivery cannot tell those forms apart: not by the
 // project's production check setting, since a check opened under a role keeps that role after the
-// setting goes off, and not by record.OnNextChange, which stays true after a person closes the
+// setting goes off, and not by record.OnNextChange, which stays true after a person parks the
 // issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
 // So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
 // an open next change. close-waits is not judged: its set-back form is queued on the issue of the

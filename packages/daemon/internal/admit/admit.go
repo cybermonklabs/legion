@@ -381,13 +381,13 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // These facts run the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
 // or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
 // P0 bound and the facts passFact names. These run it in their own transaction where they wrote a
-// record (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
-// removes its issue's parent, re-reads a root's Dispatch chain, or first records a child under a
-// live tree (applyFact). That pass adopts queued roots into a live tree (adoptQueuedRoots), and a
-// later event can move the parent back before an owed pass would run. Every committed pass,
-// timed, synchronous or listing, pays the owed count it read when it began (beginPass, passed),
-// so a pass owed before it began is not owed after it. Any other fact that wrote nothing runs
-// none and owes none.
+// record (promoteWritten): a hand-over, a merge read's answer, and a Dispatch issue fact whose
+// observation sets, changes or removes its issue's parent, re-reads a root's Dispatch chain, or
+// first records a child under a live tree (applyFact). That pass adopts queued roots into a live
+// tree (adoptQueuedRoots), and a later event can move the parent back before an owed pass would
+// run. Every committed pass, timed, synchronous or listing, pays the owed count it read when it
+// began (beginPass, passed), so a pass owed before it began is not owed after it. Any other fact
+// that wrote nothing runs none and owes none.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
@@ -861,9 +861,9 @@ func (a *operation) oweWritten(ctx context.Context) {
 }
 
 // promoteWritten is the pass of a fact the pass rule (Apply) keeps in its own transaction where it
-// wrote a record admission reads (record.RecordsWritten): a hand-over, and a Dispatch issue fact
-// that changes its issue's parent (issuePass). Where it wrote none, the pass a catch-up release
-// owes is owed rather than run (oweWritten), as every other fact owes it.
+// wrote a record admission reads (record.RecordsWritten): a hand-over, a merge read's answer, and a
+// Dispatch issue fact that changes its issue's parent (issuePass). Where it wrote none, the pass a
+// catch-up release owes is owed rather than run (oweWritten), as every other fact owes it.
 func (a *operation) promoteWritten(ctx context.Context, tx pgx.Tx) (int, []string, error) {
 	if !record.RecordsWritten(ctx) {
 		a.oweWritten(ctx)

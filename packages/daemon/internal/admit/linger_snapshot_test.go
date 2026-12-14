@@ -303,6 +303,9 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 		Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done",
 		Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so the listing's todo re-admits it as today rather than waiting for its merge read.
+	confirmNeverMerged(t, pool, "LEGION-CLOSED")
 
 	// Dispatch showed the close before this newer todo, so the workflow leaves its re-admission to admission.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
