@@ -440,28 +440,21 @@ harness_test(
     ],
 )
 
-# Job private-names-port: "Test the private-name rules' port against the frozen script". It builds
-# the daemon's legion with the host go and runs its port of the rules beside the frozen script.
-# legion embeds files (go:embed), and go refuses to embed the links a runfiles tree is made of, so
-# the harness runs in the checkout, outside the sandbox, where the job's module and build caches
-# are and the proxy answers what they lack; it holds the Go it builds
-# (//packages/daemon:legion_go_srcs).
+# Job private-names-port: "Test the private-name rules' port against the frozen script". It runs
+# the daemon's legion, the binary Bazel builds, beside the frozen script; PRIVATE_NAMES_PORT_LEGION
+# names it to the harness, which then builds nothing. Every other file it reads is in data, and it
+# makes its fixtures with git under its own TMPDIR, so it runs in the sandbox, and an unchanged tree
+# is served from the cache.
 harness_test(
     name = "check_private_names_port_test",
-    timeout = "long",
     src = "check-private-names-port.test.sh",
-    checkout = True,
     data = [
         "check-private-names.sh",
         "test-lib.sh",
         "//:.github/private-names.toml",
-        "//:go_work",
-        "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
 )
 
 # Job test: the changelog fragment warnings.

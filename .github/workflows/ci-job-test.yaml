@@ -28,8 +28,8 @@ name: CI job test
 # The daemon's Go tests, which the test job used to carry, are
 # .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here
 # that needed a database, is .github/workflows/ci-job-sessions-script.yaml's, and no step of
-# either job needs one now; and check-private-names-port.test.sh, the one harness here that built
-# a binary of this head (so it needs Go and the daemon's Go closure), is
+# either job needs one now; and check-private-names-port.test.sh, the one harness here that runs a
+# binary of this head (its Bazel target holds the legion binary Bazel builds), is
 # .github/workflows/ci-job-private-names-port.yaml's.
 #
 # The test job runs its complete native post-cutover suite, with no path or graph gates.
