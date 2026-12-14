@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1012,5 +1016,55 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// Its reader, a process that takes the documents putting the elements its manifest stages
 		// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
 		// whose two process boots run beside the package's other tests.
+	},
+	"DISPATCH_TRANSACTION_EVIDENCE_AFTER": func(t *testing.T) {
+		// A positive Go duration below longtx.After, whitespace at either end ignored, taken with
+		// no DISPATCH_TEST_HOOKS; unset or empty, it is 0, none.
+		for value, want := range map[string]time.Duration{
+			"": 0, " ": 0, "2.5s": 2500 * time.Millisecond, " 2.5s ": 2500 * time.Millisecond, "1ms": time.Millisecond, "4.999s": 4999 * time.Millisecond,
+		} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TRANSACTION_EVIDENCE_AFTER": value}); boot.TransactionEvidenceAfter != want {
+				t.Errorf("DISPATCH_TRANSACTION_EVIDENCE_AFTER=%q: TransactionEvidenceAfter = %s, want %s", value, boot.TransactionEvidenceAfter, want)
+			}
+		}
+		for _, value := range []string{"0", "0s", "-1s", "-2.5s", "5s", "5.001s", "1m", "2.5", "x"} {
+			refusedWith(t, map[string]string{"DISPATCH_TRANSACTION_EVIDENCE_AFTER": value},
+				`DISPATCH_TRANSACTION_EVIDENCE_AFTER="`+value+`" (expected a positive Go duration below 5s`)
+		}
+		// Its reader: the server's store, opened with it, logs its threshold once and logs a
+		// statement of 500 ms as a transaction open past 200 ms, naming 200 ms, on the default
+		// logger; opened without it, neither.
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for _, value := range []string{"200ms", ""} {
+			logged := &logtest.Buffer{}
+			restore := logtest.Swap(t, slog.NewTextHandler(logged, nil))
+			opened, err := openServerStore(testwait.Context(t), resolveWith(t, map[string]string{
+				"DISPATCH_TRANSACTION_EVIDENCE_AFTER": value, "DATABASE_URL": databaseURL,
+			}))
+			if err != nil {
+				t.Fatalf("DISPATCH_TRANSACTION_EVIDENCE_AFTER=%q: open the database: %v", value, err)
+			}
+			_, err = opened.Pool.Exec(testwait.Context(t), `select pg_sleep(0.5)`)
+			testwait.Returns(t, "the server store's pools to close", opened.Pool.Close)
+			restore()
+			if err != nil {
+				t.Fatalf("DISPATCH_TRANSACTION_EVIDENCE_AFTER=%q: a statement of 500 ms: %v", value, err)
+			}
+			thresholds := map[string][]string{}
+			if err := longtx.Each(strings.NewReader(logged.String()), "", func(entry longtx.Entry) {
+				if entry.Message == transactionEvidenceMessage || entry.Message == longtx.EvidenceMessage {
+					thresholds[entry.Message] = append(thresholds[entry.Message], entry.Attributes["threshold_ms"])
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case value == "" && len(thresholds) > 0:
+				t.Errorf("DISPATCH_TRANSACTION_EVIDENCE_AFTER unset: the server logged %v, want neither the threshold nor an evidence record", thresholds)
+			case value != "" && (!slices.Equal(thresholds[transactionEvidenceMessage], []string{"200"}) ||
+				len(thresholds[longtx.EvidenceMessage]) == 0 || slices.ContainsFunc(thresholds[longtx.EvidenceMessage], func(ms string) bool { return ms != "200" })):
+				t.Errorf("DISPATCH_TRANSACTION_EVIDENCE_AFTER=%s: the server logged %v, want its threshold once and an evidence record, each naming threshold_ms=200", value, thresholds)
+			}
+		}
 	},
 })

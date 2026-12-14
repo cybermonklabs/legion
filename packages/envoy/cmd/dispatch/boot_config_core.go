@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/principal"
@@ -110,6 +111,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.TransactionEvidenceAfter, err = transactionEvidenceAfter(env); err != nil {
 		return bootConfig{}, err
 	}
 	return boot, nil
@@ -245,6 +249,23 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= api.SearchStatementBound {
 		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
+}
+
+// transactionEvidenceAfter reads DISPATCH_TRANSACTION_EVIDENCE_AFTER, a Go duration with
+// whitespace at either end ignored: how long Postgres's view must prove a transaction open before
+// the store's transaction watch logs its evidence record. Unset or empty, it is 0, none. A value
+// that is not a positive duration below longtx.After refuses the boot, naming the variable: from
+// longtx.After on, the transaction's long-transaction record names it already.
+func transactionEvidenceAfter(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_TRANSACTION_EVIDENCE_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 || value >= longtx.After {
+		return 0, fmt.Errorf("DISPATCH_TRANSACTION_EVIDENCE_AFTER=%q (expected a positive Go duration below %s, such as 2.5s; leave it unset for no evidence record)", raw, longtx.After)
 	}
 	return value, nil
 }

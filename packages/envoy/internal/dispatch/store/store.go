@@ -115,6 +115,8 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	evidenceAfter      time.Duration
+	hasEvidenceAfter   bool
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -138,6 +140,21 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
+	}
+}
+
+// WithTransactionEvidenceAfter has OpenServer's transaction watch write an evidence record
+// (longtx.EvidenceMessage) for each transaction a read of Postgres's view proves open at least
+// after, once, and look at each transaction just before and just after that age as it looks
+// around longtx.After, on the observer's one connection and in its reads (transactionWatch). It
+// adds those reads and records and changes no record the transaction log reads, nor any request.
+// cmd/dispatch passes it where DISPATCH_TRANSACTION_EVIDENCE_AFTER is set, which no deployment
+// sets. Open, which no watch follows, does nothing with it. A duration at or below 0, or at or past
+// longtx.After, is refused.
+func WithTransactionEvidenceAfter(after time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.evidenceAfter = after
+		options.hasEvidenceAfter = true
 	}
 }
 
@@ -170,14 +187,16 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 // reads on a pool of its own (observerPoolSize) and writes its records and its lifecycle records
 // to the default logger. It takes Open's options: every operator command passes none and opens
 // each pool at production's size, and cmd/dispatch's server passes WithPoolBudget and
-// WithMaxConnIdleTime only under DISPATCH_TEST_HOOKS=1 with their settings set.
+// WithMaxConnIdleTime only under DISPATCH_TEST_HOOKS=1 with their settings set, and
+// WithTransactionEvidenceAfter only with DISPATCH_TRANSACTION_EVIDENCE_AFTER set.
 func OpenServer(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	return openWith(ctx, databaseURL, opts, newTransactionWatch(nil, longtx.CoverageInterval))
 }
 
 // openWith is Open with opts applied: each pool PoolSizes names at production's size, or at the
 // size WithPoolBudget's budget scales it to, and idle retirement applied before the shared pool is
-// created when WithMaxConnIdleTime sets it, followed by watch where it is not nil.
+// created when WithMaxConnIdleTime sets it, followed by watch where it is not nil, with the
+// evidence threshold WithTransactionEvidenceAfter sets.
 func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch *transactionWatch) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
@@ -195,6 +214,9 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	}
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
+	}
+	if options.hasEvidenceAfter && (options.evidenceAfter <= 0 || options.evidenceAfter >= longtx.After) {
+		return nil, fmt.Errorf("transaction evidence threshold %v (expected a positive Go duration below %v)", options.evidenceAfter, longtx.After)
 	}
 	maxConnIdleTime := options.maxConnIdleTime
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
@@ -220,6 +242,7 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	if watch != nil {
+		watch.evidenceAfter = options.evidenceAfter
 		watch.install(config.ConnConfig)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)

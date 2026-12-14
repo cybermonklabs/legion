@@ -65,6 +65,9 @@ type transactionWatch struct {
 	// incomplete is each candidate whose latest observation failed or left it unsettled
 	// (setIncomplete), by its name on the lifecycle records.
 	incomplete incompleteCandidates
+	// evidenceAfter is the evidence threshold (WithTransactionEvidenceAfter): the age at which a
+	// transaction gets its evidence record (evidenceRead), zero for none and no evidence look.
+	evidenceAfter time.Duration
 }
 
 // newTransactionWatch is a watch writing to log (nil: slog.Default at each write) whose observer
@@ -314,6 +317,19 @@ const (
 	syncRoom = 8
 )
 
+// evidenceBefore is how long before the evidence threshold (transactionWatch.evidenceAfter) a
+// transaction's evidence look before it is due, as beforeLook is before longtx.After.
+const evidenceBefore = longtx.After - beforeLook
+
+// The attributes an evidence record (longtx.EvidenceMessage) carries beside its transaction's.
+const (
+	// evidenceThresholdKey is the evidence threshold, in whole milliseconds.
+	evidenceThresholdKey = "threshold_ms"
+	// initiatingPathKey is the stack that opened the client's work, every frame of it from the
+	// path's first on (watchedConn.initiatingPath).
+	initiatingPathKey = "initiating_path"
+)
+
 // The command tags whose CommandComplete the reader tells apart.
 const (
 	tagCommit   = 1
@@ -369,10 +385,19 @@ type watchedConn struct {
 	// queued is whether a read is queued for the candidate queuedFor.
 	queued    bool
 	queuedFor uint64
+	// evidenceTimer, evidenceQueued and evidenceQueuedFor are timer, queued and queuedFor for the
+	// evidence looks (fireEvidence), used only where the evidence threshold is set.
+	evidenceTimer     *time.Timer
+	evidenceQueued    bool
+	evidenceQueuedFor uint64
 	// backendStart is the backend's start: on the observer's own connection read as it connects
 	// (identify), on any other from the first read that finds the backend.
 	backendStart time.Time
 	seq          uint64
+	// evidenceBackend is the backend's start as the first evidence look found it where none of the
+	// candidate's own reads had found it yet: no evidence look sets backendStart, which those reads
+	// are judged by.
+	evidenceBackend time.Time
 	// retired is whether pgx has closed this, the observer's own, connection (retire).
 	retired bool
 	// settledStart is the earliest any transaction the backend holds can have begun, on the
@@ -427,6 +452,15 @@ type candidate struct {
 	// failed, stopped and ownRead are whether the candidate wrote that coverage record already.
 	// failed resets when a read settles the incomplete episode.
 	failed, stopped, ownRead bool
+	// evidence is the transaction the evidence threshold follows (evidenceRead), apart from
+	// tracked, which nothing of it changes. evidenceDue is when the next evidence look is due, zero
+	// for none; evidenceEpoch is the latest a read sent found no transaction open, so a transaction
+	// found later began after it; and evidenced is the virtual transaction id whose evidence record
+	// is written.
+	evidence      tracked
+	evidenceDue   time.Time
+	evidenceEpoch time.Time
+	evidenced     string
 }
 
 // tracked is the transaction an observation found on the candidate's backend.
@@ -485,6 +519,9 @@ func (c *watchedConn) begin() {
 	}
 	c.watch.unresolved.Add(1)
 	c.schedule(epoch.Add(firstLook))
+	if c.watch.evidenceAfter > 0 && !c.own {
+		c.scheduleEvidence(epoch, 0)
+	}
 }
 
 // schedule arms the timer for the next read at due. The caller holds mu.
@@ -505,6 +542,9 @@ func (c *watchedConn) finish() {
 	}
 	if c.timer != nil {
 		c.timer.Stop()
+	}
+	if c.evidenceTimer != nil {
+		c.evidenceTimer.Stop()
 	}
 	c.settle()
 	if !c.cand.exempt {
@@ -842,6 +882,10 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 	if !c.cand.open || c.cand.exempt || stale {
 		return
 	}
+	if c.watch.evidenceAfter > 0 {
+		// The read is an evidence look too, taken once this read has done all it does here.
+		defer c.evidenceRead(view, sent, answered, readErr)
+	}
 	if readErr != nil {
 		c.setIncomplete(longtx.ReasonFailed, backendView{})
 		if !c.cand.failed {
@@ -973,13 +1017,13 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 
 // writeOpen writes the tracked transaction's long-transaction record at age. The caller holds mu.
 func (c *watchedConn) writeOpen(age time.Duration) {
-	attrs := c.transactionAttrs(longtx.AgeKey, age.Milliseconds())
+	attrs := c.transactionAttrs(&c.cand.tracked, c.backendStart, longtx.AgeKey, age.Milliseconds())
 	c.watch.logger().LogAttrs(context.Background(), slog.LevelWarn, longtx.OpenMessage, attrs...)
 }
 
 // writeEnd writes the tracked transaction's end record. The caller holds mu.
 func (c *watchedConn) writeEnd(least, most time.Duration, outcome, seen string, closed bool) {
-	attrs := c.transactionAttrs(longtx.LengthMinKey, least.Milliseconds())
+	attrs := c.transactionAttrs(&c.cand.tracked, c.backendStart, longtx.LengthMinKey, least.Milliseconds())
 	attrs = append(attrs, slog.Int64(longtx.LengthKey, most.Milliseconds()),
 		slog.String(longtx.EndKey, outcome), slog.String(longtx.SeenKey, seen))
 	if closed {
@@ -988,15 +1032,15 @@ func (c *watchedConn) writeEnd(least, most time.Duration, outcome, seen string, 
 	c.watch.logger().LogAttrs(context.Background(), slog.LevelWarn, longtx.EndMessage, attrs...)
 }
 
-// transactionAttrs is what every record of the tracked transaction carries, then key=value.
-func (c *watchedConn) transactionAttrs(key string, value int64) []slog.Attr {
-	t := &c.cand.tracked
+// transactionAttrs is what every record of t, a transaction of the backend that started at
+// backendStart, carries, then key=value. The caller holds mu.
+func (c *watchedConn) transactionAttrs(t *tracked, backendStart time.Time, key string, value int64) []slog.Attr {
 	return []slog.Attr{
 		slog.String(longtx.ProcessKey, c.watch.process),
-		slog.String(longtx.TxKey, t.id(c.pid, c.backendStart)),
+		slog.String(longtx.TxKey, t.id(c.pid, backendStart)),
 		slog.String(longtx.PathKey, c.path()),
 		slog.Int(longtx.PIDKey, int(c.pid)),
-		slog.String(longtx.BackendStartKey, stamp(c.backendStart)),
+		slog.String(longtx.BackendStartKey, stamp(backendStart)),
 		slog.String(longtx.VXIDKey, t.vxid),
 		slog.String(longtx.XactStartKey, stamp(t.xactStart)),
 		slog.String(longtx.EarliestStartKey, stamp(t.startLo)),
@@ -1037,7 +1081,7 @@ func (c *watchedConn) coverage(reason string, from time.Time, least, most time.D
 // writeShort writes the record of the tracked transaction that idle, the state_change of its
 // backend found idle, proves ended within longtx.After of its xact_start. The caller holds mu.
 func (c *watchedConn) writeShort(least time.Duration, idle time.Time) {
-	attrs := append(c.transactionAttrs(longtx.LengthMinKey, least.Milliseconds()), c.idleBound(idle)...)
+	attrs := append(c.transactionAttrs(&c.cand.tracked, c.backendStart, longtx.LengthMinKey, least.Milliseconds()), c.idleBound(idle)...)
 	c.watch.logger().LogAttrs(context.Background(), slog.LevelInfo, longtx.ShortMessage, attrs...)
 }
 
@@ -1048,6 +1092,166 @@ func (c *watchedConn) idleBound(idle time.Time) []slog.Attr {
 	bound := idle.Sub(c.cand.tracked.xactStart)
 	return []slog.Attr{slog.String(longtx.StateChangeKey, stamp(idle)),
 		slog.Int64(longtx.BoundKey, int64((bound+time.Millisecond-1)/time.Millisecond))}
+}
+
+// fireEvidence is the evidence timer: an evidence look at the backend is due. A read of the
+// candidate's own already queued is that look (observed takes it to evidenceRead).
+func (c *watchedConn) fireEvidence() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.cand.open || c.cand.evidenceDue.IsZero() || time.Now().Before(c.cand.evidenceDue) || c.evidenceQueued ||
+		(c.queued && c.queuedFor == c.cand.seq) {
+		return
+	}
+	if c.watch.observer.requestEvidence(c) {
+		c.evidenceQueued, c.evidenceQueuedFor = true, c.cand.seq
+	}
+}
+
+// evidenceObserved is the observer's read of the backend for an evidence look: sent and answered
+// are the client's times around it.
+func (c *watchedConn) evidenceObserved(view backendView, sent, answered time.Time, readErr error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	stale := c.evidenceQueuedFor != c.cand.seq
+	c.evidenceQueued = false
+	if stale {
+		return
+	}
+	c.evidenceRead(view, sent, answered, readErr)
+}
+
+// evidenceRead takes a read of the backend, an evidence look or one of the candidate's own, for
+// the evidence threshold: it follows the transaction the read found (cand.evidence) as observed
+// follows tracked, writes that transaction's evidence record the first time a read proves it open
+// at least the threshold, and schedules the next evidence look (scheduleEvidence). It writes no
+// other record, counts nothing incomplete or unsettled, and changes nothing the candidate's own
+// reads are made or judged by: a read that failed or found the backend's transaction changing
+// only asks for another look, and one that found the backend gone ends the looks and leaves the
+// candidate to its own reads. The caller holds mu.
+func (c *watchedConn) evidenceRead(view backendView, sent, answered time.Time, readErr error) {
+	if !c.cand.open || c.cand.exempt || c.own {
+		return
+	}
+	e := &c.cand.evidence
+	backendStart := c.backendStart
+	if backendStart.IsZero() {
+		backendStart = c.evidenceBackend
+	}
+	var retry time.Duration
+	switch {
+	case readErr != nil:
+		retry = retryLook
+	case !view.found || (!backendStart.IsZero() && !view.backendStart.Equal(backendStart)):
+		e.valid = false
+		c.stopEvidence()
+		return
+	case view.xactStart.IsZero():
+		e.valid = false
+		c.cand.evidenceEpoch = maxTime(c.cand.evidenceEpoch, sent)
+	case view.vxid == "":
+		retry = unsettledLook
+	default:
+		if backendStart.IsZero() {
+			backendStart = view.backendStart
+			c.evidenceBackend = backendStart
+		}
+		if !e.valid || e.vxid != view.vxid {
+			startLo := maxTime(c.cand.epoch, c.cand.evidenceEpoch)
+			if e.valid {
+				// The transaction followed before this one ended after a read last found it open.
+				startLo = maxTime(startLo, e.lastSeen)
+			}
+			*e = tracked{valid: true, vxid: view.vxid, xactStart: view.xactStart, trusted: !c.multi.Load(),
+				firstUpper: view.upper, lastLower: view.lower, lastSeen: sent, startLo: startLo}
+		} else {
+			e.lastLower, e.lastSeen = view.lower, sent
+		}
+		if age := e.lengthMin(); age >= c.watch.evidenceAfter && e.vxid != c.cand.evidenced {
+			c.cand.evidenced = e.vxid
+			c.writeEvidence(backendStart, age)
+		}
+	}
+	c.scheduleEvidence(answered, retry)
+}
+
+// scheduleEvidence arms the evidence timer for the next evidence look after a read answered at
+// answered, or retry after it where retry is set, as observed schedules the candidate's own reads
+// around longtx.After: while it follows no transaction, just before the earliest a transaction
+// begun since the last read that found none can reach the threshold; while it follows one not
+// yet proven, 1 ms past the moment its proven age would reach the threshold, at most
+// unconfirmedLook on, and just before that moment while that is still ahead; and none once its
+// record is written. A look due within observerBatchInterval of the candidate's own next read, or
+// after it, is left to that read, which evidenceRead takes too, so evidence looks fill only the
+// gaps the candidate's own reads leave. The caller holds mu.
+func (c *watchedConn) scheduleEvidence(answered time.Time, retry time.Duration) {
+	e := &c.cand.evidence
+	threshold := c.watch.evidenceAfter
+	var due time.Time
+	switch {
+	case retry > 0:
+		due = answered.Add(retry)
+	case !e.valid:
+		due = maxTime(c.cand.epoch, c.cand.evidenceEpoch).Add(threshold - evidenceBefore)
+	case e.vxid != c.cand.evidenced:
+		due = minTime(answered.Add(threshold-e.lengthMin()+thresholdMargin), answered.Add(unconfirmedLook))
+		if before := e.startLo.Add(threshold - evidenceBefore); before.After(answered) {
+			due = minTime(due, before)
+		}
+	}
+	if due.IsZero() || !due.Before(c.cand.due.Add(-observerBatchInterval)) {
+		c.stopEvidence()
+		return
+	}
+	c.cand.evidenceDue = due
+	wait := time.Until(due)
+	if c.evidenceTimer == nil {
+		c.evidenceTimer = time.AfterFunc(wait, c.fireEvidence)
+	} else {
+		c.evidenceTimer.Reset(wait)
+	}
+}
+
+// stopEvidence leaves the candidate no evidence look due. The caller holds mu.
+func (c *watchedConn) stopEvidence() {
+	c.cand.evidenceDue = time.Time{}
+	if c.evidenceTimer != nil {
+		c.evidenceTimer.Stop()
+	}
+}
+
+// writeEvidence writes the evidence record of the transaction the evidence threshold follows, a
+// transaction of the backend that started at backendStart proven open age: the attributes of its
+// long-transaction record, the threshold, and the whole stack that opened the candidate
+// (initiatingPath). The caller holds mu.
+func (c *watchedConn) writeEvidence(backendStart time.Time, age time.Duration) {
+	attrs := append(c.transactionAttrs(&c.cand.evidence, backendStart, longtx.AgeKey, age.Milliseconds()),
+		slog.Int64(evidenceThresholdKey, c.watch.evidenceAfter.Milliseconds()),
+		slog.String(initiatingPathKey, c.initiatingPath()))
+	c.watch.logger().LogAttrs(context.Background(), slog.LevelInfo, longtx.EvidenceMessage, attrs...)
+}
+
+// initiatingPath is every frame begin captured of the stack that opened the candidate (pathDepth),
+// by function name, from the first one path names on, " < " between two: the callers path leaves
+// out past its pathFrames, up to the request handler or the loop that began the work where the
+// capture reaches it. The caller holds mu.
+func (c *watchedConn) initiatingPath() string {
+	var path strings.Builder
+	frames := runtime.CallersFrames(c.cand.pcs[:c.cand.depth])
+	opened := false
+	for more := c.cand.depth > 0; more; {
+		var frame runtime.Frame
+		frame, more = frames.Next()
+		if !opened && plumbing(frame) {
+			continue
+		}
+		if opened {
+			path.WriteString(" < ")
+		}
+		opened = true
+		path.WriteString(strings.TrimPrefix(frame.Function, modulePrefix))
+	}
+	return path.String()
 }
 
 // stamp is t as a record writes it, empty for the zero time.

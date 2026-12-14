@@ -56,6 +56,11 @@ const (
 	StartedMessage  = "dispatch: transaction observer started"
 	CoveredMessage  = "dispatch: transaction observer covered"
 	StoppedMessage  = "dispatch: transaction observer stopped"
+	// EvidenceMessage is the record a serving process writes only where a test run sets the
+	// evidence threshold (store.WithTransactionEvidenceAfter): a transaction a read of Postgres's
+	// view proved open at least that long. kinds leaves it out, so Read and Judge skip it and the
+	// transaction log's records and verdicts are the same with it or without it; Each reads it.
+	EvidenceMessage = "dispatch: transaction open past the evidence threshold"
 )
 
 // The attributes of the records.

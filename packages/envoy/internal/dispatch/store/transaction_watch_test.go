@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -67,9 +68,9 @@ type watchedLog struct {
 }
 
 // openWatched is a watched test store on databaseURL whose transaction watch writes to a logger of
-// the store's own and writes no lifecycle record, and which closes when t ends. capture also writes
-// its text to the capture file, where one is named (transactionWatchCapture).
-func openWatched(t *testing.T, databaseURL string, capture bool) (*Store, *watchedLog) {
+// the store's own and writes no lifecycle record, opened with opts, and which closes when t ends.
+// capture also writes its text to the capture file, where one is named (transactionWatchCapture).
+func openWatched(t *testing.T, databaseURL string, capture bool, opts ...OpenOption) (*Store, *watchedLog) {
 	t.Helper()
 	log := &watchedLog{text: &logtest.Buffer{}, records: &logtest.Recorder{}}
 	var text io.Writer = log.text
@@ -77,7 +78,7 @@ func openWatched(t *testing.T, databaseURL string, capture bool) (*Store, *watch
 		text = io.MultiWriter(log.text, capturedWriter{})
 	}
 	logger := slog.New(slog.NewMultiHandler(slog.NewTextHandler(text, nil), log.records))
-	store, err := openWith(context.Background(), databaseURL, nil, newTransactionWatch(logger, 0))
+	store, err := openWith(context.Background(), databaseURL, opts, newTransactionWatch(logger, 0))
 	if err != nil {
 		t.Fatalf("open a watched store: %v", err)
 	}
@@ -377,11 +378,15 @@ type wayRun struct {
 
 // transactionCase is one case of the transaction log's tests, which every way runs: a transaction
 // held open for hold that fails where fail is set, and, where readAt is set, a read of each log
-// that long after the transaction opened, before it ends.
+// that long after the transaction opened, before it ends, when atRead, where set, runs too, given
+// the test's database. evidenceAfter, where set, is each store's evidence threshold
+// (WithTransactionEvidenceAfter).
 type transactionCase struct {
-	hold   time.Duration
-	fail   bool
-	readAt time.Duration
+	hold          time.Duration
+	fail          bool
+	readAt        time.Duration
+	evidenceAfter time.Duration
+	atRead        func(t *testing.T, database string)
 	// check holds each watched way's lines, as the log reads whole (longtx.Read), to the case.
 	check func(t *testing.T, run wayRun, lines []longtx.Line)
 }
@@ -396,10 +401,16 @@ type transactionCase struct {
 func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 	t.Helper()
 	database := watchedDatabase(t)
+	var opts []OpenOption
+	if c.evidenceAfter > 0 {
+		opts = append(opts, WithTransactionEvidenceAfter(c.evidenceAfter))
+	}
 	runs := make([]wayRun, len(transactionWays))
 	for i, way := range transactionWays {
 		runs[i].way = way
-		runs[i].store, runs[i].log = openWatched(t, database, way.name == "Pool.Begin")
+		// The capture file holds the transaction log as a server writes it with no evidence
+		// threshold set, as every deployment runs.
+		runs[i].store, runs[i].log = openWatched(t, database, way.name == "Pool.Begin" && c.evidenceAfter == 0, opts...)
 	}
 	var opened, ended sync.WaitGroup
 	for i := range runs {
@@ -422,6 +433,9 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 		time.Sleep(time.Until(latest.Add(c.readAt)))
 		for i := range runs {
 			runs[i].before = runs[i].log.text.String()
+		}
+		if c.atRead != nil {
+			c.atRead(t, database)
 		}
 	}
 	ended.Wait()
@@ -699,14 +713,157 @@ func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) 
 	}})
 }
 
-// A transaction held open 4.9 s and then committed logs nothing, on every way.
+// A transaction held open 4.9 s and then committed logs nothing, on every way: with no evidence
+// threshold set, as every deployment runs, no evidence record either.
 func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
 	t.Parallel()
 	runTransactionCase(t, transactionCase{hold: 4900 * time.Millisecond, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
 		if len(lines) > 0 {
 			t.Errorf("%s: a transaction of 4.9 s logged %+v", run.way.name, lines)
 		}
+		if evidence := evidenceEntries(t, run.log.text.String()); len(evidence) > 0 {
+			t.Errorf("%s: with no evidence threshold set, a transaction of 4.9 s logged the evidence records %+v", run.way.name, evidence)
+		}
 	}})
+}
+
+// With the evidence threshold at 2.5 s, a transaction held open 3 s has one evidence record on
+// every way, and nothing the transaction log's reader reads. The record names the transaction by
+// the identity Postgres gives it: the test reads, 2.8 s after the ways opened, the backend's pid
+// and start and the virtual transaction id of every transaction of its database then open 2 s or
+// more, as the fixtures read their own (fixtureIdentityItems), and each way's record names one of
+// them that no other way's names. Its age is at least the threshold and within a second of the
+// hold, its path and application are its way's, and its initiating_path starts with its path's
+// first frame. Each way's observer made every read, its evidence looks among them, on the one
+// connection its pool holds.
+func TestATransactionOpenPastTheEvidenceThresholdHasOneEvidenceRecordOnEveryWay(t *testing.T) {
+	t.Parallel()
+	const threshold, hold = 2500 * time.Millisecond, 3 * time.Second
+	var open map[string]bool
+	ways := map[string]string{}
+	runs := runTransactionCase(t, transactionCase{hold: hold, readAt: 2800 * time.Millisecond, evidenceAfter: threshold,
+		atRead: func(t *testing.T, database string) { open = openTransactions(t, database, 2*time.Second) },
+		check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+			if len(lines) > 0 {
+				t.Errorf("%s: a transaction of 3 s logged %+v", run.way.name, lines)
+			}
+			evidence := evidenceEntries(t, run.log.text.String())
+			if len(evidence) != 1 {
+				t.Errorf("%s: %d evidence records %+v, want one", run.way.name, len(evidence), evidence)
+				return
+			}
+			attributes := evidence[0].Attributes
+			for _, fault := range evidenceFaults(evidence[0], threshold) {
+				t.Errorf("%s: %s", run.way.name, fault)
+			}
+			tx := attributes[longtx.TxKey]
+			if !open[tx] {
+				t.Errorf("%s: the evidence record names %s, none of the transactions open 2 s or more that Postgres named at 2.8 s: %v", run.way.name, tx, open)
+			}
+			if other, named := ways[tx]; named {
+				t.Errorf("%s: the evidence record names %s, as %s's does", run.way.name, tx, other)
+			}
+			ways[tx] = run.way.name
+			if age, _ := strconv.ParseInt(attributes[longtx.AgeKey], 10, 64); age > hold.Milliseconds()+1000 {
+				t.Errorf("%s: age_ms %d, more than a second past the %s hold", run.way.name, age, hold)
+			}
+			pid, _ := strconv.Atoi(attributes[longtx.PIDKey])
+			checkLine(t, run, longtx.Line{Path: attributes[longtx.PathKey], PID: pid, Application: attributes[longtx.ApplicationKey]})
+		}})
+	for _, run := range runs {
+		if run.way.unwatched {
+			continue
+		}
+		observer := run.store.Pool.observer
+		if connections, opened := observer.Config().MaxConns, observer.Stat().NewConnsCount(); connections != observerPoolSize || opened != 1 {
+			t.Errorf("%s: the observer's pool holds at most %d connections and opened %d, want %d and the one", run.way.name, connections, opened, observerPoolSize)
+		}
+	}
+}
+
+// With the evidence threshold at 2.5 s, a transaction held open 2 s and then committed has no
+// evidence record, and nothing the transaction log's reader reads, on every way.
+func TestATransactionThatEndsBeforeTheEvidenceThresholdHasNoEvidenceRecord(t *testing.T) {
+	t.Parallel()
+	runTransactionCase(t, transactionCase{hold: 2 * time.Second, evidenceAfter: 2500 * time.Millisecond,
+		check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+			if evidence := evidenceEntries(t, run.log.text.String()); len(lines) > 0 || len(evidence) > 0 {
+				t.Errorf("%s: a transaction of 2 s logged %+v and the evidence records %+v", run.way.name, lines, evidence)
+			}
+		}})
+}
+
+// evidenceEntries is each evidence record (longtx.EvidenceMessage) of text, a test's log, as
+// longtx.Each reads it.
+func evidenceEntries(t *testing.T, text string) []longtx.Entry {
+	t.Helper()
+	var entries []longtx.Entry
+	if err := longtx.Each(strings.NewReader(text), testSource, func(entry longtx.Entry) {
+		if entry.Message == longtx.EvidenceMessage {
+			entries = append(entries, entry)
+		}
+	}); err != nil {
+		t.Fatalf("read the log: %v", err)
+	}
+	return entries
+}
+
+// evidenceFaults is how entry, an evidence record, falls short of one of a transaction proven open
+// at least threshold: its tx the identity its pid, backend start and virtual transaction id make
+// (longtx.TxID), its age_ms at least threshold, its threshold_ms threshold, and its
+// initiating_path starting with its path's first frame, by name.
+func evidenceFaults(entry longtx.Entry, threshold time.Duration) []string {
+	attributes := entry.Attributes
+	var faults []string
+	pid, pidErr := strconv.Atoi(attributes[longtx.PIDKey])
+	started, startErr := time.Parse(time.RFC3339Nano, attributes[longtx.BackendStartKey])
+	if vxid := attributes[longtx.VXIDKey]; pidErr != nil || startErr != nil || vxid == "" || attributes[longtx.TxKey] != longtx.TxID(pid, started, vxid) {
+		faults = append(faults, fmt.Sprintf("tx %q is not the identity of pid %q, backend_start %q and vxid %q",
+			attributes[longtx.TxKey], attributes[longtx.PIDKey], attributes[longtx.BackendStartKey], vxid))
+	}
+	if age, err := strconv.ParseInt(attributes[longtx.AgeKey], 10, 64); err != nil || age < threshold.Milliseconds() {
+		faults = append(faults, fmt.Sprintf("age_ms %q, want at least %d", attributes[longtx.AgeKey], threshold.Milliseconds()))
+	}
+	if want := strconv.FormatInt(threshold.Milliseconds(), 10); attributes[evidenceThresholdKey] != want {
+		faults = append(faults, fmt.Sprintf("threshold_ms %q, want %s", attributes[evidenceThresholdKey], want))
+	}
+	if opener, _, _ := strings.Cut(attributes[longtx.PathKey], " "); opener == "" || !strings.HasPrefix(attributes[initiatingPathKey], opener) {
+		faults = append(faults, fmt.Sprintf("initiating_path %q does not start with the first frame of path %q", attributes[initiatingPathKey], attributes[longtx.PathKey]))
+	}
+	return faults
+}
+
+// openTransactions is the identity (longtx.TxID) of each transaction of database open at least
+// older, read in one statement on a connection of the test's own, which no watch follows: the
+// backend's pid and start and the virtual transaction id of the transaction's own lock, as the
+// fixtures read them from inside a transaction (fixtureIdentityItems).
+func openTransactions(t *testing.T, database string, older time.Duration) map[string]bool {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect to the test's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	rows, err := conn.Query(ctx, `select a.pid, (extract(epoch from a.backend_start) * 1000000)::bigint, l.virtualxid
+		from pg_stat_activity a join pg_locks l
+		  on l.pid = a.pid and l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' and l.granted
+		where a.datname = current_database() and a.pid <> pg_backend_pid()
+		  and a.xact_start <= clock_timestamp() - $1::float8 * interval '1 second'`, older.Seconds())
+	if err != nil {
+		t.Fatalf("read the open transactions: %v", err)
+	}
+	open := map[string]bool{}
+	var pid int32
+	var started int64
+	var vxid string
+	if _, err := pgx.ForEachRow(rows, []any{&pid, &started, &vxid}, func() error {
+		open[longtx.TxID(int(pid), time.UnixMicro(started), vxid)] = true
+		return nil
+	}); err != nil {
+		t.Fatalf("read the open transactions: %v", err)
+	}
+	return open
 }
 
 // A transaction still open 6.2 s after it opened has its line in the log then, before it ends

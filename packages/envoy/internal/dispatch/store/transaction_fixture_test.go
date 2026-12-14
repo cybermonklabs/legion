@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -114,6 +115,71 @@ func TestATransactionFixtureNamesItsWayAndTheTransactionItRan(t *testing.T) {
 	t.Cleanup(plain.Pool.Close)
 	if _, err := plain.Pool.RunTransactionFixture(ctx, TransactionFixture{Way: "pool-begin", Hold: time.Second}); err == nil {
 		t.Error("Open's store ran a transaction fixture, which only a serving process's store runs")
+	}
+}
+
+// With the evidence threshold at 2.5 s, a transaction fixture held 3 s has one evidence record,
+// under the identity the fixture read from inside its transaction: its tx, pid, backend_start and
+// vxid are the fixture's, its path and its initiating_path name the fixture's own function first,
+// and the transaction log's reader reads nothing of it.
+func TestAFixtureHeldPastTheEvidenceThresholdHasItsEvidenceUnderTheIdentityItRead(t *testing.T) {
+	t.Parallel()
+	const threshold = 2500 * time.Millisecond
+	store, log := openWatched(t, watchedDatabase(t), false, WithTransactionEvidenceAfter(threshold))
+	ctx := context.Background()
+	functions := map[string]string{"pool-begin": "fixtureBeginOnPool", "query": "fixtureQueryAlone", "room-appends": "fixtureQueueBeginOnRoomAppends"}
+	results := map[string]TransactionFixtureResult{}
+	var mu sync.Mutex
+	var ran sync.WaitGroup
+	for way := range functions {
+		ran.Go(func() {
+			result, err := store.Pool.RunTransactionFixture(ctx, TransactionFixture{Way: way, Hold: 3 * time.Second})
+			if err != nil {
+				t.Errorf("%s: %v", way, err)
+			}
+			mu.Lock()
+			results[way] = result
+			mu.Unlock()
+		})
+	}
+	ran.Wait()
+	if lines := readLines(t, log.text.String(), time.Time{}, endOfTime); len(lines) > 0 {
+		t.Errorf("fixtures of 3 s logged %+v", lines)
+	}
+	evidence := evidenceEntries(t, log.text.String())
+	if len(evidence) != len(functions) {
+		t.Errorf("%d evidence records %+v, want one for each of the %d fixtures", len(evidence), evidence, len(functions))
+	}
+	for way, function := range functions {
+		result := results[way]
+		if len(result.Transactions) != 1 {
+			t.Errorf("%s answered %+v, want one transaction's identity", way, result)
+			continue
+		}
+		identity := result.Transactions[0]
+		var named []longtx.Entry
+		for _, entry := range evidence {
+			if entry.Attributes[longtx.TxKey] == identity.Tx {
+				named = append(named, entry)
+			}
+		}
+		if len(named) != 1 {
+			t.Errorf("%s: the evidence records name its transaction %s in %+v, want one", way, identity.Tx, named)
+			continue
+		}
+		attributes := named[0].Attributes
+		started, err := time.Parse(time.RFC3339Nano, attributes[longtx.BackendStartKey])
+		if attributes[longtx.PIDKey] != strconv.Itoa(identity.PID) || err != nil || !started.Equal(identity.BackendStart) || attributes[longtx.VXIDKey] != identity.VXID {
+			t.Errorf("%s: the evidence record names pid %s, backend_start %s and vxid %s, want the fixture's %d, %s and %s", way,
+				attributes[longtx.PIDKey], attributes[longtx.BackendStartKey], attributes[longtx.VXIDKey], identity.PID, stamp(identity.BackendStart), identity.VXID)
+		}
+		if !strings.HasPrefix(attributes[longtx.PathKey], "dispatch/store."+function+" transaction_fixture.go:") ||
+			!strings.HasPrefix(attributes[initiatingPathKey], "dispatch/store."+function+" < ") {
+			t.Errorf("%s: path %q and initiating_path %q, want each to start with %s", way, attributes[longtx.PathKey], attributes[initiatingPathKey], function)
+		}
+		for _, fault := range evidenceFaults(named[0], threshold) {
+			t.Errorf("%s: %s", way, fault)
+		}
 	}
 }
 

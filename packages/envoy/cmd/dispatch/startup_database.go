@@ -29,8 +29,10 @@ import (
 // It applies any test-only pool options boot carries: DISPATCH_TEST_POOL_BUDGET
 // (store.WithPoolBudget), whose scaled pool sizes (store.PoolSizes) it logs so a test can read
 // them, and DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it passes no
-// options and keeps production's pool sizes and DATABASE_URL's idle time and health-check period,
-// else pgxpool's 30m and 1m.
+// pool options and keeps production's pool sizes and DATABASE_URL's idle time and health-check
+// period, else pgxpool's 30m and 1m. DISPATCH_TRANSACTION_EVIDENCE_AFTER, which needs no test
+// hooks, passes store.WithTransactionEvidenceAfter, and once the store has opened one line names
+// its threshold, so a measured run reads that the setting took effect.
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
 	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
@@ -38,6 +40,9 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	}
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
+	}
+	if boot.TransactionEvidenceAfter > 0 {
+		opts = append(opts, store.WithTransactionEvidenceAfter(boot.TransactionEvidenceAfter))
 	}
 	database, err := store.OpenServer(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
@@ -49,8 +54,15 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
+	if boot.TransactionEvidenceAfter > 0 {
+		slog.Info(transactionEvidenceMessage, "threshold_ms", boot.TransactionEvidenceAfter.Milliseconds())
+	}
 	return database, nil
 }
+
+// transactionEvidenceMessage is the line a serving process logs once its store has opened with
+// DISPATCH_TRANSACTION_EVIDENCE_AFTER set, naming the threshold in whole milliseconds.
+const transactionEvidenceMessage = "dispatch: transaction evidence threshold"
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg

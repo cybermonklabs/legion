@@ -691,6 +691,187 @@ func TestAnEndBetweenTheThresholdLooksRemainsUnresolved(t *testing.T) {
 	})
 }
 
+// scriptedBackend is a read of backend 7 elapsed after its candidate opened: the view it answers,
+// of the backend that started at started, its transaction 3/9 begun as the candidate opened at
+// epoch where it holds one, or the error it fails with.
+type scriptedBackend func(elapsed time.Duration, started, epoch time.Time) (backendView, error)
+
+// scriptedResult is what scriptedRun saw: the log's text, the moment of each read after the
+// candidate opened, the backend's start, and the watch's counts at the end, of coverage records,
+// incomplete candidates and unresolved ones.
+type scriptedResult struct {
+	text                             string
+	reads                            []time.Duration
+	started                          time.Time
+	failures, incomplete, unresolved int64
+}
+
+// scriptedRun watches one candidate of backend 7 with the evidence threshold at evidenceAfter,
+// zero for none, in a bubble whose clock only the test moves: its observer runs, each read
+// answered by script at once, the database's clock the client's, and the candidate ends with its
+// ReadyForQuery ends after it opened. multi marks its message as one of several statements.
+func scriptedRun(t *testing.T, evidenceAfter time.Duration, multi bool, ends time.Duration, script scriptedBackend) scriptedResult {
+	t.Helper()
+	var result scriptedResult
+	synctest.Test(t, func(t *testing.T) {
+		text := &logtest.Buffer{}
+		watch := newTransactionWatch(slog.New(slog.NewTextHandler(text, nil)), 0)
+		watch.process = "scripted"
+		watch.evidenceAfter = evidenceAfter
+		started, epoch := time.Now().Add(-time.Hour), time.Now()
+		var mu sync.Mutex
+		watch.observer.readBackends = func(_ context.Context, pids []int32) (map[uint32]backendView, error) {
+			if len(pids) == 0 {
+				return nil, nil
+			}
+			elapsed := time.Since(epoch)
+			mu.Lock()
+			result.reads = append(result.reads, elapsed)
+			mu.Unlock()
+			view, err := script(elapsed, started, epoch)
+			if err != nil {
+				return nil, err
+			}
+			view.pid = 7
+			return map[uint32]backendView{7: view}, nil
+		}
+		watch.observer.start(nil)
+		conn := scriptedCandidate(watch, multi)
+		time.Sleep(ends)
+		conn.ready('I', time.Now())
+		watch.observer.stop()
+		result.text, result.started = text.String(), started
+		result.failures, result.incomplete, result.unresolved = watch.observer.failures.Load(), watch.incomplete.Load(), watch.unresolved.Load()
+	})
+	return result
+}
+
+// scriptedCandidate opens a candidate on a watched connection of pid 7 on watch, its message one
+// of several statements where multi is set, as lookCandidate opens one: from a frame of its own, so
+// the candidate's path names the frame that called it.
+func scriptedCandidate(watch *transactionWatch, multi bool) *watchedConn {
+	conn := &watchedConn{watch: watch, pid: 7}
+	conn.multi.Store(multi)
+	conn.begin()
+	return conn
+}
+
+// openUntil is a backend whose transaction is open until end and gone after it.
+func openUntil(end time.Duration) scriptedBackend {
+	return func(elapsed time.Duration, started, epoch time.Time) (backendView, error) {
+		if elapsed < end {
+			return openView(started, epoch, "3/9", epoch.Add(elapsed)), nil
+		}
+		return goneView(started, epoch.Add(elapsed)), nil
+	}
+}
+
+// transactionLogText is text less its evidence records: what the transaction log writes.
+func transactionLogText(text string) string {
+	lines := strings.SplitAfter(text, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool {
+		return strings.Contains(line, `msg="`+longtx.EvidenceMessage+`"`)
+	}), "")
+}
+
+// The evidence threshold changes nothing of the transaction log: each candidate below, watched
+// once with no threshold and once with it at 2.5 s, writes the same transaction log, byte for
+// byte, and ends with the same counts of coverage records, incomplete candidates and unresolved
+// ones, while with the threshold it has one evidence record of 3/9, proven open at least 2.5 s. A
+// transaction of 6 s gets its long-transaction record, its end, and its evidence; one of 3 s its
+// evidence alone; evidence looks that fail, or that find the backend's transaction changing, from
+// 2 s to 3 s write no coverage record and count nothing incomplete, and the look after them
+// writes the evidence; and a transaction of a message of several statements, whose start only
+// its first read bounds, gets its evidence from the candidate's own read at 4.95 s, and ends
+// unresolved either way. Where every read answers, the threshold adds exactly the two evidence
+// looks: at 2.45 s, and 1 ms past the moment the age it proved there reaches 2.5 s. It runs in
+// bubbles whose clock only the test moves, each read answered by a script.
+func TestTheEvidenceThresholdLeavesTheTransactionLogAsItIs(t *testing.T) {
+	t.Parallel()
+	const threshold = 2500 * time.Millisecond
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	failing := func(elapsed time.Duration, started, epoch time.Time) (backendView, error) {
+		if elapsed >= 2*time.Second && elapsed < ms(3100) {
+			return backendView{}, errors.New("the scripted read fails")
+		}
+		return openUntil(6*time.Second)(elapsed, started, epoch)
+	}
+	changing := func(elapsed time.Duration, started, epoch time.Time) (backendView, error) {
+		if elapsed >= 2*time.Second && elapsed < 3*time.Second {
+			return unsettledView(started, epoch.Add(elapsed)), nil
+		}
+		return openUntil(6*time.Second)(elapsed, started, epoch)
+	}
+	for _, row := range []struct {
+		name   string
+		multi  bool
+		ends   time.Duration
+		script scriptedBackend
+		// looks is the evidence looks the threshold adds, where every read answers.
+		looks []time.Duration
+	}{
+		{name: "a transaction of 6 s", ends: 6 * time.Second, script: openUntil(6 * time.Second), looks: []time.Duration{ms(2450), ms(2501)}},
+		{name: "a transaction of 3 s", ends: 3 * time.Second, script: openUntil(3 * time.Second), looks: []time.Duration{ms(2450), ms(2501)}},
+		{name: "evidence looks that fail from 2 s to 3.1 s", ends: 6 * time.Second, script: failing},
+		{name: "evidence looks that find the transaction changing from 2 s to 3 s", ends: 6 * time.Second, script: changing},
+		{name: "a transaction of a message of several statements", multi: true, ends: 6 * time.Second, script: openUntil(6 * time.Second)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			off := scriptedRun(t, 0, row.multi, row.ends, row.script)
+			on := scriptedRun(t, threshold, row.multi, row.ends, row.script)
+			if got, want := transactionLogText(on.text), off.text; got != want {
+				t.Errorf("with the threshold the transaction log reads\n%s\nwant, as without it,\n%s", got, want)
+			}
+			if on.failures != off.failures || on.incomplete != off.incomplete || on.unresolved != off.unresolved {
+				t.Errorf("with the threshold %d coverage records, %d incomplete, %d unresolved; without it %d, %d, %d",
+					on.failures, on.incomplete, on.unresolved, off.failures, off.incomplete, off.unresolved)
+			}
+			if evidence := evidenceEntries(t, off.text); len(evidence) > 0 {
+				t.Errorf("with no threshold the evidence records %+v", evidence)
+			}
+			evidence := evidenceEntries(t, on.text)
+			if len(evidence) != 1 || evidence[0].Attributes[longtx.TxKey] != longtx.TxID(7, on.started, "3/9") {
+				t.Fatalf("with the threshold the evidence records %+v, want one of %s", evidence, longtx.TxID(7, on.started, "3/9"))
+			}
+			reportFaults(t, evidenceFaults(evidence[0], threshold))
+			if row.looks != nil {
+				if want := slices.Sorted(slices.Values(append(slices.Clone(off.reads), row.looks...))); !slices.Equal(on.reads, want) {
+					t.Errorf("with the threshold the reads came at %v, want %v: those without it, %v, and the evidence looks %v", on.reads, want, off.reads, row.looks)
+				}
+			}
+		})
+	}
+}
+
+// A transaction that ends before an evidence look proves it open 2.5 s has no evidence record,
+// with the evidence threshold at 2.5 s: one the look at 2.45 s finds 2.45 s old and the look after
+// it finds gone at 2.501 s, its candidate open on until 3 s, and one whose ReadyForQuery comes at
+// 2.47 s, between the two looks. The control is the transaction the look at 2.501 s still finds
+// open: it has its record, and the no-record check fails on it. It runs in bubbles whose clock
+// only the test moves, each read answered by a script.
+func TestATransactionGoneBetweenTheEvidenceLooksHasNoEvidenceRecord(t *testing.T) {
+	t.Parallel()
+	const threshold = 2500 * time.Millisecond
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	none := func(result scriptedResult) []string {
+		if evidence := evidenceEntries(t, result.text); len(evidence) > 0 || result.text != "" {
+			return []string{fmt.Sprintf("want no record of a transaction gone before a look proved it 2.5 s old, got\n%s", result.text)}
+		}
+		return nil
+	}
+	gone := scriptedRun(t, threshold, false, 3*time.Second, openUntil(ms(2470)))
+	reportFaults(t, none(gone))
+	if want := []time.Duration{ms(2450), ms(2501)}; !slices.Equal(gone.reads, want) {
+		t.Errorf("the reads came at %v, want the evidence looks %v", gone.reads, want)
+	}
+	reportFaults(t, none(scriptedRun(t, threshold, false, ms(2470), openUntil(ms(2470)))))
+	open := scriptedRun(t, threshold, false, 3*time.Second, openUntil(ms(2520)))
+	if evidence := evidenceEntries(t, open.text); len(evidence) != 1 || evidence[0].Attributes[longtx.AgeKey] != "2501" {
+		t.Errorf("the transaction the look at 2.501 s found open: evidence records %+v, want one at age_ms 2501", evidence)
+	}
+	requireFails(t, "the no-record check of the transaction the look at 2.501 s found open", none(open))
+}
+
 // A retired candidate of the observer's own connection ends only once a read on a replacement
 // proves its old backend gone: the pid absent, or held by a backend of another start. The same
 // backend still there, idle or in a transaction, keeps the candidate open and counted incomplete,
@@ -1150,8 +1331,9 @@ func plainRole(t *testing.T, database string) (string, string) {
 // A serving process's store writes its lifecycle records: one when its observer starts, one each
 // interval, each naming the moment of the one before it, and one when it stops. With only short
 // transactions run, the reading program finds the whole time covered, no record of a transaction
-// and no coverage record, and passes it. A connection held open with a transaction past the pool's
-// close leaves the stop record counting it, which the reading program does not pass.
+// and no coverage record, and passes it; with no evidence threshold set, the log holds no evidence
+// record either. A connection held open with a transaction past the pool's close leaves the stop
+// record counting it, which the reading program does not pass.
 func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	t.Parallel()
 	database := watchedDatabase(t)
@@ -1197,6 +1379,9 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 			t.Errorf("record %d covers from %s, want the time of the record before it, %s", i, lines[i].From, lines[i-1].Time)
 		}
 	}
+	if evidence := evidenceEntries(t, text.String()); len(evidence) > 0 {
+		t.Errorf("with no evidence threshold set, the store logged the evidence records %+v", evidence)
+	}
 
 	held, err := openWith(context.Background(), database, nil, newTransactionWatch(logger, 200*time.Millisecond))
 	if err != nil {
@@ -1226,16 +1411,19 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 }
 
 // Open is the store of the seed and of the operator commands that write nothing: no watch
-// follows it and it opens no observer.
+// follows it and it opens no observer, given the evidence threshold or not.
 func TestOpenFollowsNoTransactionAndOpensNoObserver(t *testing.T) {
 	t.Parallel()
-	opened, err := Open(context.Background(), watchedDatabase(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(opened.Pool.Close)
-	if opened.Pool.watch != nil || opened.Pool.observer != nil || holdsWatch(opened.Pool.Config().ConnConfig.Tracer) {
-		t.Errorf("Open's store: watch %v, observer pool %v, tracer watched %t; want none", opened.Pool.watch, opened.Pool.observer, holdsWatch(opened.Pool.Config().ConnConfig.Tracer))
+	database := watchedDatabase(t)
+	for _, opts := range [][]OpenOption{nil, {WithTransactionEvidenceAfter(2500 * time.Millisecond)}} {
+		opened, err := Open(context.Background(), database, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(opened.Pool.Close)
+		if opened.Pool.watch != nil || opened.Pool.observer != nil || holdsWatch(opened.Pool.Config().ConnConfig.Tracer) {
+			t.Errorf("Open's store with %d options: watch %v, observer pool %v, tracer watched %t; want none", len(opts), opened.Pool.watch, opened.Pool.observer, holdsWatch(opened.Pool.Config().ConnConfig.Tracer))
+		}
 	}
 }
 

@@ -96,6 +96,9 @@ type transactionObserver struct {
 	pool    *pgxpool.Pool
 	started bool
 	stopped bool
+	// evidence is each connection whose candidate asks for an evidence look
+	// (watchedConn.fireEvidence), read in the same reads as queue.
+	evidence []*watchedConn
 	// last is the time of the latest lifecycle record.
 	last time.Time
 
@@ -132,12 +135,22 @@ func (o *transactionObserver) start(pool *pgxpool.Pool) {
 // request queues a read of c's backend, and answers false once the observer has stopped. A
 // request made before start waits for it.
 func (o *transactionObserver) request(c *watchedConn) bool {
+	return o.enqueue(&o.queue, c)
+}
+
+// requestEvidence queues an evidence look at c's backend as request queues a read, in the same
+// reads.
+func (o *transactionObserver) requestEvidence(c *watchedConn) bool {
+	return o.enqueue(&o.evidence, c)
+}
+
+func (o *transactionObserver) enqueue(queue *[]*watchedConn, c *watchedConn) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped {
 		return false
 	}
-	o.queue = append(o.queue, c)
+	*queue = append(*queue, c)
 	select {
 	case o.wake <- struct{}{}:
 	default:
@@ -194,20 +207,24 @@ func (o *transactionObserver) run() {
 			armed = nil
 		}
 		o.mu.Lock()
-		batch := o.queue
-		o.queue = nil
+		batch, evidence := o.queue, o.evidence
+		o.queue, o.evidence = nil, nil
 		o.mu.Unlock()
-		if len(batch) > 0 {
+		if len(batch) > 0 || len(evidence) > 0 {
 			started = time.Now()
-			o.observe(batch)
+			o.observe(batch, evidence)
 		}
 	}
 }
 
-// observe reads the backends of batch once and hands each its view.
-func (o *transactionObserver) observe(batch []*watchedConn) {
-	pids := make([]int32, 0, len(batch))
+// observe reads the backends of batch and of evidence once, and hands each in batch its view and
+// each in evidence its evidence look's.
+func (o *transactionObserver) observe(batch, evidence []*watchedConn) {
+	pids := make([]int32, 0, len(batch)+len(evidence))
 	for _, c := range batch {
+		pids = append(pids, int32(c.pid))
+	}
+	for _, c := range evidence {
 		pids = append(pids, int32(c.pid))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), observerReadTimeout)
@@ -218,6 +235,9 @@ func (o *transactionObserver) observe(batch []*watchedConn) {
 	o.observations.Add(1)
 	for _, c := range batch {
 		c.observed(views[c.pid], sent, answered, err)
+	}
+	for _, c := range evidence {
+		c.evidenceObserved(views[c.pid], sent, answered, err)
 	}
 }
 
@@ -344,8 +364,9 @@ func (o *transactionObserver) lifecycle(message string, attrs ...slog.Attr) {
 }
 
 // stop ends the observer once every connection it watches has closed, as Pool.Close calls it:
-// each read still queued is a coverage record, and the stop record counts the candidates left
-// unclassified. It closes no pool: Pool.Close closes the observer's after it.
+// each read still queued is a coverage record, each evidence look still queued is dropped with
+// no record, and the stop record counts the candidates left unclassified. It closes no pool:
+// Pool.Close closes the observer's after it.
 func (o *transactionObserver) stop() {
 	o.mu.Lock()
 	if o.stopped {
@@ -354,7 +375,7 @@ func (o *transactionObserver) stop() {
 	}
 	o.stopped = true
 	queued := o.queue
-	o.queue = nil
+	o.queue, o.evidence = nil, nil
 	started := o.started
 	o.mu.Unlock()
 	if started {
