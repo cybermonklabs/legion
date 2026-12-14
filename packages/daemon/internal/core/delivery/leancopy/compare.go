@@ -18,8 +18,8 @@ type Difference struct {
 	Index int
 	Event delivery.Event
 	// Field is "state" or "effects".
-	Field     string
-	Go, Lean  any
+	Field    string
+	Go, Lean any
 }
 
 func (d *Difference) Error() string {

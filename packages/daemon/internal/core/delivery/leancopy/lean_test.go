@@ -30,9 +30,11 @@ var witnesses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Deliver
 	"Delivery.Witness.otherBusy_reached", "Delivery.Witness.otherBusy_sends", "Delivery.Witness.otherBusy_ready",
 }}
 
-func TestLean_otherBusy_reached(t *testing.T) { witnesses.Check(t, "Delivery.Witness.otherBusy_reached") }
-func TestLean_otherBusy_sends(t *testing.T)   { witnesses.Check(t, "Delivery.Witness.otherBusy_sends") }
-func TestLean_otherBusy_ready(t *testing.T)   { witnesses.Check(t, "Delivery.Witness.otherBusy_ready") }
+func TestLean_otherBusy_reached(t *testing.T) {
+	witnesses.Check(t, "Delivery.Witness.otherBusy_reached")
+}
+func TestLean_otherBusy_sends(t *testing.T) { witnesses.Check(t, "Delivery.Witness.otherBusy_sends") }
+func TestLean_otherBusy_ready(t *testing.T) { witnesses.Check(t, "Delivery.Witness.otherBusy_ready") }
 
 // The rule fault of L14 (adoptionHeld put back) refutes the theorem on the witness sequence, and the
 // unchanged copy sends on the same sequence in the same build.
@@ -54,15 +56,19 @@ var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Delivery.C5Pro
 	"Delivery.delivery_carried_only_at_show", "Delivery.delivery_work_point_keeps",
 }}
 
-func TestLean_delivery_opens_shaped(t *testing.T)    { c5.Check(t, "Delivery.delivery_opens_shaped") }
-func TestLean_delivery_close_at_outcome(t *testing.T) { c5.Check(t, "Delivery.delivery_close_at_outcome") }
+func TestLean_delivery_opens_shaped(t *testing.T) { c5.Check(t, "Delivery.delivery_opens_shaped") }
+func TestLean_delivery_close_at_outcome(t *testing.T) {
+	c5.Check(t, "Delivery.delivery_close_at_outcome")
+}
 func TestLean_delivery_moot_at_withdrawing(t *testing.T) {
 	c5.Check(t, "Delivery.delivery_moot_at_withdrawing")
 }
 func TestLean_delivery_carried_only_at_show(t *testing.T) {
 	c5.Check(t, "Delivery.delivery_carried_only_at_show")
 }
-func TestLean_delivery_work_point_keeps(t *testing.T) { c5.Check(t, "Delivery.delivery_work_point_keeps") }
+func TestLean_delivery_work_point_keeps(t *testing.T) {
+	c5.Check(t, "Delivery.delivery_work_point_keeps")
+}
 
 // c5Fault is a planted fault of a C5 theorem: its refutation, and the unchanged copy's case at the
 // same event, in the same module.
