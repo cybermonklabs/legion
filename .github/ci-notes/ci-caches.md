@@ -191,10 +191,12 @@ says) and builds from nothing.
 ## What the go-daemon fill builds on each leg
 
 go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go,
-step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
-ubuntu-24.04-arm and the other three on ubuntu-24.04, and the key carries the runner's
-architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
-test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
+step-models-chain and pi-legion set Go up from it, and so do the legs of
+ci-job-lean-cores.yaml, which ci.yaml's lean-cores calls. One leg per runner, because typecheck
+and the lean-cores legs run on ubuntu-24.04-arm and the other three on ubuntu-24.04, and the key
+carries the runner's architecture. Each leg builds what its runner's readers build: typecheck's
+vet on both, and the test and race builds on the x86_64 leg alone, since no job that reads the
+arm64 entry runs them.
 Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
@@ -203,6 +205,13 @@ makes (.github/workflows/ci-job-typecheck.yaml), so both legs run it. typecheck'
 one build left out: its darwin objects, about 1.65 GB of build cache on a devbox, would ride in an
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).
+
+A lean-cores leg restores the arm64 entry and saves nothing. Its `go test` of a core's packages
+reuses the objects the vet build compiled of the packages they import. In an empty build cache,
+`go test -c` of internal/core/leancodec compiled four packages of the module; in another empty
+one, after `go vet -tags e2e ./internal/core/...`, it compiled leancodec's own test build alone
+(a devbox, 2026-12-14). The leg still compiles each package under test, the packages its
+`leancopy` tag or its cgo flags change, the standard library the test runner links, and the link.
 
 The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`)
 and the race build of five packages, whose objects are cache entries of their own. Those five are
@@ -893,15 +902,22 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
-formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
-model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+Three readers restore the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
+formal-models calls, ci-results.yaml's job formal-models, where a program check names a Lean
+model, and both jobs of ci-job-lean-cores.yaml, which ci.yaml's lean-cores calls. The first two
+hash the airlock's `lean-toolchain`, and lean-cores hashes the daemon cores'
+(packages/daemon/internal/core/lean/lean-toolchain), and ci-caches.yaml's elan job fills both keys.
+hashFiles hashes a file's bytes, not its path, so while the two pins name one toolchain the two
+keys are one entry: the elan job's lookup of the cores' key, after the airlock's save, finds it.
+If a second model needs another Lean toolchain, add its key to both formal-models restores and to
+the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
-`lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
+`lake build` (`lake --version` for the cores, whose build is the job's) downloads the named
+toolchain into it on a miss, which is the whole of what is saved.
+The elan job runs on ubuntu-24.04-arm, the runner every reader uses at every depth.
+lean-cores installs the toolchain in a step of its own before its checks, so a miss costs the
+download outside the entry's limit.
 
 ## The two fuzz corpus families
 
