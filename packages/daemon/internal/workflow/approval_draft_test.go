@@ -37,23 +37,35 @@ func seedApproval(t *testing.T, pool *pgxpool.Pool, key string, step record.Desi
 }
 
 // A new draft of the root's spec, and a person's changes request on that draft, arrive while the
-// tree works: one task implements and one stands at its merge with its pull request queued. The
-// approved version stands (R37: a draft replaces no approved version), so nothing moves: both tasks
-// stay where they stand, no worker is suspended or told anything, no merge-queue removal or design
-// news is queued, and only the root's architect hears the changes request.
+// tree works: the root's task implements, and its child's task stands at its merge with its pull
+// request queued. The approved version stands (R37: a draft replaces no approved version), so
+// nothing moves: both tasks stay where they stand, no worker is suspended or told anything, no
+// merge-queue removal or design news is queued, and only the root's architect hears the changes
+// request.
 func TestARootSpecDraftDuringWorkStopsNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := approvalEngine([]record.DesignStep{record.DesignStepSpec})
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning,
-			place: record.TaskPlace{Kind: record.PlaceMerge}})
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)})
+	// A plan has one task that merges (plan.Supported refuses a second task no task needs), and
+	// that task reaches its merge only after every task it needs is done, so the merge beside the
+	// root's implementation is a child's.
+	child := stepChildOn(t, pool, "LEGION-209", phase.Merging, func() {
+		seedTasks(t, pool, "LEGION-209", 3, planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
+			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+	})
+	seedChildPR(t, pool, record.PullRequestOpen)
 	const spec = "spec-208"
 	seedApproval(t, pool, root.Key, record.DesignStepSpec, spec, 3)
-	before := tasksOf(t, pool, engine, root.Key)
-	outboxBefore := outboxRowsOf(t, pool, root.Key)
+	keys := []string{root.Key, child.Key}
+	before := map[string]map[string]record.PlanTask{}
+	outboxBefore := map[string]int{}
+	for _, key := range keys {
+		before[key] = tasksOf(t, pool, engine, key)
+		outboxBefore[key] = outboxRowsOf(t, pool, key)
+	}
 
 	applyMirrored(t, pool, engine, "spec-version-4", intake.DispatchArtifact{
 		Key: root.Key, ArtifactID: spec, Kind: intake.DispatchArtifactVersion, Version: 4, Mark: record.EventMark{Seq: 6}})
@@ -61,28 +73,37 @@ func TestARootSpecDraftDuringWorkStopsNothing(t *testing.T) {
 		Key: root.Key, ArtifactID: spec, Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "tighten R2",
 		Mark: record.EventMark{Seq: 7}, Actor: approvalReviewer})
 
-	if after := tasksOf(t, pool, engine, root.Key); !maps.EqualFunc(before, after, sameTaskStanding) {
-		t.Fatalf("the tasks after a draft and its changes request = %+v, want them where they stood: %+v", after, before)
-	}
-	if got := phaseOf(t, pool, root.Key); got != phase.Implementing {
-		t.Fatalf("the root = %s after a draft, want implementing", got)
-	}
-	for _, op := range []string{"suspend", "start", "resume"} {
-		if rows := superviseRowsOf(t, pool, root.Key, op); len(rows) != 0 {
-			t.Fatalf("a draft wrote the %s rows %+v, want none", op, rows)
+	for _, key := range keys {
+		if after := tasksOf(t, pool, engine, key); !maps.EqualFunc(before[key], after, sameTaskStanding) {
+			t.Fatalf("the tasks of %s after a draft and its changes request = %+v, want them where they stood: %+v", key, after, before[key])
 		}
 	}
-	for _, kind := range []record.OutboxKind{record.OutboxKindMergeQueueRemoval, record.OutboxKindDesignChanges, record.OutboxKindApprovalSeed} {
-		if rows := issueOutboxOf(t, pool, root.Key, string(kind)); len(rows) != 0 {
-			t.Fatalf("a draft queued %d %s rows, want none", len(rows), kind)
+	for key, want := range map[string]phase.Phase{root.Key: phase.Implementing, child.Key: phase.Merging} {
+		if got := phaseOf(t, pool, key); got != want {
+			t.Fatalf("%s = %s after a draft, want %s", key, got, want)
+		}
+	}
+	for _, key := range keys {
+		for _, op := range []string{"suspend", "start", "resume"} {
+			if rows := superviseRowsOf(t, pool, key, op); len(rows) != 0 {
+				t.Fatalf("a draft wrote the %s rows %+v of %s, want none", op, rows, key)
+			}
+		}
+		for _, kind := range []record.OutboxKind{record.OutboxKindMergeQueueRemoval, record.OutboxKindDesignChanges, record.OutboxKindApprovalSeed} {
+			if rows := issueOutboxOf(t, pool, key, string(kind)); len(rows) != 0 {
+				t.Fatalf("a draft queued %d %s rows of %s, want none", len(rows), kind, key)
+			}
 		}
 	}
 	changes := noticesOf(t, pool, root.Key, "design-changes-requested")
 	if len(changes) != 1 || changes[0].Role != claim.RoleArchitect {
 		t.Fatalf("the changes-request notices = %+v, want one, to the root's architect", changes)
 	}
-	if rows := outboxRowsOf(t, pool, root.Key); rows != outboxBefore+1 {
-		t.Fatalf("the outbox holds %d rows of the root after the draft, want the %d it held and the architect's notice", rows, outboxBefore)
+	if rows := outboxRowsOf(t, pool, root.Key); rows != outboxBefore[root.Key]+1 {
+		t.Fatalf("the outbox holds %d rows of the root after the draft, want the %d it held and the architect's notice", rows, outboxBefore[root.Key])
+	}
+	if rows := outboxRowsOf(t, pool, child.Key); rows != outboxBefore[child.Key] {
+		t.Fatalf("the outbox holds %d rows of %s after the draft, want the %d it held", rows, child.Key, outboxBefore[child.Key])
 	}
 	approvals := approvalsOf(t, pool, root.Key)
 	if got := approvals[record.DesignStepSpec]; got.ApprovedVersion == nil || *got.ApprovedVersion != 3 {
