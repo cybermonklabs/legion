@@ -10,7 +10,7 @@
 # pod.
 #
 #   OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>]
-#     [LAYOUTS=desktop,intermediate,phone] [SEED=production|small]
+#     [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1]
 #     [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
 #   OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
 #     bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
@@ -19,7 +19,10 @@
 # Dispatch processes of its own, with the stack's output in $OUT/server.log, and write
 # $OUT/report.md and $OUT/report.json. Exit 0 when every gate passed, 1 when a gate or the spec
 # failed, 2 when the build failed, 3 when no gate failed but a percentile gate was not decided (the
-# small seed, or fewer presses than the check counts), which is never a pass.
+# small seed, or fewer presses than the check counts), which is never a pass. PG_DIAG=1 also keeps
+# the stack's Postgres log, with its lock waits, its statements of 100 ms or more, its autovacuums
+# and its checkpoints, and its activity sampled every 20 ms, in $OUT/postgres
+# (DISPATCH_E2E_PG_DIAG, e2e/harness-postgres.ts), whatever the run's outcome; no gate reads them.
 #
 # production runs the reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments after `--`,
 # as packages/dispatch/README.md ("Expert-path timing report") runs it, keeps its record in
@@ -73,6 +76,9 @@ export DISPATCH_E2E_PROCESSES=2
 export INBOX_OPEN_PRESS_OUT="$out" INBOX_OPEN_PRESS_MODE="$mode"
 export INBOX_OPEN_PRESS_SAMPLES="${SAMPLES:-20}" INBOX_OPEN_PRESS_SEED="${SEED:-production}"
 export INBOX_OPEN_PRESS_KINDS="${KINDS:-}" INBOX_OPEN_PRESS_LAYOUTS="${LAYOUTS:-}"
+if [[ "${PG_DIAG:-}" == 1 ]]; then
+  export DISPATCH_E2E_PG_DIAG="$out/postgres"
+fi
 # One worker: the stack's own output, its access log among it, goes to this process's stderr.
 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
   --reporter=line e2e/inbox-open-press.multiprocess.e2e.ts >"$out/playwright.log" 2>"$out/server.log"
