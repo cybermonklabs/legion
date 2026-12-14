@@ -16,8 +16,9 @@ At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
    cases, marker-padding cases, new-item-marker cases, container-boundary cases, the separate
-   key-response rows at 20, 40 and 80 topics and the separate key-response rows on the 40-copy
-   alternating outline) against the checkout's own client: each must pass;
+   key-response rows at 20, 40 and 80 topics, the separate key-response rows on the 40-copy
+   alternating outline and the quoted-chain observation rows) against the checkout's own client:
+   each must pass;
 6. each control row of browser-controls.json against its control client: `expect` 0 must pass
    and 1 must fail, including the three timing observations with no latency limit.
 

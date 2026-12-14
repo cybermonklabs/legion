@@ -2225,16 +2225,9 @@ want(
   itemsOf(markdownOf("**Zed**", "keys")),
   ["1:Alpha", "1:Bravo", "1:**Zed**", "1:Charlie"]
 );
-want(
-  "9 one whole marked string is not substituted for character input",
-  markdownOf("**Zed**", "insert-text") === markdownOf("**Zed**", "keys"),
-  false
-);
-// The document itself loses the words, not only its Markdown: so the rule of the lost `Zed`
-// stays beside the document's own reading for `editor-defect` (section 10).
-want("9 one insertText of `**Zed**` leaves the document's new item empty", strongDocument, ["1:Alpha", "1:Bravo", "1:", "1:Charlie"]);
-want("9 a line break among keys is Enter: a new item", itemsOf(markdownOf("Zed\nMore", "keys")), ["1:Alpha", "1:Bravo", "1:Zed", "1:More", "1:Charlie"]);
-want("9 one insertText of the same words: one item", itemsOf(markdownOf("Zed\nMore", "insert-text")), ["1:Alpha", "1:Bravo", "1:Zed More", "1:Charlie"]);
+want("9 one insertText of `**Zed**` keeps the document's new words and strong mark", strongDocument, ["1:Alpha", "1:Bravo", "1:**Zed**", "1:Charlie"]);
+want("9 whole input cannot replace character input: Enter makes a new item", itemsOf(markdownOf("Zed\nMore", "keys")), ["1:Alpha", "1:Bravo", "1:Zed", "1:More", "1:Charlie"]);
+want("9 character input cannot replace whole input: the line break stays in one item", itemsOf(markdownOf("Zed\nMore", "insert-text")), ["1:Alpha", "1:Bravo", "1:Zed More", "1:Charlie"]);
 want(
   "9 a drop is the editor's paste, a composition its one insertText",
   WORD_SHAPES.filter(

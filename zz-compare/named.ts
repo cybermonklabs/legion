@@ -1398,8 +1398,8 @@ export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGE
  *  difference applies, right after the key or after typing: the textarea's items and blocks read
  *  as the editor's own document's (`editorItems`, `editorBlocks` of its document), and the stored
  *  Markdown reads otherwise; or, after typing, the textarea's items or blocks hold `Zed` and the
- *  stored Markdown holds no `Zed` at all, where the document lost the words too (one insertText
- *  or composition of `**Zed**` leaves the item empty). Counted apart; it does not fail the gate. */
+ *  stored Markdown holds no `Zed` at all, where the document lost only those typed words too.
+ *  Counted apart; it does not fail the gate. */
 export const EDITOR_DEFECT = "editor-defect";
 /** A key that changes nothing under R2 or R7 (spec v65/v66): one of the three modelled kinds in
  *  `Compared.noOp`, with the box taking the key and keeping its text and caret/selection.

@@ -1230,6 +1230,8 @@ for (const at of [10, 16, 17]) {
 
 type OutlineKey = "Enter" | "Tab";
 
+type QuotedInner = "- -" | "1. 1.";
+
 function outlineText(topics: number, salt: string): string {
   const lines: string[] = [];
   for (let i = 0; i < topics; i++) lines.push(`- Topic ${i}`, "  - ");
@@ -1238,7 +1240,7 @@ function outlineText(topics: number, salt: string): string {
 }
 
 interface OutlineWorkload {
-  readonly name: "topic" | "alternating";
+  readonly name: "topic" | "alternating" | `quoted ${QuotedInner}`;
   readonly text: (count: number, salt: string) => string;
   readonly lines: (count: number) => number;
 }
@@ -1251,6 +1253,13 @@ const alternatingOutline: OutlineWorkload = {
   text: (copies, salt) => ["- a", ...Array.from({ length: copies }, () => "  - - \n  b"), `- Last ${salt}`].join("\n"),
   lines: (copies) => copies * 2 + 2,
 };
+// Each copy puts a quoted line of empty markers under an empty `  - - ` chain, so a reader that
+// reads the whole text again for each such chain does work that grows with the copies.
+const quotedOutline = (inner: QuotedInner): OutlineWorkload => ({
+  name: `quoted ${inner}`,
+  text: (copies, salt) => ["- a", ...Array.from({ length: copies }, () => `  - - \n    > ${inner}\n  b`), `- Last ${salt}`].join("\n"),
+  lines: (copies) => copies * 3 + 2,
+});
 
 function outlineAfter(before: string, key: OutlineKey): string {
   if (key === "Enter") return before + "\n- ";
@@ -1271,8 +1280,8 @@ async function warmOutline(field: Locator, workload: OutlineWorkload) {
   }
 }
 
-async function measureOutlineKey(field: Locator, workload: OutlineWorkload, count: number, key: OutlineKey) {
-  const before = workload.text(count, key === "Enter" ? "a" : "b");
+async function measureOutlineKey(field: Locator, workload: OutlineWorkload, count: number, key: OutlineKey, salt = key === "Enter" ? "a" : "b") {
+  const before = workload.text(count, salt);
   const lines = before.split("\n").length;
   expect(lines).toBe(workload.lines(count));
   const after = outlineAfter(before, key);
@@ -1379,4 +1388,21 @@ for (const key of ["Enter", "Tab"] as const) {
     await warmOutline(field, alternatingOutline);
     await measureOutlineKey(field, alternatingOutline, 40, key);
   });
+}
+
+for (const inner of ["- -", "1. 1."] as const) {
+  const workload = quotedOutline(inner);
+  for (const copies of [3, 6, 12, 24]) {
+    for (const key of ["Enter", "Tab"] as const) {
+      // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+      test(`outline key response on quoted chains, observation: ${inner}, ${copies} copies, ${key}`, async ({ page }) => {
+        const world = await seedWritingBoxes();
+        const { field } = await openBox(page, world, "comment");
+        await warmOutline(field, workload);
+        const salt = crypto.randomUUID();
+        await measureOutlineKey(field, workload, copies, key, salt);
+        await expect(field).toBeFocused();
+      });
+    }
+  }
 }
