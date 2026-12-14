@@ -113,17 +113,27 @@ type parsedFile struct {
 // list runs go list over the import paths in the module in the build, through runGo, and reads
 // its JSON stream.
 func (r *runner) list(mod module, build goBuild, importPaths []string) *listing {
-	args := []string{"list", "-e", "-test", "-deps", "-export", "-compiled"}
-	if build.tags != "" {
-		args = append(args, "-tags="+build.tags)
-	}
-	args = append(append(args, "-json="+listFields), importPaths...)
 	goarch := build.goarch
 	if goarch == "" {
 		goarch = defaultGOARCH()
 	}
 	l := &listing{r: r, mod: mod, build: build, goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
-	stdout := r.runGo(mod, build.logPrefix(), build.env(), args)
+	env := build.env()
+	args := []string{"list", "-e", "-test", "-deps", "-export", "-compiled"}
+	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
+		prepared := r.forcedOrder(mod)
+		if prepared.problem != "" {
+			l.incomplete("%s", prepared.problem)
+			return l
+		}
+		env = append(env, prepared.env...)
+		args = append(args, prepared.flags...)
+	}
+	if build.tags != "" {
+		args = append(args, "-tags="+build.tags)
+	}
+	args = append(append(args, "-json="+listFields), importPaths...)
+	stdout := r.runGo(mod, build.logPrefix(), env, args)
 	decoder := json.NewDecoder(bytes.NewReader(stdout))
 	for {
 		pkg := &listedPkg{}
@@ -146,6 +156,52 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		return os.Open(pkg.Export)
 	})
 	return l
+}
+
+// prepared is the workspace forced-order-prepare.sh prepares for a module's odatrace build, in
+// which the hooked nats-server those files build against replaces the module's own: what a go
+// command there needs beside its environment and before its -tags, or why it is not ready.
+type prepared struct {
+	env, flags []string
+	problem    string
+}
+
+// forcedOrder runs the head tree's own packages/envoy/scripts/forced-order-prepare.sh once for a
+// module, into a new directory beside the head tree that the run removes, and reads the go.env
+// and go.flags it writes there.
+func (r *runner) forcedOrder(mod module) *prepared {
+	if p, ok := r.prepared[mod]; ok {
+		return p
+	}
+	p := &prepared{}
+	r.prepared[mod] = p
+	prefix := "forced-order-prepare-"
+	out, err := os.MkdirTemp(filepath.Dir(r.headTree), "forced-order-")
+	if err != nil {
+		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and its directory cannot be made: %v", err)
+		return p
+	}
+	script := filepath.Join(r.headTree, "packages", "envoy", "scripts", "forced-order-prepare.sh")
+	if _, exit := r.runLogged(mod, prefix, nil, "bash", []string{script, "-C", filepath.Join(r.headTree, filepath.FromSlash(mod.dir)), "-out", out}); exit != 0 {
+		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and it exited %d (logs/%s)", exit, goRunLog(prefix, mod, "err"))
+		return p
+	}
+	for _, file := range []struct {
+		name string
+		into *[]string
+	}{{"go.env", &p.env}, {"go.flags", &p.flags}} {
+		data, err := os.ReadFile(filepath.Join(out, file.name))
+		if err != nil {
+			p.problem = fmt.Sprintf("forced-order-prepare.sh wrote no readable %s: %v", file.name, err)
+			return p
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				*file.into = append(*file.into, line)
+			}
+		}
+	}
+	return p
 }
 
 // incomplete adds the finding that this listing's inventory is incomplete to the boundary and

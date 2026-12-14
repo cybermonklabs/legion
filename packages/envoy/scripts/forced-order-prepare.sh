@@ -110,12 +110,15 @@ prepare_tree() {
   # holds none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved
   # without their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it
   # would fetch the zip on every run. It is the fallback, for a version no cache holds (-server
-  # 2.15.3 or -server 2.10.29, which no build links). Both run in <out> with no workspace, so the
-  # only go.mod and go.sum they can read or write are the copies there.
-  source_dir="$(cd "$out" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
+  # 2.15.3 or -server 2.10.29, which no build links). Both run with no workspace in <out>/lookup,
+  # a module of its own that requires nothing: go mod download writes the go.mod of the module it
+  # runs in, so wherever <out> is, no other module's go.mod or go.sum is written.
+  mkdir "$out/lookup"
+  printf 'module lookup\n' >"$out/lookup/go.mod"
+  source_dir="$(cd "$out/lookup" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
     source_dir=""
   if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
-    (cd "$out" && GOWORK=off go mod download -json "$nats_server@v$server") >"$out/download.json" ||
+    (cd "$out/lookup" && GOWORK=off go mod download -json "$nats_server@v$server") >"$out/download.json" ||
       die "go mod download could not fetch $nats_server@v$server"
     source_dir="$(jq -r '.Dir // empty' "$out/download.json")" || die "jq could not read go mod download's answer"
   fi
