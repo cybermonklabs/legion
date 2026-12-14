@@ -11,10 +11,12 @@
 #                          before KEEP's whose key is the readers' key or starts with it and a `-`.
 #                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
 #                          other one goes. <family> names the entries in the messages alone.
-#   hash <family>          envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a
-#                          key holding a 64-hex hash of module files. Deletes every other entry of
-#                          REF of the family whose key is KEEP but for that hash, whatever its age:
-#                          the same runner and Go, other module files, the hashless key included.
+#   hash <family>          envoy-infra-superseded, prepush-strace-superseded and codeql.yaml's
+#                          gomod-superseded: KEEP is a key holding one 64-hex inputs hash (module
+#                          files, or the strace recipe), and no other part of the key may be 64 hex
+#                          digits. Deletes every other entry of REF of the family whose key is KEEP
+#                          but for that hash, whatever its age: the same runner, Go or platform,
+#                          other inputs, the hashless key included.
 #   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
 #                          the runner's OS and architecture, the script's 64-hex hash and the
 #                          40-hex commit it built. With main's head read as a commit, deletes
@@ -23,7 +25,8 @@
 #                          created before KEEP's whose build commit is KEEP's, an ancestor of
 #                          KEEP's, or unreadable from the key, and keeps a later or diverged
 #                          commit's and one whose order cannot be read, since two runs at one head
-#                          can build two releases.
+#                          can build two releases. ROLLBACK_KEEP retains the fixed rollback
+#                          entry on REF across normal previous-release cache pruning.
 #
 # Its environment: KEEP; REF, the ref whose new entry is kept (github.ref), whose entries alone the
 # commit and hash modes read, where build mode reads every ref's; SHA (commit and build modes,
@@ -150,8 +153,9 @@ case "$mode" in
     # jq's `$` also matches before a final newline, so a key of KEEP's shape ending in one would
     # split its record: the newline guard stands beside the anchored test for that reason.
     jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" --arg shape "$shape" \
-      --arg keep_commit "$keep_commit" --argjson own "$own" "$INDEXED"'
+      --arg keep_commit "$keep_commit" --arg rollback_keep "${ROLLBACK_KEEP:-}" --argjson own "$own" "$INDEXED"'
       | select((.key | startswith($prefix)) and (.ref != $ref or ($own and $at > $kept)))
+      | select(.ref != $ref or .key != $rollback_keep)
       | (.id | if type == "number" then tostring else "invalid" end) as $id
       | if .ref == $ref and $id != "invalid" and (.key | (contains("\n") | not) and test($shape))
           and .key[-40:] != $keep_commit

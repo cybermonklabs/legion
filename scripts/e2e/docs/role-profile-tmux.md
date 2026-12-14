@@ -25,6 +25,7 @@ The operator's claim listing and the root architect's state answer must report t
 The driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` in `packages/daemon/internal/daemon/role_profile_live_test.go`, built with `-tags e2e`.
 `role_profile_repository_live_test.go` holds its repository-file and skill reads.
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) starts the run's NATS server and requires the driver's own `--- PASS` line.
+The driver provisions that script-owned loopback server with `fixturebuckets` before starting its listener.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
 
 The daemon boots five times through the function that `legion start` calls:
@@ -115,9 +116,11 @@ The read of the package source alone, a successful dispatch response alone, or a
 This is deterministic interface evidence, not a review judgment, pressure test or full simplification run.
 
 For off-pod compilation, set `LIVE_RIG_PREBUILT` to binaries built from the same checkout, including its working-copy edits.
-The bundle contains `envoy-listener`, `legion`, `driver` and `driver-<control>` for each mutating control.
+The bundle contains `envoy-listener`, `fixturebuckets`, `legion`, `driver` and `driver-<control>` for each mutating control.
 Missing selected binaries refuse the run, with no local-build fallback.
 The script still installs the plugins and pinned Claude Code, then runs the native launches.
+In source-build mode the script builds the listener and `fixturebuckets`; in prebuilt mode it requires and stages both from the bundle.
+Both modes pass the staged binary directory to the driver through `LEGION_E2E_PREBUILT_ENVOY`.
 
 Build the bundle from the repository root in a build Job:
 
@@ -125,6 +128,7 @@ Build the bundle from the repository root in a build Job:
 root=$PWD
 bundle=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-bundle.XXXXXXXX")
 go -C "$root/packages/envoy" build -o "$bundle/envoy-listener" ./cmd/listener || exit 1
+go -C "$root/packages/envoy" build -o "$bundle/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || exit 1
 go -C "$root/packages/daemon" build -o "$bundle/legion" ./cmd/legion || exit 1
 go -C "$root/packages/daemon" test -c -tags e2e -o "$bundle/driver" ./internal/daemon || exit 1
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
