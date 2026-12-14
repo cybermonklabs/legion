@@ -431,8 +431,9 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // refused finish and delete; E21 and E22, reviewerAtRecordedHead; E24, a notice whose architect's
 // start is queued; E25, a held message whose wake's launch of a released reviewer waits for what
 // its spec reads; E26 and E27, the step preparation's waits; E28, a start whose resume's launch
-// waits for what its spec reads; E29 and E30, an unconditional start of the merger and a hook
-// prompt to a released merger behind the merger's marked start or its launch), makes its row wait
+// waits for what its spec reads, and E28b, the end of that wait at a probe that makes no try; E29
+// and E30, an unconditional start of the merger and a hook prompt to a released merger behind the
+// merger's marked start or its launch), makes its row wait
 // for that event's key on the capped backoff, E29 and E30 at the moment their waits name instead,
 // and the event makes the row due at once, at its first outbox run after it. Each wait whose end
 // the daemon does not record (O1 to O9) keeps its backoff. O10 is the one end of E29's and E30's
