@@ -88,3 +88,19 @@ filegroup(
     srcs = glob(["testdata/**"]),
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
+
+# The version capability markers a two-build witness of //packages/envoy/cmd/dispatch:dispatch_test
+# reads to select the cells it expects of a build: each file is present only in a commit that
+# ships its capability, so the glob may match neither.
+# keep
+filegroup(
+    name = "version_capability_markers",
+    srcs = glob(
+        [
+            "testdata/version-equality-v1.json",
+            "testdata/version-own-copy-v1.json",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

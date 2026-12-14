@@ -60,17 +60,24 @@ type heldRemoval struct {
 // answerDroppedAnsweredAsks answers the answered asks of document artifactID whose block a write
 // loses (lost; after is the tree the write leaves). A write that is not a person's own is refused
 // for them (refuseDroppedAnsweredAsks). A person's own write is taken, and holds each as that
-// person's removal on the transaction's ledger, which the version the write leaves states on the
-// ask's node (removalsOf); a removal the transaction holds already stays as the write that held it
-// first held it. standing narrows the removals, and the refusal, to the asks whose block
-// the document's block index holds as an ask block, for a write that replaces the document whole
-// and so has no tree of its own to say what the document held before it: an ask whose block an
-// earlier write took out - a person's removal, or an agent's drop the restore still owes - is lost
-// to no write of this one.
+// person's removal (holdDroppedAnsweredAsks). standing narrows the removals, and the refusal, to
+// the asks whose block the document's block index holds as an ask block, for a write that replaces
+// the document whole and so has no tree of its own to say what the document held before it: an
+// ask whose block an earlier write took out - a person's removal, or an agent's drop the restore
+// still owes - is lost to no write of this one.
 func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
 	if !by.person {
 		return refuseDroppedAnsweredAsks(ctx, q, artifactID, after, lost, standing)
 	}
+	return holdDroppedAnsweredAsks(ctx, q, artifactID, lost, by, standing)
+}
+
+// holdDroppedAnsweredAsks holds each answered ask of document artifactID whose block by, a
+// person's own write, loses (lost) as that person's removal on the transaction's ledger, which the
+// version the write leaves states on the ask's node (removalsOf); a removal the transaction holds
+// already stays as the write that held it first held it. standing narrows the removals as
+// answerDroppedAnsweredAsks says. It holds nothing for a write that names no person it can record.
+func holdDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, lost func(blockID string) bool, by dropper, standing bool) error {
 	ledger := ledgerFrom(ctx)
 	if by.remover == "" || !graphstore.AddressFits(by.remover) || ledger == nil {
 		return nil

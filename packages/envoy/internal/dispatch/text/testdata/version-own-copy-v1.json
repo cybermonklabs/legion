@@ -1,0 +1,4 @@
+{
+  "capability": "own-copy",
+  "marks": "An upload whose bytes are this build's own rendering of the room, made under the write's lock, keeps the room, writes exactly the version it asks for and carries a qualifying approval to that version under the ordinary gates. The file selects the cells a two-build witness expects of a build that holds it; it proves no behaviour, activation or floor."
+}

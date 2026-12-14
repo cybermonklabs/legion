@@ -36,7 +36,11 @@
 #   dispatch.js                       the `dispatch` command bundle, run as `bun dispatch.js`
 #   pmdoc/testdata/corpus/            the commit's document corpus
 #   pmdoc/schema/blocks.json          the commit's block manifest (its schema version)
-#   text/testdata/                    the commit's reference-form fixtures
+#   text/testdata/                    the commit's reference-form fixtures, and the version
+#                                     capability markers it ships (version-own-copy-v1.json,
+#                                     version-equality-v1.json): test-only files, each present only
+#                                     in a commit that ships its capability, from which a two-build
+#                                     witness selects the cells it expects of the build
 #   COMMIT                            the full sha, written last for the requested build mode
 #
 # Its last lines, the receipt, say that <dir> holds the build. The first says that it built it, or

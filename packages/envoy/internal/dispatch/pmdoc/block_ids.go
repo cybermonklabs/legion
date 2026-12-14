@@ -112,6 +112,19 @@ func RepeatedBlockID(live, next, named *Node) error {
 	return repeated
 }
 
+// RepeatsABlockID reports whether tree carries one block id on two or more blocks, a state a
+// browser write can leave until settlement repairs it.
+func RepeatsABlockID(tree *Node) bool {
+	seen := make(map[string]bool)
+	repeated := false
+	walkBlockIDs(tree, func(id string) bool {
+		repeated = seen[id]
+		seen[id] = true
+		return !repeated
+	})
+	return repeated
+}
+
 func blockIDCounts(tree *Node) map[string]int {
 	counts := make(map[string]int)
 	walkBlockIDs(tree, func(id string) bool {

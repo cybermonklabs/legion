@@ -921,7 +921,10 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // token of the version the caller believes it is replacing and is checked under the write's own
 // locks; a replacement that names none is taken unchecked (see below). A replacement whose live
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
-// fresh history of the document while no room of it is open (rebuildUpload).
+// fresh history of the document while no room of it is open (rebuildUpload). A replacement that
+// leaves the document as it is - its parse renders as the room does, or its bytes are this build's
+// own rendering of a room that names each block id once - writes nothing to the room and answers
+// that rendering, the markdown its caller stores as the version.
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -1009,6 +1012,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// A repair is a whole new document, held to every ask's content rule and to the bound
 		// an ask's wording shares, as RebuildDocument holds supplied markdown, and it keeps
 		// every open ask block, and every answered one where its writer is not a person.
+		var dropped map[string]struct{}
 		if repairing {
 			if err := validateWrittenAskBlocks(target); err != nil {
 				return &ErrInvalidAskBlock{Reason: err}
@@ -1022,10 +1026,12 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}
 			// A writer that is not a person may not take an answered ask's block out of the
 			// document or retype it (refuseDroppedAnsweredAsks), and a person's own upload that
-			// does records it as their removal (holdRemovals). Only the ask blocks this upload
-			// drops are read for one, so an upload that keeps every ask block reads no ask.
-			if dropped := droppedAskBlocks(current, target); len(dropped) > 0 {
-				if err := answerDroppedAnsweredAsks(ctx, s.queryFrom(ctx), artifactID, target, droppedBlock(dropped), by, false); err != nil {
+			// does records it as their removal, once the write knows whether it keeps the room
+			// (below). Only the ask blocks this upload drops are read for one, so an upload that
+			// keeps every ask block reads no ask.
+			dropped = droppedAskBlocks(current, target)
+			if len(dropped) > 0 && !by.person {
+				if err := refuseDroppedAnsweredAsks(ctx, s.queryFrom(ctx), artifactID, target, droppedBlock(dropped), false); err != nil {
 					return err
 				}
 			}
@@ -1037,12 +1043,26 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
-		// An upload that changes nothing leaves the room's tree, which current holds as read and
-		// currentMarkdown renders, so that tree is its version's source, never the parsed target
-		// the write discards. A change leaves the accepted target, whatever anchors the room's
-		// copy of it carries again below.
-		if !repairing && currentMarkdown == canonical {
-			unchanged = true
+		// An upload leaves the room as it is where its parse renders as the room does, and where
+		// its bytes are this build's own rendering of the room under this write's lock though its
+		// parse renders otherwise: such bytes are a copy of the room, and their parse has lost what
+		// that rendering cannot write, such as an empty or hard-break-only paragraph opening a list
+		// item. Either way the room's tree, which current holds as read and currentMarkdown
+		// renders, is the version's source and currentMarkdown its Markdown, never the parsed target
+		// the write discards. A change leaves the accepted target, whatever anchors the room's copy
+		// of it carries again below. A room that names one block id on two blocks is no copy to
+		// keep: its parse mints the later block a new id, and the upload repairs the room.
+		sameRendering := !repairing && currentMarkdown == canonical
+		ownCopy := !repairing && !sameRendering && markdown == currentMarkdown && !pmdoc.RepeatsABlockID(current)
+		unchanged = sameRendering || ownCopy
+		// An own copy leaves the room holding every ask block its parse dropped.
+		if len(dropped) > 0 && by.person && !ownCopy {
+			if err := holdDroppedAnsweredAsks(ctx, s.queryFrom(ctx), artifactID, droppedBlock(dropped), by, false); err != nil {
+				return err
+			}
+		}
+		if unchanged {
+			canonical = currentMarkdown
 			source, err = prepareVersionSource(current, currentMarkdown)
 			return err
 		}
