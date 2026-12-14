@@ -24,3 +24,5 @@ func ContextRefusalForTest(change string, err error) native.ContextRefusal {
 func ConsumeOwnerRetirementsForTest(ctx context.Context, s *Service) (*bus.Consumption, error) {
 	return s.consumeRetirements(ctx)
 }
+
+var OwnerRetirementChange = ownerRetirementChange

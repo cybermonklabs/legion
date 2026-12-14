@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -36,21 +37,29 @@ func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Deli
 	return bus.Done()
 }
 
-func ownerRetirementChange(request listenerwire.CatchupOwnerRetirementRequest) (string, error) {
-	body, err := listenerwire.EncodeCatchup(request)
-	if err != nil {
-		return "", err
+// ownerRetirementDomain separates an owner retirement's change id from every other hash of the
+// same values.
+const ownerRetirementDomain = "envoy.catchup.owner-retirement.v1"
+
+// ownerRetirementChange is the change id of an owner's retirement: the first 16 bytes of SHA-256
+// over the domain, a zero byte, sid and ctx each after its u32 big-endian length, then term and
+// revision as u64 big-endian. Every replica derives it from the decoded values, so a delivery seen
+// again after a crash, in any serialization, finds the retirement it already committed.
+func ownerRetirementChange(request listenerwire.CatchupOwnerRetirementRequest) string {
+	h := sha256.New()
+	h.Write([]byte(ownerRetirementDomain))
+	h.Write([]byte{0})
+	for _, field := range []string{request.SessionID, request.ContextID} {
+		h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(field))))
+		h.Write([]byte(field))
 	}
-	// Every replica must recognize the same delivery after a crash before its acknowledgement.
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:16]), nil
+	h.Write(binary.BigEndian.AppendUint64(nil, request.Term))
+	h.Write(binary.BigEndian.AppendUint64(nil, request.Revision))
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.CatchupOwnerRetirementRequest) error {
-	change, err := ownerRetirementChange(request)
-	if err != nil {
-		return err
-	}
+	change := ownerRetirementChange(request)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
