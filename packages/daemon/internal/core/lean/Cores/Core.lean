@@ -42,12 +42,24 @@ structure Close where
   outcome : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `core.Moot`: ends the obligation (kind, subject, episode); `by_` names the withdrawing event. -/
+/-- `core.Withdrawal`: why a producer withdrew an obligation. -/
+abbrev Withdrawal := String
+
+def TaskStopped : Withdrawal := "task_stopped"
+def EntrySuperseded : Withdrawal := "entry_superseded"
+def TaskWithdrawn : Withdrawal := "task_withdrawn"
+def NoLongerWanted : Withdrawal := "no_longer_wanted"
+def Backlog : Withdrawal := "backlog"
+def ProjectPause : Withdrawal := "project_pause"
+def RunEnd : Withdrawal := "run_end"
+def NothingToTell : Withdrawal := "nothing_to_tell"
+
+/-- `core.Moot`: ends the obligation (kind, subject, episode); `by_` names the withdrawal. -/
 structure Moot where
   kind : String
   subject : String
   episode : Int64
-  by_ : String
+  by_ : Withdrawal
   deriving DecidableEq, Repr, Inhabited
 
 end Core

@@ -65,7 +65,7 @@ func someClose(r *rand.Rand) core.Close {
 }
 
 func someMoot(r *rand.Rand) core.Moot {
-	return core.Moot{Kind: someString(r), Subject: someString(r), Episode: someInt64(r), By: someString(r)}
+	return core.Moot{Kind: someString(r), Subject: someString(r), Episode: someInt64(r), By: core.Withdrawal(someString(r))}
 }
 
 func someList[T any](some func(*rand.Rand) T) func(*rand.Rand) []T {
