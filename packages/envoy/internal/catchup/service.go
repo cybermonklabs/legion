@@ -191,9 +191,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	retentionTTL := cfg.hooks.retentionTTL
 	if retentionTTL == 0 {
-		ttl, err := time.ParseDuration(native.FanoutCopyTTL)
+		ttl, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
 		if err != nil {
-			return nil, fmt.Errorf("read a session copy's TTL %q: %w", native.FanoutCopyTTL, err)
+			return nil, fmt.Errorf("read a session copy's TTL: %w", err)
 		}
 		retentionTTL = ttl
 	}
