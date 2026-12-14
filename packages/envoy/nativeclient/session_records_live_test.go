@@ -430,22 +430,18 @@ func (r *liveRig) purgeRecords(ctx string, opts ...jetstream.StreamPurgeOpt) {
 	}
 }
 
-// contextRecords is how many records the context's subject of ENVOY_NOTIFICATIONS holds.
-func (r *liveRig) contextRecords() uint64 {
+// registrationCommits is how many registration commits the context's head subject of
+// ENVOY_NOTIFICATIONS holds: head records of a registration change that name no position yet, so
+// neither the creation record nor a commit's confirmation counts.
+func (r *liveRig) registrationCommits() int {
 	r.t.Helper()
-	subject, err := native.ContextSubject(liveSession, r.ctx)
-	if err != nil {
-		r.t.Fatal(err)
+	commits := 0
+	for _, record := range r.writer.Records(liveSession, r.ctx) {
+		if head := record.Value; head != nil && head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.Seq == nil {
+			commits++
+		}
 	}
-	stream, err := r.operator.Stream(testwait.Context(r.t), bus.Stream)
-	if err != nil {
-		r.t.Fatalf("open %s: %v", bus.Stream, err)
-	}
-	info, err := stream.Info(testwait.Context(r.t), jetstream.WithSubjectFilter(subject))
-	if err != nil {
-		r.t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	return info.State.Subjects[subject]
+	return commits
 }
 
 // mailboxHeader is the header fan-out stores on the copy of source src in mailbox, context ctx's
@@ -639,17 +635,18 @@ func TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy(t *testing.T) {
 // under different registration_stream values, with the watermark of the first in the record" /
 // "the second registration takes no watermark of the first", with the mutant "binds the watermark
 // without registration_stream". The context's position names copy 1 as handled and a watermark of
-// its own under a registration at the sequence ENVOY_NOTIFICATIONS stores its next record at, but
-// under the registration_stream of another identity of the stream, as a registration whose record a
-// restore lost and replaced at the same sequence would; the service holds no record of the context.
-// So the tail check answers unknown, and the session registers the context again; the real service
-// stores that registration at the same sequence under the stream's own registration_stream and
-// answers its first watermark. The session takes the answer as a new registration: its view and its
-// one registered write name the answer's registration_stream and watermark, and read_seq 0, and its
-// merged read shows the host copy 1 again before copy 2. The case checks the answer's sequence, so a
-// record another writer stored first fails it as a setup fault. Catches: a library that binds the
-// watermark to mailbox_stream_id and registration_seq alone, which takes the answer for a retry of
-// the position's registration and keeps the position's watermark, registration_stream and read_seq.
+// its own under a registration at the sequence the service's commit of the context's registration
+// lands at in ENVOY_NOTIFICATIONS, but under the registration_stream of another identity of the
+// stream, as a registration whose record a restore lost and replaced at the same sequence would; the
+// service holds no head of the context. So the tail check answers unknown, and the session
+// registers the context again; the real service commits that registration at the same sequence
+// under the stream's own registration_stream and answers its first watermark. The session takes the
+// answer as a new registration: its view and its one registered write name the answer's
+// registration_stream and watermark, and read_seq 0, and its merged read shows the host copy 1
+// again before copy 2. The case checks the answer's sequence, so a record another writer stored
+// first fails it as a setup fault. Catches: a library that binds the watermark to mailbox_stream_id
+// and registration_seq alone, which takes the answer for a retry of the position's registration and
+// keeps the position's watermark, registration_stream and read_seq.
 func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -662,10 +659,12 @@ func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosi
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The session's registration is the next record ENVOY_NOTIFICATIONS stores: the copies are in
-	// ENVOY_MAILBOXES and the positions and presence in their buckets. The answer's sequence is
-	// checked below.
-	registration := info.State.LastSeq + 1
+	// The service writes the context's head key twice, its creation record and then the
+	// registration's commit, and the bucket's source stores each as the next record of
+	// ENVOY_NOTIFICATIONS, so the commit, whose position the registration takes, is the second: the
+	// copies are in ENVOY_MAILBOXES and the positions and presence in their buckets. The answer's
+	// sequence is checked below.
+	registration := info.State.LastSeq + 2
 	identity := r.writer.MailboxIdentity()
 	if r.writer.RegistrationStream() == restoredStream {
 		t.Fatalf("the planted registration_stream %s is the stream's own", restoredStream)
@@ -863,8 +862,8 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	if p, _, _ := r.storedPosition(r.ctx); p.RegistrationStream != answers[0].Result.Commit.RegistrationStream {
 		t.Fatalf("the position names registration_stream %s, want the commit answer's %s", p.RegistrationStream, answers[0].Result.Commit.RegistrationStream)
 	}
-	if n := r.contextRecords(); n != 1 {
-		t.Fatalf("the context's subject holds %d records, want the one registration", n)
+	if n := r.registrationCommits(); n != 1 {
+		t.Fatalf("the context's head subject holds %d registration commits, want the one registration's", n)
 	}
 	registered := 0
 	for _, p := range positionsWritten(t, all, r.ctx) {

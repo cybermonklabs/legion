@@ -52,8 +52,8 @@ const (
 // liveToken is the session's token answer: a person's scope of INFRA.
 var liveToken = native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVersion: "1", Scope: "person", Projects: []string{"INFRA"}}
 
-// liveSendSubject is the session's own agent subject: the topic it follows, and the one subject
-// its grant lets it send on.
+// liveSendSubject is the session's own agent subject: the topic it follows, and the subject it
+// sends on, one of the direct subjects the cluster lets each session send on.
 var liveSendSubject = contracts.AgentSubject("INFRA", liveSession)
 
 // liveRig is a cluster as the file's doc says, the session's context, and what records the
@@ -73,8 +73,12 @@ type liveRig struct {
 }
 
 // newLiveRig starts the cluster and its stores, and the real catch-up service, with settings
-// added to its own, unless service is false. The session may send on its own agent subject
-// (liveSendSubject), and on no other.
+// added to its own, unless service is false. The session may send on its own direct subjects
+// (notifications.agent.*.<sid>, liveSendSubject among them), and on no other session's: the
+// cluster grants and imports them for every session (testnats.CatchupClusterConfig.SessionIDs).
+// The rig names no NativeSession.Sends: a second import of a subject the cluster already imports
+// carries each send into the store account twice, and the send can then be answered with the
+// stream's refusal of the second copy, whose first is still in process (JetStream 10158).
 func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 	t.Helper()
 	return newLiveRigForToken(t, liveToken, service, settings...)
@@ -96,7 +100,7 @@ func newLiveRigForToken(t *testing.T, token native.TokenAnswer, service bool, se
 		NativeSessions: []testnats.NativeSession{
 			// The one user also holds the rows of the contexts the tests move to, standing in for
 			// the grant of each context's own connection, which names that context alone.
-			{SessionID: liveSession, Contexts: []string{ctx, contextOf(t, "DOCS", "INFRA"), contextOf(t, "DOCS"), contextOf(t, "DOCS", "INFRA", "OPS")}, ClientInstanceID: liveInstance, Sends: []string{liveSendSubject}},
+			{SessionID: liveSession, Contexts: []string{ctx, contextOf(t, "DOCS", "INFRA"), contextOf(t, "DOCS"), contextOf(t, "DOCS", "INFRA", "OPS")}, ClientInstanceID: liveInstance},
 			{SessionID: peerSession, Contexts: []string{peerCtx}},
 		},
 	})

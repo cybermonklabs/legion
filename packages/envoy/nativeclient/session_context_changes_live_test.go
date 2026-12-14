@@ -270,13 +270,7 @@ func TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService(t *tes
 			t.Fatalf("the registration staged no text of topic %.32q", topic)
 		}
 	}
-	commits := 0
-	for _, record := range r.writer.Records(liveSession, r.ctx) {
-		if head := record.Value; head != nil && head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.Seq == nil {
-			commits++
-		}
-	}
-	if commits != 1 {
+	if commits := r.registrationCommits(); commits != 1 {
 		t.Fatalf("the head subject holds %d registration commits, want one", commits)
 	}
 
