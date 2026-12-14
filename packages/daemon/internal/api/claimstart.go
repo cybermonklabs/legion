@@ -57,7 +57,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 	if supervise.FailedOrRetired(c.State) {
 		if isPhaseWorker(c.Role) {
 			ctx, decided := s.decision(r, token)
-			err := m.ForgetLaunchFailures(ctx, by)
+			err := m.ForgetLaunchFailures(ctx, string(by))
 			decided()
 			if err != nil {
 				s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))

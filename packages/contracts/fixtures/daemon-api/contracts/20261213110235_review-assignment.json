@@ -1,0 +1,26 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/reviews/assign",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "head",
+        "issue",
+        "pullRequest",
+        "repo"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [
+        "POST /legion/v1/reviews/assign"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

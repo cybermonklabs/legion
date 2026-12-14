@@ -1780,7 +1780,7 @@ type plan struct {
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	// reviewHead fences delivery and held messages to the head in the store.
 	reviewHead    func(ctx context.Context, issue string, token claim.Token) (string, error)
-	reviewCommits func(ctx context.Context, issue string, token claim.Token) (head, base string, err error)
+	reviewCommits func(ctx context.Context, issue string, token claim.Token, raised time.Time) (head, base string, err error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says

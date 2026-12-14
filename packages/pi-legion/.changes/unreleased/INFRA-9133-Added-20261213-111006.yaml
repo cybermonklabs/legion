@@ -1,0 +1,5 @@
+kind: Added
+body: The `legion` tool gives an architect `assign_review (issue, repo, pull_request, head)`, which records the pull request and exact head the reviewer of an issue of its tree reviews while that reviewer's own pull request, its task's, is not open (the daemon's review-assignment entry), and retries that reviewer where its claim failed on a moved head of an earlier assignment; each push to that pull request needs `assign_review` again. The tool refuses a pull request number that is no whole number from 1 and a head that is no 40-character lower-case commit before it mints a grant.
+time: 2026-12-13T11:10:06.879587630Z
+custom:
+    Issue: INFRA-9133
