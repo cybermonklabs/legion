@@ -180,6 +180,13 @@ type childrenHold struct {
 // HoldPromotedStart for a re-admitted member or a handed-over root whose worker has not started.
 // A root still waiting for promotion keeps todo: only promotion writes it in_progress.
 func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from phase.Phase, hold childrenHold) error {
+	return e.holdChildrenWait(ctx, tx, s, from, hold, true)
+}
+
+// holdChildrenWait makes awaitChildren's writes, in its order, and queues the architect's notice
+// (awaitingChildrenNotice) only where tells: the workflow core's move into awaiting_children tells
+// that notice itself.
+func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, from phase.Phase, hold childrenHold, tells bool) error {
 	issue, w := s.issue, s.walk
 	if from == phase.AwaitingChildren {
 		return nil
@@ -276,8 +283,10 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 	}
 	e.logOnCommit(ctx, parentWaitsLine, "issue", issue.Key, "tree", issue.Tree,
 		"from", from, "holds", hold.Start, "children", openChildNames(hold.Open))
-	if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold, w.childrenReturn(hold.Start))); err != nil {
-		return err
+	if tells {
+		if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold, w.childrenReturn(hold.Start))); err != nil {
+			return err
+		}
 	}
 	// The role the dropped merge forward was asked of is told at its task's planned step, or its
 	// last recorded task row if the plan removed that place (mergeForwardAskedWorkerOf). oneAgent
