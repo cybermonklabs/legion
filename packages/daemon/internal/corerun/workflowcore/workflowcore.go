@@ -36,6 +36,8 @@ type Engine interface {
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
+	// LostSteps is the reason each step of task's line is lost to the deployment, by place.
+	LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (map[record.TaskPlace]string, error)
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
@@ -156,13 +158,15 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 }
 
 // Effect: an owed task is carried to the start queue and kept until its delivery or the close or
-// moot of its wait settles it; every effect that writes or tells is carried; an obligation effect
-// is kept for the composed step, which holds the obligation table; a refusal is the answer alone.
+// moot of its wait settles it, but for an owed entry a stale refusal sends again (Owe.Resent),
+// which opens no wait and is carried alone; every effect that writes or tells is carried; an
+// obligation effect is kept for the composed step, which holds the obligation table; a refusal is
+// the answer alone.
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
-		view.Carry, view.Keep = true, true
+		view.Carry, view.Keep = true, !f.Owe.Resent
 	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
