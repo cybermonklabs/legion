@@ -337,7 +337,7 @@ func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ 
 func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRecipients, stable ...bool) {
 	t.Helper()
 	purpose := store.NewPurposePool(f.db.Pool, outbox.PoolPurpose)
-	t.Cleanup(purpose.Close)
+	testcleanup.Add(t, purpose.Close)
 	opened, err := purpose.Open()
 	if err != nil {
 		t.Fatal(err)
