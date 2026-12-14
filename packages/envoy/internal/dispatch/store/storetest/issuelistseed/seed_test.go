@@ -350,9 +350,10 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 }
 
 // AccessTree holds its tree of 900 issues 6 levels deep under one root, part of it in the private
-// project, a visible issue under a hidden one, a chain of refs.IssueDepthCap links and no deeper,
-// a leaf and an issue with no event, and its private project's access as the access package
-// stores it.
+// project, a visible issue under a hidden one, the two chains through the private project with
+// the priorities its corpus names, a chain of refs.IssueDepthCap links and no deeper, the two roots
+// blocked across into the private project, a leaf and an issue with no event, and its private
+// project's access as the access package stores it.
 //
 // Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
@@ -395,6 +396,53 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 		where m.key = $1 and c.key = $2 and m.project_key = $3 and p.project_key = $4 and c.project_key = $4`,
 		corpus.HiddenMiddle, corpus.VisibleChild, corpus.PrivateProject, corpus.PublicProject); hidden != 1 {
 		t.Errorf("%s is not an issue of %s between a parent and a child %s of %s", corpus.HiddenMiddle, corpus.PrivateProject, corpus.VisibleChild, corpus.PublicProject)
+	}
+	for _, link := range []struct {
+		key, parent, project string
+		priority             *int16
+	}{
+		{corpus.HiddenMiddle, corpus.AboveHidden, corpus.PrivateProject, new(accessHiddenMiddlePriority)},
+		{corpus.VisibleChild, corpus.HiddenMiddle, corpus.PublicProject, nil},
+		{corpus.VisibleGrandchild, corpus.VisibleChild, corpus.PublicProject, nil},
+		{corpus.HiddenLink, corpus.PriorityTop, corpus.PrivateProject, nil},
+		{corpus.BelowHiddenLink, corpus.HiddenLink, corpus.PublicProject, nil},
+		{corpus.UnderBelowHiddenLink, corpus.BelowHiddenLink, corpus.PublicProject, nil},
+	} {
+		var parent, project string
+		var priority *int16
+		if err := database.Pool.QueryRow(context.Background(), `select parent_key, project_key, priority from issues where key = $1`, link.key).Scan(&parent, &project, &priority); err != nil {
+			t.Fatalf("read %s: %v", link.key, err)
+		}
+		if parent != link.parent || project != link.project || (priority == nil) != (link.priority == nil) || (priority != nil && *priority != *link.priority) {
+			t.Errorf("%s is under %s in %s with priority %v, want under %s in %s with %v", link.key, parent, project, priority, link.parent, link.project, link.priority)
+		}
+	}
+	if top := number(t, database, "the priority top's own priority", `select count(*) from issues where key = $1 and project_key = $2 and priority = $3`,
+		corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority); top != 1 {
+		t.Errorf("%s is not an issue of %s with priority %d of its own", corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority)
+	}
+	for _, blocked := range []struct {
+		key      string
+		blockers []string
+	}{
+		{corpus.BlockedByHidden, []string{corpus.HiddenMiddle}},
+		{corpus.BlockedThrice, []string{corpus.HiddenMiddle, corpus.AboveHidden, corpus.PriorityTop}},
+	} {
+		var blockers []string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(array_agg(l.target_key order by l.target_key), '{}') from issue_links l where l.issue_key = $1 and l.kind = 'blocked_by'`,
+			blocked.key).Scan(&blockers); err != nil {
+			t.Fatalf("read the blockers of %s: %v", blocked.key, err)
+		}
+		want := slices.Sorted(slices.Values(blocked.blockers))
+		if !slices.Equal(blockers, want) {
+			t.Errorf("%s is blocked by %v, want %v", blocked.key, blockers, want)
+		}
+		if root := number(t, database, "the blocked root", `
+			select count(*) from issues i where i.key = $1 and i.project_key = $2 and i.parent_key is null
+			  and not exists (select 1 from issues c where c.parent_key = i.key)`, blocked.key, corpus.PublicProject); root != 1 {
+			t.Errorf("%s is not a root of %s with no child", blocked.key, corpus.PublicProject)
+		}
 	}
 	if depth, top := above(t, database, corpus.ThreeBelowRoot); depth != 3 || top != corpus.Root {
 		t.Errorf("%s is %d levels below %s, want 3 below %s", corpus.ThreeBelowRoot, depth, top, corpus.Root)

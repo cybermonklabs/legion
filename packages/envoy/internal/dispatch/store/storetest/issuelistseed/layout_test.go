@@ -1,9 +1,13 @@
 package issuelistseed
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // treeShape is what a layout's parent links come to: each issue's children, the roots of its
@@ -159,4 +163,30 @@ func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 	t.Logf("Tenfold: %d issues (%d open), %d events, projects %v, priorities %v, special trees %v, %d‰ with a parent (Production %d‰), %d‰ of parents in another project (Production %d‰), the largest subtree %s, updated window %v, closed window %v",
 		corpus.Issues, corpus.Open, corpus.Events, corpus.Projects, corpus.Priorities, trees, share(tenfoldShape.parented, len(tenfold.issues)), parented,
 		share(tenfoldShape.crossProject, tenfoldShape.parented), cross, corpus.LargestSubtree, corpus.UpdatedWindow, corpus.ClosedWindow)
+}
+
+func TestTheCorpusWritesTheServersVocabulary(t *testing.T) {
+	if !slices.Equal(inFlightStatuses, model.IssueStatusesInFlight) {
+		t.Errorf("the corpus's in-flight statuses are %v, the server's %v", inFlightStatuses, model.IssueStatusesInFlight)
+	}
+	for _, share := range openStatusShares {
+		if !slices.Contains(model.IssueStatuses, share.status) {
+			t.Errorf("the corpus writes the status %q, which the server's lifecycle does not hold", share.status)
+		}
+	}
+	for _, encoded := range slices.Concat(userActors, sessionActors) {
+		decoder := json.NewDecoder(bytes.NewReader([]byte(encoded)))
+		decoder.DisallowUnknownFields()
+		var actor model.Actor
+		if err := decoder.Decode(&actor); err != nil {
+			t.Fatalf("the corpus's actor %s does not decode as the server's: %v", encoded, err)
+		}
+		again, err := json.Marshal(actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(again) != encoded {
+			t.Errorf("the corpus writes the actor %s, which the server writes as %s", encoded, again)
+		}
+	}
 }

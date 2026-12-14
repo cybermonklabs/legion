@@ -10,9 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // layout is one profile's corpus as Go decides it before any row is written: every issue with its
@@ -30,6 +27,10 @@ type layout struct {
 	events []event
 	// access is AccessTree's private project and its people; nil in every other profile.
 	access *access
+	// blockedBy are AccessTree's blocked_by links that cross into its private project: for each
+	// issue it names, the issues that block it, indexes of issues, in place of the ones it draws
+	// (issue.blockers), which are always of its own project.
+	blockedBy map[int][]int
 }
 
 // event is one event of an issue: its owner, its seq under that owner, its type and moment, and
@@ -236,7 +237,7 @@ var openStatusShares = []struct {
 	status   string
 	perMille int
 }{
-	{"backlog", 247}, {"in_progress", 245}, {"todo", 232}, {model.IssueStatusTriage, 107},
+	{"backlog", 247}, {"in_progress", 245}, {"todo", 232}, {"triage", 107},
 	{"icebox", 67}, {"needs_review", 55}, {"testing", 30}, {"retro", 18},
 }
 
@@ -594,7 +595,7 @@ func (l *layout) fill(node *issue) {
 	if !node.open {
 		node.closed = node.updated.Add(30*time.Minute + time.Duration(moments>>12%(14*24*60))*time.Minute)
 	}
-	inFlight := slices.Contains(model.IssueStatusesInFlight, node.status)
+	inFlight := slices.Contains(inFlightStatuses, node.status)
 	if claim := node.draw(drawClaim); node.open && (inFlight || node.status == "todo" && claim%5 < 3) {
 		node.claimed = node.updated.Add(time.Minute + time.Duration(claim>>8%(6*60))*time.Minute)
 		node.claimedBy = sessionActors[claim>>16%sessions]
@@ -664,6 +665,36 @@ func rank(number int) string {
 // digits (62⁴ = 14,776,336), and from 147,764 on the keys wrap.
 const maxRankedNumber = (62*62*62*62 - 1) / 100
 
+// inFlightStatuses and seedActor are model.IssueStatusesInFlight and model.Actor's JSON as far as
+// the corpus fills it: the corpora sit under the store, which imports no domain module
+// (.dispatch/architecture/dispatch-corpora.md), and TestTheCorpusWritesTheServersVocabulary holds
+// both to the server's.
+var inFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
+
+type seedActor struct {
+	Kind   string           `json:"kind"`
+	ID     string           `json:"id"`
+	Origin *seedActorOrigin `json:"origin,omitempty"`
+	Owner  *string          `json:"owner,omitempty"`
+	Act    *seedActorAct    `json:"act,omitempty"`
+	Proven bool             `json:"proven,omitempty"`
+}
+
+type seedActorOrigin struct {
+	Host         string `json:"host,omitempty"`
+	Machine      string `json:"machine,omitempty"`
+	Cwd          string `json:"cwd,omitempty"`
+	Tmux         string `json:"tmux,omitempty"`
+	Pane         string `json:"pane,omitempty"`
+	SessionTitle string `json:"session_title,omitempty"`
+}
+
+type seedActorAct struct {
+	Session       string   `json:"session,omitempty"`
+	SessionProven bool     `json:"session_proven,omitempty"`
+	Scopes        []string `json:"scopes,omitempty"`
+}
+
 // userActors are person-0 to person-9's actors (userActor) and sessionActors the sessions'
 // (sessionActor), each encoded once as a jsonb column holds it, which an issue's writer and claim
 // index.
@@ -673,7 +704,7 @@ var (
 )
 
 // encodedActors are actor(0) to actor(n-1), each as a jsonb column holds it (encodeActor).
-func encodedActors(n int, actor func(int) model.Actor) []string {
+func encodedActors(n int, actor func(int) seedActor) []string {
 	encoded := make([]string, n)
 	for k := range encoded {
 		encoded[k] = encodeActor(actor(k))
@@ -682,20 +713,20 @@ func encodedActors(n int, actor func(int) model.Actor) []string {
 }
 
 // userActor is person n's actor as a signed-in browser's write records it.
-func userActor(n int) model.Actor { return model.Actor{Kind: "user", ID: Login(n), Proven: true} }
+func userActor(n int) seedActor { return seedActor{Kind: "user", ID: Login(n), Proven: true} }
 
 // sessionActor is the n'th session's actor as a write under a token the secrets broker issued for
 // a person records it: the session the token proved, the origin the session sent, the person it
 // acts for, and the act that names it (the api package's bearerSessionActor). A claim's actor is
 // such an actor too, whole.
-func sessionActor(n int) model.Actor {
+func sessionActor(n int) seedActor {
 	id := ID("session", n)
 	owner := Login(n % people)
 	roles := []string{"architect", "planner", "implementer", "tester", "reviewer"}
-	return model.Actor{
+	return seedActor{
 		Kind: "session",
 		ID:   id,
-		Origin: &model.ActorOrigin{
+		Origin: &seedActorOrigin{
 			Host:         fmt.Sprintf("box-%d.example-tailnet.ts.net", n%12),
 			Machine:      fmt.Sprintf("machine-%02d", n%12),
 			Cwd:          fmt.Sprintf("/work/session-%03d", n),
@@ -704,13 +735,13 @@ func sessionActor(n int) model.Actor {
 			SessionTitle: fmt.Sprintf("%s %d", roles[n%len(roles)], n),
 		},
 		Owner:  &owner,
-		Act:    &model.ActorAct{Session: id, SessionProven: true, Scopes: []string{model.ScopePerson}},
+		Act:    &seedActorAct{Session: id, SessionProven: true, Scopes: []string{"person"}},
 		Proven: true,
 	}
 }
 
 // encodeActor is actor as a jsonb column holds it.
-func encodeActor(actor model.Actor) string {
+func encodeActor(actor seedActor) string {
 	encoded, err := json.Marshal(actor)
 	if err != nil {
 		panic(fmt.Sprintf("issuelistseed: encode an actor: %v", err))
@@ -816,11 +847,11 @@ func (l *layout) planEvents() [][]int {
 		switch {
 		case !node.open:
 			updated = "in_progress"
-		case node.status == model.IssueStatusTriage:
+		case node.status == "triage":
 			changed = []string{"priority"}
 		}
 		owned[index] = append(owned[index],
-			event{issue: index, kind: "issue.created", at: node.created, status: model.IssueStatusTriage, child: -1},
+			event{issue: index, kind: "issue.created", at: node.created, status: "triage", child: -1},
 			event{issue: index, kind: "issue.updated", at: node.updated, status: updated, changed: changed, child: -1})
 		if !node.claimed.IsZero() {
 			owned[index] = append(owned[index], event{issue: index, kind: "issue.claimed", at: node.claimed, child: -1})
@@ -966,15 +997,49 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 }
 
 // The shape of AccessTree: a tree of accessTreeIssues issues under its root, each issue with up to
-// three children, so its deepest issues are 6 levels below the root; and a chain of
-// refs.IssueDepthCap links.
-const accessTreeIssues = 900
+// three children, so its deepest issues are 6 levels below the root; a chain of
+// accessChainDepth links; and two roots with no child.
+const (
+	accessTreeIssues = 900
+	accessChainDepth = 32
+)
+
+// The places in AccessTree's tree of the issues its two chains through the private project name
+// (accessTreeLayout): the hidden middle (accessHiddenMiddle, of PB) under accessAboveHidden, of
+// PA, with accessVisibleChild, of PA, under it and accessVisibleGrandchild, of PA, under that; and
+// accessPriorityTop, of PA, with accessHiddenLink, of PB, under it, accessBelowHiddenLink, of PA,
+// under that and accessUnderBelowHiddenLink, of PA, under that.
+const (
+	accessAboveHidden          = 1
+	accessPriorityTop          = 2
+	accessHiddenMiddle         = 6
+	accessHiddenLink           = 9
+	accessVisibleChild         = 19
+	accessBelowHiddenLink      = 28
+	accessVisibleGrandchild    = 58
+	accessUnderBelowHiddenLink = 85
+)
+
+// The priorities AccessTree's hidden middle and its priority top hold of their own, each passed
+// down to the issues below it that hold none.
+const (
+	accessHiddenMiddlePriority = int16(2)
+	accessPriorityTopPriority  = int16(3)
+)
 
 // accessTreeLayout is AccessTree's layout. An issue of the tree is in PB, the private project,
 // where it is the third child of its parent at an even depth (2, 4 or 6), and in PA otherwise, so
 // an issue of PA at depth 3 or 5 hangs under an issue of PB, which hangs under one of PA. The
 // chain is PA's. The tree's root's first two children state access-01 and access-02, and the tree's
 // issue at position 899, a leaf of PA 6 levels down, has no event.
+//
+// Two chains of the tree pass through PB, each with priorities fixed in place of the ones its
+// issues draw. The hidden middle holds a priority of its own, which the visible child below it and
+// the visible grandchild below that, holding none, inherit. The priority top, of PA, holds one,
+// and the hidden link below it, of PB, the issue below that and the issue below that, of PA and
+// holding none, inherit it. The two roots after the chain, of PA and with no child, are blocked
+// across into PB, in place of the links they draw: the first by the hidden middle alone, the second
+// by the hidden middle and two issues of PA.
 func accessTreeLayout() *layout {
 	projects := []project{{key: "PA", defaultRepo: "example-org/pa"}, {key: "PB"}}
 	b := &builder{projects: projects}
@@ -993,13 +1058,18 @@ func accessTreeLayout() *layout {
 		b.add(in, numbers[in], parent)
 	}
 	chainTop := len(b.issues)
-	for link := 0; link <= refs.IssueDepthCap; link++ {
+	for link := 0; link <= accessChainDepth; link++ {
 		parent := -1
 		if link > 0 {
 			parent = len(b.issues) - 1
 		}
 		numbers[0]++
 		b.add(0, numbers[0], parent)
+	}
+	blockedRoots := make([]int, 2)
+	for k := range blockedRoots {
+		numbers[0]++
+		blockedRoots[k] = b.add(0, numbers[0], -1)
 	}
 	for index := range projects {
 		projects[index].issues = numbers[index]
@@ -1018,24 +1088,41 @@ func accessTreeLayout() *layout {
 	})
 	node := &l.issues[eventless]
 	node.claimed, node.claimedBy = time.Time{}, nil
+	l.issues[accessHiddenMiddle].priority = accessHiddenMiddlePriority
+	l.issues[accessPriorityTop].priority = accessPriorityTopPriority
+	for _, inherits := range []int{accessVisibleChild, accessVisibleGrandchild, accessHiddenLink, accessBelowHiddenLink, accessUnderBelowHiddenLink} {
+		l.issues[inherits].priority = nil
+	}
+	l.blockedBy = map[int][]int{
+		blockedRoots[0]: {accessHiddenMiddle},
+		blockedRoots[1]: {accessHiddenMiddle, accessAboveHidden, accessPriorityTop},
+	}
 	l.access = &access{project: "PB", owner: Login(0), member: Login(1), outsider: Login(2)}
 	l.corpus = Corpus{
-		Profile:        AccessTree.String(),
-		LargestProject: "PA",
-		Root:           l.issues[0].key,
-		DeepTree:       l.issues[0].key,
-		ThreeBelowRoot: l.issues[13].key,
-		HiddenMiddle:   l.issues[6].key,
-		VisibleChild:   l.issues[19].key,
-		Leaf:           l.issues[364].key,
-		ChainTop:       l.issues[chainTop].key,
-		ChainEnd:       l.issues[chainTop+refs.IssueDepthCap].key,
-		Eventless:      l.issues[eventless].key,
-		PublicProject:  "PA",
-		PrivateProject: l.access.project,
-		Owner:          l.access.owner,
-		Member:         l.access.member,
-		Outsider:       l.access.outsider,
+		Profile:              AccessTree.String(),
+		LargestProject:       "PA",
+		Root:                 l.issues[0].key,
+		DeepTree:             l.issues[0].key,
+		ThreeBelowRoot:       l.issues[13].key,
+		AboveHidden:          l.issues[accessAboveHidden].key,
+		HiddenMiddle:         l.issues[accessHiddenMiddle].key,
+		VisibleChild:         l.issues[accessVisibleChild].key,
+		VisibleGrandchild:    l.issues[accessVisibleGrandchild].key,
+		PriorityTop:          l.issues[accessPriorityTop].key,
+		HiddenLink:           l.issues[accessHiddenLink].key,
+		BelowHiddenLink:      l.issues[accessBelowHiddenLink].key,
+		UnderBelowHiddenLink: l.issues[accessUnderBelowHiddenLink].key,
+		BlockedByHidden:      l.issues[blockedRoots[0]].key,
+		BlockedThrice:        l.issues[blockedRoots[1]].key,
+		Leaf:                 l.issues[364].key,
+		ChainTop:             l.issues[chainTop].key,
+		ChainEnd:             l.issues[chainTop+accessChainDepth].key,
+		Eventless:            l.issues[eventless].key,
+		PublicProject:        "PA",
+		PrivateProject:       l.access.project,
+		Owner:                l.access.owner,
+		Member:               l.access.member,
+		Outsider:             l.access.outsider,
 	}
 	return l
 }

@@ -128,6 +128,9 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-delivery.md`: the delivery timeline's intake and reconcile.
 
+- `.dispatch/architecture/dispatch-corpora.md`: SQL fixtures shared by API tests and the load harness.
+  Their frozen baseline schema lets the same seed run against both server versions without importing server domain packages.
+
 - `.dispatch/architecture/dispatch-docs.md`: the Proof document service.
 
 - `.dispatch/architecture/dispatch-duty.md`: the shapes of the background loops, and their leases.

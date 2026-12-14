@@ -135,9 +135,12 @@ type v2PageForm struct {
 	// count is the test's own statement of how many issues a plain form keeps among those of the
 	// projects $1 names: each filter is written in SQL over the issues' rows and their parent
 	// chains, with no text of the server's, as routes-INFRA-7548-v2-tenfold.counts.sql writes them.
-	// countArguments are its parameters after $1.
+	// countArguments are its parameters after $1, and where readable is set, the projects the reader
+	// may read follow them: the priority form climbs only through issues of those projects, as a
+	// reader's view of a chain ends at the first issue it may not read (J1 with the cut rule).
 	count          string
 	countArguments []any
+	readable       bool
 }
 
 // routeStatus is the form's route_status, "" for a form without it.
@@ -197,12 +200,12 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{corpus.ClosedWindow.From, corpus.ClosedWindow.To},
 		},
 		{
-			name: "priority", values: url.Values{"priority": {"0"}}, chains: true,
+			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, readable: true,
 			count: `with recursive climb as (
 				select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key = any($1::text[])
 				union all
 				select c.start, p.parent_key, p.priority, c.depth + 1
-				from climb c join issues p on p.key = c.parent_key
+				from climb c join issues p on p.key = c.parent_key and p.project_key = any($2::text[])
 				where c.priority is null and c.depth < ` + depth + `
 			)
 			select count(distinct start) from climb where priority = 0`,
@@ -250,11 +253,16 @@ func v2PageFilteredForms(corpus issuelistseed.Corpus) []v2PageForm {
 	}
 }
 
-// countIn is how many issues of projects f keeps, by f's own statement.
-func (f v2PageForm) countIn(t *testing.T, database *store.Store, projects []string) int {
+// countIn is how many issues of projects f keeps, by f's own statement, as a reader who may read
+// the projects readable reads them.
+func (f v2PageForm) countIn(t *testing.T, database *store.Store, projects, readable []string) int {
 	t.Helper()
+	arguments := append([]any{projects}, f.countArguments...)
+	if f.readable {
+		arguments = append(arguments, readable)
+	}
 	var count int
-	if err := database.Pool.QueryRow(t.Context(), f.count, append([]any{projects}, f.countArguments...)...).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), f.count, arguments...).Scan(&count); err != nil {
 		t.Fatalf("count the issues of %v the %s form keeps: %v", projects, f.name, err)
 	}
 	return count
@@ -542,7 +550,8 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 // corpora, read as each of person-0, person-1 and person-2 (the pinned form as person-0, whose pins
 // the corpora hold) through every page of its answer at limit 250: each page's total is the count
 // of the issues the form keeps that the reader may read, which the test counts by a statement of
-// its own (v2PageForm.count over v2PageReadableProjects).
+// its own (v2PageForm.count over v2PageReadableProjects), priority= by the resolved priority as
+// that reader reads it, whose climb ends at the first issue of a project it may not read.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []issuelistseed.Profile{issuelistseed.AccessTree, issuelistseed.Production} {
@@ -563,7 +572,7 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 						if form.pinned && reader != c.corpus.PinnedBy {
 							continue
 						}
-						want := form.countIn(t, c.database, scope)
+						want := form.countIn(t, c.database, scope, readable)
 						for offset := 0; ; offset += v2PageLimit {
 							target := route.target(form, v2PageLimit, offset, 0)
 							page := readV2Page(t, c.handler, reader, target)
@@ -754,14 +763,18 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 }
 
 // Every page of each form of c-v2-tenfold's mix, on both routes (ref= across every project alone),
-// at limit 250 on Production's corpus as person-0 and at limit 7 on AccessTree's as person-0 and
-// person-2, answers the issues, in their order and with their fields, and the total that the texts
-// the builder wrote at 574fc92a answer (v2GatheringPaged and those beside it) with the arguments
-// answerIssueListV2 binds them; a route_status page, those of the unpaged text's answer that the
-// roster keeps, cut to the page in Go as that text's reader cut them; and a changed_after page, read
-// from the corpus's cursor through each page's changed_through until one is complete, also the
-// changed_through and changed_complete those texts give at the server's horizon
-// (changedAfterCursor). Every item carries its route's reach from the roster the server reads.
+// at limit 250 on Production's corpus and at limit 7 on AccessTree's, each read as person-0, who may
+// read every project of both, answers the issues, in their order and with their fields, and the
+// total that the texts the builder wrote at 574fc92a answer (v2GatheringPaged and those beside it)
+// with the arguments answerIssueListV2 binds them; a route_status page, those of the unpaged text's
+// answer that the roster keeps, cut to the page in Go as that text's reader cut them; and a
+// changed_after page, read from the corpus's cursor through each page's changed_through until one
+// is complete, also the changed_through and changed_complete those texts give at the server's
+// horizon (changedAfterCursor). Every item carries its route's reach from the roster the server
+// reads. The frozen texts are older than the rule that a row names and counts no issue its reader
+// may not read, which changes nothing for a reader of every project; a reader who may not read
+// AccessTree's private project is held to that rule by the filter tests
+// (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it).
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -770,7 +783,7 @@ func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 		readers []string
 	}{
 		{issuelistseed.Production, v2PageLimit, []string{issuelistseed.Login(0)}},
-		{issuelistseed.AccessTree, 7, []string{issuelistseed.Login(0), issuelistseed.Login(2)}},
+		{issuelistseed.AccessTree, 7, []string{issuelistseed.Login(0)}},
 	} {
 		t.Run(fmt.Sprintf("%s at limit %d", run.profile, run.limit), func(t *testing.T) {
 			t.Parallel()
@@ -1014,7 +1027,7 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 		if paged && !inPage {
 			continue
 		}
-		item, err := row.resolve()
+		item, err := row.resolve(nil)
 		if err != nil {
 			t.Fatalf("resolve the gathering text's row: %v", err)
 		}

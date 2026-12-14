@@ -22,7 +22,9 @@ var _ = declareRoute(routeDecl{
 		"see a row twice or miss it. Read the unpaged array to get every match in one response. The unpaged "+
 		"array of the present, with no route_status or with route_status=unknown, streams from one repeatable "+
 		"read, read only snapshot, 500 rows at a time, with the bytes the whole read writes, within the "+
-		"server's DISPATCH_ISSUE_STREAM_BOUND (%d seconds unless set). A failure before its first write "+
+		"server's DISPATCH_ISSUE_STREAM_BOUND (%d seconds unless set), except the listing of one priority's "+
+		"issues (advances=<one priority id>, open beside it alone) once the server reads that list's stored "+
+		"order, which answers whole, as a page of it does. A failure before its first write "+
 		"answers as the whole read does. A failure after it, the bound, or a client close ends the body "+
 		"early and drops the connection, so the client reads an array cut before its end. All filters "+
 		"are optional. updated_since is an inclusive RFC3339 time. It matches changes to the issue and later "+

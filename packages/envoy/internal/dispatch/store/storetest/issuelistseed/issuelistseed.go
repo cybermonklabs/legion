@@ -14,9 +14,9 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). It imports nothing of the
-// server but the types and constants the base commit already holds (model's actor and statuses,
-// prioritystore's vocabulary, refs.IssueDepthCap), for the same reason.
+// progress as the boot's reconciliation leaves it (issueColumns). The fixture freezes the SQL
+// and JSON shapes shared with the base server, without importing its domain packages, so the
+// same corpus builds against both versions.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
@@ -36,9 +36,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
 // DB is what Seed writes through: a store's pool (store.Pool) and a plain pgx pool are both one.
@@ -94,7 +91,7 @@ var (
 	// in project PB, which is private: person-0 owns both, person-1 is on PB's access list and
 	// person-2, a full member, is not, so PB is hidden from person-2 alone. An issue of PA at depth 3
 	// or 5 can hang under one of PB, which hangs under one of PA. Beside the tree, a chain of
-	// refs.IssueDepthCap links in PA, the deepest a write allows; one of the tree's leaves has no
+	// 32 links in PA, the deepest a write allows; one of the tree's leaves has no
 	// event. Its issues carry Production's per-issue fields.
 	AccessTree = Profile{name: "access-tree"}
 )
@@ -173,21 +170,36 @@ type Corpus struct {
 	Pinned   int    `json:"pinned"`
 
 	// AccessTree's own: Root is the root of its 900 issues, HiddenMiddle an issue of the private
-	// project whose parent and VisibleChild are of the public one, ChainTop and ChainEnd the top of
-	// the chain and its issue refs.IssueDepthCap links below the top, and Eventless the issue with
-	// no event. Owner owns both projects, Member is on the private project's access list and
-	// Outsider, a full member, is not.
-	Root           string `json:"root,omitempty"`
-	HiddenMiddle   string `json:"hidden_middle,omitempty"`
-	VisibleChild   string `json:"visible_child,omitempty"`
-	ChainTop       string `json:"chain_top,omitempty"`
-	ChainEnd       string `json:"chain_end,omitempty"`
-	Eventless      string `json:"eventless,omitempty"`
-	PublicProject  string `json:"public_project,omitempty"`
-	PrivateProject string `json:"private_project,omitempty"`
-	Owner          string `json:"owner,omitempty"`
-	Member         string `json:"member,omitempty"`
-	Outsider       string `json:"outsider,omitempty"`
+	// project whose parent AboveHidden and child VisibleChild are of the public one, ChainTop and
+	// ChainEnd the top of the chain and its issue refs.IssueDepthCap links below the top, and
+	// Eventless the issue with no event. Owner owns both projects, Member is on the private
+	// project's access list and Outsider, a full member, is not.
+	//
+	// Its priorities through the private project: HiddenMiddle holds one of its own, which
+	// VisibleChild and VisibleGrandchild below it, holding none, inherit; PriorityTop, of the public
+	// project, holds one, and HiddenLink below it, of the private project, BelowHiddenLink below
+	// that and UnderBelowHiddenLink below that, of the public project, all holding none, inherit it.
+	// BlockedByHidden and BlockedThrice are roots of the public project with no child, the first
+	// blocked by HiddenMiddle alone and the second by HiddenMiddle, AboveHidden and PriorityTop.
+	Root                 string `json:"root,omitempty"`
+	AboveHidden          string `json:"above_hidden,omitempty"`
+	HiddenMiddle         string `json:"hidden_middle,omitempty"`
+	VisibleChild         string `json:"visible_child,omitempty"`
+	VisibleGrandchild    string `json:"visible_grandchild,omitempty"`
+	PriorityTop          string `json:"priority_top,omitempty"`
+	HiddenLink           string `json:"hidden_link,omitempty"`
+	BelowHiddenLink      string `json:"below_hidden_link,omitempty"`
+	UnderBelowHiddenLink string `json:"under_below_hidden_link,omitempty"`
+	BlockedByHidden      string `json:"blocked_by_hidden,omitempty"`
+	BlockedThrice        string `json:"blocked_thrice,omitempty"`
+	ChainTop             string `json:"chain_top,omitempty"`
+	ChainEnd             string `json:"chain_end,omitempty"`
+	Eventless            string `json:"eventless,omitempty"`
+	PublicProject        string `json:"public_project,omitempty"`
+	PrivateProject       string `json:"private_project,omitempty"`
+	Owner                string `json:"owner,omitempty"`
+	Member               string `json:"member,omitempty"`
+	Outsider             string `json:"outsider,omitempty"`
 }
 
 // ProjectSize is one project of a corpus and the issues and open issues it holds.
@@ -335,7 +347,7 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 	}
 	by := userActors[0]
 	at := Epoch.Add(-12 * time.Hour)
-	if _, err := tx.Exec(ctx, `update projects set visibility = $2 where key = $1`, l.access.project, model.ProjectPrivate); err != nil {
+	if _, err := tx.Exec(ctx, `update projects set visibility = $2 where key = $1`, l.access.project, "private"); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -358,7 +370,7 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 		select a.id, case when a.seq = 2 then $2 else '' end, p.owner, p.visibility
 		from appended a cross join projects p
 		where p.key = $1`,
-		l.access.project, l.access.member, by, model.AccessVisibilityChanged, model.AccessPersonAdded, at)
+		l.access.project, l.access.member, by, "visibility", "person_added", at)
 	return err
 }
 
@@ -487,11 +499,18 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 
 // writeLinks copies the blocked_by links: an issue that draws them (issue.blockers) is blocked
 // by the issues 1, 3, 7 and 12 numbers before it in its project, as many as it draws and its
-// project holds, each link made with the issue.
+// project holds, each link made with the issue; an issue AccessTree blocks across its projects
+// (layout.blockedBy) is blocked by those issues in their place.
 func (l *layout) writeLinks(ctx context.Context, tx pgx.Tx) error {
 	var rows [][]any
 	for index := range l.issues {
 		node := &l.issues[index]
+		if blockers, crossing := l.blockedBy[index]; crossing {
+			for _, blocker := range blockers {
+				rows = append(rows, []any{node.key, "blocked_by", l.issues[blocker].key, node.created})
+			}
+			continue
+		}
 		for _, before := range node.blockers() {
 			rows = append(rows, []any{node.key, "blocked_by", l.projects[node.project].key + "-" + strconv.Itoa(before), node.created})
 		}
@@ -533,32 +552,32 @@ func (l *layout) writePriorities(ctx context.Context, tx pgx.Tx) error {
 	var nodes, tuples [][]any
 	for index, p := range l.priorities {
 		attributes := map[string]string{
-			prioritystore.AttributeDescription: "What " + p.title + " is for.",
-			prioritystore.AttributeOwner:       Login(0),
-			prioritystore.AttributeRank:        fmt.Sprintf("s%02d", index+1),
-			prioritystore.AttributeTitle:       p.title,
+			"description": "What " + p.title + " is for.",
+			"owner":       Login(0),
+			"rank":        fmt.Sprintf("s%02d", index+1),
+			"title":       p.title,
 		}
 		nodes = append(nodes, []any{
-			prioritystore.KindPriority, p.id, prioritystore.KindPriority, prioritystore.VisibilityProject,
-			prioritystore.StateLive, attributes, at, by, prioritystore.NoEvent,
+			"priority", p.id, "priority", "project",
+			"live", attributes, at, by, int64(0),
 		})
 		value := func(kind, value string) []any {
-			return []any{prioritystore.KindPriority, p.id, kind, prioritystore.KindValue, value, at, by, prioritystore.NoEvent, true}
+			return []any{"priority", p.id, kind, "value", value, at, by, int64(0), true}
 		}
 		tuples = append(tuples,
-			value(prioritystore.AttributeVisibility, prioritystore.VisibilityProject),
-			value(prioritystore.AttributeState, prioritystore.StateLive),
-			value(prioritystore.AttributeDescription, attributes[prioritystore.AttributeDescription]),
-			value(prioritystore.AttributeOwner, attributes[prioritystore.AttributeOwner]),
-			value(prioritystore.AttributeRank, attributes[prioritystore.AttributeRank]),
-			value(prioritystore.AttributeTitle, attributes[prioritystore.AttributeTitle]))
+			value("visibility", "project"),
+			value("state", "live"),
+			value("description", attributes["description"]),
+			value("owner", attributes["owner"]),
+			value("rank", attributes["rank"]),
+			value("title", attributes["title"]))
 	}
 	for _, p := range l.priorities {
 		for _, root := range p.roots {
 			node := &l.issues[root]
 			tuples = append(tuples, []any{
-				prioritystore.KindIssue, node.key, prioritystore.RelationAdvances, prioritystore.KindPriority, p.id,
-				node.created.Add(time.Minute), node.createdBy, prioritystore.NoEvent, true,
+				"issue", node.key, "advances", "priority", p.id,
+				node.created.Add(time.Minute), node.createdBy, int64(0), true,
 			})
 		}
 	}

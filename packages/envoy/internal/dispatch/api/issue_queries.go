@@ -321,16 +321,19 @@ const (
 	listingResolved
 )
 
-// listingValues are the columns and the joins that answer a listing row's resolved priority and
-// repository, in issueSummaryRow's order (refs.IssuePriorityColumns, refs.IssueRepoColumns), and
-// attach its component attachment, the term comp, which the statement's terms define before them.
+// listingValues are the columns and the joins that answer a listing row's parent and its resolved
+// priority and repository, in issueSummaryRow's order (refs.IssuePriorityColumns,
+// refs.IssueRepoColumns), and attach its component attachment, the term comp, which the
+// statement's terms define before them.
 type listingValues struct {
-	priorityColumns, repoColumns, joins string
+	parent, priorityColumns, repoColumns, joins string
 }
 
 // listingValuesWalked read the three from the terms over the walk up each row's chain
-// (refs.IssuePriorityTermsOn, refs.IssueRepoTermsOn, issueComponentsTermsOn).
+// (refs.IssuePriorityTermsOn, refs.IssueRepoTermsOn, issueComponentsTermsOn), and the row's own
+// parent.
 var listingValuesWalked = listingValues{
+	parent:          `i.parent_key`,
 	priorityColumns: refs.IssuePriorityColumns,
 	repoColumns:     refs.IssueRepoColumns,
 	joins: issueComponentsJoin + `
@@ -348,6 +351,7 @@ var listingValuesWalked = listingValues{
 // resolves no priority for holds null in both, as the walk's left join reads, and an issue with no
 // stored row, which no write leaves once the fill is done, reads as one that resolves nothing.
 var listingValuesResolved = listingValues{
+	parent:          `i.parent_key`,
 	priorityColumns: `res.priority, res.priority_source`,
 	repoColumns:     refs.IssueRepoColumnsOver(`res.repo`, `res.repo_too_deep`),
 	joins: issueComponentsJoin + `
@@ -369,8 +373,9 @@ const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.ke
 	` + refs.IssueRepoDefaultJoin
 
 // issuePinnedJoin is the join of a pinned listing (`?pinned=true`) over the issue aliased `i`: it
-// keeps each issue that the person whose login the parameter login binds has pinned. Every pinned
-// listing text of either version joins it.
+// keeps each issue that the person whose login the parameter login binds has pinned. /api/v1's
+// pinned listing texts and the filtered /api/v2 ones join it; a plain /api/v2 text reads the pins
+// first and each pinned issue by its key (issuePlainPinnedFromV2).
 func issuePinnedJoin(login string) string {
 	return "\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = " + login + " and s.pinned"
 }
@@ -507,11 +512,15 @@ const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerm
 const issueListFiltersParameters = 17
 
 // issueListFilterTerms are the filters $2 to $13, $15 (`own`) and the label filter's map at $16
-// and $17, which both versions' listings write alike; $14 between them is the move read's gate
+// and $17, which both versions' listings write alike but for the parent's arm, which /api/v2's
+// texts write their own way (issueListParentFilterV2); $14 between them is the move read's gate
 // and no filter.
 const issueListFilterTerms = `
 		  and ` + issueListStatusFilter + `
-		  and ` + issueListParentFilter + `
+		  and ` + issueListParentFilter + issueListFilterTermsAfterParent
+
+// issueListFilterTermsAfterParent are issueListFilterTerms after the parent's arm.
+const issueListFilterTermsAfterParent = `
 		  and ` + issueListUpdatedFromFilter + `
 		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
@@ -574,11 +583,11 @@ const issueClaimColumns = `i.claimed_by, i.claimed_at`
 const issueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`
 
 // issueProgressLateral counts one issue's direct children in one pass over the partial
-// issues_parent_key index. The single-issue read counts so, and so does every /api/v2 page for each
-// of its items (issueKeyedSummaryJoins): a page holds at most 250 items, and the lateral always
-// probes issues_parent_key per item rather than risk a hash semi-join's sequential scan of issues
-// on a smaller corpus. /api/v1's listing counts the children of its whole page in one grouped read
-// (issueProgressGrouped).
+// issues_parent_key index. The single-issue read counts so, and every /api/v2 page counts each of
+// its items' children the same way, those its reader may read (issueProgressLateralV2): a page
+// holds at most 250 items, and the lateral always probes issues_parent_key per item rather than
+// risk a hash semi-join's sequential scan of issues on a smaller corpus. /api/v1's listing counts
+// the children of its whole page in one grouped read (issueProgressGrouped).
 const issueProgressLateral = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
@@ -928,29 +937,30 @@ func advancesOriginTerms(relations, keys string) string {
 // holds every such issue whatever the other filters cut, and a project's listing climbs from that
 // project's issues alone. The read is gated on the request naming a priority at all: the clause
 // holds no column, so the planner makes it a one-time filter, and a listing that names none climbs
-// from no issue and pays for no walk of the filter. `priority_inherited` is
+// from no issue and pays for no walk of the filter. inherited is the term `priority_inherited`,
 // refs.IssuePriorityTermsOver those candidates, the one rule every issue read resolves a priority
-// by: a row for each candidate that takes a priority from an issue above it, with that priority,
-// and none for a candidate that resolves none.
-func issuePriorityFilterTermsOver(projectFilter string) string {
+// by, or its reader's form (refs.IssuePriorityTermsOverSeen): a row for each candidate that takes a
+// priority from an issue above it, with that priority, and none for a candidate that resolves none.
+func issuePriorityFilterTermsOver(projectFilter, inherited string) string {
 	return `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
-	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+	), ` + inherited
 }
 
 // issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing, over its project
 // arm; /api/v2's are issuePriorityFilterTermsV2WithAccess, over its own and the reader's access.
-var issuePriorityFilterTerms = issuePriorityFilterTermsOver(issueListProjectFilter)
+var issuePriorityFilterTerms = issuePriorityFilterTermsOver(issueListProjectFilter,
+	refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited"))
 
 // issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around
 // the three `advances` columns the text was built with: either the relation read's
 // (issueAdvancesColumns) or the constants of the text that leaves it out
 // (issueAdvancesColumnsUnread), which is why they are a parameter rather than spliced in here.
 // The two cells of the move (issueMovedColumns) stand right behind them, and the priority the
-// issue resolves to and its source behind those. values names the columns of the resolved
-// priority and repository (listingValues), over the walk or over issue_resolved.
+// issue resolves to and its source behind those. values names the columns of the row's parent and
+// of the resolved priority and repository (listingValues), over the walk or over issue_resolved.
 func issueSummaryColumns(advances string, values listingValues) string {
 	return issueSummaryColumnsWithMoved(advances, issueMovedColumns, values)
 }
@@ -958,7 +968,7 @@ func issueSummaryColumns(advances string, values listingValues) string {
 // issueSummaryColumnsWithMoved is issueSummaryColumns with moved in place of issueMovedColumns,
 // so statements that never read backlog moves can select null constants without a lateral join.
 func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) string {
-	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, ` + values.parent + `,
 	       coalesce(blockers.keys, '{}'),
 	       ` + advances + `,
 	       ` + moved + `,

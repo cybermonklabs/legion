@@ -40,7 +40,8 @@ const (
 	issueScanChain issueScanPart = "chain"
 	// issueScanPageItem is a read keyed by a page item itself: fetching the page's own issue rows
 	// by primary key, counting each page item's direct children through issues_parent_key for
-	// `progress`, or reading its last_event_id from issue_last_event by issue_last_event_pkey.
+	// `progress`, reading each of its blockers' rows by primary key for their projects
+	// (`blocked_by`), or reading its last_event_id from issue_last_event by issue_last_event_pkey.
 	issueScanPageItem issueScanPart = "page_item"
 	// issueScanUnclassified is a scan of `issues` or `issue_last_event` that fits none of the three
 	// parts (a sequential scan, an unkeyed index scan, a project-wide priority_candidates or
@@ -420,6 +421,11 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 	if strings.TrimSpace(sqlText) == "select key from issues where key = $1" && indexName == "issues_pkey" {
 		return issueScanStart
 	}
+	// The issue parent= names, read once by its key to test that the reader may read it
+	// (issueListParentFilterV2): the first link of the chain of every row the filter keeps.
+	if (node.Alias == "named_parent" || strings.HasPrefix(node.Alias, "named_parent_")) && indexName == "issues_pkey" {
+		return issueScanChain
+	}
 
 	switch cte {
 	case "ancestor_walk":
@@ -451,6 +457,11 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 		}
 		// Page item's own row fetched by primary key (`listed join issues i on i.key = listed.key`).
 		if (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")) && indexName == "issues_pkey" {
+			return issueScanPageItem
+		}
+		// A page item's blocker's row read by primary key for its project (`from issues blocker
+		// where blocker.key = l.target_key`).
+		if (node.Alias == "blocker" || strings.HasPrefix(node.Alias, "blocker_")) && indexName == "issues_pkey" {
 			return issueScanPageItem
 		}
 	}

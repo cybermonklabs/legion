@@ -160,10 +160,11 @@ const (
 
 // issueListText is what the descriptions of the lists of issues say of the filters, the order,
 // the row and the bounds alike.
-var issueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted. "+
-	"ancestor=<key> keeps every issue below the named issue on its parent chain, up to %d links across "+
-	"projects, excluding the named issue itself (each item carries its stored parent, including a visible "+
-	"issue under a hidden parent; a leaf or unknown key answers an empty page). key=<key>, repeatable, "+
+var issueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted, and no row names or "+
+	"counts an issue the reader may not see. ancestor=<key> keeps every issue below the named issue on its parent "+
+	"chain that the reader reaches through issues it may see, up to %d links across projects, excluding the named "+
+	"issue itself: the walk stops at the first issue the reader may not see and keeps neither it nor anything below "+
+	"it there (a leaf, an unknown key or a key of an issue the reader may not see answers an empty page). key=<key>, repeatable, "+
 	"keeps those issues alone, at most %d occurrences counted before deduplication (more is 400 INVALID_QUERY "+
 	"naming %d); an unknown or unreadable key adds no item, and no key matching answers an empty page. "+
 	"changed_after=<event id>, an integer of 0 or more, keeps the issues whose last_event_id is above it and not "+
@@ -176,7 +177,8 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"last_event_id of a page changed_after did not order is no cursor. "+
 	"status=, repeatable, keeps the issues standing in any of those statuses (a "+
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
-	"issue); parent=<key> an issue's children; label=, repeatable, the issues carrying every label named; priority=, "+
+	"issue); parent=<key> an issue's children, where the reader may see that issue (a key of an issue it may not see "+
+	"answers what a key of no issue answers); label=, repeatable, the issues carrying every label named; priority=, "+
 	"repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a "+
 	"child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve "+
 	"none; advances=, repeatable, a priority id, none for the work that advances no "+
@@ -195,7 +197,11 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
-	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
+	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
+	"the reader may not see it, so the row reads as a root; blocked_by and needs list only the blockers the reader may "+
+	"see; progress counts only the children it may see; and resolved_priority and priority_from are null where the "+
+	"priority comes from, or passes through, an issue the reader may not see, which priority= reads alike (none "+
+	"answers such a row and no level does). limit 1 to %d (default %d) and "+
 	"offset; total counting every readable issue the filters match (null under changed_after).",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
