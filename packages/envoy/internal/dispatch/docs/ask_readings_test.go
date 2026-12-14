@@ -1046,6 +1046,72 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	}
 }
 
+// Two blocks can carry one id until the closer stamps the later one, as a pasted block keeps the
+// id it was copied with. The live write checks a guard's tokens on the tree before its stamp, where
+// the id's token is its last holder's (checkEditPrecondition), and only the guard's coverage after
+// it. The table prevalidation's trial makes the only token check of such a batch, so it reads the
+// tree as the write's check does: a guard naming the id at its first holder's token is refused, and
+// the refusal names no anchor whose retry answers PRECONDITION_FAILED.
+func TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, document := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, document, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nAlpha.\n\n"+
+		":::requirement{#r1}\nRule.\n:::\n\nBeta.\n")
+	settleCurrentGeneration(t, service, document)
+	read := liveTree(t, service, document)
+	table := read.Children[slices.IndexFunc(read.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })]
+	alpha := blockIDOfText(t, read, "Alpha.")
+	guarded := map[string]bool{table.ID(): true, "r1": true, blockByID(read, "r1").Children[0].ID(): true, alpha: true}
+	blocks, err := service.Blocks(ctx, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &model.EditPrecondition{}
+	for _, block := range blocks {
+		if guarded[block.ID] {
+			guard.Blocks = append(guard.Blocks, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+		}
+	}
+	if len(guard.Blocks) != len(guarded) {
+		t.Fatalf("the guard names %d blocks, want %d", len(guard.Blocks), len(guarded))
+	}
+	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
+		beta := slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "Beta." })
+		tree.Children[beta].Attrs.BlockID = pmdoc.Some(alpha)
+		return tree
+	})
+	prior := liveTree(t, service, document)
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	ops := []model.EditOp{{Op: "delete_row", Block: table.ID(), Index: []byte("1")},
+		{Op: "insert", After: "Rule.", Markdown: "## H"}}
+	_, err = joinedApplyOps(service, document, ops, actor, guard)
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
+		t.Fatalf("the guarded batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
+	}
+	if !liveTree(t, service, document).Equal(prior) {
+		t.Fatal("a refused edit changed the document")
+	}
+	for _, anchor := range namedAnchor.FindAllStringSubmatch(err.Error(), -1) {
+		retry := slices.Clone(ops)
+		retry[1].After = ""
+		if anchor[1] == "before" {
+			retry[1].Before = "block:" + anchor[2]
+		} else {
+			retry[1].After = "block:" + anchor[2]
+		}
+		if _, err := joinedApplyOps(service, document, retry, actor, guard); err != nil {
+			t.Fatalf("the identical batch at the named anchor %s was refused: %v", anchor[0], err)
+		}
+	}
+	var stale *ErrPreconditionFailed
+	if !errors.As(placement.OutsideRefused, &stale) || len(stale.Mismatches) == 0 {
+		t.Fatalf("the holder anchor's cause = %T %v, want the guard's token mismatch", placement.OutsideRefused, placement.OutsideRefused)
+	}
+}
+
 // A trial of an anchor runs the identical batch, and a later operation of it can be refused for
 // its own placement. A trial makes no advice of its own (runBatch), so the refusal names anchors of
 // the refused operation alone: each it names takes the identical batch, and each it does not is

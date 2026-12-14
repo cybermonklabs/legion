@@ -591,20 +591,20 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				}
 			}
 			if precondition != nil {
-				// The live write stamps the ids its tree lacks before it judges the guard
-				// (stampAskBlockIDs, editTree), so a removal takes stamped blocks the guard does not
-				// name. The table prevalidation's trial runs on the tree the request read, which
-				// can lack them, so its guard is judged on a copy stamped as the write stamps it.
+				// The live write checks the guard's tokens on its tree before it stamps the ids that
+				// tree lacks (checkEditPrecondition, stampAskBlockIDs), and the guard's coverage after
+				// the stamp, so a removal takes stamped blocks the guard does not name. The table
+				// prevalidation's trial runs on the tree the request read, which can lack those ids,
+				// so only its coverage is judged on a copy stamped as the write stamps it.
+				if _, checkErr := checkEditPrecondition(retry.batch.beforeTree, *precondition); checkErr != nil {
+					return checkErr
+				}
 				guarded := retry.batch.beforeTree
 				if pmdoc.BlockIDRepairCount(guarded) > 0 {
 					guarded = pmdoc.Clone(guarded)
 					pmdoc.EnsureBlockIDs(guarded)
 				}
-				start := newBatchTree(guarded)
-				if _, checkErr := checkEditPrecondition(start.node, *precondition); checkErr != nil {
-					return checkErr
-				}
-				if _, checkErr := requirePreconditionCoverage(start, retry.ops, *precondition, retry.batch.before); checkErr != nil {
+				if _, checkErr := requirePreconditionCoverage(newBatchTree(guarded), retry.ops, *precondition, retry.batch.before); checkErr != nil {
 					return checkErr
 				}
 			}
