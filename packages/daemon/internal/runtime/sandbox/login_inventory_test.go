@@ -2,12 +2,22 @@ package sandbox
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"path/filepath"
+	"reflect"
+	goruntime "runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
@@ -16,6 +26,7 @@ import (
 
 func TestEveryPodKindTakesItsLogin(t *testing.T) {
 	t.Parallel()
+	required := loginPodInventory(t)
 	for _, store := range []ompsessions.Store{postgresStore, cloudSQLWriterStore} {
 		for _, login := range []privacy.Login{privacy.LoginPublic, privacy.LoginPrivate} {
 			name := string(store.Kind) + "/public"
@@ -34,15 +45,31 @@ func TestEveryPodKindTakesItsLogin(t *testing.T) {
 				reader := &placementStateReader{state: loginState(login)}
 				opts.Privacy = privacy.New(testProject, reader, privacy.Options{PrivateLoginConfigured: true})
 				opts.Privacy.Refresh(context.Background())
-				r, err := configure(opts)
-				if err != nil {
-					t.Fatal(err)
+				uncovered := map[*Runtime]string{}
+				configured := func(name string, opts Options) *Runtime {
+					r, err := configure(opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					uncovered[r] = name
+					return r
 				}
+				r := configured("role", opts)
 				operatorOpts := opts
 				operatorOpts.Pod = operatorRouteFixture(t)
-				operator, err := configure(operatorOpts)
-				if err != nil {
-					t.Fatal(err)
+				operator := configured("operator", operatorOpts)
+				built := map[string]bool{}
+				buildPod := func(target *Runtime, spec runtime.SpawnSpec) corev1.PodSpec {
+					l := launchOf(t, target, spec)
+					kind := reflect.TypeOf(l.kind)
+					if kind.Kind() == reflect.Pointer {
+						kind = kind.Elem()
+					}
+					if target == r {
+						built["podKind "+kind.Name()] = true
+					}
+					delete(uncovered, target)
+					return loginPodBuilder(built, target.podTemplate)(l).Spec
 				}
 				for _, row := range []struct {
 					name    string
@@ -50,13 +77,16 @@ func TestEveryPodKindTakesItsLogin(t *testing.T) {
 					account string
 					session bool
 				}{
-					{"role", func() corev1.PodSpec { return podOf(t, r, workerSpec(t)) }, "project-pod", true},
-					{"controller", func() corev1.PodSpec { return podOf(t, r, controllerSpec(t)) }, "project-controller", true},
+					{"role", func() corev1.PodSpec { return buildPod(r, workerSpec(t)) }, "project-pod", true},
+					{"controller", func() corev1.PodSpec { return buildPod(r, controllerSpec(t)) }, "project-controller", true},
 					{"probe", func() corev1.PodSpec {
-						return r.probeManifest("probe", ImageProbe{login: login}, time.Time{}).Spec.PodTemplate.Spec
+						return loginPodBuilder(built, r.probeManifest)("probe", ImageProbe{login: login}, time.Time{}).Spec.PodTemplate.Spec
 					}, "project-pod", true},
-					{"operator", func() corev1.PodSpec { return podOf(t, operator, childSpec(t)) }, "operator-account", true},
-					{"cache", func() corev1.PodSpec { return r.cacheManifest(workerSpec(t).Repository).Spec.PodTemplate.Spec }, "project-pod", false},
+					{"operator", func() corev1.PodSpec { return buildPod(operator, childSpec(t)) }, "operator-account", true},
+					{"cache", func() corev1.PodSpec {
+						repo := workerSpec(t).Repository
+						return loginPodBuilder(built, r.cachePodTemplate)(CacheSandboxName(r.project, repo), repo).Spec
+					}, "project-pod", false},
 				} {
 					t.Run(row.name, func(t *testing.T) {
 						pod := row.build()
@@ -120,6 +150,14 @@ func TestEveryPodKindTakesItsLogin(t *testing.T) {
 						}
 					})
 				}
+				for _, kind := range required {
+					if !built[kind] {
+						t.Errorf("pod kind %q has no login behavioral row", kind)
+					}
+				}
+				for _, name := range slices.Sorted(maps.Values(uncovered)) {
+					t.Errorf("pod kind %q has no login behavioral row", name)
+				}
 				for _, spec := range []runtime.SpawnSpec{workerSpec(t), controllerSpec(t)} {
 					l, err := r.prepare(spec)
 					if err != nil {
@@ -133,6 +171,126 @@ func TestEveryPodKindTakesItsLogin(t *testing.T) {
 			})
 		}
 	}
+}
+
+func loginPodBuilderName(build any) string {
+	name := goruntime.FuncForPC(reflect.ValueOf(build).Pointer()).Name()
+	return strings.TrimSuffix(strings.TrimPrefix(name, reflect.TypeFor[Runtime]().PkgPath()+"."), "-fm")
+}
+
+func loginPodBuilder[F any](built map[string]bool, build F) F {
+	built["constructor "+loginPodBuilderName(build)] = true
+	return build
+}
+
+// A constructor or supported kind added in production must not leave an unchanged row table green.
+func loginPodInventory(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(testcheckout.Dir(t), "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	required := map[string]bool{}
+	selectors := map[string]bool{
+		loginPodBuilderName(podKindOf):  false,
+		loginPodBuilderName(podKindFor): false,
+	}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse pod inventory %s: %v", path, err)
+		}
+		core := ""
+		for _, imp := range file.Imports {
+			if imported, err := strconv.Unquote(imp.Path.Value); err == nil && imported == "k8s.io/api/core/v1" {
+				core = "v1"
+				if imp.Name != nil {
+					core = imp.Name.Name
+				}
+			}
+		}
+		isPodSpec := func(expr ast.Expr) bool {
+			sel, ok := expr.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "PodSpec" {
+				return false
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			return ok && core != "" && pkg.Name == core
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			name := fn.Name.Name
+			if fn.Recv != nil {
+				receiver := fn.Recv.List[0].Type
+				pointer := ""
+				if star, ok := receiver.(*ast.StarExpr); ok {
+					receiver, pointer = star.X, "*"
+				}
+				typ, ok := receiver.(*ast.Ident)
+				if !ok {
+					t.Fatalf("cannot inventory pod receiver at %s", fset.Position(fn.Pos()))
+				}
+				name = "(" + pointer + typ.Name + ")." + name
+			}
+			if fn.Type.Results != nil {
+				for _, result := range fn.Type.Results.List {
+					typ, template := result.Type.(*ast.Ident)
+					if isPodSpec(result.Type) || template && typ.Name == "podTemplate" {
+						required["constructor "+name] = true
+					}
+				}
+			}
+			_, selector := selectors[name]
+			if selector {
+				selectors[name] = true
+			}
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				if literal, ok := node.(*ast.CompositeLit); ok && isPodSpec(literal.Type) {
+					required["constructor "+name] = true
+				}
+				ret, ok := node.(*ast.ReturnStmt)
+				if !selector || !ok {
+					return true
+				}
+				if len(ret.Results) == 0 {
+					t.Fatalf("cannot inventory supported pod kind at %s", fset.Position(ret.Pos()))
+				}
+				expr := ret.Results[0]
+				if ident, ok := expr.(*ast.Ident); ok && ident.Name == "nil" {
+					return true
+				}
+				if address, ok := expr.(*ast.UnaryExpr); ok && address.Op == token.AND {
+					expr = address.X
+				}
+				literal, ok := expr.(*ast.CompositeLit)
+				if !ok {
+					t.Fatalf("cannot inventory supported pod kind at %s", fset.Position(ret.Pos()))
+				}
+				typ, ok := literal.Type.(*ast.Ident)
+				if !ok {
+					t.Fatalf("cannot inventory supported pod type at %s", fset.Position(ret.Pos()))
+				}
+				required["podKind "+typ.Name] = true
+				return true
+			})
+		}
+	}
+	for name, found := range selectors {
+		if !found {
+			t.Fatalf("pod inventory found no %s selector", name)
+		}
+	}
+	if len(required) == 0 {
+		t.Fatal("pod inventory found no constructors or supported kinds")
+	}
+	return slices.Sorted(maps.Keys(required))
 }
 
 func loginState(login privacy.Login) dispatch.Privacy {

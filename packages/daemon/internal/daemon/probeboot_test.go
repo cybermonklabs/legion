@@ -1,5 +1,7 @@
 package daemon
 
+//ci:reads packages/contracts/fixtures/dispatch-privacy/*.json probeBootConfig serves captured project-state answers
+
 import (
 	"context"
 	"encoding/json"
@@ -21,18 +23,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// probeBootConfig is a Kubernetes daemon's configuration over the cluster at server, with the whole
-// workflow configured, whose Postgres cannot be reached, whose NATS listens nowhere and whose
-// Dispatch counts every request it gets: a probe-boot that opened its store, connected to NATS or
-// asked Dispatch anything would fail or show it.
-func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32) {
+// Unreachable Postgres and NATS keep an accidental workflow boot from passing this fixture.
+func probeBootConfig(t *testing.T, server, fixture string) (config.Config, *atomic.Int32) {
 	t.Helper()
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	cfg := kubernetesConfig(t, server)
+	cfg.Project = "PRIV"
+	answer := privacyFixture(t, fixture)
 	var dispatched atomic.Int32
-	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dispatched.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+cfg.Project+"/privacy" {
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer dispatch-test-token" {
+			t.Errorf("Dispatch credential = %q, want the daemon's file credential", got)
+		}
+		answer.serve(w)
 	}))
 	t.Cleanup(dispatch.Close)
 	cfg.DispatchURL = dispatch.URL
@@ -45,8 +54,6 @@ func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32)
 	return cfg, &dispatched
 }
 
-// agentSandboxCluster is an API server with Agent Sandbox installed and no Sandbox in the
-// namespace, recording each request it is sent.
 func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,8 +83,6 @@ func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *http
 	return server
 }
 
-// recordedProber is the image probe probeBoot is handed: it records what it was built from and
-// probed with, and answers report.
 type recordedProber struct {
 	report bootprobe.ImageReport
 	probed []sandbox.ImageProbe
@@ -88,30 +93,32 @@ func (p *recordedProber) ProbeImage(_ context.Context, probe sandbox.ImageProbe)
 	return p.report, nil
 }
 
-// probe-boot runs the Kubernetes runtime's boot probe and refuses any other runtime by name.
 func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
-	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
+	cfg, dispatched := probeBootConfig(t, "https://127.0.0.1:1", "public")
 	cfg.Runtime = config.Runtime{Name: "tmux"}
 	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), `runtime "tmux"`) {
 		t.Fatalf("ProbeBoot = %v, want a refusal naming runtime \"tmux\"", err)
 	}
+	if n := dispatched.Load(); n != 0 {
+		t.Errorf("unsupported runtime sent Dispatch %d requests, want none", n)
+	}
 }
 
-// probe-boot reads the configuration's files as boot does, so a file boot refuses refuses it too.
 func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
-	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
+	cfg, dispatched := probeBootConfig(t, "https://127.0.0.1:1", "public")
 	cfg.OperatorTokenFile = filepath.Join(t.TempDir(), "absent")
 	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), "operator_token_file") {
 		t.Fatalf("ProbeBoot = %v, want boot's refusal of operator_token_file", err)
 	}
+	if n := dispatched.Load(); n != 0 {
+		t.Errorf("unreadable boot file sent Dispatch %d requests, want none", n)
+	}
 }
 
-// A cluster without Agent Sandbox is refused by name, as boot refuses it, before any probe; the
-// cluster is only read, and Dispatch is asked nothing.
 func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	var mu sync.Mutex
@@ -125,7 +132,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
 	}))
 	defer apiServer.Close()
-	cfg, dispatched := probeBootConfig(t, apiServer.URL)
+	cfg, dispatched := probeBootConfig(t, apiServer.URL, "public")
 
 	_, err := probeBoot(context.Background(), cfg, nil, quietLogger(),
 		func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
@@ -150,20 +157,15 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	}
 }
 
-// On a cluster boot's check passes, probe-boot runs the cluster check and then the image probe a
-// booting daemon runs (sandboxBootOf, one value for both), on a runtime built from the Options boot
-// reads and holding no token source, store or connections, and it answers the probe's report. The
-// prober is built only once the check's last read, the census's Sandbox list, has been made. It
-// opens no store (its Postgres cannot be reached), connects to no NATS and asks Dispatch nothing.
 func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	var mu sync.Mutex
 	var requested []string
 	server := agentSandboxCluster(t, &requested, &mu)
-	cfg, dispatched := probeBootConfig(t, server.URL)
+	cfg, dispatched := probeBootConfig(t, server.URL, "public")
 	prober := &recordedProber{report: bootprobe.ImageReport{ModelFallback: "off"}}
 	var built []sandbox.Options
-	var checkedFirst bool
+	var checkedFirst, privacyReadFirst bool
 	census := "GET /apis/agents.x-k8s.io/v1beta1/namespaces/" + cfg.Runtime.Kubernetes.Namespace + "/sandboxes"
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -173,6 +175,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 			mu.Lock()
 			checkedFirst = slices.Contains(requested, census)
 			mu.Unlock()
+			privacyReadFirst = dispatched.Load() > 0
 			built = append(built, opts)
 			return prober, nil
 		})
@@ -185,6 +188,9 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	}
 	if !checkedFirst {
 		t.Error("the prober was built before the cluster check ran")
+	}
+	if !privacyReadFirst {
+		t.Error("the prober was built before the daemon read project privacy")
 	}
 	if len(built) != 1 || len(prober.probed) != 1 {
 		t.Fatalf("built %d probers and probed %d times, want 1 and 1", len(built), len(prober.probed))
@@ -201,14 +207,72 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
 		t.Errorf("built with supervision's options (%+v); probe-boot has none", opts)
 	}
-	if n := dispatched.Load(); n != 0 {
-		t.Errorf("probe-boot sent Dispatch %d requests, want none", n)
-	}
 	mu.Lock()
 	defer mu.Unlock()
 	for _, request := range requested {
 		if !strings.HasPrefix(request, "GET ") {
 			t.Errorf("probe-boot sent %s before its probe; the cluster check may only read", request)
 		}
+	}
+}
+
+func TestProbeBootReadsProjectPrivacyBeforeAnyProbe(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
+	for _, tc := range []struct {
+		name, fixture string
+		allowed       bool
+	}{
+		{name: "public", fixture: "public", allowed: true},
+		{name: "closing", fixture: "closing"},
+		{name: "private", fixture: "private"},
+		{name: "unreadState", fixture: "unavailable"},
+		{name: "routeNotServed", fixture: "no-route", allowed: true},
+		{name: "otherNotFound", fixture: "hidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requested []string
+			server := agentSandboxCluster(t, &requested, &mu)
+			cfg, dispatched := probeBootConfig(t, server.URL, tc.fixture)
+			prober := &recordedProber{report: bootprobe.ImageReport{ModelFallback: "off"}}
+			built := 0
+			report, err := probeBoot(t.Context(), cfg, nil, quietLogger(),
+				func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
+					built++
+					return prober, nil
+				})
+
+			if tc.allowed {
+				if err != nil || report.ModelFallback != "off" || built != 1 || len(prober.probed) != 1 {
+					t.Errorf("ProbeBoot = %+v, %v; built %d probers, probed %d times; want the successful image probe", report, err, built, len(prober.probed))
+				}
+			} else {
+				if err == nil {
+					t.Errorf("ProbeBoot accepted %s project privacy", tc.name)
+				}
+				if built != 0 || len(prober.probed) != 0 {
+					t.Errorf("project privacy %s built %d probers and probed %d times; want refusal before either", tc.name, built, len(prober.probed))
+				}
+			}
+			if dispatched.Load() == 0 {
+				t.Error("no project privacy read with the daemon's own credential")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, want := range []string{
+				"GET /apis/apiextensions.k8s.io/v1/customresourcedefinitions/sandboxes.agents.x-k8s.io",
+				"GET /apis/apps/v1/namespaces/agent-sandbox-system/deployments/agent-sandbox-controller",
+				"GET /apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes",
+			} {
+				if !slices.Contains(requested, want) {
+					t.Errorf("cluster prerequisite %s was not checked; requests %v", want, requested)
+				}
+			}
+			for _, request := range requested {
+				if !strings.HasPrefix(request, "GET ") {
+					t.Errorf("probe-boot sent %s; the injected probe needs no cluster writes", request)
+				}
+			}
+		})
 	}
 }
