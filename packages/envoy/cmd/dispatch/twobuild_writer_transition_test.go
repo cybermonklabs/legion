@@ -44,12 +44,16 @@ import (
 // ───── the input file ───────────────────────────────────────────────────────
 
 type writerTransitionFile struct {
-	ChangeMarker   string                      `json:"change_marker"`
-	PMarker        string                      `json:"p_marker"`
-	FallbackMarker string                      `json:"fallback_marker"`
-	OwnCopyMarker  string                      `json:"own_copy_marker"`
-	Admitted       []writerTransitionAdmission `json:"admitted"`
-	Inputs         []writerTransitionInput     `json:"inputs"`
+	ChangeMarker   string `json:"change_marker"`
+	PMarker        string `json:"p_marker"`
+	FallbackMarker string `json:"fallback_marker"`
+	OwnCopyMarker  string `json:"own_copy_marker"`
+	// OwnLossLimit names the root's list of the other failing cells, under which a refusal or an
+	// unreadable read of an own_loss copy's bytes is the earlier build's own loss where that build
+	// refuses or cannot read the same bytes; empty, the limit does not hold.
+	OwnLossLimit string                      `json:"own_loss_limit"`
+	Admitted     []writerTransitionAdmission `json:"admitted"`
+	Inputs       []writerTransitionInput     `json:"inputs"`
 }
 
 type writerTransitionAdmission struct {
@@ -94,7 +98,7 @@ type writerTransitionInput struct {
 	DeletionVersion  map[string]string                          `json:"deletion_version"`
 	VersionBaselines map[string]writerTransitionVersionBaseline `json:"version_baselines"`
 	FallbackEarlier  map[string]string                          `json:"fallback_earlier"`
-	OwnLoss          map[string][]string                        `json:"own_loss"`
+	OwnLoss          map[string]map[string]string               `json:"own_loss"`
 	OwnCopyLineFeed  string                                     `json:"own_copy_line_feed"`
 	POpen            string                                     `json:"p_open"`
 	PreviousWritings map[string]writerTransitionWritings        `json:"previous_writings"`
@@ -105,8 +109,8 @@ type writerTransitionInput struct {
 	// otherSeed and otherExpected are a task's seed and expected tree with the other checked
 	// state; afterOnly is deleted as a plain item.
 	otherSeed, otherExpected, afterOnly *pmdoc.Node
-	// ownLoss are the readings of the earlier build's copies that its own_loss entry names.
-	ownLoss []*pmdoc.Node
+	// measured are each own_loss entry's copies, by its key.
+	measured map[string][]writerTransitionMeasured
 	// inlineDeletion is whether the deletion control removes inline nodes, which a doc-edit,
 	// deleting blocks, cannot name: such a deletion runs by room update alone.
 	inlineDeletion bool
@@ -118,6 +122,20 @@ type writerTransitionInline struct {
 	Text   string `json:"text"`
 	Client string `json:"client"`
 }
+
+// writerTransitionMeasured is a copy the earlier build's writer made, measured before the run: its
+// name (a copy, or the route of a host document holding the seed), its bytes, and their reading,
+// nil where they do not read.
+type writerTransitionMeasured struct {
+	name, text string
+	tree       *pmdoc.Node
+}
+
+// writerTransitionOwnLossCopies are the names an own_loss entry gives its measured texts: the
+// earlier build's copies of the seed, its rendering of the tree this change's build stores (the
+// text its own-result cells send it), and the host document holding the seed of each route that
+// writes into one.
+var writerTransitionOwnLossCopies = []string{"earlier-live-text", "earlier-version-download", "earlier-rendering", "previous-live", "previous-headless", "insert", "block-replace", "suggestion-accept"}
 
 // writerTransitionRoomAllowance is a room tree that a block the writer build wrote through one of
 // routes may hold beside the Markdown readings, for reason.
@@ -251,6 +269,9 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 			t.Fatalf("%s: %s %q must be empty or the base name of a file of pmdoc/testdata/corpus or text/testdata", path, member, marker)
 		}
 	}
+	if file.OwnLossLimit != "" && !strings.HasPrefix(file.OwnLossLimit, "dispatch://LINUX-2406/") {
+		t.Fatalf("%s: own_loss_limit %q must be empty or name LINUX-2406's list of the other failing cells", path, file.OwnLossLimit)
+	}
 	if len(file.Inputs) == 0 {
 		t.Fatalf("%s holds no input", path)
 	}
@@ -270,12 +291,13 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 		}
 		keyed := func(member string, entries map[string]string, values ...string) {
 			for key, value := range entries {
-				validKey := len(key) == 40 || key == "carrying"
-				if commit, route, routed := strings.Cut(key, "/"); member == "deletion_version" && routed {
-					validKey = len(commit) == 40 && slices.Contains([]string{"genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit"}, route)
+				validKey := writerTransitionEarlierKey(key) || key == "carrying"
+				if earlier, deleting, routed := strings.Cut(key, "/"); member == "deletion_version" && routed {
+					validKey = (len(earlier) == 40 && slices.Contains([]string{"genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit"}, deleting)) ||
+						(writerTransitionEarlierKey(earlier) && deleting == "carrying")
 				}
 				if !validKey || !slices.Contains(values, value) {
-					t.Fatalf("%s: input %s: %s entry %q: %q; a key is a full commit or carrying (deletion_version also takes a running commit/deletion route), a value one of %v", path, input.Name, member, key, value, values)
+					t.Fatalf("%s: input %s: %s entry %q: %q; a key is a full commit, gate-open or carrying (deletion_version also takes a running commit/deletion route, and an earlier key/carrying for a deletion a build carrying the change makes), a value one of %v", path, input.Name, member, key, value, values)
 				}
 			}
 		}
@@ -284,11 +306,26 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 		if !slices.Contains([]string{"", "keeps", "takes"}, input.OwnCopyLineFeed) {
 			t.Fatalf("%s: input %s: own_copy_line_feed %q is neither keeps nor takes", path, input.Name, input.OwnCopyLineFeed)
 		}
-		for commit, copies := range input.OwnLoss {
-			for _, copy := range copies {
-				if len(commit) != 40 || !slices.Contains([]string{"earlier-live-text", "earlier-version-download", "previous-live", "previous-headless"}, copy) {
-					t.Fatalf("%s: input %s: own_loss entry %q names %q; a key is a full commit, a value a copy the earlier build writes", path, input.Name, commit, copy)
+		for key, copies := range input.OwnLoss {
+			if !writerTransitionEarlierKey(key) || len(copies) == 0 {
+				t.Fatalf("%s: input %s: own_loss is keyed by %q, not a full commit or gate-open, or measures no copy", path, input.Name, key)
+			}
+			if input.measured == nil {
+				input.measured = map[string][]writerTransitionMeasured{}
+			}
+			for _, name := range writerTransitionOwnLossCopies {
+				text, measured := copies[name]
+				if !measured {
+					continue
 				}
+				copy := writerTransitionMeasured{name: name, text: text}
+				if tree, err := pmdoc.Parse(text); err == nil {
+					copy.tree = tree
+				}
+				input.measured[key] = append(input.measured[key], copy)
+			}
+			if len(input.measured[key]) != len(copies) {
+				t.Fatalf("%s: input %s: own_loss entry %q names a copy outside %v", path, input.Name, key, writerTransitionOwnLossCopies)
 			}
 		}
 		if input.Inline != nil {
@@ -342,7 +379,7 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 			}
 			input.afterOnly = plain
 			for key, baseline := range input.VersionBaselines {
-				if len(baseline.Commit) != 40 || baseline.Input != input.Name || (key != baseline.Commit && key != "carrying") || baseline.Markdown == nil || len(baseline.Expected) == 0 {
+				if len(baseline.Commit) != 40 || baseline.Input != input.Name || (key != baseline.Commit && key != "carrying" && key != "gate-open") || baseline.Markdown == nil || len(baseline.Expected) == 0 {
 					t.Fatalf("%s: input %s: version_baselines entry %q needs its full producer commit, exact input, markdown and expected reading", path, input.Name, key)
 				}
 				baseline.tree = decode("version_baselines "+key+" expected", baseline.Expected)
@@ -369,9 +406,9 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 				t.Fatalf("%s: input %s: the task with the other checked state: %v", path, input.Name, err)
 			}
 		}
-		for commit := range input.PreviousWritings {
-			if len(commit) != 40 {
-				t.Fatalf("%s: input %s: previous_writings is keyed by %q, not a full commit", path, input.Name, commit)
+		for key := range input.PreviousWritings {
+			if !writerTransitionEarlierKey(key) {
+				t.Fatalf("%s: input %s: previous_writings is keyed by %q, not a full commit or gate-open", path, input.Name, key)
 			}
 		}
 	}
@@ -381,6 +418,27 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 		}
 	}
 	return file
+}
+
+// writerTransitionEarlierKey answers whether key names an earlier build in the input file: its full
+// commit, or gate-open, the selector for an earlier build that holds p_marker and lacks
+// change_marker whose own commit no key names.
+func writerTransitionEarlierKey(key string) bool {
+	return len(key) == 40 || key == "gate-open"
+}
+
+// writerTransitionSelect is the key of an earlier-build entry the run reads, given has, whether the
+// file holds a key: carrying beside an earlier build that carries the change; else the earlier
+// build's full commit where the file holds it; else gate-open in a gate-open pairing where the file
+// holds that; else the commit, which then names the missing entry.
+func writerTransitionSelect(has func(key string) bool, commit string, carries, gateOpen bool) string {
+	switch {
+	case carries:
+		return "carrying"
+	case !has(commit) && gateOpen && has("gate-open"):
+		return "gate-open"
+	}
+	return commit
 }
 
 // ───── trees ────────────────────────────────────────────────────────────────
@@ -528,12 +586,12 @@ func writerTransitionWantOf(tree *pmdoc.Node, after []*pmdoc.Node) writerTransit
 }
 
 // roomAllowedFor is each room tree the input allows a block that writer wrote through route to
-// hold, with before's blocks ahead of it.
-func (input *writerTransitionInput) roomAllowedFor(route, writer string, before []*pmdoc.Node) []*pmdoc.Node {
+// hold, with before's blocks ahead of it and after's behind it.
+func (input *writerTransitionInput) roomAllowedFor(route, writer string, before, after []*pmdoc.Node) []*pmdoc.Node {
 	var trees []*pmdoc.Node
 	for _, allowance := range input.RoomAllowed {
 		if allowance.Writer == writer && slices.Contains(allowance.Routes, route) {
-			trees = append(trees, writerTransitionWith(allowance.tree, before, nil))
+			trees = append(trees, writerTransitionWith(allowance.tree, before, after))
 		}
 	}
 	return trees
@@ -547,26 +605,72 @@ type writerTransitionCell struct {
 	outcome, detail, skip              string
 	evidence                           bool
 	prerequisite, class1, knownOutcome bool
+	// ownLoss and recorded are the evidence kinds, beside class1, that the gate-open pairing still
+	// excuses in row A: the earlier build's own loss and a recorded control.
+	ownLoss, recorded bool
+	// stored marks a refusal after which the run found the document, a version or its text stored.
+	stored bool
+	// writer is the build whose write the document last took, doc its id, and kept whether it is a
+	// kept outcome's upload; authored is input where the document's authored tree is the input's
+	// alone, host where it is the input behind the host paragraph of an insert, a block replace or
+	// an accepted suggestion, and empty otherwise; newWriting marks a document written from this
+	// change's writing where it differs from every copy of the earlier build.
+	writer, doc, authored string
+	kept, newWriting      bool
+	// text is the bytes the cell sent or was served, tree their reading, and number the version a
+	// version read asked for; unserved marks a version read the build answered with a refusal.
+	text     string
+	tree     *pmdoc.Node
+	number   int
+	unserved bool
+}
+
+// writerTransitionHostRoutes are the routes that write a copy into a host document.
+var writerTransitionHostRoutes = []string{"insert", "block-replace", "suggestion-accept"}
+
+// cellOf is a cell of doc's read on build in mode; a response's bytes are the text doc was sent.
+func (doc *writerTransitionDocument) cellOf(mode, build, read, outcome, detail string) writerTransitionCell {
+	authored := ""
+	if doc.input.expected != nil && len(doc.want.markdown) > 0 {
+		switch {
+		case writerTransitionDifference(doc.input.expected, doc.want.markdown[0]) == "":
+			authored = "input"
+		case slices.Contains(writerTransitionHostRoutes, doc.route) &&
+			writerTransitionDifference(writerTransitionWith(doc.input.expected, []*pmdoc.Node{writerTransitionParagraph("Host.")}, nil), doc.want.markdown[0]) == "":
+			authored = "host"
+		}
+	}
+	cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy,
+		mode: mode, build: build, read: read, outcome: outcome, detail: detail, writer: doc.writer, doc: doc.id, authored: authored, kept: doc.kept, newWriting: doc.newWriting}
+	if read == "response" {
+		cell.text = doc.text
+	}
+	return cell
 }
 
 func (run *writerTransitionRun) add(doc *writerTransitionDocument, mode, build, read, outcome, detail string) {
-	cell := doc.mark(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name,
-		group: doc.group, copy: doc.copy, mode: mode, build: build, read: read, outcome: outcome, detail: detail})
+	run.cell(run.classified(doc, doc.cellOf(mode, build, read, outcome, detail)))
+}
+
+// classified applies doc's standing to cell, and, beside an earlier build that lacks the change and
+// before the consumer-readiness gate opens, the R1 ruling's own loss of the earlier build.
+func (run *writerTransitionRun) classified(doc *writerTransitionDocument, cell writerTransitionCell) writerTransitionCell {
+	cell = doc.mark(cell)
 	if run.earlierLoss(doc, cell) {
 		cell.evidence = true
 		cell.outcome = "the earlier build's own loss of a shape the R1 ruling adds, recorded as evidence: " + cell.outcome
 	}
-	run.cell(cell)
+	return cell
 }
 
 // earlierLoss answers whether a failing cell of an input the R1 ruling adds is the earlier build's
 // own loss: beside an earlier build that lacks the change, a read of a document whose content is
 // that build's writing, seeded by it or written from its copies, and holds no writing of the
 // current build. Every other cell, and every read of the current build's writing on either build,
-// stays graded.
+// stays graded. In the gate-open pairing block release's own-loss rule applies instead (verdict).
 func (run *writerTransitionRun) earlierLoss(doc *writerTransitionDocument, cell writerTransitionCell) bool {
 	earlierWriting := doc.writer == "earlier" || strings.HasPrefix(doc.copy, "earlier-") || strings.HasPrefix(doc.copy, "previous-")
-	return doc.input.RecordedControl && len(doc.evidenceTrees) == 0 && !run.self && !run.earlierCarries && !cell.evidence && cell.skip == "" && cell.outcome != "" &&
+	return doc.input.RecordedControl && len(doc.evidenceTrees) == 0 && !run.self && !run.earlierCarries && !run.gateOpen && !cell.evidence && cell.skip == "" && cell.outcome != "" &&
 		!strings.HasPrefix(cell.outcome, "not observed") && earlierWriting &&
 		!strings.Contains(doc.copy, "current-live") && !strings.Contains(doc.copy, "current-headless")
 }
@@ -590,6 +694,7 @@ func (doc *writerTransitionDocument) mark(cell writerTransitionCell) writerTrans
 		(cell.outcome != "" || strings.HasPrefix(doc.route, "own-copy")) {
 		cell.evidence = true
 		cell.prerequisite = doc.prerequisite
+		cell.recorded = doc.recorded
 		if cell.outcome == "" {
 			cell.outcome = "the expected outcome was observed"
 		}
@@ -655,33 +760,77 @@ func (run *writerTransitionRun) report() {
 }
 
 func (run *writerTransitionRun) judge(t *testing.T, cell writerTransitionCell) {
-	if cell.skip != "" {
-		t.Skip(cell.skip)
-	}
-	label := fmt.Sprintf("input %s, mode %s, route %s, copy %s, build %s (%s), read %s", cell.input, cell.mode, cell.route, cell.copy, cell.build, run.buildName(cell.build), cell.read)
+	label := cell.label(run)
 	if cell.detail != "" {
 		t.Logf("%s: %s", label, cell.detail)
 	}
-	if cell.outcome == "" {
-		return
+	switch verdict, message := run.verdict(cell); verdict {
+	case "skip":
+		t.Skip(message)
+	case "fail":
+		t.Errorf("%s: %s", label, message)
+	default:
+		if message != "" {
+			t.Logf("%s, %s", label, message)
+		}
 	}
-	if cell.evidence && run.evidenceAllowed(cell) {
-		t.Logf("%s, recorded as evidence: %s", label, cell.outcome)
-		return
+}
+
+// label names cell's input, mode, route, copy, build and read, as each failure and log line does.
+func (cell writerTransitionCell) label(run *writerTransitionRun) string {
+	return fmt.Sprintf("input %s, mode %s, route %s, copy %s, build %s (%s), read %s", cell.input, cell.mode, cell.route, cell.copy, cell.build, run.buildName(cell.build), cell.read)
+}
+
+// name is cell's subtest, as report names it.
+func (cell writerTransitionCell) name() string {
+	parts := []string{cell.phase}
+	if cell.mode == "cold" {
+		parts = append(parts, "cold-reads")
 	}
-	if run.cutoverEvidence() {
-		t.Logf("%s, recorded as evidence beside an earlier build that lacks the change: %s", label, cell.outcome)
-		return
+	parts = append(parts, cell.route, cell.input)
+	if cell.group != "" {
+		parts = append(parts, cell.group)
+	}
+	copy := cell.copy
+	if copy == "" {
+		copy = "document"
+	}
+	return strings.Join(append(parts, copy, cell.mode+"-"+cell.build+"-"+cell.read), "/")
+}
+
+// verdict is how judge grades cell: skip, fail or pass, and the message it reports.
+func (run *writerTransitionRun) verdict(cell writerTransitionCell) (string, string) {
+	switch {
+	case cell.skip != "" && run.gateOpen:
+		return "fail", "a missing entry or capture fails the cell in the gate-open pairing, never a skip: " + cell.skip
+	case cell.skip != "":
+		return "skip", cell.skip
+	case cell.outcome == "":
+		return "pass", ""
+	case cell.stored && !run.cutoverEvidence():
+		return "fail", cell.outcome
+	case cell.evidence && run.evidenceAllowed(cell):
+		if reason := run.unexcused(cell); reason != "" {
+			return "fail", reason + ": " + cell.outcome
+		}
+		return "pass", "recorded as evidence: " + cell.outcome
+	case run.cutoverEvidence():
+		return "pass", "recorded as evidence beside an earlier build that lacks the change: " + cell.outcome
+	}
+	if message, loss := run.gateOpenOwnLoss(cell); loss {
+		return "pass", message + ": " + cell.outcome
+	}
+	if message, excepted := run.exception(cell); excepted {
+		return "pass", message + ": " + cell.outcome
 	}
 	if !run.self && !run.earlierCarries {
 		for _, admitted := range run.file.Admitted {
 			if admitted.Input == cell.input && admitted.Mode == cell.mode && admitted.Route == cell.route && admitted.Read == cell.read && admitted.Build == cell.build && admitted.Outcome == cell.outcome {
-				t.Logf("%s, admitted: %s", label, cell.outcome)
-				return
+				return "pass", "admitted: " + cell.outcome
 			}
 		}
 	}
-	t.Errorf("%s: %s", label, cell.outcome)
+	return "fail", cell.outcome
 }
 
 // cutoverEvidence reports whether every failing cell of the run is evidence: row B's beside an earlier
@@ -694,6 +843,186 @@ func (run *writerTransitionRun) cutoverEvidence() bool {
 // earlier build carries the change, including the same-source pairing.
 func (run *writerTransitionRun) evidenceAllowed(cell writerTransitionCell) bool {
 	return (!run.self && !run.earlierCarries) || cell.prerequisite || cell.class1
+}
+
+// unexcused names why the gate-open pairing grades an evidence cell of row A, or answers "": there
+// only an own_loss cell, a recorded control and a class-1 record stay evidence, and a class-1 record
+// only as narrowed.
+func (run *writerTransitionRun) unexcused(cell writerTransitionCell) string {
+	switch {
+	case !run.gateOpen || run.cutover || cell.ownLoss || cell.recorded:
+		return ""
+	case cell.class1:
+		return run.narrowed(cell)
+	}
+	return "evidence of a kind the gate-open pairing does not excuse in row A, where only an own_loss cell, a recorded control and a class-1 record stay evidence"
+}
+
+// writerTransitionCopyWriters are the builds whose writers made the text of a copy, by the names in
+// its label: the earlier build's copies and the version the earlier build stored for a document it
+// seeded, which the current build downloads; and the current build's browser and live-text copies.
+func writerTransitionCopyWriters(copy string) map[string]bool {
+	names, _, _ := strings.Cut(copy, "-to-")
+	writers := map[string]bool{}
+	for _, name := range strings.Split(names, "+") {
+		switch {
+		case strings.HasPrefix(name, "earlier-"), strings.HasPrefix(name, "previous-"), name == "current-version-download":
+			writers["earlier"] = true
+		case strings.HasPrefix(name, "current-live"), strings.HasPrefix(name, "current-headless"):
+			writers["current"] = true
+		}
+	}
+	return writers
+}
+
+// narrowed answers why a class-1 record does not stand in the gate-open pairing, or "": the inline
+// CLI's refusal of text Dispatch would store under another spelling is class 1 only where the build
+// whose writer made the text would also store it under another spelling, as its own inline cell of
+// the same text shows in this run; a refusal of text that build stores unchanged is graded as a
+// refusal by the other build.
+func (run *writerTransitionRun) narrowed(cell writerTransitionCell) string {
+	writers := writerTransitionCopyWriters(cell.copy)
+	if cell.route == "cli-force" {
+		// cli-force writes the current build's live text into a seeded document named for its route.
+		writers = map[string]bool{"current": true}
+	}
+	shown := ""
+	for _, other := range run.cells {
+		if other.input != cell.input || other.route != "inline-cli" || other.read != "response" || other.text != cell.text || !writers[other.build] {
+			continue
+		}
+		if !other.class1 {
+			return fmt.Sprintf("graded as a refusal by the other build: the %s build, whose writer made the text, does not refuse it as stored under another spelling (%s)", other.build, other.name())
+		}
+		shown = other.name()
+	}
+	if shown == "" {
+		return "no inline cell of this run shows whether the build whose writer made the text stores it under another spelling"
+	}
+	return ""
+}
+
+// writerTransitionTextReads are the reads that return stored or served text.
+var writerTransitionTextReads = []string{"version", "live", "blocks", "version-json", "version-json-blocks", "description"}
+
+// earlierWriting answers whether the bytes cell reads were made by the earlier build's writer: the
+// live text it serves, or a version or text of a document it last wrote or that was written from its
+// copies, whichever build stores or serves it. Any other read of a document that holds this change's
+// own writing never is.
+func (cell writerTransitionCell) earlierWriting() bool {
+	if cell.build == "earlier" && (cell.read == "live" || cell.read == "blocks") {
+		return true
+	}
+	writers := writerTransitionCopyWriters(cell.copy)
+	return !writers["current"] && (writers["earlier"] || cell.writer == "earlier")
+}
+
+// writerTransitionGateOpen answers whether a pairing is the gate-open one: beside an earlier build,
+// not this checkout's, that holds p_marker and lacks change_marker.
+func writerTransitionGateOpen(self, earlierCarries, earlierHoldsP bool) bool {
+	return !self && !earlierCarries && earlierHoldsP
+}
+
+// gateOpenOwnLoss answers, in the gate-open pairing's row A, whether a failing cell is the earlier
+// build's own loss as block release says, and how it is reported. A read whose bytes the earlier
+// build's writer made, byte-equal to a measured copy of the input's own_loss entry and read as that
+// copy reads, is its own loss, reported and not graded. While own_loss_limit names the list of the
+// other failing cells, so is a refusal or an unreadable read, on either build, of a measured copy's
+// bytes, graded against the earlier build's own result for the same bytes in this run, its refusal
+// or unreadable read of its own write of them, which the report names; and so is a version this
+// change's build refuses to serve, where the earlier build fails to serve the same version. A kept
+// outcome, an own copy and a read of this change's own writing never are.
+func (run *writerTransitionRun) gateOpenOwnLoss(cell writerTransitionCell) (string, bool) {
+	if !run.gateOpen || run.cutover || cell.kept || strings.HasPrefix(cell.route, "own-copy") || !cell.earlierWriting() {
+		return "", false
+	}
+	refusal := cell.read == "response" && strings.HasPrefix(cell.outcome, "refused: ")
+	unreadable := strings.HasPrefix(cell.outcome, "served a text that does not read")
+	limited := refusal || unreadable || cell.unserved
+	if limited && run.file.OwnLossLimit == "" {
+		return "", false
+	}
+	for _, copy := range run.ownLoss[cell.input] {
+		// A refusal is of the copy sent; a read of a host document reads the host copy of its route.
+		host := slices.Contains(writerTransitionHostRoutes, copy.name)
+		if (refusal && host) || (!refusal && host != (cell.authored == "host")) || (host && copy.name != cell.route) {
+			continue
+		}
+		var shows func(other writerTransitionCell) bool
+		switch {
+		case cell.unserved && cell.text == copy.text:
+			shows = func(other writerTransitionCell) bool {
+				return other.unserved && other.doc == cell.doc && other.number == cell.number && other.read == cell.read
+			}
+		case (refusal || unreadable) && cell.text == copy.text:
+			shows = func(other writerTransitionCell) bool {
+				return other.writer == "earlier" && other.text == copy.text && !other.stored &&
+					((other.read == "response" && strings.Contains(other.outcome, "refused: ")) || strings.Contains(other.outcome, "served a text that does not read"))
+			}
+		case limited || cell.authored == "" || copy.tree == nil || cell.tree == nil || writerTransitionDifference(copy.tree, cell.tree) != "":
+			continue
+		case cell.read == "room" || (slices.Contains(writerTransitionTextReads, cell.read) && cell.text == copy.text):
+			return fmt.Sprintf("the earlier build %s's own loss, its writer's %s copy read as that copy reads (own_loss), recorded as evidence", run.earlierCommit, copy.name), true
+		default:
+			continue
+		}
+		if shown, found := run.earlierResult(shows); found {
+			return fmt.Sprintf("the earlier build %s's own loss inside the limit of %s, recorded as evidence and graded against its own result for the same bytes in this run (%s)", run.earlierCommit, run.file.OwnLossLimit, shown), true
+		}
+	}
+	return "", false
+}
+
+// writerTransitionExceptionRoutes are the routes on which the earlier build's refusal of this
+// change's new writing can be the root's exception, by the route whose words its refusal carries:
+// the seven witness routes, and the keyed uploads, option 1's control and the inline writes that
+// send this change's writing through two of them.
+var writerTransitionExceptionRoutes = map[string]string{
+	"whole-upload": "whole-upload", "new-spec": "new-spec", "rebuild-with-text": "rebuild-with-text", "insert": "insert", "block-replace": "block-replace",
+	"suggestion-accept": "suggestion-accept", "inline-cli": "inline-cli", "keyed-committed": "whole-upload", "keyed-refused": "whole-upload",
+	"other-checked-upload": "whole-upload", "cli-force": "inline-cli",
+}
+
+// writerTransitionRefusalWords, once set, gives for a route of writerTransitionExceptionRoutes the
+// error code main's refusal keeps and the sentences of R9 that the earlier build's refusal of this
+// change's new writing carries, read from the definitions that block refusal-message exports. The
+// file that sets it lands with that block's merge; until then it is nil.
+var writerTransitionRefusalWords func(route string) (code string, sentences []string)
+
+// exception answers, in the gate-open pairing's row A, whether a failing cell is the earlier build's
+// refusal of a write of this change's new writing that is the root's exception, and how it is
+// reported: on a route of writerTransitionExceptionRoutes, with nothing stored and no version
+// written, keeping main's error code and carrying R9's words for its route. Before the head holds
+// block refusal-message's merge, whose sentences those words are, such a refusal is evidence that
+// names the missing merge. Any other refusal is no exception.
+func (run *writerTransitionRun) exception(cell writerTransitionCell) (string, bool) {
+	route, covered := writerTransitionExceptionRoutes[cell.route]
+	if !run.gateOpen || run.cutover || !covered || cell.build != "earlier" || cell.read != "response" || !cell.newWriting || cell.stored || !strings.HasPrefix(cell.outcome, "refused: ") {
+		return "", false
+	}
+	if writerTransitionRefusalWords == nil {
+		return "the earlier build's refusal of this change's new writing, which stored nothing, recorded as evidence: the head lacks the merge of block refusal-message, whose exported sentences the root's exception carries", true
+	}
+	code, sentences := writerTransitionRefusalWords(route)
+	if !strings.Contains(cell.outcome, code) {
+		return "", false
+	}
+	for _, sentence := range sentences {
+		if !strings.Contains(cell.outcome, sentence) {
+			return "", false
+		}
+	}
+	return "the root's exception: the earlier build refused this change's new writing, stored nothing and carried R9's words for the " + route + " route", true
+}
+
+// earlierResult names the first cell of the earlier build that matches, or answers false.
+func (run *writerTransitionRun) earlierResult(matches func(other writerTransitionCell) bool) (string, bool) {
+	for _, other := range run.cells {
+		if other.build == "earlier" && other.skip == "" && matches(other) {
+			return other.name(), true
+		}
+	}
+	return "", false
 }
 
 // ───── the run ──────────────────────────────────────────────────────────────
@@ -724,8 +1053,13 @@ type writerTransitionDocument struct {
 	versions int
 	deletion *writerTransitionDeletion
 	retained *writerTransitionDeletion
-	// kept marks a kept outcome's upload, which the earlier build's own-loss rule never excuses.
-	kept bool
+	// kept marks a kept outcome's upload, which the earlier build's own-loss rule never excuses;
+	// recorded, a recorded control, held to no kept outcome; newWriting, a document written from
+	// this change's writing where it differs from every copy of the earlier build.
+	kept, recorded, newWriting bool
+	// text is the bytes the document was written from, and priority the priority an old page's
+	// description save writes.
+	text, priority string
 }
 
 // writerTransitionDeletion captures a deletion control's saved version, whose reading is checked
@@ -745,8 +1079,15 @@ type writerTransitionRun struct {
 	phase          string
 	pages          map[string]pageParameters
 	earlierCarries bool
-	currentCommit  string
-	self           bool
+	// currentCarries is whether the current build holds change_marker, which this change's head does
+	// and a copied negative control does not.
+	currentCarries bool
+	// gateOpen is the pairing beside an earlier build that holds p_marker and lacks change_marker:
+	// the gate-open build, or a later release before this change merges.
+	gateOpen      bool
+	earlierCommit string
+	currentCommit string
+	self          bool
 	// cutover is row B's run (TestAWriterChangeCrossesACutover). Beside an earlier build that lacks
 	// the change its failing cells are recorded as evidence, for the release check names row A alone;
 	// beside one that carries it they are graded as row A's are.
@@ -757,10 +1098,15 @@ type writerTransitionRun struct {
 	copies                                    map[string][]writerTransitionCopy
 	seeded                                    map[string]*writerTransitionDocument
 	uploaded                                  map[string][]*writerTransitionDocument
-	mu                                        sync.Mutex
-	cells                                     []writerTransitionCell
-	restarts                                  time.Duration
-	started                                   time.Time
+	// unrelated are the documents of this change's writing that the unrelated edits take, by phase,
+	// control and input.
+	unrelated map[string]*writerTransitionDocument
+	// ownLoss are each input's measured copies of the own_loss entry the run reads.
+	ownLoss  map[string][]writerTransitionMeasured
+	mu       sync.Mutex
+	cells    []writerTransitionCell
+	restarts time.Duration
+	started  time.Time
 }
 
 // writerTransitionSettleDelay is the rows' DISPATCH_TEST_SETTLE_DELAY: longer than a room edit's
@@ -781,7 +1127,8 @@ func writerTransitionNewRun(t *testing.T, file writerTransitionFile) *writerTran
 	started := time.Now()
 	builds := newTwoBuilds(t)
 	run := &writerTransitionRun{t: t, file: file, builds: builds, started: started, copies: map[string][]writerTransitionCopy{},
-		seeded: map[string]*writerTransitionDocument{}, uploaded: map[string][]*writerTransitionDocument{}}
+		seeded: map[string]*writerTransitionDocument{}, uploaded: map[string][]*writerTransitionDocument{}, unrelated: map[string]*writerTransitionDocument{},
+		ownLoss: map[string][]writerTransitionMeasured{}, earlierCommit: builds.build.commit}
 	sides := builds.documentSides(t)
 	run.pages = map[string]pageParameters{"earlier": sides[0].page, "current": sides[1].page}
 	run.earlierCarries = writerTransitionHolds(t, builds.build.path, writerTransitionChangeRoots, file.ChangeMarker)
@@ -789,14 +1136,16 @@ func writerTransitionNewRun(t *testing.T, file writerTransitionFile) *writerTran
 	current := func(parts ...string) string {
 		return filepath.Join(append([]string{"..", "..", "internal", "dispatch"}, parts...)...)
 	}
+	run.currentCarries = writerTransitionHolds(t, current, writerTransitionChangeRoots, file.ChangeMarker)
 	run.carriesP = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, writerTransitionMarkerRoots, file.PMarker), "current": writerTransitionHolds(t, current, writerTransitionMarkerRoots, file.PMarker)}
 	run.carriesFallback = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, writerTransitionMarkerRoots, file.FallbackMarker), "current": writerTransitionHolds(t, current, writerTransitionMarkerRoots, file.FallbackMarker)}
 	run.carriesOwnCopy = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, writerTransitionMarkerRoots, file.OwnCopyMarker), "current": writerTransitionHolds(t, current, writerTransitionMarkerRoots, file.OwnCopyMarker)}
-	t.Logf("P (p_marker %q): the earlier build %t, the current build %t; the equal-byte fallback (fallback_marker %q): the earlier build %t, the current build %t; the own-rendering rule (own_copy_marker %q): the earlier build %t, the current build %t; deletion_version and fallback_earlier read the entry %s",
-		file.PMarker, run.carriesP["earlier"], run.carriesP["current"], file.FallbackMarker, run.carriesFallback["earlier"], run.carriesFallback["current"],
-		file.OwnCopyMarker, run.carriesOwnCopy["earlier"], run.carriesOwnCopy["current"], run.pairing())
 	run.currentCommit = defectsCheckoutCommit(t)
 	run.self = run.builds.build.commit == run.currentCommit
+	run.gateOpen = writerTransitionGateOpen(run.self, run.earlierCarries, run.carriesP["earlier"])
+	t.Logf("P (p_marker %q): the earlier build %t, the current build %t; the equal-byte fallback (fallback_marker %q): the earlier build %t, the current build %t; the own-rendering rule (own_copy_marker %q): the earlier build %t, the current build %t; the current build %s the change; the gate-open pairing %t, whose entries a missing commit key reads under gate-open; own_loss_limit %q",
+		file.PMarker, run.carriesP["earlier"], run.carriesP["current"], file.FallbackMarker, run.carriesFallback["earlier"], run.carriesFallback["current"],
+		file.OwnCopyMarker, run.carriesOwnCopy["earlier"], run.carriesOwnCopy["current"], map[bool]string{true: "carries", false: "lacks"}[run.currentCarries], run.gateOpen, file.OwnLossLimit)
 	run.currentWritings()
 	run.start("earlier")
 	run.project = uniqueProjectKey(t, "WTR")
@@ -831,13 +1180,11 @@ func writerTransitionHolds(t *testing.T, path func(parts ...string) string, root
 	return false
 }
 
-// pairing is the key of deletion_version and fallback_earlier for this run: carrying beside an
-// earlier build that carries the change, else the earlier build's full commit.
-func (run *writerTransitionRun) pairing() string {
-	if run.earlierCarries {
-		return "carrying"
-	}
-	return run.builds.build.commit
+// writerTransitionPairing is the key of an entry of entries this run reads: carrying beside an
+// earlier build that carries the change, else the earlier build's full commit, else, in the
+// gate-open pairing, gate-open.
+func writerTransitionPairing[V any](run *writerTransitionRun, entries map[string]V) string {
+	return writerTransitionSelect(func(key string) bool { _, held := entries[key]; return held }, run.earlierCommit, run.earlierCarries, run.gateOpen)
 }
 
 func (run *writerTransitionRun) buildName(build string) string {
@@ -964,19 +1311,92 @@ func writerTransitionRequest(process *dispatchProcess, method, path, body string
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: answer}, err
 }
 
-// write sends a write of doc to build and records its answer as the cell's response read.
+// write sends a write of doc to build and records its answer as the cell's response read; a refusal
+// is held to the storage read before the write.
 func (run *writerTransitionRun) write(doc *writerTransitionDocument, build, method, path, body string, header http.Header) (httpAnswer, bool) {
+	before, err := run.storage(doc, build)
+	if err != nil {
+		run.add(doc, "once", build, "response", "not observed: the storage before the write: "+err.Error(), method+" "+path)
+		return httpAnswer{}, false
+	}
 	answer, err := writerTransitionRequest(run.process(build), method, path, body, header)
 	switch {
 	case err != nil:
 		run.add(doc, "once", build, "response", "not observed: "+err.Error(), method+" "+path)
 		return answer, false
 	case answer.status < 200 || answer.status > 299:
-		run.add(doc, "once", build, "response", "refused: "+answer.String(), method+" "+path+" "+body)
+		run.refused(doc, build, "refused: "+answer.String(), method+" "+path+" "+body, before)
 		return answer, false
 	}
 	run.add(doc, "once", build, "response", "", method+" "+path+" answered "+strconv.Itoa(answer.status))
 	return answer, true
+}
+
+// writerTransitionStorage is what a write of a document could store: the documents named as it is
+// and the issues a new spec titled after it makes, the versions and the room update ceiling of the
+// document it writes into, and the description of the priority an old page's save writes.
+type writerTransitionStorage struct {
+	documents, issues, versions int
+	latest                      string
+	ceiling                     int64
+	description                 string
+	described                   bool
+}
+
+func (storage writerTransitionStorage) String() string {
+	return fmt.Sprintf("%d documents and %d issues named after it, %d versions (the latest %q), room update %d, priority description %q (held %t)",
+		storage.documents, storage.issues, storage.versions, storage.latest, storage.ceiling, storage.description, storage.described)
+}
+
+// storage reads what a write of doc to build could store.
+func (run *writerTransitionRun) storage(doc *writerTransitionDocument, build string) (writerTransitionStorage, error) {
+	var storage writerTransitionStorage
+	pool, ctx := run.builds.database.Pool, context.Background()
+	if err := pool.QueryRow(ctx, `select (select count(*) from artifacts where name = $1), (select count(*) from issues where title = $2)`,
+		doc.name, "Writer transition "+doc.name).Scan(&storage.documents, &storage.issues); err != nil {
+		return storage, err
+	}
+	if doc.id != "" {
+		if err := pool.QueryRow(ctx, `select count(*), coalesce((select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1), '') from artifact_versions where artifact_id = $1`,
+			doc.id).Scan(&storage.versions, &storage.latest); err != nil {
+			return storage, err
+		}
+		ceiling, err := run.roomCeiling(doc.id)
+		if err != nil {
+			return storage, err
+		}
+		storage.ceiling = ceiling
+	}
+	if doc.priority != "" {
+		description, described, err := run.priorityDescription(build, doc.priority)
+		if err != nil {
+			return storage, err
+		}
+		storage.description, storage.described = description, described
+	}
+	return storage, nil
+}
+
+// writerTransitionRefusal is the outcome of refusal, given the storage read before and after it: the
+// refusal as it is where nothing was stored, else a refusal that stored, which fails.
+func writerTransitionRefusal(refusal string, before, after writerTransitionStorage) (string, bool) {
+	if before == after {
+		return refusal, false
+	}
+	return fmt.Sprintf("refused, and stored %s where before the write the store held %s: %s", after, before, refusal), true
+}
+
+// refused records build's refusal of a write of doc, read against before, the storage the write
+// found. A refusal after which anything was stored fails whatever else would excuse it.
+func (run *writerTransitionRun) refused(doc *writerTransitionDocument, build, refusal, detail string, before writerTransitionStorage) {
+	cell := doc.cellOf("once", build, "response", refusal, detail)
+	if after, err := run.storage(doc, build); err != nil {
+		cell.outcome = "not observed: the storage after the refusal: " + err.Error()
+	} else {
+		cell.outcome, cell.stored = writerTransitionRefusal(refusal, before, after)
+		cell.detail += "; the store after the refusal holds " + after.String()
+	}
+	run.cell(run.classified(doc, cell))
 }
 
 // writerTransitionT is the testing.TB docstest.Dial takes, whose Fatalf becomes a panic the
@@ -1116,22 +1536,28 @@ func (run *writerTransitionRun) settle(docs []*writerTransitionDocument) {
 	}
 }
 
-// deletionExpectation prefers a previously measured running-build/route entry over the pairing's
-// entry: a renderer change can make room settlement and an explicit doc-edit version differently.
-func (input *writerTransitionInput) deletionExpectation(commit, route, pairing string, requireRoute bool) (key, value string, found bool) {
-	key = commit + "/" + route
-	if value, found = input.DeletionVersion[key]; found {
-		return key, value, true
+// deletionExpectation is the deletion_version entry for a deletion, made on the build running
+// commit, of the version the earlier build wrote: a measured entry for that commit and route; else,
+// for a deletion that a build carrying the change makes, the entry for such a build beside the
+// pairing's earlier build (pairing/carrying, or carrying where the earlier build carries the change
+// too); else the earlier build's own entry, pairing. The deleting build's own rule decides whether
+// the deletion versions, since a renderer change can make one build write a version where another
+// writes none.
+func (input *writerTransitionInput) deletionExpectation(running, route, pairing string, byCarrying, requireRoute bool) (key, value string, found bool) {
+	key = running + "/" + route
+	if value, found = input.DeletionVersion[key]; found || requireRoute {
+		return key, value, found
 	}
-	if requireRoute {
-		return key, "", false
+	key = pairing
+	if byCarrying && pairing != "carrying" {
+		key = pairing + "/carrying"
 	}
-	value, found = input.DeletionVersion[pairing]
-	return pairing, value, found
+	value, found = input.DeletionVersion[key]
+	return key, value, found
 }
 
 // deletionVersion holds the versions a settled deletion control wrote to the input's
-// deletion_version entry for its running build and route, or else for its pairing. With deleted,
+// deletion_version entry for the build that made the deletion (deletionExpectation). With deleted,
 // the deletion writes one version, held to deleted. With none, a build with P, and an earlier build
 // that lacks the change by its own rule, writes none, and the saved version keeps its number and
 // bytes and is held to its own tree; a version that a build carrying the change without P writes
@@ -1145,7 +1571,7 @@ func (run *writerTransitionRun) deletionVersion(doc *writerTransitionDocument) {
 	doc.retained = nil
 	commit := run.currentCommit
 	if deletion.build == "earlier" {
-		commit = run.builds.build.commit
+		commit = run.earlierCommit
 	}
 	requireRoute := false
 	if run.currentCommit == "8d26bf9c73068d797d594ec9899c0e6901d83fb9" {
@@ -1153,7 +1579,10 @@ func (run *writerTransitionRun) deletionVersion(doc *writerTransitionDocument) {
 			requireRoute = requireRoute || strings.HasPrefix(routed, commit+"/")
 		}
 	}
-	key, value, found := doc.input.deletionExpectation(commit, doc.route, run.pairing(), requireRoute)
+	byCarrying := deletion.build == "current" && run.currentCarries
+	suffix := map[bool]string{true: "/carrying"}[byCarrying]
+	pairing := writerTransitionSelect(func(key string) bool { _, held := doc.input.DeletionVersion[key+suffix]; return held }, run.earlierCommit, run.earlierCarries, run.gateOpen)
+	key, value, found := doc.input.deletionExpectation(commit, doc.route, pairing, byCarrying, requireRoute)
 	if !found {
 		if requireRoute {
 			run.add(doc, "once", deletion.build, "version-number", "deletion_version holds no measured running-build/route entry "+key, "")
@@ -1341,9 +1770,15 @@ func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode 
 		}{"version-json-blocks", versionPath + "?blocks=true", true, false, version})
 	}
 	for _, read := range reads {
+		cell := doc.cellOf(mode, build, read.name, "", read.path)
+		cell.number = number
 		answer, err := writerTransitionRequest(process, http.MethodGet, read.path, "", asReaderOfAsks(dispatchTestLogin))
 		if err != nil || answer.status != http.StatusOK {
-			run.add(doc, mode, build, read.name, fmt.Sprintf("not observed: %v %s", err, answer), read.path)
+			cell.outcome = fmt.Sprintf("not observed: %v %s", err, answer)
+			if err == nil && read.name != "live" && read.name != "blocks" {
+				cell.unserved, cell.text = true, stored
+			}
+			run.cell(run.classified(doc, cell))
 			continue
 		}
 		markdown := string(answer.body)
@@ -1361,6 +1796,7 @@ func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode 
 		if read.name == "version" && markdown != stored {
 			run.add(doc, mode, build, "version-bytes", fmt.Sprintf("served %q for version %d, which artifact_versions holds as %q", markdown, number, stored), "")
 		}
+		cell.text = markdown
 		var tree *pmdoc.Node
 		if read.list {
 			tree, err = writerTransitionBlocksTree(markdown, body.Blocks)
@@ -1368,10 +1804,12 @@ func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode 
 			tree, err = pmdoc.Parse(markdown)
 		}
 		if err != nil {
-			run.add(doc, mode, build, read.name, "served a text that does not read: "+err.Error(), strconv.Quote(markdown))
+			cell.outcome, cell.detail = "served a text that does not read: "+err.Error(), strconv.Quote(markdown)
+			run.cell(run.classified(doc, cell))
 			continue
 		}
-		run.tree(doc, mode, build, read.name, read.want, tree, fmt.Sprintf("version %d, %q", number, markdown))
+		cell.detail = fmt.Sprintf("version %d, %q", number, markdown)
+		run.tree(doc, cell, read.want, tree)
 	}
 	editor, err := run.dial(build, doc.id, run.pages[build], nil)
 	if err != nil {
@@ -1384,40 +1822,39 @@ func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode 
 		run.add(doc, mode, build, "room", "not observed: "+err.Error(), "")
 		return
 	}
-	run.tree(doc, mode, build, "room", doc.want.room, tree, "")
+	run.tree(doc, doc.cellOf(mode, build, "room", "", ""), doc.want.room, tree)
 }
 
-// tree records a read of doc against want. Beside an earlier build whose own_loss entry names
-// copies of the input, a read that departs from want only by holding the reading of one of those
-// copies, with want's blocks around it, is that build's own loss: it is recorded as evidence, save
-// in a kept outcome's document.
-func (run *writerTransitionRun) tree(doc *writerTransitionDocument, mode, build, read string, want []*pmdoc.Node, tree *pmdoc.Node, detail string) {
-	outcome := writerTransitionMatch(want, tree)
-	if (doc.prerequisite || len(doc.evidenceTrees) != 0) && outcome != "" {
-		cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy,
-			mode: mode, build: build, read: read, outcome: outcome, detail: detail}
+// tree records cell, a read of doc, against want. Before the consumer-readiness gate, beside an
+// earlier build whose own_loss entry measures copies of the input, a read that departs from want
+// only by holding the reading of one of those copies, with want's blocks around it, is that build's
+// own loss: it is recorded as evidence, save in a kept outcome's document. In the gate-open pairing,
+// verdict grades it by block release's own-loss rule instead.
+func (run *writerTransitionRun) tree(doc *writerTransitionDocument, cell writerTransitionCell, want []*pmdoc.Node, tree *pmdoc.Node) {
+	cell.tree = tree
+	cell.outcome = writerTransitionMatch(want, tree)
+	if (doc.prerequisite || len(doc.evidenceTrees) != 0) && cell.outcome != "" {
 		cell.knownOutcome = tree != nil && len(doc.evidenceTrees) != 0 && writerTransitionMatch(doc.evidenceTrees, tree) == ""
 		run.cell(doc.mark(cell))
 		return
 	}
-	if outcome == "" || tree == nil || doc.kept || strings.HasPrefix(doc.route, "own-copy") {
-		run.add(doc, mode, build, read, outcome, detail)
+	if cell.outcome == "" || tree == nil || doc.kept || strings.HasPrefix(doc.route, "own-copy") || run.gateOpen {
+		run.cell(run.classified(doc, cell))
 		return
 	}
 	around := len(want[0].Children) - len(doc.input.expected.Children)
-	for _, loss := range doc.input.ownLoss {
-		for before := 0; before <= around && around >= 0; before++ {
+	for _, loss := range run.ownLoss[doc.input.Name] {
+		for before := 0; loss.tree != nil && before <= around && around >= 0; before++ {
 			after := want[0].Children[len(want[0].Children)-(around-before):]
-			if writerTransitionDifference(writerTransitionWith(loss, want[0].Children[:before], after), tree) == "" {
-				run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: mode, build: build, read: read,
-					outcome:  fmt.Sprintf("the earlier build %s's own loss, held to the reading of its own copy (own_loss): %s", run.builds.build.commit, outcome),
-					detail:   detail,
-					evidence: true})
+			if writerTransitionDifference(writerTransitionWith(loss.tree, want[0].Children[:before], after), tree) == "" {
+				cell.evidence, cell.ownLoss = true, true
+				cell.outcome = fmt.Sprintf("the earlier build %s's own loss, held to the reading of its own copy (own_loss): %s", run.earlierCommit, cell.outcome)
+				run.cell(cell)
 				return
 			}
 		}
 	}
-	run.add(doc, mode, build, read, outcome, detail)
+	run.cell(run.classified(doc, cell))
 }
 
 // readAll takes each read of docs on each of builds, mode chosen by mode, beside one another.
@@ -1501,17 +1938,18 @@ func (run *writerTransitionRun) capture(doc *writerTransitionDocument, build str
 }
 
 // previousWritings adds the earlier build's browser copies of each seed: previous_writings at the
-// earlier build's own commit, or the current build's writings where that commit is this
-// checkout's (the same-source pairing). A copy no entry holds is a named skip of each cell that
-// submits it.
+// earlier build's own commit, or under gate-open in the gate-open pairing, or the current build's
+// writings where that commit is this checkout's (the same-source pairing). A copy no entry holds is
+// a named skip of each cell that submits it.
 func (run *writerTransitionRun) previousWritings() {
-	commit := run.builds.build.commit
+	commit := run.earlierCommit
 	sameSource := commit == defectsCheckoutCommit(run.t)
 	for _, input := range run.file.Inputs {
 		if input.Inline != nil {
 			continue
 		}
-		writing, found := input.PreviousWritings[commit]
+		key := writerTransitionSelect(func(key string) bool { _, held := input.PreviousWritings[key]; return held }, commit, false, run.gateOpen)
+		writing, found := input.PreviousWritings[key]
 		for _, pair := range []struct {
 			name, current string
 			text          *string
@@ -1527,7 +1965,7 @@ func (run *writerTransitionRun) previousWritings() {
 					}
 				}
 			default:
-				copy.skip = fmt.Sprintf("previous_writings holds no %s writing of %s at the earlier build's commit %s", strings.TrimPrefix(pair.name, "previous-"), input.Name, commit)
+				copy.skip = fmt.Sprintf("previous_writings holds no %s writing of %s at the earlier build's commit %s or under its selector", strings.TrimPrefix(pair.name, "previous-"), input.Name, commit)
 			}
 			run.copies[input.Name] = append(run.copies[input.Name], copy)
 		}
@@ -1567,6 +2005,17 @@ func (run *writerTransitionRun) copyText(input *writerTransitionInput, name stri
 		}
 	}
 	return "", false
+}
+
+// newWriting answers whether text, a writing of input by the current build, differs from every copy
+// the earlier build's writer made of it, so that it is this change's new writing.
+func (run *writerTransitionRun) newWriting(input *writerTransitionInput, text string) bool {
+	for _, copy := range run.copies[input.Name] {
+		if copy.skip == "" && copy.text == text && writerTransitionCopyWriters(strings.Join(copy.names, "+"))["earlier"] {
+			return false
+		}
+	}
+	return true
 }
 
 // ───── the routes ───────────────────────────────────────────────────────────
@@ -1612,6 +2061,9 @@ func (run *writerTransitionRun) submit(input *writerTransitionInput, copy writer
 			continue
 		}
 		doc := run.document(input, route, copy.group, label, build)
+		doc.text = copy.text
+		writers := writerTransitionCopyWriters(label)
+		doc.newWriting = writers["current"] && !writers["earlier"]
 		if copy.skip != "" {
 			run.cell(writerTransitionCell{phase: run.phase, route: route, input: input.Name, group: copy.group, copy: label, mode: "once", build: build, read: "response", skip: copy.skip})
 			continue
@@ -1685,7 +2137,7 @@ func (run *writerTransitionRun) submit(input *writerTransitionInput, copy writer
 			if route == "insert" || route == "block-replace" || route == "suggestion-accept" {
 				before = host
 			}
-			doc.want.room = slices.Concat(doc.want.room, input.roomAllowedFor(route, build, before))
+			doc.want.room = slices.Concat(doc.want.room, input.roomAllowedFor(route, build, before, nil))
 			written = append(written, doc)
 			if route == "whole-upload" {
 				run.uploaded[input.Name+"|"+build] = append(run.uploaded[input.Name+"|"+build], doc)
@@ -1699,17 +2151,23 @@ func (run *writerTransitionRun) submit(input *writerTransitionInput, copy writer
 // otherwise (envoy-client's stored-spelling.ts), which the CLI makes before it writes anything.
 const writerTransitionRespelled = "Dispatch stores this text under another spelling"
 
-// refusal records a CLI write that exited nonzero. With nothing stored, the existing refusal of a
-// text the store would spell otherwise is recorded and neither passes nor fails, since it is
-// neither a preservation pass nor an effect of either build, except for an old client's text,
-// canonical on the predecessor, whose refusal is a compatibility failure (class 2); any other
-// refusal fails, and so does a refusal that stored the document anyway.
-func (run *writerTransitionRun) refusal(doc *writerTransitionDocument, build string, invocation cliRun, stored bool, detail string) {
-	cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: build, read: "response",
-		outcome: "refused: " + invocation.String(), detail: detail}
-	switch {
-	case stored:
-		cell.outcome = "refused, and stored the document anyway: " + invocation.String()
+// refusal records a CLI write that exited nonzero, read against before, the storage the write found.
+// With nothing stored, the existing refusal of a text the store would spell otherwise is recorded
+// and neither passes nor fails, since it is neither a preservation pass nor an effect of either
+// build, except for an old client's text, canonical on the predecessor, whose refusal is a
+// compatibility failure (class 2); any other refusal fails, and so does a refusal after which
+// anything was stored.
+func (run *writerTransitionRun) refusal(doc *writerTransitionDocument, build string, invocation cliRun, before writerTransitionStorage, detail string) {
+	cell := doc.cellOf("once", build, "response", "refused: "+invocation.String(), detail)
+	after, err := run.storage(doc, build)
+	if err != nil {
+		cell.outcome = "not observed: the storage after the refusal: " + err.Error()
+		run.cell(cell)
+		return
+	}
+	cell.detail += "; the store after the refusal holds " + after.String()
+	switch cell.outcome, cell.stored = writerTransitionRefusal(cell.outcome, before, after); {
+	case cell.stored:
 	case strings.Contains(invocation.stdout, writerTransitionRespelled) && doc.input.Inline != nil:
 		cell.outcome = "class 2, a compatibility failure: the " + run.buildName(build) + " refuses LINUX-3461's old-client text, which the predecessor stores unchanged: " + invocation.String()
 	case strings.Contains(invocation.stdout, writerTransitionRespelled):
@@ -1725,6 +2183,11 @@ func (run *writerTransitionRun) refusal(doc *writerTransitionDocument, build str
 // accepted text, recorded with its exact strings and held to the input's tree. An old client's
 // accepted text must also be stored byte for byte.
 func (run *writerTransitionRun) inline(doc *writerTransitionDocument, cli cliBuild, build string, copy writerTransitionCopy) []*writerTransitionDocument {
+	before, err := run.storage(doc, build)
+	if err != nil {
+		run.add(doc, "once", build, "response", "not observed: the storage before the write: "+err.Error(), "")
+		return nil
+	}
 	invocation := cli.run(run.t, run.process(build), run.t.TempDir(), "artifact", "--issue", run.issue, "--name", doc.name, "--content", copy.text)
 	id, stored := run.artifactNamed(run.issue, doc.name)
 	detail := fmt.Sprintf("client %s, server %s, route inline-cli, text %q, response %s, stored %t", cli.name, run.buildName(build), copy.text, invocation, stored)
@@ -1732,7 +2195,7 @@ func (run *writerTransitionRun) inline(doc *writerTransitionDocument, cli cliBui
 		detail = fmt.Sprintf("command %q; %s", doc.input.Inline.Client, detail)
 	}
 	if invocation.code != 0 {
-		run.refusal(doc, build, invocation, stored, detail)
+		run.refusal(doc, build, invocation, before, detail)
 		return nil
 	}
 	if !stored {
@@ -1758,8 +2221,13 @@ func (run *writerTransitionRun) inline(doc *writerTransitionDocument, cli cliBui
 // ───── the controls ─────────────────────────────────────────────────────────
 
 // writerTransitionControls are the controls that need a document the earlier build seeded, the
-// fallback set's control on a room the current build seeds, and the current build's own copies.
-var writerTransitionControls = []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "cli-force", "restore", "unrelated-append", "other-checked-upload", "fallback-after-edit", "fallback-current-seeded", "own-copy", "own-copy-line-feed", "own-copy-after-edit"}
+// fallback set's control on a room the current build seeds, the current build's own copies, and the
+// earlier build's unrelated edits of a document of this change's writing.
+var writerTransitionControls = []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "cli-force", "restore", "unrelated-append", "unrelated-insert", "unrelated-block-replace", "unrelated-suggestion-accept", "other-checked-upload", "fallback-after-edit", "fallback-current-seeded", "own-copy", "own-copy-line-feed", "own-copy-after-edit"}
+
+// writerTransitionUnrelatedEdits are the edits the earlier build makes of an unrelated paragraph of
+// a document that holds this change's writing, which the root's exception never covers.
+var writerTransitionUnrelatedEdits = []string{"unrelated-insert", "unrelated-block-replace", "unrelated-suggestion-accept"}
 
 // pending makes edit through a room on build with page's parameters and takes build's reads while
 // the edit has made no version: the saved version keeps its number and bytes, and the live text,
@@ -1850,6 +2318,12 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 	user := asUser(dispatchTestLogin)
 	for _, control := range controls {
 		if !writerTransitionApplies(input, control) {
+			continue
+		}
+		if slices.Contains(writerTransitionUnrelatedEdits, control) {
+			if build == "earlier" {
+				written = append(written, run.unrelatedEdit(input, control)...)
+			}
 			continue
 		}
 		doc := run.seededFor(input, control, build)
@@ -1974,9 +2448,15 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			if err != nil {
 				run.t.Fatal(err)
 			}
+			doc.text, doc.newWriting = text, run.newWriting(input, text)
+			storage, err := run.storage(doc, build)
+			if err != nil {
+				run.add(doc, "once", build, "response", "not observed: the storage before the write: "+err.Error(), "")
+				continue
+			}
 			invocation := run.builds.currentCLI(run.t).run(run.t, run.process(build), run.t.TempDir(), "artifact", "--issue", run.issue, "--name", doc.name, "--content", text, "--force")
 			if invocation.code != 0 {
-				run.refusal(doc, build, invocation, false, strconv.Quote(text))
+				run.refusal(doc, build, invocation, storage, strconv.Quote(text))
 				continue
 			}
 			run.add(doc, "once", build, "response", "", fmt.Sprintf("current CLI --force against the %s: %q", run.buildName(build), text))
@@ -2063,9 +2543,10 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			if err != nil {
 				run.t.Fatalf("render %s with the other checked state: %v", input.Name, err)
 			}
-			if build == "earlier" && !run.earlierCarries {
+			if build == "earlier" && !run.earlierCarries && !run.gateOpen {
 				doc.evidence = "option 1's control beside an earlier build that lacks the change, recorded as evidence"
 			}
+			doc.text, doc.newWriting = text, run.newWriting(input, text)
 			if !run.upload(doc, build, text, user) {
 				continue
 			}
@@ -2122,6 +2603,225 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 		written = append(written, doc)
 	}
 	return written
+}
+
+// writerTransitionUnrelatedTarget is the unrelated paragraph behind a document of this change's
+// writing that the earlier build's unrelated edits act on.
+const writerTransitionUnrelatedTarget = "Unrelated target."
+
+// unrelatedSources uploads to the current build, for each of phases and each unrelated edit, a
+// document of this change's writing of each input with an unrelated paragraph behind it, so that
+// the earlier build can edit that paragraph in a phase it serves alone.
+func (run *writerTransitionRun) unrelatedSources(phases []string) {
+	target := []*pmdoc.Node{writerTransitionParagraph(writerTransitionUnrelatedTarget)}
+	for index := range run.file.Inputs {
+		input := &run.file.Inputs[index]
+		if input.Inline != nil {
+			continue
+		}
+		text, err := pmdoc.Render(writerTransitionWith(input.seed, nil, target))
+		if err != nil {
+			run.t.Fatalf("render %s's seed with an unrelated paragraph: %v", input.Name, err)
+		}
+		for _, phase := range phases {
+			for _, control := range writerTransitionUnrelatedEdits {
+				doc := run.document(input, control, "", "source-for-"+phase, "current")
+				doc.text = text
+				if !run.upload(doc, "current", text, asUser(dispatchTestLogin)) {
+					continue
+				}
+				doc.want = writerTransitionWritten(input, nil, target)
+				doc.want.room = slices.Concat(doc.want.room, input.roomAllowedFor("whole-upload", "current", nil, target))
+				run.unrelated[phase+"|"+control+"|"+input.Name] = doc
+			}
+		}
+	}
+}
+
+// unrelatedEdit sends the earlier build control, an edit of the unrelated paragraph of a document of
+// this change's writing that the current build saved: an insert after it, a replacement of it, or
+// an accepted suggestion that replaces it. Each must succeed, for the root's exception covers no
+// unrelated edit. Before the insert, refusalControl sends an insert the earlier build refuses.
+func (run *writerTransitionRun) unrelatedEdit(input *writerTransitionInput, control string) []*writerTransitionDocument {
+	key := run.phase + "|" + control + "|" + input.Name
+	doc := run.unrelated[key]
+	delete(run.unrelated, key)
+	if doc == nil {
+		run.cell(writerTransitionCell{phase: run.phase, route: control, input: input.Name, copy: "through-earlier", mode: "once", build: "earlier", read: "response",
+			outcome: "not observed: the current build saved no document of this change's writing for the edit"})
+		return nil
+	}
+	doc.phase, doc.route, doc.copy = run.phase, control, "through-earlier"
+	user := asUser(dispatchTestLogin)
+	edits := "/api/v1/artifacts/" + doc.id + "/edits"
+	tail := []*pmdoc.Node{writerTransitionParagraph(writerTransitionUnrelatedTarget)}
+	ok := false
+	switch control {
+	case "unrelated-insert":
+		run.refusalControl(doc)
+		tail = append(tail, writerTransitionParagraph("An inserted paragraph."))
+		doc.text = "An inserted paragraph.\n"
+		_, ok = run.write(doc, "earlier", http.MethodPost, edits, writerTransitionBody(map[string]any{"ops": []map[string]string{
+			{"op": "insert", "after": writerTransitionUnrelatedTarget, "markdown": doc.text}}}), user)
+	case "unrelated-block-replace":
+		tail = []*pmdoc.Node{writerTransitionParagraph("Unrelated, replaced.")}
+		doc.text = "Unrelated, replaced."
+		_, ok = run.write(doc, "earlier", http.MethodPost, edits, writerTransitionBody(map[string]any{"ops": []map[string]string{
+			{"op": "replace", "find": writerTransitionUnrelatedTarget, "with": doc.text}}}), user)
+	case "unrelated-suggestion-accept":
+		tail = []*pmdoc.Node{writerTransitionParagraph("Unrelated, suggested.")}
+		doc.text = "Unrelated, suggested."
+		answer, sent := run.write(doc, "earlier", http.MethodPost, "/api/v1/issues/"+doc.issue+"/comments", writerTransitionBody(map[string]any{
+			"body": "Replace the unrelated paragraph.", "anchor": map[string]any{"artifact": doc.id, "quote": writerTransitionUnrelatedTarget}, "suggestion": map[string]string{"replace_with": doc.text}}), user)
+		var comment struct {
+			ID string `json:"id"`
+		}
+		if sent && json.Unmarshal(answer.body, &comment) == nil && comment.ID != "" {
+			_, ok = run.write(doc, "earlier", http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", "{}", user)
+		} else if sent {
+			run.add(doc, "once", "earlier", "response", "not observed: the suggestion's answer names no comment: "+answer.String(), "")
+		}
+	}
+	if !ok {
+		return nil
+	}
+	doc.writer = "earlier"
+	doc.want = writerTransitionWant{markdown: writerTransitionRetailed(doc.want.markdown, tail), room: writerTransitionRetailed(doc.want.room, tail)}
+	return []*writerTransitionDocument{doc}
+}
+
+// writerTransitionRetailed is trees with their last block replaced by tail.
+func writerTransitionRetailed(trees []*pmdoc.Node, tail []*pmdoc.Node) []*pmdoc.Node {
+	out := make([]*pmdoc.Node, len(trees))
+	for index, tree := range trees {
+		out[index] = writerTransitionClone(tree)
+		out[index].Children = append(out[index].Children[:len(out[index].Children)-1], tail...)
+	}
+	return out
+}
+
+// refusalControl sends the earlier build an unrelated insert into doc that it refuses, after a
+// paragraph doc does not hold, and requires the run to grade that refusal as a failure: neither the
+// root's exception nor any other rule may excuse the earlier build's refusal of an unrelated edit
+// of a document that holds this change's writing.
+func (run *writerTransitionRun) refusalControl(doc *writerTransitionDocument) {
+	control := *doc
+	control.route, control.text = "unrelated-refused-control", "A refused paragraph.\n"
+	outcome, detail := "", ""
+	before, err := run.storage(&control, "earlier")
+	if err == nil {
+		var answer httpAnswer
+		answer, err = writerTransitionRequest(run.process("earlier"), http.MethodPost, "/api/v1/artifacts/"+doc.id+"/edits", writerTransitionBody(map[string]any{"ops": []map[string]string{
+			{"op": "insert", "after": "A paragraph the document does not hold.", "markdown": control.text}}}), asUser(dispatchTestLogin))
+		detail = "the earlier build answered " + answer.String()
+		if err == nil && answer.status >= 200 && answer.status <= 299 {
+			err = errors.New("the earlier build accepted the control's insert after a paragraph the document does not hold")
+		}
+		if err == nil {
+			var after writerTransitionStorage
+			if after, err = run.storage(&control, "earlier"); err == nil {
+				refusal := control.cellOf("once", "earlier", "response", "", "")
+				refusal.outcome, refusal.stored = writerTransitionRefusal("refused: "+answer.String(), before, after)
+				outcome = writerTransitionRefusalControl(run.verdict(run.classified(&control, refusal)))
+			}
+		}
+	}
+	if err != nil {
+		outcome = "not observed: " + err.Error()
+	}
+	run.cell(control.cellOf("once", "earlier", "refusal-fails", outcome, detail))
+}
+
+// writerTransitionRefusalControl is the refusal control's outcome from the verdict on the earlier
+// build's refusal of an unrelated edit: none where the run fails that refusal, else why it fails.
+func writerTransitionRefusalControl(verdict, message string) string {
+	if verdict == "fail" {
+		return ""
+	}
+	return fmt.Sprintf("the run would %s the earlier build's refusal of an unrelated edit, which no exception covers: %s", verdict, message)
+}
+
+// writerTransitionOwnRenderings are, by input, the texts the earlier build served unreadable for a
+// document the current build wrote that no cell of the earlier build's own write shows: its own
+// rendering of a tree this change stored, whose own result for those bytes the run has not taken.
+func writerTransitionOwnRenderings(cells []writerTransitionCell) map[string][]string {
+	shown := map[[2]string]bool{}
+	for _, cell := range cells {
+		if cell.build == "earlier" && cell.writer == "earlier" && cell.text != "" {
+			shown[[2]string{cell.input, cell.text}] = true
+		}
+	}
+	renderings := map[string][]string{}
+	for _, cell := range cells {
+		key := [2]string{cell.input, cell.text}
+		if cell.build == "earlier" && cell.writer == "current" && strings.HasPrefix(cell.outcome, "served a text that does not read") && !shown[key] {
+			shown[key] = true
+			renderings[cell.input] = append(renderings[cell.input], cell.text)
+		}
+	}
+	return renderings
+}
+
+// earlierOwnResults sends the earlier build each text of writerTransitionOwnRenderings and reads it
+// there, so that the run shows that build's own result for those exact bytes: a refusal, or an
+// unreadable live or block read, is recorded as that result, and a text it stores and reads fails,
+// since its reads of the same bytes elsewhere are then no loss of its own.
+func (run *writerTransitionRun) earlierOwnResults() {
+	renderings := writerTransitionOwnRenderings(run.cells)
+	for index := range run.file.Inputs {
+		input := &run.file.Inputs[index]
+		for number, text := range renderings[input.Name] {
+			doc := run.document(input, "earlier-own-rendering", fmt.Sprintf("rendering-%d", number+1), "earlier-rendering-to-earlier", "earlier")
+			doc.text, doc.recorded = text, true
+			doc.evidence, doc.evidenceReads = "the earlier build's own result for its own rendering, recorded as evidence", []string{"response"}
+			if !run.upload(doc, "earlier", text, asUser(dispatchTestLogin)) {
+				continue
+			}
+			readable := true
+			for _, read := range []struct{ name, path string }{{"live", "/api/v1/artifacts/" + doc.id + "/text"}, {"blocks", "/api/v1/artifacts/" + doc.id + "/text?blocks=true"}} {
+				cell := doc.cellOf("once", "earlier", read.name, "", read.path)
+				answer, err := writerTransitionRequest(run.process("earlier"), http.MethodGet, read.path, "", asReaderOfAsks(dispatchTestLogin))
+				var body struct {
+					Markdown string                `json:"markdown"`
+					Blocks   []model.ArtifactBlock `json:"blocks"`
+				}
+				if err == nil && answer.status != http.StatusOK {
+					err = errors.New(answer.String())
+				}
+				if err == nil {
+					err = json.Unmarshal(answer.body, &body)
+				}
+				if err != nil {
+					cell.outcome = "not observed: " + err.Error()
+					run.cell(cell)
+					readable = false
+					continue
+				}
+				cell.text, cell.detail = body.Markdown, strconv.Quote(body.Markdown)
+				if read.name == "blocks" {
+					cell.tree, err = writerTransitionBlocksTree(body.Markdown, body.Blocks)
+				} else {
+					cell.tree, err = pmdoc.Parse(body.Markdown)
+				}
+				if err != nil {
+					readable = false
+					cell.outcome, cell.evidence, cell.recorded = "served a text that does not read, the earlier build's own result for its own rendering, recorded as evidence: "+err.Error(), true, true
+				}
+				run.cell(cell)
+			}
+			run.cell(doc.cellOf("once", "earlier", "own-result", writerTransitionOwnResult(text, readable), ""))
+		}
+	}
+}
+
+// writerTransitionOwnResult is the outcome of the earlier build's own result for its rendering text:
+// none where it cannot read its own write of those bytes, and a failure where it stores and reads
+// them, since its unreadable reads of the same bytes elsewhere are then no loss of its own.
+func writerTransitionOwnResult(text string, readable bool) string {
+	if !readable {
+		return ""
+	}
+	return fmt.Sprintf("the earlier build stores and reads its own rendering %q, so its unreadable reads of those bytes elsewhere are no loss of its own", text)
 }
 
 // writerTransitionOwnCopyFailure names why an own copy's failing cell on a build without
@@ -2298,7 +2998,7 @@ func (run *writerTransitionRun) deleting(doc *writerTransitionDocument, build st
 		run.add(doc, "once", build, "version-number", "not observed: "+err.Error(), "")
 		return false
 	}
-	baseline, selector, found := doc.input.versionBaseline(run.builds.build.commit, run.earlierCarries)
+	baseline, selector, found := doc.input.versionBaseline(run.earlierCommit, run.earlierCarries, run.gateOpen)
 	if !found {
 		run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy,
 			mode: "once", build: build, read: "version-baseline", outcome: "version_baselines holds no independently pinned baseline for " + selector})
@@ -2317,17 +3017,16 @@ func (run *writerTransitionRun) deleting(doc *writerTransitionDocument, build st
 	return true
 }
 
-// versionBaseline selects the pinned baseline by the build that wrote the seeded version. A
-// missing historical entry never borrows the carrying capture.
-func (input *writerTransitionInput) versionBaseline(writer string, carries bool) (writerTransitionVersionBaseline, string, bool) {
+// versionBaseline selects the pinned baseline by the build that wrote the seeded version: its own
+// commit's entry, else carrying where that build carries the change, else gate-open where it holds
+// p_marker and lacks change_marker. A missing historical entry never borrows the carrying capture.
+func (input *writerTransitionInput) versionBaseline(writer string, carries, gateOpen bool) (writerTransitionVersionBaseline, string, bool) {
 	if baseline, found := input.VersionBaselines[writer]; found {
 		return baseline, writer, true
 	}
-	if !carries {
-		return writerTransitionVersionBaseline{}, writer, false
-	}
-	baseline, found := input.VersionBaselines["carrying"]
-	return baseline, "carrying", found
+	selector := writerTransitionSelect(func(key string) bool { _, held := input.VersionBaselines[key]; return held }, writer, carries, gateOpen)
+	baseline, found := input.VersionBaselines[selector]
+	return baseline, selector, found
 }
 
 func writerTransitionBaselineOutcome(baseline writerTransitionVersionBaseline, stored string) string {
@@ -2374,7 +3073,7 @@ func writerTransitionVersionBaselineControls(t *testing.T) {
 		{"no-historical-fallback", "2222222222222222222222222222222222222222", "2222222222222222222222222222222222222222", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, selector, found := input.versionBaseline(test.writer, test.carries)
+			_, selector, found := input.versionBaseline(test.writer, test.carries, false)
 			if selector != test.selector || found != test.found {
 				t.Fatalf("selector %q, found %t; want %q, %t", selector, found, test.selector, test.found)
 			}
@@ -2433,9 +3132,10 @@ func (run *writerTransitionRun) versionCount(doc *writerTransitionDocument, buil
 }
 
 // oldCopy records the earlier build's old copy of doc's input, its bytes and its reading, and
-// names it as evidence where it does not read as the item holding only After (as a plain item for
-// a task), the writing of P's named case that the root's rule rests on. An earlier build that
-// carries the change writes no such loss, so there its copy is held to the input's authored tree.
+// names it as evidence, a record of the earlier build's copy, where it does not read as the item
+// holding only After (as a plain item for a task), the writing of P's named case that the root's
+// rule rests on. An earlier build that carries the change writes no such loss, so there its copy is
+// held to the input's authored tree.
 func (run *writerTransitionRun) oldCopy(doc *writerTransitionDocument, build, text string) {
 	cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: build, read: "old-copy",
 		detail: fmt.Sprintf("the earlier build's old copy %q", text)}
@@ -2450,7 +3150,7 @@ func (run *writerTransitionRun) oldCopy(doc *writerTransitionDocument, build, te
 		difference = writerTransitionMatch(want, tree)
 	}
 	if difference != "" {
-		cell.outcome, cell.evidence = "the old copy does not read as "+wanted+": "+difference, !run.earlierCarries
+		cell.outcome, cell.evidence, cell.recorded = "the old copy does not read as "+wanted+": "+difference, !run.earlierCarries, !run.earlierCarries
 	}
 	run.cell(cell)
 }
@@ -2481,6 +3181,7 @@ func (run *writerTransitionRun) unchangedUnderP(doc *writerTransitionDocument, b
 	if doc.evidence != "" {
 		doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected, doc.input.afterOnly}, doc.input.allowed...)
 	}
+	doc.text = text
 	if !run.upload(doc, build, text, asUser(dispatchTestLogin)) {
 		return false
 	}
@@ -2502,19 +3203,20 @@ func (run *writerTransitionRun) unchangedUnderP(doc *writerTransitionDocument, b
 // and the approval, held to no kept outcome, as evidence. Without an entry for the pairing, the
 // cell is a named skip.
 func (run *writerTransitionRun) matchedUpload(doc *writerTransitionDocument, build, text string) bool {
-	outcome, found := doc.input.FallbackEarlier[run.pairing()]
+	pairing := writerTransitionPairing(run, doc.input.FallbackEarlier)
+	outcome, found := doc.input.FallbackEarlier[pairing]
 	switch {
 	case doc.input.RecordedControl:
 		outcome = "takes"
 	case !found:
 		run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, copy: doc.copy, mode: "once", build: build, read: "response",
-			skip: fmt.Sprintf("fallback_earlier holds no entry %s for %s", run.pairing(), doc.input.Name)})
+			skip: fmt.Sprintf("fallback_earlier holds no entry %s for %s", pairing, doc.input.Name)})
 		return false
 	}
 	keeps := run.earlierCarries || run.self || outcome == "keeps"
 	switch {
 	case !keeps:
-		doc.evidence = "a recorded control, held to no kept outcome and recorded as evidence"
+		doc.evidence, doc.recorded = "a recorded control, held to no kept outcome and recorded as evidence", true
 	case !run.earlierCarries && !run.self && build == "current" && !run.carriesFallback[build]:
 		doc.evidence = "the crossing's known failure named by the equal-byte fallback (LINUX-3832), recorded as evidence: the current build holds no fallback_marker"
 	}
@@ -2532,6 +3234,7 @@ func (run *writerTransitionRun) matchedUpload(doc *writerTransitionDocument, bui
 	}
 	doc.approval = &keeps
 	doc.kept = keeps
+	doc.text = text
 	second := *doc
 	second.copy += "-second-upload"
 	for _, upload := range []*writerTransitionDocument{doc, &second} {
@@ -2622,8 +3325,9 @@ func writerTransitionAppended(trees []*pmdoc.Node, paragraph *pmdoc.Node) []*pmd
 // it: the priority is made with the current build's writing of the seed, and its description then
 // replaced with copy. A description has no version, blocks or room, and neither build validates
 // its write, so the cell reads the stored description; beside an earlier build that lacks the
-// change its tree is the predicted loss, recorded as evidence, while a stored text other than the
-// one sent fails.
+// change its tree is the predicted loss, recorded as evidence before the consumer-readiness gate
+// and graded by block release's own-loss rule beside the gate-open build, while a stored text other
+// than the one sent fails.
 func (run *writerTransitionRun) description(input *writerTransitionInput, build string, copy writerTransitionCopy) {
 	doc := run.document(input, "old-page-description", copy.group, strings.Join(copy.names, "+")+"-to-"+build, build)
 	if copy.skip != "" {
@@ -2634,14 +3338,40 @@ func (run *writerTransitionRun) description(input *writerTransitionInput, build 
 	if err != nil {
 		run.t.Fatal(err)
 	}
-	id := "writer-transition-" + strings.ToLower(uuid.NewString()[:8])
+	doc.priority = "writer-transition-" + strings.ToLower(uuid.NewString()[:8])
 	user := asUser(dispatchTestLogin)
-	if _, ok := run.write(doc, build, http.MethodPost, "/api/v1/priorities", writerTransitionBody(map[string]string{"id": id, "title": "Writer transition " + id, "description": created}), user); !ok {
+	if _, ok := run.write(doc, build, http.MethodPost, "/api/v1/priorities", writerTransitionBody(map[string]string{"id": doc.priority, "title": "Writer transition " + doc.priority, "description": created}), user); !ok {
 		return
 	}
-	if _, ok := run.write(doc, build, http.MethodPatch, "/api/v1/priorities/"+id, writerTransitionBody(map[string]string{"description": copy.text}), user); !ok {
+	doc.text = copy.text
+	if _, ok := run.write(doc, build, http.MethodPatch, "/api/v1/priorities/"+doc.priority, writerTransitionBody(map[string]string{"description": copy.text}), user); !ok {
 		return
 	}
+	stored, described, err := run.priorityDescription(build, doc.priority)
+	switch {
+	case err != nil:
+		run.add(doc, "once", build, "description", "not observed: "+err.Error(), "")
+		return
+	case !described:
+		run.add(doc, "once", build, "description", "not observed: GET /api/v1/priorities lists no priority "+doc.priority, "")
+		return
+	case stored != copy.text:
+		run.add(doc, "once", build, "description-bytes", fmt.Sprintf("stored %q, not the text sent, %q", stored, copy.text), "")
+	}
+	cell := doc.cellOf("once", build, "description", "", fmt.Sprintf("stored %q", stored))
+	cell.text = stored
+	if cell.tree, err = pmdoc.Parse(stored); err != nil {
+		cell.outcome = "the stored description does not read: " + err.Error()
+	} else {
+		cell.outcome = writerTransitionMatch(writerTransitionWritten(input, nil, nil).markdown, cell.tree)
+	}
+	cell.evidence = cell.outcome != "" && !run.earlierCarries && !run.gateOpen
+	run.cell(cell)
+}
+
+// priorityDescription reads the description build serves for the priority id, and whether it lists
+// that priority.
+func (run *writerTransitionRun) priorityDescription(build, id string) (string, bool, error) {
 	answer, err := writerTransitionRequest(run.process(build), http.MethodGet, "/api/v1/priorities", "", asUser(dispatchTestLogin))
 	var listed struct {
 		Priorities []struct {
@@ -2649,32 +3379,21 @@ func (run *writerTransitionRun) description(input *writerTransitionInput, build 
 			Description string `json:"description"`
 		} `json:"priorities"`
 	}
-	if err != nil || answer.status != http.StatusOK || json.Unmarshal(answer.body, &listed) != nil {
-		run.add(doc, "once", build, "description", fmt.Sprintf("not observed: GET /api/v1/priorities: %v %s", err, answer), "")
-		return
+	if err == nil && answer.status != http.StatusOK {
+		err = errors.New("GET /api/v1/priorities answered " + answer.String())
 	}
-	index := slices.IndexFunc(listed.Priorities, func(priority struct {
-		ID          string `json:"id"`
-		Description string `json:"description"`
-	}) bool {
-		return priority.ID == id
-	})
-	if index < 0 {
-		run.add(doc, "once", build, "description", "not observed: GET /api/v1/priorities lists no priority "+id, "")
-		return
+	if err == nil {
+		err = json.Unmarshal(answer.body, &listed)
 	}
-	stored := listed.Priorities[index].Description
-	if stored != copy.text {
-		run.add(doc, "once", build, "description-bytes", fmt.Sprintf("stored %q, not the text sent, %q", stored, copy.text), "")
+	if err != nil {
+		return "", false, err
 	}
-	outcome := ""
-	if tree, err := pmdoc.Parse(stored); err != nil {
-		outcome = "the stored description does not read: " + err.Error()
-	} else {
-		outcome = writerTransitionMatch(writerTransitionWritten(input, nil, nil).markdown, tree)
+	for _, priority := range listed.Priorities {
+		if priority.ID == id {
+			return priority.Description, true, nil
+		}
 	}
-	run.cell(writerTransitionCell{phase: run.phase, route: doc.route, input: input.Name, group: copy.group, copy: doc.copy, mode: "once", build: build, read: "description",
-		outcome: outcome, detail: fmt.Sprintf("stored %q", stored), evidence: outcome != "" && !run.earlierCarries})
+	return "", false, nil
 }
 
 // writerTransitionKey is one keyed write: its request, the key and its first answer.
@@ -2687,10 +3406,17 @@ type writerTransitionKey struct {
 
 // key sends an upload of text under a key of its own to build, and keeps the answer, which the
 // keyed layer stores for its key whether it is a success or a refusal (api/request_keys.go).
-// Beside an earlier build that carries the change, every first answer is a success.
+// Beside an earlier build that carries the change, every first answer is a success; beside the
+// gate-open build, the earlier build's refusal is graded as the root's exception or fails.
 func (run *writerTransitionRun) key(input *writerTransitionInput, control, build, text string) writerTransitionKey {
 	doc := run.document(input, control, "", "first-on-"+build, build)
+	doc.text, doc.newWriting = text, text == run.rendered(input) && run.newWriting(input, text)
 	key := writerTransitionKey{doc: doc, key: uuid.NewString(), body: writerTransitionBody(map[string]string{"name": doc.name, "content": text}), first: build}
+	before, err := run.storage(doc, build)
+	if err != nil {
+		run.add(doc, "once", build, "response", "not observed: the storage before the write: "+err.Error(), "")
+		return key
+	}
 	answer, err := writerTransitionRequest(run.process(build), http.MethodPost, "/api/v1/issues/"+run.issue+"/artifacts", key.body, asKeyed(dispatchTestLogin, key.key))
 	key.answer = answer
 	switch {
@@ -2699,10 +3425,20 @@ func (run *writerTransitionRun) key(input *writerTransitionInput, control, build
 	case answer.status >= 200 && answer.status <= 299:
 		doc.id, _ = run.artifactNamed(run.issue, doc.name)
 		run.add(doc, "once", build, "response", "", "accepted "+answer.String())
-	case answer.status >= 400 && answer.status <= 499 && build == "earlier" && !run.earlierCarries:
-		run.add(doc, "once", build, "response", "", "refused, as the keyed schedule predicts beside an earlier build that lacks the change: "+answer.String())
+	case answer.status >= 400 && answer.status <= 499 && build == "earlier" && !run.earlierCarries && !run.gateOpen:
+		after, err := run.storage(doc, build)
+		switch outcome, stored := writerTransitionRefusal("refused: "+answer.String(), before, after); {
+		case err != nil:
+			run.add(doc, "once", build, "response", "not observed: the storage after the refusal: "+err.Error(), "")
+		case stored:
+			cell := doc.cellOf("once", build, "response", outcome, "")
+			cell.stored = true
+			run.cell(cell)
+		default:
+			run.add(doc, "once", build, "response", "", "refused, as the keyed schedule predicts beside an earlier build that lacks the change, and stored nothing: "+answer.String())
+		}
 	default:
-		run.add(doc, "once", build, "response", "refused: "+answer.String(), "")
+		run.refused(doc, build, "refused: "+answer.String(), "", before)
 	}
 	return key
 }
@@ -2740,6 +3476,7 @@ func (run *writerTransitionRun) replay(key writerTransitionKey, build string, fr
 	}
 	if fresh {
 		next := run.document(key.doc.input, key.doc.route, "", "fresh-on-"+build, build)
+		next.text, next.newWriting = key.doc.text, key.doc.newWriting
 		var body map[string]string
 		if err := json.Unmarshal([]byte(key.body), &body); err != nil {
 			run.t.Fatal(err)
@@ -2925,26 +3662,20 @@ func (run *writerTransitionRun) seedAll(slots []writerTransitionSlot) []*writerT
 	return copies
 }
 
-// ownLosses reads each copy that an input's own_loss entry names for the earlier build's commit:
-// the copies that build writes otherwise than the merge base does, whose reading departs from the
-// input's tree.
+// ownLosses selects each input's own_loss entry for the earlier build, its commit's or, in the
+// gate-open pairing, gate-open's: the copies that build's writer makes otherwise than the merge base
+// does, measured before the run, which the run compares with and never with a copy it reads.
 func (run *writerTransitionRun) ownLosses() {
 	if run.self {
 		return
 	}
-	for index := range run.file.Inputs {
-		input := &run.file.Inputs[index]
-		for _, name := range input.OwnLoss[run.builds.build.commit] {
-			text, found := run.copyText(input, name)
-			if !found {
-				continue
+	for _, input := range run.file.Inputs {
+		key := writerTransitionSelect(func(key string) bool { _, held := input.measured[key]; return held }, run.earlierCommit, false, run.gateOpen)
+		run.ownLoss[input.Name] = input.measured[key]
+		for _, copy := range input.measured[key] {
+			if copy.tree == nil {
+				run.t.Logf("input %s: own_loss %s measures the earlier build's %s copy %q, which does not read", input.Name, key, copy.name, copy.text)
 			}
-			tree, err := pmdoc.Parse(text)
-			if err != nil {
-				run.t.Logf("input %s: the earlier build's %s copy %q, which own_loss names, does not read: %v", input.Name, name, text, err)
-				continue
-			}
-			input.ownLoss = append(input.ownLoss, tree)
 		}
 	}
 }
@@ -2984,11 +3715,17 @@ func (run *writerTransitionRun) writes(targets, readers, controls []string, oldC
 				continue
 			}
 			doc := run.document(input, "old-cli", "", "earlier-version-download-to-"+build, build)
+			doc.text = text
+			before, err := run.storage(doc, build)
+			if err != nil {
+				run.add(doc, "once", build, "response", "not observed: the storage before the write: "+err.Error(), "")
+				continue
+			}
 			invocation := run.builds.previousCLI().run(run.t, run.process(build), run.t.TempDir(), "artifact", "--issue", run.issue, "--name", doc.name, "--content", text)
 			id, stored := run.artifactNamed(run.issue, doc.name)
 			switch {
 			case invocation.code != 0:
-				run.refusal(doc, build, invocation, stored, strconv.Quote(text))
+				run.refusal(doc, build, invocation, before, strconv.Quote(text))
 			case !stored:
 				run.add(doc, "once", build, "response", "the command exited 0 and stored no document", strconv.Quote(text))
 			default:
@@ -3065,15 +3802,25 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	t.Run("prerequisite-evidence-does-not-hide-unrelated-failures", writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure)
 	t.Run("version-baselines-select-and-retain-the-pre-deletion-version", writerTransitionVersionBaselineControls)
 	t.Run("final-hard-break-family-rests-on-p", writerTransitionFinalBreakFamily)
+	t.Run("a-refusal-that-stored-anything-fails", writerTransitionRefusalThatStoredFails)
+	t.Run("the-earlier-build-shows-its-own-result-for-its-rendering", writerTransitionEarlierOwnRenderingCells)
+	t.Run("an-unrelated-edit-refused-by-the-earlier-build-fails", writerTransitionUnrelatedEditRefusalFails)
+	t.Run("gate-open-selector", writerTransitionGateOpenSelector)
+	t.Run("gate-open-own-loss-by-measured-bytes", writerTransitionGateOpenOwnLoss)
+	t.Run("gate-open-row-a-parity", writerTransitionGateOpenParity)
+	t.Run("gate-open-exempt-refusal", writerTransitionGateOpenException)
 	run := writerTransitionNewRun(t, file)
 	defer run.report()
 	both := []string{"earlier", "current"}
-	rollback := []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "unrelated-append"}
+	rollback := []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "unrelated-append", "unrelated-insert", "unrelated-block-replace", "unrelated-suggestion-accept"}
+	unseeded := func(control string) bool {
+		return control == "unrelated-append" || control == "fallback-current-seeded" || slices.Contains(writerTransitionUnrelatedEdits, control)
+	}
 	var slots []writerTransitionSlot
 	for _, control := range writerTransitionControls {
 		for _, build := range both {
 			switch {
-			case control == "unrelated-append" || control == "fallback-current-seeded":
+			case unseeded(control):
 			case build == "earlier" && (control == "fallback-after-edit" || strings.HasPrefix(control, "own-copy")):
 			default:
 				slots = append(slots, writerTransitionSlot{"overlap", control, build})
@@ -3081,7 +3828,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 		}
 	}
 	for _, control := range rollback {
-		if control != "unrelated-append" {
+		if !unseeded(control) {
 			slots = append(slots, writerTransitionSlot{"rollback", control, "earlier"})
 		}
 	}
@@ -3098,6 +3845,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 			approvals = append(approvals, run.approvedRoom(doc, "current"))
 		}
 	}
+	run.unrelatedSources([]string{"overlap", "rollback"})
 	written := run.writes(both, both, writerTransitionControls, true)
 	committed := run.keys(run.rendered, "keyed-committed", "current")
 	refused := run.keys(run.rendered, "keyed-refused", "earlier")
@@ -3131,6 +3879,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	}
 	run.settle(written)
 	run.cold(written, []string{"earlier"})
+	run.earlierOwnResults()
 }
 
 // Route B's and route C's activation: the earlier build alone, its stop, the current build alone
@@ -3262,7 +4011,7 @@ func writerTransitionDeletionVersionUsesTheRunningBuildAndRoute(t *testing.T) {
 		{main, "genuine-deletion-by-doc-edit", "carrying", "carrying", "deleted"},
 	} {
 		t.Run(test.commit+"/"+test.route+"/"+test.pairing, func(t *testing.T) {
-			key, value, found := input.deletionExpectation(test.commit, test.route, test.pairing, test.commit == earlier || test.commit == current)
+			key, value, found := input.deletionExpectation(test.commit, test.route, test.pairing, false, test.commit == earlier || test.commit == current)
 			if !found || key != test.key || value != test.value {
 				t.Fatalf("deletion expectation = (%q, %q, %t), want (%q, %q, true)", key, value, found, test.key, test.value)
 			}
@@ -3270,11 +4019,37 @@ func writerTransitionDeletionVersionUsesTheRunningBuildAndRoute(t *testing.T) {
 	}
 	t.Run("missing-routed-entry-is-not-a-pairing-fallback", func(t *testing.T) {
 		delete(input.DeletionVersion, current+"/genuine-deletion-by-room-update")
-		key, _, found := input.deletionExpectation(current, "genuine-deletion-by-room-update", earlier, true)
+		key, _, found := input.deletionExpectation(current, "genuine-deletion-by-room-update", earlier, false, true)
 		if found || key != current+"/genuine-deletion-by-room-update" {
 			t.Fatalf("missing routed expectation fell back to %q, found %t", key, found)
 		}
 	})
+	// Production writes a final hard break as a backslash and versions its deletion, while a build
+	// carrying the change writes the block alike before and after it and versions none.
+	const production = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+	const head = "1111111111111111111111111111111111111111"
+	byBuild := writerTransitionInput{DeletionVersion: map[string]string{
+		production: "deleted", production + "/carrying": "none", main: "deleted",
+		"carrying": "deleted", "gate-open": "deleted", "gate-open/carrying": "none",
+	}}
+	for _, test := range []struct {
+		name, running, pairing string
+		byCarrying, found      bool
+		key, value             string
+	}{
+		{"the-earlier-build-deletes", production, production, false, true, production, "deleted"},
+		{"a-current-build-carrying-the-change-deletes", head, production, true, true, production + "/carrying", "none"},
+		{"both-builds-carry-the-change", head, "carrying", true, true, "carrying", "deleted"},
+		{"a-current-build-beside-the-gate-open-build", head, "gate-open", true, true, "gate-open/carrying", "none"},
+		{"no-entry-for-the-deleting-build-is-no-earlier-entry", head, main, true, false, main + "/carrying", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key, value, found := byBuild.deletionExpectation(test.running, "genuine-deletion-by-room-update", test.pairing, test.byCarrying, false)
+			if found != test.found || key != test.key || value != test.value {
+				t.Fatalf("deletion expectation = (%q, %q, %t), want (%q, %q, %t)", key, value, found, test.key, test.value, test.found)
+			}
+		})
+	}
 }
 
 func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testing.T) {
@@ -3303,7 +4078,7 @@ func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testin
 		{"missing-tree", nil, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			run.tree(doc, "once", "current", "room", []*pmdoc.Node{held}, test.tree, "")
+			run.tree(doc, doc.cellOf("once", "current", "room", "", ""), []*pmdoc.Node{held}, test.tree)
 			cell := run.cells[len(run.cells)-1]
 			if cell.outcome == "" || cell.evidence != test.evidence {
 				t.Fatalf("outcome %q, evidence %t; want nonempty outcome and evidence %t", cell.outcome, cell.evidence, test.evidence)
@@ -3329,7 +4104,7 @@ func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testin
 		t.Run(reason+"-does-not-hide-unrelated-failures", func(t *testing.T) {
 			control := *doc
 			control.route, control.evidence, control.prerequisite = "unchanged-reupload", reason, false
-			run.tree(&control, "once", "current", "room", []*pmdoc.Node{held}, unrelated, "")
+			run.tree(&control, control.cellOf("once", "current", "room", "", ""), []*pmdoc.Node{held}, unrelated)
 			cell := run.cells[len(run.cells)-1]
 			if cell.evidence || cell.outcome == "" {
 				t.Fatalf("unrelated control tree was excused: %+v", cell)
@@ -3356,7 +4131,7 @@ func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testin
 			t.Fatalf("the capability-dependent approval read is not absent-capability evidence: %+v", approval)
 		}
 		for _, read := range []string{"room", "live", "blocks", "version"} {
-			fallback.tree(control, "once", "current", read, []*pmdoc.Node{unrelated}, written, "")
+			fallback.tree(control, control.cellOf("once", "current", read, "", ""), []*pmdoc.Node{unrelated}, written)
 			if cell := fallback.cells[len(fallback.cells)-1]; cell.evidence || cell.outcome == "" {
 				t.Fatalf("a %s read failure of a fallback cell was excused: %+v", read, cell)
 			}
@@ -3411,4 +4186,418 @@ func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testin
 			}
 		})
 	}
+}
+
+// writerTransitionTree reads markdown for a build-free case, which fails where it does not read.
+func writerTransitionTree(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatalf("read %q: %v", markdown, err)
+	}
+	return tree
+}
+
+// writerTransitionClassItem is the class item's authored tree: an empty paragraph, then After.
+func writerTransitionClassItem(t *testing.T) *pmdoc.Node {
+	t.Helper()
+	tree, err := writerTransitionDecode(json.RawMessage(`{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// writerTransitionRefusalThatStoredFails holds the storage check after every refusal: a refusal
+// keeps its outcome only where the store holds after it what it held before, and a refusal that
+// stored anything fails even where another rule would record it as evidence.
+func writerTransitionRefusalThatStoredFails(t *testing.T) {
+	const refusal = `refused: 400 {"code":"INVALID_MARKDOWN"}`
+	before := writerTransitionStorage{documents: 1, versions: 2, latest: "Host.\n\nTarget.\n", ceiling: 7}
+	t.Run("nothing-stored", func(t *testing.T) {
+		if outcome, stored := writerTransitionRefusal(refusal, before, before); outcome != refusal || stored {
+			t.Fatalf("a refusal after which the store held what it held before became %q (stored %t)", outcome, stored)
+		}
+	})
+	for _, test := range []struct {
+		name   string
+		change func(storage *writerTransitionStorage)
+	}{
+		{"a-document", func(storage *writerTransitionStorage) { storage.documents++ }},
+		{"a-new-spec", func(storage *writerTransitionStorage) { storage.issues++ }},
+		{"a-version", func(storage *writerTransitionStorage) { storage.versions++ }},
+		{"the-latest-version-bytes", func(storage *writerTransitionStorage) { storage.latest = "- []()\n" }},
+		{"a-room-update", func(storage *writerTransitionStorage) { storage.ceiling++ }},
+		{"a-priority-description", func(storage *writerTransitionStorage) { storage.description, storage.described = "- []()\n", true }},
+	} {
+		t.Run("stored-"+test.name, func(t *testing.T) {
+			after := before
+			test.change(&after)
+			if outcome, stored := writerTransitionRefusal(refusal, before, after); !stored || !strings.HasPrefix(outcome, "refused, and stored") || !strings.HasSuffix(outcome, refusal) {
+				t.Fatalf("a refusal that stored %s was recorded as %q (stored %t)", test.name, outcome, stored)
+			}
+		})
+	}
+	t.Run("a-stored-refusal-is-never-evidence-in-row-a", func(t *testing.T) {
+		input := &writerTransitionInput{Name: "two-empty-paragraphs-only", RecordedControl: true, expected: writerTransitionTree(t, "Held.\n")}
+		doc := &writerTransitionDocument{input: input, phase: "overlap", route: "whole-upload", copy: "earlier-live-text-to-current", writer: "earlier"}
+		after := before
+		after.versions++
+		run := &writerTransitionRun{}
+		cell := doc.cellOf("once", "current", "response", "", "")
+		cell.outcome, cell.stored = writerTransitionRefusal(refusal, before, after)
+		cell = run.classified(doc, cell)
+		if !cell.evidence {
+			t.Fatalf("the earlier build's own loss of a shape the R1 ruling adds no longer records this refusal as evidence, so the case shows nothing: %+v", cell)
+		}
+		if verdict, message := run.verdict(cell); verdict != "fail" {
+			t.Fatalf("a refusal that stored a version was graded %s: %s", verdict, message)
+		}
+		cell.stored = false
+		if verdict, message := run.verdict(cell); verdict != "pass" {
+			t.Fatalf("the same refusal with nothing stored is no longer evidence (%s: %s), so the case shows nothing", verdict, message)
+		}
+	})
+}
+
+// writerTransitionEarlierOwnRenderingCells holds the cells that show the earlier build's own result
+// for its rendering of a tree this change stored: the run sends it each text it served unreadable for
+// a document the current build wrote, unless a write of its own already shows those bytes, and a
+// text it stores and reads fails.
+func writerTransitionEarlierOwnRenderingCells(t *testing.T) {
+	const rendering = "- \n\n  ```\n  x\n  ```\n"
+	const seam = "- Words\n  | a |\n  | --- |\n  | b |\n  - \n"
+	unreadable := "served a text that does not read: block b is a bullet_list whose range reads as more than one block"
+	cells := []writerTransitionCell{
+		{input: "two-empty-paragraphs-then-code", build: "earlier", writer: "current", read: "blocks", text: rendering, outcome: unreadable},
+		{input: "two-empty-paragraphs-then-code", build: "earlier", writer: "current", read: "live", text: rendering, outcome: "/doc holds 2 children (bullet_list, code_block), want 1 (bullet_list)"},
+		{input: "two-empty-paragraphs-then-code", build: "earlier", writer: "current", read: "blocks", text: rendering, outcome: unreadable},
+		{input: "seam-after-a-table-emptied-task", build: "earlier", writer: "current", read: "blocks", text: seam, outcome: unreadable},
+		{input: "seam-after-a-table-emptied-task", build: "earlier", writer: "earlier", read: "blocks", text: seam, outcome: unreadable},
+		{input: "class-tight", build: "current", writer: "current", read: "blocks", text: "- After\n", outcome: unreadable},
+	}
+	renderings := writerTransitionOwnRenderings(cells)
+	if len(renderings) != 1 || len(renderings["two-empty-paragraphs-then-code"]) != 1 || renderings["two-empty-paragraphs-then-code"][0] != rendering {
+		t.Fatalf("the texts sent to the earlier build for its own result are %q, want only the code block's rendering %q", renderings, rendering)
+	}
+	if outcome := writerTransitionOwnResult(rendering, false); outcome != "" {
+		t.Fatalf("the earlier build's unreadable read of its own rendering failed: %s", outcome)
+	}
+	if outcome := writerTransitionOwnResult(rendering, true); outcome == "" {
+		t.Fatal("the earlier build's read of its own rendering passed, so the reads of those bytes would not go to the root")
+	}
+}
+
+// writerTransitionUnrelatedEditRefusalFails holds the unrelated edits: the earlier build's refusal of
+// an unrelated edit of a document of this change's writing fails in every pairing that lacks the
+// change, the gate-open one among them where an own_loss copy and the earlier build's own refusal
+// hold the same bytes, and the refusal control fails a run that would excuse it.
+func writerTransitionUnrelatedEditRefusalFails(t *testing.T) {
+	const sent = "A refused paragraph.\n"
+	input := &writerTransitionInput{Name: "class-tight", expected: writerTransitionClassItem(t)}
+	doc := &writerTransitionDocument{input: input, phase: "overlap", route: "unrelated-refused-control", copy: "through-earlier", writer: "current", text: sent}
+	earlierRefusal := writerTransitionCell{input: "class-tight", build: "earlier", writer: "earlier", read: "response", text: sent, outcome: "refused: 400 {}"}
+	for _, pairing := range []struct {
+		name string
+		run  *writerTransitionRun
+	}{
+		{"beside-an-earlier-build-that-lacks-the-change", &writerTransitionRun{}},
+		{"beside-the-gate-open-build", &writerTransitionRun{gateOpen: true, file: writerTransitionFile{OwnLossLimit: "dispatch://LINUX-2406/comment/list"},
+			ownLoss: map[string][]writerTransitionMeasured{"class-tight": {{name: "earlier-live-text", text: sent}}}, cells: []writerTransitionCell{earlierRefusal}}},
+	} {
+		t.Run(pairing.name, func(t *testing.T) {
+			cell := pairing.run.classified(doc, doc.cellOf("once", "earlier", "response", "refused: 400 {}", ""))
+			verdict, message := pairing.run.verdict(cell)
+			if verdict != "fail" {
+				t.Fatalf("the earlier build's refusal of an unrelated edit was graded %s: %s", verdict, message)
+			}
+			if outcome := writerTransitionRefusalControl(verdict, message); outcome != "" {
+				t.Fatalf("the refusal control failed a run that fails the refusal: %s", outcome)
+			}
+		})
+	}
+	t.Run("the-control-fails-a-run-that-excuses-the-refusal", func(t *testing.T) {
+		if outcome := writerTransitionRefusalControl("pass", "recorded as evidence: refused: 400 {}"); outcome == "" {
+			t.Fatal("the refusal control passed a run that recorded the earlier build's refusal of an unrelated edit as evidence")
+		}
+	})
+}
+
+// writerTransitionGateOpenSelector holds the gate-open selector: the loader takes gate-open as a key
+// of each earlier-build member, and the run reads it beside an earlier build that holds p_marker and
+// lacks change_marker where no key of that build's commit is present; an exact commit key wins, and
+// carrying wins beside a build that holds change_marker. There a missing entry fails, never a skip.
+func writerTransitionGateOpenSelector(t *testing.T) {
+	const commit = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+	const other = "1111111111111111111111111111111111111111"
+	keys := func(held ...string) func(string) bool {
+		return func(key string) bool { return slices.Contains(held, key) }
+	}
+	for _, test := range []struct {
+		name              string
+		has               func(string) bool
+		commit            string
+		carries, gateOpen bool
+		want              string
+	}{
+		{"an-exact-commit-key-wins", keys(commit, "gate-open"), commit, false, true, commit},
+		{"gate-open-beside-a-build-with-p-marker-and-without-change-marker", keys(commit, "gate-open"), other, false, true, "gate-open"},
+		{"no-gate-open-beside-a-build-without-p-marker", keys(commit, "gate-open"), other, false, false, other},
+		{"carrying-beside-a-build-with-change-marker", keys(commit, "gate-open", "carrying"), commit, true, true, "carrying"},
+		{"a-missing-gate-open-entry-names-the-commit", keys(commit), other, false, true, other},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := writerTransitionSelect(test.has, test.commit, test.carries, test.gateOpen); got != test.want {
+				t.Fatalf("selected %q, want %q", got, test.want)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name                                string
+		self, earlierCarries, earlierHoldsP bool
+		want                                bool
+	}{
+		{"p-marker-without-change-marker", false, false, true, true},
+		{"p-marker-and-change-marker", false, true, true, false},
+		{"the-same-source-pairing", true, true, true, false},
+		{"no-p-marker", false, false, false, false},
+	} {
+		t.Run("pairing-"+test.name, func(t *testing.T) {
+			if got := writerTransitionGateOpen(test.self, test.earlierCarries, test.earlierHoldsP); got != test.want {
+				t.Fatalf("gate-open pairing %t, want %t", got, test.want)
+			}
+		})
+	}
+	t.Run("version-baselines-read-gate-open", func(t *testing.T) {
+		markdown := "- After\n"
+		input := writerTransitionInput{VersionBaselines: map[string]writerTransitionVersionBaseline{"gate-open": {Commit: commit, Markdown: &markdown}}}
+		if _, selector, found := input.versionBaseline(other, false, true); !found || selector != "gate-open" {
+			t.Fatalf("selector %q, found %t; want gate-open", selector, found)
+		}
+		if _, selector, found := input.versionBaseline(other, false, false); found {
+			t.Fatalf("a build without p_marker read the gate-open baseline %q", selector)
+		}
+	})
+	t.Run("a-missing-entry-fails-in-the-gate-open-pairing", func(t *testing.T) {
+		cell := writerTransitionCell{skip: "deletion_version holds no entry " + other}
+		if verdict, _ := (&writerTransitionRun{gateOpen: true}).verdict(cell); verdict != "fail" {
+			t.Fatalf("a missing entry beside the gate-open build was graded %s", verdict)
+		}
+		if verdict, _ := (&writerTransitionRun{}).verdict(cell); verdict != "skip" {
+			t.Fatalf("a missing entry before the gate was graded %s, want a named skip", verdict)
+		}
+	})
+	t.Run("the-loader-takes-gate-open-keys", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "inputs.json")
+		doc := func(paragraphs ...string) map[string]any {
+			var content []any
+			for _, words := range paragraphs {
+				content = append(content, map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": words}}})
+			}
+			return map[string]any{"type": "doc", "content": content}
+		}
+		raw := writerTransitionBody(map[string]any{"change_marker": "task-words-then-a-paragraph.md", "inputs": []any{map[string]any{
+			"name": "two-paragraphs", "seed": doc("a", "b"), "expected": doc("a", "b"), "delete": []int{1}, "deleted": doc("a"),
+			"deletion_version":  map[string]string{"gate-open": "deleted", "gate-open/carrying": "none"},
+			"fallback_earlier":  map[string]string{"gate-open": "keeps"},
+			"version_baselines": map[string]any{"gate-open": map[string]any{"commit": commit, "input": "two-paragraphs", "markdown": "a\n\nb\n", "expected": doc("a", "b")}},
+			"own_loss":          map[string]map[string]string{"gate-open": {"earlier-live-text": "a\n\nb\n", "insert": "Host.\n\na\n\nb\n"}},
+			"previous_writings": map[string]any{"gate-open": map[string]string{"live": "a\n\nb\n"}},
+		}}})
+		if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DISPATCH_WRITER_TRANSITION_INPUTS", path)
+		input := writerTransitionLoad(t).Inputs[0]
+		if copies := input.measured["gate-open"]; len(copies) != 2 || copies[0].name != "earlier-live-text" || copies[0].tree == nil || copies[1].name != "insert" {
+			t.Fatalf("own_loss under gate-open measured %+v", copies)
+		}
+	})
+}
+
+// writerTransitionGateOpenOwnLoss holds block release's own-loss rule beside the gate-open build: a
+// read of the earlier build's writing byte-equal to a measured copy and read as it is its own loss,
+// reported and not graded; while own_loss_limit names the list, so is a refusal or an unreadable read
+// of those bytes, graded against the earlier build's refusal or unreadable read of the same bytes in
+// this run, which the report names, and a version this change's build will not serve where the
+// earlier build will not either. This change's own writing, a read that also loses another block,
+// other bytes, a limit cell without its earlier-build result and a kept outcome each fail.
+func writerTransitionGateOpenOwnLoss(t *testing.T) {
+	const copyText, previousText, hostText = "- After\n", "* After\n", "Host.\n\n- After\n"
+	copyTree, previousTree, hostTree := writerTransitionTree(t, copyText), writerTransitionTree(t, previousText), writerTransitionTree(t, hostText)
+	measured := []writerTransitionMeasured{{"earlier-live-text", copyText, copyTree}, {"previous-live", previousText, previousTree}, {"insert", hostText, hostTree}}
+	gate := func(limit string, cells ...writerTransitionCell) *writerTransitionRun {
+		return &writerTransitionRun{gateOpen: true, earlierCommit: "6cece6d2631cdcae657df24b08c873a9acc6e08d", file: writerTransitionFile{OwnLossLimit: limit},
+			ownLoss: map[string][]writerTransitionMeasured{"class-tight": measured}, cells: cells}
+	}
+	const list = "dispatch://LINUX-2406/comment/9dedb761-8193-4ab6-82f1-5b8ce339ba50"
+	read := func(build, writer, route, copy, read, authored, text string, tree *pmdoc.Node) writerTransitionCell {
+		return writerTransitionCell{phase: "overlap", route: route, input: "class-tight", copy: copy, mode: "warm", build: build, read: read,
+			writer: writer, authored: authored, text: text, tree: tree, outcome: "/doc[0]/bullet_list[0]/list_item holds 1 children (paragraph), want 2 (empty paragraph, paragraph)"}
+	}
+	ownWrite := read("earlier", "earlier", "room-seed", "", "live", "input", copyText, copyTree)
+	earlierRefusal := writerTransitionCell{phase: "overlap", route: "whole-upload", input: "class-tight", copy: "earlier-live-text-to-earlier", mode: "once", build: "earlier", read: "response",
+		writer: "earlier", text: copyText, outcome: "refused: 400 {}"}
+	earlierUnreadable := read("earlier", "earlier", "room-seed", "", "blocks", "input", copyText, nil)
+	earlierUnreadable.outcome = "served a text that does not read: block b reads as more than one block"
+	refusal := writerTransitionCell{phase: "overlap", route: "whole-upload", input: "class-tight", copy: "earlier-live-text-to-current", mode: "once", build: "current", read: "response",
+		writer: "current", authored: "input", text: copyText, outcome: "refused: 400 {}"}
+	unreadable := read("current", "earlier", "room-seed", "", "version", "input", copyText, nil)
+	unreadable.outcome = "served a text that does not read: outside Proof schema"
+	unserved := writerTransitionCell{phase: "overlap", route: "room-seed", input: "class-tight", mode: "warm", build: "current", read: "version", writer: "earlier", doc: "d", number: 2,
+		unserved: true, text: copyText, outcome: "not observed: <nil> 409 {}"}
+	earlierUnserved := unserved
+	earlierUnserved.build = "earlier"
+	earlierServed := earlierUnserved
+	earlierServed.unserved, earlierServed.outcome = false, ""
+	kept := read("current", "current", "unchanged-reupload", "through-current", "version", "input", copyText, copyTree)
+	kept.kept, kept.writer = true, "earlier"
+	alsoLost := read("earlier", "earlier", "doc-edit", "through-earlier", "live", "", copyText, copyTree)
+	hosted := read("earlier", "earlier", "insert", "earlier-live-text-to-earlier", "live", "host", hostText, hostTree)
+	earlierAccepts := earlierRefusal
+	earlierAccepts.outcome = ""
+	for _, test := range []struct {
+		name    string
+		run     *writerTransitionRun
+		cell    writerTransitionCell
+		loss    bool
+		shownBy *writerTransitionCell
+	}{
+		{"the-earlier-build's-own-write", gate(""), ownWrite, true, nil},
+		{"an-earlier-build-copy-the-current-build-stores", gate(""), read("current", "current", "whole-upload", "earlier-live-text+earlier-version-download-to-current", "version", "input", copyText, copyTree), true, nil},
+		{"an-old-page's-description-save", gate(""), read("current", "current", "old-page-description", "previous-live-to-current", "description", "input", previousText, previousTree), true, nil},
+		{"an-insert-read-equal-to-the-measured-host-document", gate(""), hosted, true, nil},
+		{"a-refusal-where-the-earlier-build-refuses-the-same-bytes", gate(list, earlierRefusal), refusal, true, &earlierRefusal},
+		{"an-unreadable-read-where-the-earlier-build-cannot-read-them", gate(list, earlierUnreadable), unreadable, true, &earlierUnreadable},
+		{"a-version-neither-build-serves", gate(list, earlierUnserved), unserved, true, &earlierUnserved},
+		{"this-change's-own-writing-read-as-the-copy", gate(""), read("current", "current", "whole-upload", "current-live+current-headless-to-current", "version", "input", copyText, copyTree), false, nil},
+		{"a-read-that-also-loses-another-block", gate(""), alsoLost, false, nil},
+		{"a-read-whose-bytes-differ-from-the-copy", gate(""), read("earlier", "earlier", "room-seed", "", "live", "input", "- After\n\n", copyTree), false, nil},
+		{"a-kept-outcome", gate(""), kept, false, nil},
+		{"a-refusal-without-the-list", gate("", earlierRefusal), refusal, false, nil},
+		{"a-refusal-without-the-earlier-build's-result-in-the-run", gate(list), refusal, false, nil},
+		{"a-refusal-of-bytes-the-earlier-build-accepts", gate(list, earlierAccepts), refusal, false, nil},
+		{"a-version-the-earlier-build-serves", gate(list, earlierServed), unserved, false, nil},
+		{"before-the-gate", &writerTransitionRun{ownLoss: map[string][]writerTransitionMeasured{"class-tight": measured}}, ownWrite, false, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			message, loss := test.run.gateOpenOwnLoss(test.cell)
+			if loss != test.loss {
+				t.Fatalf("own loss %t (%q), want %t", loss, message, test.loss)
+			}
+			verdict, graded := test.run.verdict(test.cell)
+			if (verdict == "pass") != test.loss {
+				t.Fatalf("graded %s (%s), want an own loss %t", verdict, graded, test.loss)
+			}
+			if test.shownBy != nil && !strings.Contains(graded, "("+test.shownBy.name()+")") {
+				t.Fatalf("the own loss does not name the earlier build's cell %s that shows it: %s", test.shownBy.name(), graded)
+			}
+		})
+	}
+}
+
+// writerTransitionGateOpenParity holds row A's parity beside the gate-open build: an evidence cell
+// of any kind but an own_loss cell, a recorded control and a class-1 record fails there, a class-1
+// record only where the build whose writer made the text also refuses it, while row B's failing
+// cells and every evidence cell before the gate stay evidence.
+func writerTransitionGateOpenParity(t *testing.T) {
+	const text = "* After\n"
+	class1 := writerTransitionCell{phase: "overlap", route: "inline-cli", input: "class-tight", copy: "previous-live-to-current-by-current-cli", mode: "once", build: "current", read: "response",
+		text: text, outcome: "refused: exit 1", evidence: true, class1: true}
+	writerRespells := class1
+	writerRespells.build, writerRespells.copy = "earlier", "previous-live-to-earlier-by-current-cli"
+	writerStores := writerRespells
+	writerStores.outcome, writerStores.evidence, writerStores.class1 = "", false, false
+	for _, test := range []struct {
+		name    string
+		run     *writerTransitionRun
+		cell    writerTransitionCell
+		verdict string
+	}{
+		{"a-prerequisite-cell-fails", &writerTransitionRun{gateOpen: true}, writerTransitionCell{outcome: "P is missing", evidence: true, prerequisite: true}, "fail"},
+		{"a-predecessor-outcome-fails", &writerTransitionRun{gateOpen: true}, writerTransitionCell{outcome: "the predecessor's outcome", evidence: true}, "fail"},
+		{"an-own-loss-cell-stays-evidence", &writerTransitionRun{gateOpen: true}, writerTransitionCell{outcome: "own loss", evidence: true, ownLoss: true}, "pass"},
+		{"a-recorded-control-stays-evidence", &writerTransitionRun{gateOpen: true}, writerTransitionCell{outcome: "a recorded control", evidence: true, recorded: true}, "pass"},
+		{"a-class-1-record-the-writer's-build-also-refuses", &writerTransitionRun{gateOpen: true, cells: []writerTransitionCell{class1, writerRespells}}, class1, "pass"},
+		{"a-class-1-record-of-text-the-writer's-build-stores", &writerTransitionRun{gateOpen: true, cells: []writerTransitionCell{class1, writerStores}}, class1, "fail"},
+		{"row-b-keeps-its-evidence", &writerTransitionRun{gateOpen: true, cutover: true}, writerTransitionCell{outcome: "P is missing", evidence: true, prerequisite: true}, "pass"},
+		{"row-b-keeps-a-failing-cell-as-evidence", &writerTransitionRun{gateOpen: true, cutover: true}, writerTransitionCell{outcome: "lost a block"}, "pass"},
+		{"evidence-before-the-gate", &writerTransitionRun{}, writerTransitionCell{outcome: "the predecessor's outcome", evidence: true}, "pass"},
+		{"a-class-1-record-before-the-gate", &writerTransitionRun{cells: []writerTransitionCell{class1, writerStores}}, class1, "pass"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if verdict, message := test.run.verdict(test.cell); verdict != test.verdict {
+				t.Fatalf("graded %s (%s), want %s", verdict, message, test.verdict)
+			}
+		})
+	}
+	t.Run("a-cli-force-refusal-of-the-current-build's-text-it-stores-unchanged", func(t *testing.T) {
+		forced := class1
+		forced.route, forced.copy, forced.build, forced.text = "cli-force", "through-earlier", "earlier", "- []()\n\n  After\n"
+		stores := writerStores
+		stores.copy, stores.build, stores.text = "current-live-text-to-current-by-current-cli", "current", forced.text
+		verdict, message := (&writerTransitionRun{gateOpen: true, cells: []writerTransitionCell{forced, stores}}).verdict(forced)
+		if verdict != "fail" || !strings.Contains(message, "graded as a refusal by the other build: the current build") {
+			t.Fatalf("graded %s (%s), want a failure naming the current build, whose writer made the text and stores it", verdict, message)
+		}
+	})
+}
+
+// writerTransitionGateOpenException holds the root's exception beside the gate-open build: the
+// earlier build's refusal of this change's new writing that stored nothing is evidence naming the
+// missing merge while the head lacks block refusal-message's sentences, and the root's exception
+// once they are there only where it keeps main's code and carries R9's words for its route; a
+// refusal that stored, a refusal by the current build, a refusal of the earlier build's own
+// writing, a refused unrelated edit, a refusal outside the gate-open pairing and, with the
+// sentences, one in the old words or another code each fail.
+func writerTransitionGateOpenException(t *testing.T) {
+	saved := writerTransitionRefusalWords
+	t.Cleanup(func() { writerTransitionRefusalWords = saved })
+	refused := writerTransitionCell{phase: "overlap", route: "whole-upload", input: "class-tight", copy: "current-live+current-headless-to-earlier", mode: "once", build: "earlier", read: "response",
+		writer: "earlier", newWriting: true, text: "* []()\n\n  After\n", outcome: `refused: 400 {"code":"INVALID_MARKDOWN","error":"the old words"}`}
+	stored := refused
+	stored.stored, stored.outcome = true, "refused, and stored 1 documents: "+refused.outcome
+	byCurrent := refused
+	byCurrent.build, byCurrent.writer = "current", "current"
+	unrelated := writerTransitionCell{phase: "overlap", route: "unrelated-insert", input: "class-tight", copy: "through-earlier", mode: "once", build: "earlier", read: "response",
+		writer: "current", text: "An inserted paragraph.\n", outcome: refused.outcome}
+	appended := unrelated
+	appended.route, appended.copy, appended.text = "unrelated-append", "through-earlier-after-current", ""
+	ownWriting := refused
+	ownWriting.copy, ownWriting.newWriting = "earlier-live-text-to-earlier", false
+	gate := &writerTransitionRun{gateOpen: true}
+	grade := func(t *testing.T, run *writerTransitionRun, cell writerTransitionCell, want, says string) {
+		t.Helper()
+		if verdict, message := run.verdict(cell); verdict != want || !strings.Contains(message, says) {
+			t.Fatalf("route %s, build %s: graded %s (%s), want %s saying %q", cell.route, cell.build, verdict, message, want, says)
+		}
+	}
+	t.Run("before-the-head-holds-the-merge", func(t *testing.T) {
+		writerTransitionRefusalWords = nil
+		grade(t, gate, refused, "pass", "lacks the merge of block refusal-message")
+		for _, cell := range []writerTransitionCell{stored, byCurrent, unrelated, appended, ownWriting} {
+			grade(t, gate, cell, "fail", "")
+		}
+		grade(t, &writerTransitionRun{}, refused, "fail", "")
+	})
+	t.Run("once-the-merge-supplies-r9's-words", func(t *testing.T) {
+		writerTransitionRefusalWords = func(route string) (string, []string) {
+			return `"code":"INVALID_MARKDOWN"`, []string{"first sentence of " + route, "second sentence"}
+		}
+		withWords := refused
+		withWords.outcome = `refused: 400 {"code":"INVALID_MARKDOWN","error":"first sentence of whole-upload second sentence"}`
+		grade(t, gate, withWords, "pass", "the root's exception")
+		keyed := withWords
+		keyed.route = "keyed-refused"
+		grade(t, gate, keyed, "pass", "the root's exception")
+		otherCode := withWords
+		otherCode.outcome = strings.Replace(withWords.outcome, "INVALID_MARKDOWN", "INVALID_OP", 1)
+		storedWithWords := withWords
+		storedWithWords.stored = true
+		unrelatedWithWords := unrelated
+		unrelatedWithWords.outcome = withWords.outcome
+		for _, cell := range []writerTransitionCell{refused, otherCode, storedWithWords, unrelatedWithWords} {
+			grade(t, gate, cell, "fail", "")
+		}
+	})
 }
