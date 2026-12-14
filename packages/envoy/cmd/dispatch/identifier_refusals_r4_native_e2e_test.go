@@ -497,6 +497,29 @@ func r4NativeLogCompare(t *testing.T, caseID string, w *r4NativeLogs, b, h r4Nat
 	bToHCfg.Permitted = bToH
 	r4NativeAssertCompareTriple(t, caseID+"/logs", wObs, b.observation(), h.observation(), wToB, bToHCfg)
 	r4NativeLogControls(t, caseID+"/logs", b, h, bToH)
+	r4NativeLogNoteListenerLoneCR(t, caseID+"/logs", h)
+}
+
+// r4NativeLogNoteListenerLoneCR notes each attribute of H's listener lines that holds a lone CR,
+// the raw holder of a send or publish line (cmd/listener/request_record.go requestRecord.write)
+// among them, by its digest and length alone. The listener's own lines are no Dispatch process log
+// line, so no H assertion or scan covers them: they are compared with B exactly, as observations,
+// and this note records what was observed, never a pass.
+func r4NativeLogNoteListenerLoneCR(t *testing.T, caseID string, h r4NativeLogs) {
+	t.Helper()
+	for _, stream := range slices.Sorted(maps.Keys(h.streams)) {
+		if !strings.HasPrefix(stream, "listener|") {
+			continue
+		}
+		for index, line := range h.streams[stream] {
+			for _, attr := range slices.Sorted(maps.Keys(line.Attrs)) {
+				if value, ok := line.Attrs[attr].(string); ok && r4NativeHoldsLoneCR(value) {
+					t.Logf("r4-log-note case=%s observed: H %s[%d].%s holds a lone carriage return (sha256=%s len=%d); the listener's own line is outside the H checks and is compared with B exactly",
+						caseID, stream, index, attr, sha256HexString(value)[:16], len(value))
+				}
+			}
+		}
+	}
 }
 
 func (l r4NativeLogs) observation() r4Observation {
@@ -647,6 +670,41 @@ func r4NativeResetRoleFixtures(t *testing.T, js natsgo.JetStreamContext, role st
 		if _, err := js.GetLastMsg(bus.Stream, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("role fixture subject %s still holds a message after reset: %v", subject, err)
 		}
+	}
+}
+
+// r4NativeRoleClaimRevision is the role bucket revision of role's claim record, which a role
+// answer names as claim_revision (listenerwire.RoleRefusal): a generated value of each side's own
+// bucket, whose writes before the case differ between stacks.
+func r4NativeRoleClaimRevision(t *testing.T, js natsgo.JetStreamContext, role string) string {
+	t.Helper()
+	entry, err := r4NativeOpenKV(t, js, "envoy_roles").Get(role)
+	if err != nil {
+		t.Fatalf("read role claim %s revision: %v", role, err)
+	}
+	return strconv.FormatUint(entry.Revision(), 10)
+}
+
+// r4NativeBindClaimRevision binds $.claim_revision of each of answers to the claim record each
+// side's revision names (r4NativeRoleClaimRevision), left and right.
+func r4NativeBindClaimRevision(t *testing.T, cfg *r4ComparisonConfig, left, right string, answers ...string) {
+	t.Helper()
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	if err := cfg.IDBinder.BindPair(left, right, "envoy_roles revision"); err != nil {
+		t.Fatalf("bind role claim revision: %v", err)
+	}
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for _, name := range answers {
+		answer := cfg.AnswerConfigs[name]
+		if answer.IDPaths == nil {
+			answer.IDPaths = map[string]string{}
+		}
+		answer.IDPaths["$.claim_revision"] = "envoy_roles revision"
+		cfg.AnswerConfigs[name] = answer
 	}
 }
 
@@ -1925,6 +1983,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		readCopyErr string
 		attempts    r4NativeAttemptSet
 		logs        r4NativeLogs
+		claimRev    string
 	}
 
 	probe := func(t *testing.T, s *identifierRoleStack, issueKey string) slotDObs {
@@ -1936,6 +1995,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			"previous_session_id": "",
 		})
 		roleAns, roleObs := r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/roles/"+roleName+"?include=unresponsive"), idRefListenerAPIToken, nil)
+		claimRev := r4NativeRoleClaimRevision(t, s.Probes.NATSJetStream, roleName)
 		resolveErr, msgErr, receiptErr, readCopyErr, attempts := r4NativePostMentionAndMessage(
 			t, h, s, issueKey, "role:"+roleName, "aside", "slotd-read")
 		return slotDObs{
@@ -1951,11 +2011,13 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			readCopyErr: readCopyErr,
 			attempts:    attempts,
 			logs:        mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
+			claimRev:    claimRev,
 		}
 	}
 
 	hIssue := issues["H"]
 	var wObs *r4Observation
+	var wClaimRev string
 	var wLogs *r4NativeLogs
 	var wAttempts *r4NativeAttemptSet
 	var bObs slotDObs
@@ -1964,7 +2026,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		if wo.roleAns.status != http.StatusNotFound {
 			t.Fatalf("W slot-d/read GET /v1/roles status=%d, want 404", wo.roleAns.status)
 		}
-		wObs = &wo.obs
+		wObs, wClaimRev = &wo.obs, wo.claimRev
 		wLogs = &wo.logs
 		wAttempts = &wo.attempts
 	}
@@ -2008,13 +2070,17 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		}
 	}
 	if base != nil {
-		r4NativeFormTriple(t, form, "r4/native/slot-d/read", wObs, bObs.obs, hObs.obs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D33", Location: r4JSONLocation("role_get", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-				},
-			})
+		var wb r4ComparisonConfig
+		if wObs != nil {
+			r4NativeBindClaimRevision(t, &wb, wClaimRev, bObs.claimRev, "role_get")
+		}
+		bh := r4ComparisonConfig{
+			Permitted: []r4PermittedTransform{
+				{RuleID: "D33", Location: r4JSONLocation("role_get", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+			},
+		}
+		r4NativeBindClaimRevision(t, &bh, bObs.claimRev, hObs.claimRev, "role_get")
+		r4NativeFormTriple(t, form, "r4/native/slot-d/read", wObs, bObs.obs, hObs.obs, wb, bh)
 		for label, pair := range map[string][2]string{
 			"comment_deliveries.resolve_error": {bObs.resolveErr, hObs.resolveErr},
 			"message_deliveries.error":         {bObs.msgErr, hObs.msgErr},
@@ -2046,6 +2112,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 	leftTok, rightTok, holderID := form.left, form.right, form.value
 	const roleName = "r4-slotd-pub-role"
 
+	claimRevs := map[string]string{}
 	probe := func(s *identifierRoleStack) (keepFalseDispatch, keepFalseEnvoy httpAnswer, obs r4Observation, logs r4NativeLogs) {
 		mark := r4NativeLogMarkOf(s)
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
@@ -2071,6 +2138,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 			"message": "slot D publish keep:false envoy",
 			"keep":    &keepFalse,
 		})
+		claimRevs[s.Role] = r4NativeRoleClaimRevision(t, s.Probes.NATSJetStream, roleName)
 		obs = r4Observation{
 			Role: s.Role,
 			Answers: map[string]identifierObservedAnswer{
@@ -2129,13 +2197,17 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		t.Errorf("H slot-d/publish: native RoleRefusal.Error did not protect lone-CR holder with LoneCRWords")
 	}
 	if base != nil {
-		r4NativeFormTriple(t, form, "r4/native/slot-d/publish", wObs, bObs, hObs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D33", Location: r4JSONLocation("envoy_404", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-				},
-			})
+		var wb r4ComparisonConfig
+		if warn != nil {
+			r4NativeBindClaimRevision(t, &wb, claimRevs[warn.Role], claimRevs[base.Role], "envoy_404")
+		}
+		bh := r4ComparisonConfig{
+			Permitted: []r4PermittedTransform{
+				{RuleID: "D33", Location: r4JSONLocation("envoy_404", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+			},
+		}
+		r4NativeBindClaimRevision(t, &bh, claimRevs[base.Role], claimRevs[head.Role], "envoy_404")
+		r4NativeFormTriple(t, form, "r4/native/slot-d/publish", wObs, bObs, hObs, wb, bh)
 	}
 
 	t.Run("dispatch-unheld-role-publish", func(t *testing.T) {
@@ -2292,6 +2364,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 	leftTok, rightTok, holderID := form.left, form.right, form.value
 	const roleName = "r4-slotd-send-role"
 
+	claimRevs := map[string]string{}
 	probe := func(s *identifierRoleStack) (httpAnswer, r4Observation, r4NativeLogs) {
 		mark := r4NativeLogMarkOf(s)
 		r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
@@ -2305,6 +2378,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			"role":           roleName,
 			"message":        "slot D role-marked send",
 		})
+		claimRevs[s.Role] = r4NativeRoleClaimRevision(t, s.Probes.NATSJetStream, roleName)
 		return ans, r4Observation{
 			Role:    s.Role,
 			Answers: map[string]identifierObservedAnswer{"send_404": obsAns},
@@ -2352,13 +2426,17 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		t.Errorf("H slot-d/send: native role-marked send refusal did not protect lone-CR holder with LoneCRWords")
 	}
 	if base != nil {
-		r4NativeFormTriple(t, form, "r4/native/slot-d/send", wObs, bObs, hObs,
-			r4ComparisonConfig{},
-			r4ComparisonConfig{
-				Permitted: []r4PermittedTransform{
-					{RuleID: "D33", Location: r4JSONLocation("send_404", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-				},
-			})
+		var wb r4ComparisonConfig
+		if warn != nil {
+			r4NativeBindClaimRevision(t, &wb, claimRevs[warn.Role], claimRevs[base.Role], "send_404")
+		}
+		bh := r4ComparisonConfig{
+			Permitted: []r4PermittedTransform{
+				{RuleID: "D33", Location: r4JSONLocation("send_404", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+			},
+		}
+		r4NativeBindClaimRevision(t, &bh, claimRevs[base.Role], claimRevs[head.Role], "send_404")
+		r4NativeFormTriple(t, form, "r4/native/slot-d/send", wObs, bObs, hObs, wb, bh)
 	}
 
 	t.Run("dispatch-role-marked-send", func(t *testing.T) {
@@ -2379,6 +2457,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			attempts      r4NativeAttemptSet
 			recipients    expectedWriteRecipients
 			logs          r4NativeLogs
+			claimRev      string
 		}
 		driveDispSend := func(t *testing.T, role string, input identifierRoleInput) dispSendObs {
 			t.Helper()
@@ -2515,6 +2594,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				attempts:      r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
 				recipients:    r4NativeRetryWriteRecipients(t, eph.Stack, mOut.ID, dispRole, eventsBefore),
 				logs:          mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...),
+				claimRev:      r4NativeRoleClaimRevision(t, eph.Stack.Probes.NATSJetStream, dispRole),
 			}
 		}
 
@@ -2538,13 +2618,16 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			if !strings.Contains(nativeError, form.shown()) {
 				t.Errorf("H Dispatch role-marked native refusal did not retain the holder display policy")
 			}
+			wb, bh := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: []r4PermittedTransform{
+				{RuleID: "D33", Location: r4JSONLocation("native", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
+			}}
+			r4NativeBindClaimRevision(t, &wb, wDisp.claimRev, bDisp.claimRev, "native")
+			r4NativeBindClaimRevision(t, &bh, bDisp.claimRev, hDisp.claimRev, "native")
 			r4NativeFormTriple(t, form, "r4/native/slot-d/send/dispatch-role-marked-send/native",
 				&r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"native": wDisp.nativeRefusal}},
 				r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"native": bDisp.nativeRefusal}},
 				r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"native": hDisp.nativeRefusal}},
-				r4ComparisonConfig{}, r4ComparisonConfig{Permitted: []r4PermittedTransform{
-					{RuleID: "D33", Location: r4JSONLocation("native", "$.error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
-				}})
+				wb, bh)
 			r4NativeLogCompare(t, "r4/native/slot-d/send/dispatch-role-marked-send/"+form.name, &wDisp.logs, bDisp.logs, hDisp.logs, nil)
 			r4NativeCompareAttemptSets(t, "r4/native/slot-d/send/dispatch-role-marked-send/pinned-retry", &wDisp.attempts, bDisp.attempts, hDisp.attempts, "", "", "")
 			binder := newIdentifierIDBinder()
