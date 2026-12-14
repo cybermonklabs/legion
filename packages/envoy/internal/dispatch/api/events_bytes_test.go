@@ -210,8 +210,10 @@ var retainedEventTypes = map[string]string{
 // artifact.restored. events_issue_created_by_session holds issue.created events whose actor is a
 // session; events_session_issue_created holds those with a non-null issue_key. These partial
 // indexes reach no other types. Existing bounds stay stated until a measurement passes them.
-// artifact.restored takes the 28-index allowance and its deletion index, 492 bytes per event;
-// references.published takes the 28-index allowance, 476 bytes per event.
+// artifact.restored takes the 28-index allowance and its deletion index, 492 bytes per event; it
+// measured 984 bytes, rounded to 1,024, giving a bound of 1,516. references.published takes the
+// 28-index allowance, 476 bytes per event; it measured 467 bytes, rounded to 512, giving a bound
+// of 988.
 //
 // The two Rewrite fixtures were measured with 33 indexes. Neither type enters a partial index,
 // so each takes the 476-byte allowance of the 28 common indexes. ask.rewriting measured 975 bytes,
@@ -227,6 +229,7 @@ var eventBytesBounds = map[string]int64{
 	"artifact.human_edited":                     1564,
 	"artifact.removed":                          1628,
 	"artifact.renamed":                          1756,
+	"artifact.restored":                         1516,
 	"artifact.version":                          3484,
 	"ask.anchor_refreshed":                      2652,
 	"ask.answered":                              2428,
@@ -277,6 +280,7 @@ var eventBytesBounds = map[string]int64{
 	"project.controller_changed":                1116,
 	"project.created":                           1436,
 	"project.updated":                           1244,
+	"references.published":                      988,
 	"result.recorded":                           1628,
 	"result.retracted":                          1692,
 	"role.undelivered":                          1244,
