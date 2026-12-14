@@ -740,6 +740,8 @@ func (c *actorRowCase) buildArchitectureSourceDelete(prefix string) identifierBu
 		"branch": idRefGitHubBranch,
 		"actor":  actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusOK)
+	c.recordSeedTime("architecture_sources.created_at", c.seedRowTime(
+		`SELECT created_at FROM architecture_sources WHERE project_key = $1 AND repo = $2`, proj, idRefGitHubFullRepo))
 	return c.built(actorRowReq{
 		path:    prefix + "/projects/" + proj + "/architecture-sources/" + idRefGitHubOwner + "/" + idRefGitHubRepo,
 		body:    map[string]any{"actor": c.actorMap()},
@@ -862,6 +864,7 @@ func (c *actorRowCase) buildProjectControllerPut(prefix string) identifierBuiltR
 
 func (c *actorRowCase) buildProjectDefaultRepositoryPut() identifierBuiltRequest {
 	proj := c.ensureProject()
+	c.recordSeedTime("projects.created_at", c.seedRowTime(`SELECT created_at FROM projects WHERE key = $1`, proj))
 	return c.built(actorRowReq{
 		path:    "/api/v1/projects/" + proj + "/default-repository",
 		body:    map[string]any{"repo": idRefGitHubFullRepo, "actor": c.actorMap()},
@@ -871,6 +874,7 @@ func (c *actorRowCase) buildProjectDefaultRepositoryPut() identifierBuiltRequest
 
 func (c *actorRowCase) buildProjectGatedStepsPut() identifierBuiltRequest {
 	proj := c.ensureProject()
+	c.recordSeedTime("projects.created_at", c.seedRowTime(`SELECT created_at FROM projects WHERE key = $1`, proj))
 	return c.built(actorRowReq{
 		path:    "/api/v1/projects/" + proj + "/gated-steps",
 		body:    map[string]any{"steps": []string{"spec"}, "actor": c.actorMap()},

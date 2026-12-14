@@ -749,6 +749,10 @@ func (c *actorRowCase) buildPremortemConvert() identifierBuiltRequest {
 	issue := c.seedIssue()
 	md, nRisks := actorRowLoadPremortemFixture(c.t)
 	doc := c.seedDoc("/api/v1/issues/"+issue.Key, "graph-premortem.md", md)
+	// The conversion retires the document, and the retirement states the document's node gone
+	// dated at the node's made_at (graphstore's moved-state tuple), a time the seed wrote.
+	c.recordSeedTime("graph_nodes.made_at", c.seedRowTime(
+		`SELECT made_at FROM graph_nodes WHERE kind = 'artifact' AND id = (SELECT ref_key FROM artifacts WHERE id = $1::uuid)`, doc.ID))
 	entries := make([]map[string]any, 0, nRisks)
 	for i := range nRisks {
 		entries = append(entries, map[string]any{
