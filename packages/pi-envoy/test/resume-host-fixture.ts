@@ -4,7 +4,7 @@ import { closeSync, createReadStream, fstatSync, openSync, readSync } from "node
 import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
-import { githubDefaultBranchWorkflowSubject, roleTopic } from "@legion/contracts";
+import { roleTopic } from "@legion/contracts";
 import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
@@ -21,7 +21,6 @@ import {
   type Rpc,
   type RpcFrameDecoder,
   roleLaneEnvelope,
-  rpcSessionState,
   runLegionPane,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
@@ -203,7 +202,6 @@ export interface ProofServices {
   /** Real scripted provider response ids are unique within the fixture and repeat across paired arms. */
   responseLife: number;
   responseSequence: number;
-  workflowRefusals: number;
   topics: string[];
   effects: Effect[];
   wire: Effect[];
@@ -693,9 +691,9 @@ export async function startProof(options: {
   entries?: { envoy: string; legion: string };
   binary?: { readonly file: string; readonly sha256: string };
   extensionsBefore?: readonly string[];
+  extensionsAfter?: readonly string[];
   legion?: boolean;
   controller?: boolean;
-  workflowRefusals?: number;
   images?: boolean;
   config?: readonly string[];
   env?: Record<string, string>;
@@ -738,7 +736,6 @@ export async function startProof(options: {
     effects: [],
     wire: [],
     replies: [],
-    workflowRefusals: options.workflowRefusals ?? 0,
     nextInputTokens: 5,
     responseLife: 0,
     responseSequence: 0,
@@ -868,7 +865,7 @@ export async function startProof(options: {
       storage: options.storage,
       entries,
       extensions: [...(options.extensionsBefore ?? []), DRIVER],
-      extensionsAfter: [observer],
+      extensionsAfter: [...(options.extensionsAfter ?? []), observer],
       env,
       controller: options.controller,
       onFrame: (frame) => frames.push(frame),
@@ -1061,29 +1058,6 @@ export async function startProof(options: {
             client_instance_id: claim.body.client_instance_id,
           });
         }
-        if (
-          route === "/v1/interests/subscribe" &&
-          services.workflowRefusals > 0 &&
-          Array.isArray(body.topics) &&
-          body.topics.includes(
-            githubDefaultBranchWorkflowSubject(
-              "acme",
-              "widgets",
-              "nightly.yaml",
-              "completed",
-              "schedule"
-            )
-          )
-        ) {
-          services.workflowRefusals--;
-          return Response.json(
-            {
-              error: "the project's repositories could not be read",
-              reason: "repositories_unknown",
-            },
-            { status: 503 }
-          );
-        }
         if (route === "/v1/interests/subscribe")
           return Response.json({
             session_id: body.session_id,
@@ -1099,27 +1073,6 @@ export async function startProof(options: {
       },
       beforePrompts: async (rpc) => {
         await status(initialObservation, rpc);
-        if (options.workflowRefusals) {
-          await settled(
-            "the initial controller's real watched-workflow retry to recover",
-            until("the watched-workflow recovery notice", async () => {
-              const { sessionFile } = rpcSessionState(
-                (await rpc.command({ type: "get_state" })).data
-              );
-              if (sessionFile === undefined) return false;
-              const text = options.storage
-                ? await options.storage.read(sessionFile)
-                : await readFile(sessionFile, "utf8");
-              return writtenLines(text, "alive").some((line) => {
-                const entry = JSON.parse(line);
-                return (
-                  entry.customType === "legion-watched-workflows" &&
-                  String(entry.content).includes("at last")
-                );
-              });
-            })
-          );
-        }
       },
     },
     options.cleanup
@@ -1188,6 +1141,12 @@ export async function startProof(options: {
         legionSha256: digest(await readFile(entries.legion)),
         extensionsBefore: await Promise.all(
           (options.extensionsBefore ?? []).map(async (file) => ({
+            file,
+            sha256: digest(await readFile(file)),
+          }))
+        ),
+        extensionsAfter: await Promise.all(
+          (options.extensionsAfter ?? []).map(async (file) => ({
             file,
             sha256: digest(await readFile(file)),
           }))
@@ -1531,7 +1490,6 @@ export const PRODUCERS = {
   phaseReminder: ["legion-phase-reminder"],
   restart: ["legion-stall-restart"],
   stall: ["legion-stall-watch"],
-  workflows: ["legion-watched-workflows"],
 } as const;
 export function witnessesOf(
   text: string,

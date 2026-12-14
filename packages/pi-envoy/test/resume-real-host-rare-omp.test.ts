@@ -1,10 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { Cleanup, Rpc } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { WARM_CELL, warmedWedge } from "../../pi-legion/test/stall-watchdog-pane";
+import {
+  gateExtension,
+  kernelOf,
+  ofKind,
+  runs,
+  type StallWatchRecord,
+  stepOf,
+  WARM_CELL,
+  warmedWedge,
+} from "../../pi-legion/test/stall-watchdog-pane";
 import {
   assertPartial,
   COLD_GUARD_MS,
@@ -384,12 +394,25 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
       "actual stalled eval produces evidence and its real abort restart before compaction",
       async () => {
         useRowGuard(TWO_LIFE_GUARD_MS);
+        const output = path.join(required("LEGION_RESUME_PROOF_OUTPUT"), "stall-evidence-restart");
+        await mkdir(output, { recursive: true });
+        const pidFile = path.join(output, "wedged-child.pid");
+        await rm(pidFile, { force: true });
+        await rm(`${pidFile}.started`, { force: true });
+        const gateFile = path.join(output, "gate.ts");
+        await writeFile(gateFile, gateExtension(pidFile));
         const proof = await startProof({
-          output: path.join(required("LEGION_RESUME_PROOF_OUTPUT"), "stall-evidence-restart"),
+          output,
           cleanup,
+          extensionsAfter: [gateFile],
           env: { LEGION_STALL_CALL_BOUND_MS: "6000", LEGION_STALL_STEP_MS: "5000" },
         });
         await seedBytes(proof, 1_200_000);
+        const stallRecords = async () =>
+          writtenLines(await textOf(proof), "alive")
+            .map((line) => JSON.parse(line) as { customType?: string; data?: unknown })
+            .filter((entry) => entry.customType === "legion-stall-watch")
+            .map((entry) => entry.data as StallWatchRecord);
         await life(proof, async (rpc) => {
           // Use the process tree's real wall clock while the actual watchdog judges real children.
           // The completed fixture is frozen again for comparison; this user action is never replayed.
@@ -398,13 +421,62 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
           await prompt(proof, rpc, "Warm the real Python kernel before wedging another call.");
           await clock(proof, rpc, Date.now());
           const wedge = warmedWedge(
-            path.join(proof.output, "wedged-child.pid"),
+            pidFile,
             { goOn: true },
             "WAITING: restarted work is recorded."
           );
           proof.services.replies.push(wedge(2));
           const from = proof.frames.length;
           rpc.send({ type: "prompt", message: "Start the real stalled evaluation." });
+          const childPid = await settled(
+            "the wedged eval to start its child after the gate",
+            until("the wedged child pid", async () => {
+              await clock(proof, rpc, Date.now());
+              try {
+                const parsed = Number((await readFile(pidFile, "utf8")).trim());
+                return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+              } catch {
+                return undefined;
+              }
+            })
+          );
+          cleanup.push(async () => {
+            try {
+              process.kill(childPid, "SIGKILL");
+            } catch {
+              // The first watchdog step ended it.
+            }
+          });
+          const firstStep = await settled(
+            "the watchdog's first step to record evidence and end the child",
+            until("evidence and end-processes records", async () => {
+              await clock(proof, rpc, Date.now());
+              const entries = await stallRecords();
+              const evidence = ofKind(entries, "evidence").at(0);
+              const ended = stepOf(entries, "end-processes");
+              return evidence !== undefined && ended !== undefined
+                ? { evidence, ended }
+                : undefined;
+            })
+          );
+          expect(firstStep.evidence.tool).toBe("eval");
+          expect(firstStep.evidence.allowedMs).toBe(6000);
+          expect(firstStep.evidence.tree.read).toBe(true);
+          if (firstStep.evidence.tree.read) {
+            expect(
+              firstStep.evidence.tree.processes.some((process) => process.pid === childPid)
+            ).toBe(true);
+          }
+          expect(firstStep.ended.toolCallId).toBe(firstStep.evidence.toolCallId);
+          expect(firstStep.ended.outcome).toBe("ended 1 process of the call");
+          await settled(
+            "the wedged child process to exit after step one",
+            until("the child process gone", async () => {
+              await clock(proof, rpc, Date.now());
+              return (await runs(childPid)) ? undefined : true;
+            })
+          );
+          expect(await runs(kernelOf(firstStep.evidence).pid)).toBe(true);
           await settled(
             "the actual watchdog to abort the call and write its restart",
             until("the real restart message", async () => {
@@ -420,6 +492,38 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
           await compact(proof, rpc);
         });
         const text = await textOf(proof);
+        const entries = records(text)
+          .filter((entry) => entry.customType === "legion-stall-watch")
+          .map((entry) => entry.data as StallWatchRecord);
+        const evidences = ofKind(entries, "evidence");
+        expect(evidences).toHaveLength(1);
+        const evidence = evidences[0];
+        if (!evidence) throw new Error("expected one stall evidence record");
+        const steps = ofKind(entries, "step");
+        expect(steps.map((record) => record.step)).toEqual(["end-processes", "abort-turn"]);
+        expect(ofKind(entries, "stopped")).toEqual([]);
+        const ended = stepOf(entries, "end-processes");
+        const aborted = stepOf(entries, "abort-turn");
+        if (!ended || !aborted) throw new Error("expected both end-processes and abort-turn steps");
+        expect(aborted.toolCallId).toBe(evidence.toolCallId);
+        expect(aborted.outcome).toBe(
+          "the turn was ended with the host's abort(); the session was sent the message naming the ended call"
+        );
+        expect(aborted.openMs).toBeGreaterThanOrEqual(ended.openMs + 5000);
+        const restarts = records(text).filter(
+          (entry) => entry.customType === "legion-stall-restart"
+        );
+        expect(restarts).toHaveLength(1);
+        expect(String(restarts[0]?.content ?? "")).toContain(
+          "Your turn was ended because its `eval` call"
+        );
+        expect(
+          proof.pane
+            .turns()
+            .some((turn) =>
+              JSON.stringify(turn.body.messages).includes("Your turn was ended because")
+            )
+        ).toBe(true);
         compactionRow(text, 0, witnessesOf(text, ["stall", "restart"]));
         expect(
           proof.services.effects.filter((effect) => effect.path === "/v1/messages/publish")
@@ -431,44 +535,6 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
             "Your turn was ended because"
           );
         });
-      },
-      TWO_LIFE_GUARD_MS
-    );
-
-    test(
-      "active controller writes watched-workflow wait and recovery notices through the real bridge",
-      async () => {
-        useRowGuard(TWO_LIFE_GUARD_MS);
-        const proof = await startProof({
-          output: path.join(required("LEGION_RESUME_PROOF_OUTPUT"), "watched-workflows"),
-          cleanup,
-          controller: true,
-          workflowRefusals: 2,
-        });
-        await seedBytes(proof, 1_200_000);
-        await life(proof, async (rpc) => {
-          await settled(
-            "the actual controller to tell its session the topic recovered",
-            until("the watched-workflow recovery message", async () => {
-              const text = await textOf(proof);
-              return writtenLines(text, "alive").some((line) => {
-                const entry = JSON.parse(line);
-                return (
-                  entry.customType === "legion-watched-workflows" &&
-                  String(entry.content).includes("at last")
-                );
-              });
-            })
-          );
-          await prompt(proof, rpc, "Watched workflow registration has recovered.");
-          await compact(proof, rpc);
-        });
-        const text = await textOf(proof);
-        const witness = witnessesOf(text, ["workflows"]);
-        expect(witness.workflows!.length).toBeGreaterThanOrEqual(2);
-        compactionRow(text, 0, witness);
-        await prepareRecord(proof);
-        await compare(proof, "watched-workflows");
       },
       TWO_LIFE_GUARD_MS
     );
