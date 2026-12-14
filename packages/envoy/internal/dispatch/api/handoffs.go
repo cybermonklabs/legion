@@ -123,15 +123,16 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 }
 
 // recordHandoff writes the handoff as the next version of the issue's phase and appends its
-// handoff.recorded, in one transaction that first locks the open issue. A test handoff first waits,
-// before its transaction opens, until the check states the tester's results changed are published
-// (awaitCheckStatesSettled), and refuses with 503 CHECK_STATES_UNSETTLED, recording nothing, where
-// they are not within the wait. Its transaction then reads the issue's check states serial after
-// it has taken the issue's owner lock, by the settler's own statement (checkStatesSerial), and
-// stores it as check_states_serial. The settler takes that lock before it reads and advances the
-// serial (publish), so no state event commits between this read and handoff.recorded: a settle
-// that committed before the lock is counted, and one that comes after waits for this commit and
-// appends after handoff.recorded. Every other phase waits for nothing and stores no serial.
+// handoff.recorded, in one transaction that first locks the open issue. A test handoff checks
+// for a closed issue before waiting, without a lock, then waits before its transaction opens
+// until the check states the tester's results changed are published (awaitCheckStatesSettled).
+// It refuses with 503 CHECK_STATES_UNSETTLED, recording nothing, where they are not within the
+// wait. The transaction checks the issue again under its owner lock, then reads the issue's check
+// states serial by the settler's own statement (checkStatesSerial), and stores it as
+// check_states_serial. The settler takes that lock before it reads and advances the serial
+// (publish), so no state event commits between this read and handoff.recorded: a settle that
+// committed before the lock is counted, and one that comes after waits for this commit and appends
+// after handoff.recorded. Every other phase waits for nothing and stores no serial.
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -139,6 +140,9 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	}
 	test := phase == testHandoffPhase
 	if test {
+		if err := s.refuseOwnerBeforeResolving(ctx, issueOwner(issueKey), refusedWhenClosed); err != nil {
+			return model.HandoffSummary{}, err
+		}
 		if err := s.awaitCheckStatesSettled(ctx, issueKey); err != nil {
 			return model.HandoffSummary{}, err
 		}

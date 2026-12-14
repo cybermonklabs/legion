@@ -1242,6 +1242,7 @@ go_test(
         "growth_test.go",
         "handler_errors_test.go",
         "handoff_bodies_test.go",
+        "handoffs_closed_wait_test.go",
         "handoffs_test.go",
         "heavy_document_write_test.go",
         "iap_socket_test.go",
