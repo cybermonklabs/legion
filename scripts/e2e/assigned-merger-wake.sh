@@ -170,7 +170,7 @@ is_loopback_nats_url() {
 nats_release_taken() {
   [[ $1 =~ v([0-9]+)\.([0-9]+)\.([0-9]+)(-[^[:space:]]+)? ]] || return 1
   local release=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 1000 + 10#${BASH_REMATCH[3]}))
-  [ "$release" -gt 2015003 ] || { [ "$release" -eq 2015003 ] && [ -z "${BASH_REMATCH[4]}" ]; }
+  [ "$release" -gt 2015003 ] || { [ "$release" -eq 2015003 ] && [[ -z ${BASH_REMATCH[4]} ]]; }
 }
 
 # run_driver TREE LOG runs the test from TREE's packages/daemon, with the listener built from
