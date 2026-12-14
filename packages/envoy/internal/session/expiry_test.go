@@ -75,6 +75,13 @@ func watchedDelete(key string, revision uint64) watchedEntry {
 	return watchedEntry{key: key, revision: revision, created: time.Now(), op: natsgo.KeyValueDelete}
 }
 
+// watchedPurge is the watcher's delivery of a purge marker for key at revision.
+func watchedPurge(key string, revision uint64) watchedEntry {
+	purge := watchedDelete(key, revision)
+	purge.op = natsgo.KeyValuePurge
+	return purge
+}
+
 // waitUntil polls condition until it holds. Its one bound is the test binary's deadline
 // (testwait.Until): an expiry timer a loaded machine fires late is not a failure.
 func waitUntil(t *testing.T, condition func() bool) {

@@ -107,7 +107,6 @@ For Envoy's modelled jobs, keep each moved package in the appropriate patterns o
 A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both trees with `/...`, and the native plain partition leaves them out.
 `internal/cipher/natscallout` runs in a native plain leg and in `envoy-go-race/packages` under the detector.
 The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `python3 bazel/bazel_patterns.py inventory` prints the configured patterns and executors, not the native assignments.
-`.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs it only under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit, whose step is "Test internal/daemon under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).

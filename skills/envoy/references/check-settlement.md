@@ -19,6 +19,10 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
   A `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing: read the word to tell them apart.
   A listener of an earlier release puts a `neutral` run in `passed`.
 
+- `concluded_runs`, left out where there is none: for each check whose `check_runs` run GitHub concluded `skipped`, the newest older run of that name that concluded otherwise, as `{name, id, conclusion, group}`.
+  `group` is the group that run would be in (`passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run).
+  A listener of an earlier release sends none.
+
 - A head publishes only when at least one check has a positive run id.
   A legacy check without one is in the status groups and `failing_checks`, never in `check_runs`.
 
@@ -58,6 +62,12 @@ Compare the check-run ids of the names both attempt sets share; a name only the 
 
 - A known failure among the names it leaves out stands.
   The head is red while any check-run failure remains, or while a status you keep is `failure` or `error`.
+
+- A run GitHub concluded `skipped` ran nothing, so it says nothing of what its check came to.
+  Keep, beside the fence, each check's newest run that was not `skipped`: its id and its verdict, from `check_runs` or `concluded_runs`, whichever has the higher id.
+  That run decides the check while its newest run is `skipped`, and an older run reported later, in either field, changes nothing.
+  A `neutral` run is a verdict its job chose, and decides.
+  Keep the skipped run in the fence all the same: a newer settlement is still ordered by the highest id, and GitHub's branch protection takes a skipped required check as passing.
 
 - Keep commit statuses apart from check-run failures, because a status has no check run: a check run with a status's name cannot retire that status.
 

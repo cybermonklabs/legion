@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // The commits the close's facts name: the issue's newest merge (cwMergeSHA, the merge commit of
@@ -400,10 +401,9 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"},
 				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "legion"}),
 			want: CloseWait{Unapproved: true}},
-		{name: "row 28: a check block whose approved version held subject production and that gained program",
+		{name: "row 28: the approved check keeps subject production and only gains program dispatch",
 			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction},
-				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"}),
-			want: CloseWait{Unapproved: true}},
+				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"})},
 		{name: "row 29: a check block whose subject changed from production to code",
 			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction}, map[string]string{"subject": dispatch.CheckSubjectCode}),
 			want:  CloseWait{Unapproved: true}},
@@ -560,10 +560,10 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 
 // TestUnapprovedChecksNamesEachRemovedOrRewordedCheck holds the approved-set test to the ids it
 // names, which the stored wait lists: each check block of the approved version that the current
-// version removed or reworded, in the approved version's order. A block that only gained
-// subject, program or both, where the approved block held neither, is the approved check and is
-// not named, and no approval names a check added after it. With no approved version, nothing is
-// named.
+// version removed or reworded, in the approved version's order. A block that only gained subject
+// and/or program where the approved block lacked that mark is the approved check and is not named.
+// Its text, other attributes and each mark held at approval must stay unchanged. No approval names
+// a check added after it. With no approved version, nothing is named.
 func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 	reworded := cwBlock("c-reworded", nil)
 	reworded.Text = "The widget closes when its checks pass and its post is up.\n"
@@ -586,6 +586,24 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 			want: []string{"c-reworded"}},
 		{name: "one check that only gained subject and program, where the approved block held neither",
 			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)}, []dispatch.DocumentBlock{cwBlock("c-live", marked)})},
+		{name: "one check that only gained subject production and an empty program, where the approved block held neither",
+			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)},
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectProduction, "program": ""})})},
+		{name: "one check that only gained an empty program, where the approved block held neither",
+			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)}, []dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": ""})})},
+		{name: "the approved check keeps subject production and only gains program dispatch",
+			approval: cwApproval(
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectProduction})},
+				[]dispatch.DocumentBlock{cwBlock("c-live", marked)})},
+		{name: "one check changes subject from code to production and gains program dispatch",
+			approval: cwApproval(
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectCode})},
+				[]dispatch.DocumentBlock{cwBlock("c-live", marked)}),
+			want: []string{"c-live"}},
+		{name: "the approved check keeps program dispatch alone and changes nothing else",
+			approval: cwApproval(
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": "dispatch"})},
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": "dispatch"})})},
 		{name: "a removed check and a reworded one, in the approved version's order",
 			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-removed", nil), cwBlock("c-live", nil), cwBlock("c-reworded", nil)},
 				[]dispatch.DocumentBlock{reworded, cwBlock("c-live", marked)}),
@@ -774,5 +792,63 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 				t.Fatalf("CloseWaitOf(%s) =\n%+v\nwant\n%+v", tc.fixture, got, tc.want)
 			}
 		})
+	}
+}
+
+// Repository identity uses the deployment's rename pairs and gh's existing normalization.
+// Missing or malformed scope cannot borrow the primary's head, merge or ancestry.
+func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
+	t.Parallel()
+	source := Merge{Number: 9, Repo: cwLinkedRepo, Head: cwOtherHead, SHA: cwEarlierSHA, Base: "source-release", MergedAt: cwEntered.Add(-time.Hour)}
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), Merges: []Merge{source},
+		Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-infra", cwLinkedRepo))}
+	check := cwCheck("source", dispatch.CheckAfterMerge, cwPass,
+		cwBranch("main", cwMergeSHA), cwLinkedBranch(cwLinkedRepo, "source-release", cwEarlierSHA))
+	check.CIRepo = " Acme/Old-Infra.git "
+	if basis, counts := facts.AfterMergeBasis(check, nil); !counts || basis.Repo != cwLinkedRepo || basis.MergeCommit != cwEarlierSHA {
+		t.Fatalf("the earlier source merge did not select its own branch under its canonical name: %+v, %t", basis, counts)
+	}
+	// A later containing basis must carry ancestry of the selected source merge, not primary.
+	check.ComparedWith[1].MergeCommit = cwLaterSHA
+	wrong := []MergeAncestry{{Repo: cwRepo, Base: "main", RecordedMerge: cwMergeSHA, BasisMerge: cwLaterSHA}}
+	if _, counts := facts.AfterMergeBasis(check, wrong); counts {
+		t.Fatal("primary ancestry authorized a different repository's merge")
+	}
+	right := []MergeAncestry{{Repo: cwLinkedRepo, Base: source.Base, RecordedMerge: source.SHA, BasisMerge: cwLaterSHA}}
+	if _, counts := facts.AfterMergeBasis(check, right); !counts {
+		t.Fatal("the source's own bound ancestry did not count")
+	}
+	check.When = dispatch.CheckDefaultBranch
+	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+		t.Fatal("a source base with a different merge counted as the recorded merge")
+	}
+	// A different default branch uses Dispatch's containing-landing rule.
+	check.ComparedWith[1].Branch = "main"
+	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); !fresh {
+		t.Fatal("a source default-branch landing was not counted")
+	}
+	before := cwBeforeMerge("source", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "source-pass"))
+	before.CIRepo = check.CIRepo
+	before.PassStands.Subjects[0].Basis.Repo = cwLinkedRepo
+	if got, fresh := facts.checkAtMergeHead(before, nil); !fresh || got.State != CheckStatePass {
+		t.Fatalf("source head proof = %+v, %t", got, fresh)
+	}
+	before.PassStands.Subjects[0].Basis.Repo = cwRepo
+	if _, fresh := facts.checkAtMergeHead(before, nil); fresh {
+		t.Fatal("a wrong-repository same-SHA subject counted at close")
+	}
+	for _, scope := range []string{"acme", "acme/..", "acme/missing"} {
+		before.CIRepo, check.CIRepo = scope, scope
+		if _, fresh := facts.checkAtMergeHead(before, nil); fresh {
+			t.Errorf("scope %q borrowed a primary head", scope)
+		}
+		if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+			t.Errorf("scope %q borrowed a primary branch", scope)
+		}
+	}
+	check.CIRepo = cwLinkedRepo
+	facts.Merges = nil
+	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+		t.Fatal("a missing recorded source merge counted")
 	}
 }

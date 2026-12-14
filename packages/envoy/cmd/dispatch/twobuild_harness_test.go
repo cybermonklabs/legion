@@ -10,17 +10,20 @@
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the page admission does while the previous build's process
 // is live and once it has left the registry (twobuild_transition_test.go), what the previous
-// build does with a read-only personal token this tree mints (twobuild_read_token_test.go), and
-// the routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go). This
-// file is the harness every twobuild_*_test.go starts its builds with.
+// build does with a read-only personal token this tree mints (twobuild_read_token_test.go), the
+// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), and the
+// block rows each build writes for a comment or a message whose body starts with U+FEFF
+// (twobuild_item_blocks_test.go). This file is the harness every twobuild_*_test.go starts its
+// builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
 // that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
-// run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
+// than firstRolloutRelease. The current side is this tree: its server from cmdtest.BuildStamped,
+// or from cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI
+// bundled by build-dispatch-cli.sh, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
 // reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
@@ -42,9 +45,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── the previous build ───────────────────────────────────────────────────
@@ -85,8 +88,9 @@ var previousBuildParts = []struct {
 
 // previousBuild is the directory of the previous build and the commit it was built from.
 type previousBuild struct {
-	dir    string
-	commit string
+	dir      string
+	commit   string
+	variable string
 }
 
 // openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openFirstRolloutBuild
@@ -144,7 +148,7 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	if err != nil {
 		t.Fatalf("read the previous build's COMMIT: %v", err)
 	}
-	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit))}
+	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
 }
 
 func (b previousBuild) path(parts ...string) string {
@@ -158,8 +162,10 @@ func (b previousBuild) path(parts ...string) string {
 type twoBuilds struct {
 	*dispatchPair
 	build previousBuild
-	// binary is this tree's envoy-dispatch, built once so a restart runs the same binary.
-	binary string
+	// executable is this tree's server: the stamped ordinary build, or, where build is this
+	// checkout's commit, the unstamped same-source control (newTwoBuildsOf). Lane setup uses its
+	// own unstamped migration-order control.
+	executable twoBuildExecutable
 }
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
@@ -175,20 +181,33 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst).
+// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
+// checkout's commit unless build is that commit, as in dispatch-two-builds-same: stamped, both
+// servers would register one commit, each would count the other as its own build (docs'
+// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
+// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
+// two builds; its binary keeps its current-build receipt, and its records name the control.
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-dispatch")
-	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build, binary)), build: build, binary: binary}
+	var current twoBuildExecutable
+	if build.commit != defectsCheckoutCommit(t) {
+		current = currentTwoBuildExecutable(t)
+	} else {
+		current = unstampedTwoBuildExecutable(t, "same-source-pair")
+		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
+	}
+	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
+		executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
 }
 
-// laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
-// envoy-dispatch: what each row of build and its owner lock probe run on.
-func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
+// laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must
+// distinguish an earlier-first boot even when the earlier build is this checkout's own build.
+func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)
+	return laneDatabase(t, "two builds after "+build.dir, build.executable(),
+		unstampedTwoBuildExecutable(t, "migration-order"))
 }
 
 // laneDatabase is the database a row's two builds share: a clone of a template made once per key
@@ -202,7 +221,7 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
 // this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
 // (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
-func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
+func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrateInOrder(t, url, earlier, later)
@@ -234,13 +253,13 @@ const lanePageEntry = "/assets/index-twobuild-lane.js"
 // the process that published it first, since a later publish of the same page renews only its last
 // start (requireEarlierBuildFirst reads it). The page is no build a row starts, so no row's process
 // serves it and no row reads it.
-func migrateInOrder(t *testing.T, url string, binaries ...string) {
+func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	t.Helper()
 	_, nats := multiprocessNATS(t)
 	page := lanePage(t)
 	for _, binary := range binaries {
-		p := startDispatchProcessWith(t, url, dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: page})
-		p.waitHealthy(t)
+		p := binary.start(t, url, dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page})
+		waitTwoBuildHealthy(t, p)
 		stop(t, p)
 	}
 }
@@ -285,7 +304,7 @@ func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
 
 // options is what both builds' processes start with: the pair's NATS, the one signing key, and env.
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
-	return dispatchOptions{NATSURL: b.nats, SigningKey: multiprocessSigningKey, Env: env}
+	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 
 // startPrevious starts a process of the previous build, its own web app served, and returns once it
@@ -296,19 +315,17 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	options := b.options(env)
-	options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
-	b.a = startDispatchProcessWith(t, b.databaseURL(t), options)
-	b.a.waitHealthy(t)
+	options.WebDist = b.build.path("web")
+	b.a = b.build.executable().start(t, b.databaseURL(t), options)
+	waitTwoBuildHealthy(t, b.a)
 	return b.a
 }
 
 // startCurrent starts a process of this tree and returns once it answers /healthz.
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
-	options := b.options(env)
-	options.Binary = b.binary
-	b.b = startDispatchProcessWith(t, b.databaseURL(t), options)
-	b.b.waitHealthy(t)
+	b.b = b.executable.start(t, b.databaseURL(t), b.options(env))
+	waitTwoBuildHealthy(t, b.b)
 	return b.b
 }
 
@@ -368,17 +385,16 @@ func jsonBody(t *testing.T, value any) string {
 
 // ───── the previous build's owner lock protocol ─────────────────────────────
 
-// registeredOwnerLockProtocol waits up to within for the one server process database's registry
+// registeredOwnerLockProtocol waits for the one server process database's registry
 // holds (server_processes) and answers the owner lock protocol it registered with
 // (owner_lock_protocol: store.OwnerLockProtocol for this tree, 0, the column's default, for a build
 // before the owner lock, which writes no such column). process is that process, and name what a
 // failure calls it. The read polls, since a build may serve a moment before its registration
 // commits. It fails the test when the registry holds more than one process, when process exits
-// before its row reads, or when within passes first.
-func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name string, within time.Duration) int {
+// before its row reads, or when the wait gives up.
+func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name string) int {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	registered := testwait.Until(t, "the "+name+" to register its server process", func() (withOutput[[]int], bool) {
 		rows, err := database.Pool.Query(context.Background(), `select owner_lock_protocol from server_processes`)
 		if err != nil {
 			t.Fatalf("read the registered server processes: %v", err)
@@ -387,22 +403,21 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		if err != nil {
 			t.Fatalf("read the registered server processes: %v", err)
 		}
-		switch {
-		case len(protocols) == 1:
-			return protocols[0]
-		case len(protocols) > 1:
+		if len(protocols) > 1 {
 			t.Fatalf("the registry holds %d server processes, at owner lock protocols %v, where the %s's should be its only one",
 				len(protocols), protocols, name)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s registered no server process within %s:\n%s", name, within, process.Output.String())
+		one := len(protocols) == 1
+		if !one {
+			select {
+			case <-process.Exited:
+				t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
+			default:
+			}
 		}
-		select {
-		case <-process.Exited:
-			t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+		return readWith(protocols, process.Output), one
+	})
+	return registered.read[0]
 }
 
 // probedOwnerLockProtocols is the owner lock protocol each previous build registered when
@@ -432,11 +447,12 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 		return protocol
 	}
 	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
-	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
+	database := laneDatabaseAfter(t, build)
 	_, nats := multiprocessNATS(t)
-	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
-	protocol := registeredOwnerLockProtocol(t, database, probe, name, 60*time.Second)
+	probe := build.executable().start(t, databaseURLOf(t, database),
+		dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey})
+	protocol := registeredOwnerLockProtocol(t, database, probe, name)
+	waitTwoBuildHealthy(t, probe)
 	if err := probe.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the %s: %v", name, err)
 	}

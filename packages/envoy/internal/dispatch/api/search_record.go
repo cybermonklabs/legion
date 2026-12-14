@@ -40,6 +40,8 @@ import (
 // The steps a search's record lists, each one that ran, in the order it ran, with its time and
 // its outcome (searchStep). No two overlap, so their sum is at most the search's total time.
 const (
+	// searchStepIndexes records a present search that read around missing search indexes.
+	searchStepIndexes = "search_indexes"
 	// searchStepKeys is the read of the issues the query names by key (searchOwnIssueKeys).
 	searchStepKeys = "keys"
 	// searchStepNumnode is the check that the query holds a lexeme, for a query naming no key.
@@ -70,9 +72,9 @@ const (
 	searchStepDisplay   = "display"
 )
 
-// The outcomes of a step and the statuses of a search: ok; failed; timed_out, a statement its
-// bound ended (errSearchTimedOut) or an embedding its own bound ended; and canceled, the search's
-// own context ended (its client went away, or an answer run's deadline passed).
+// The usual outcomes of a step and the statuses of a search: ok; failed; timed_out, a statement
+// its bound ended (errSearchTimedOut) or an embedding its own bound ended; and canceled, the
+// search's own context ended. The search_indexes step also records indexes_building.
 const (
 	searchOutcomeOK       = "ok"
 	searchOutcomeFailed   = "failed"

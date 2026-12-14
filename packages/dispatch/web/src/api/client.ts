@@ -66,6 +66,7 @@ import {
 import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
+  Actor,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
@@ -156,6 +157,8 @@ interface ErrorPayload {
   refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
+  deleted_at?: string;
+  deleted_by?: Actor;
   limit?: number;
 }
 
@@ -186,6 +189,9 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The document's delete mark on a 410 ARTIFACT_DELETED refusal. */
+  readonly deletedAt: string | undefined;
+  readonly deletedBy: Actor | undefined;
   /** The bound where a `422 MAP_TOO_LARGE` stopped walking the issue tree (`isMapTooLarge`),
    *  which the map says in its place. Undefined on every other refusal. */
   readonly limit: number | undefined;
@@ -205,6 +211,8 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    this.deletedAt = payload.deleted_at;
+    this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
     const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
     this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
@@ -462,6 +470,15 @@ export function isArtifactNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_NOT_FOUND";
 }
 
+/** Whether `error` is Dispatch's answer that the document a read or a write names was deleted
+ *  (`410 ARTIFACT_DELETED`), whose body says who deleted it and when. Its rows are kept, so it is
+ *  no missing document: its page reads the deleted mark from the `include_deleted` list and offers
+ *  the restore. Asking again answers the same until someone restores it, so no read retries it
+ *  (`isRetryableQueryError`). */
+export function isArtifactDeleted(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
+}
+
 // An unsubscribe of a session the owner's subscriptions no longer name: removed already - by an
 // earlier unsubscribe whose answer the page never had, or by someone else - which is the state
 // the unsubscribe asks for.
@@ -673,18 +690,20 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
 }
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
-// source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, an issue tree too large to walk, or a GitHub read of a repository without the App
-// installed is definitive or too costly to send again at once; any other failure (dropped
-// connection, a read past its deadline, 5xx, a document holding content this build cannot read
-// yet) is worth a couple of automatic attempts before surfacing a Retry affordance to the user.
+// source, an unconfigured credential broker or delivery timeline, a deleted document (410), a
+// stored document outside Proof's schema, a stored history that cannot load, a reference closure
+// or a search cut at its bound, an issue tree too large to walk, or a GitHub read of a repository
+// without the App installed is definitive or too costly to send again at once; any other failure
+// (dropped connection, a read past its deadline, 5xx, a document holding content this build
+// cannot read yet) is worth a couple of automatic attempts before surfacing a Retry affordance to
+// the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isDeliveryNotConfigured(error) &&
+    !isArtifactDeleted(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
@@ -1787,8 +1806,33 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  getInbox(project?: string) {
-    return this.read("/api/v1/inbox", {}, { project });
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
+   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
+   *  below. */
+  getInbox() {
+    return this.read("/api/v1/inbox", {});
+  }
+
+  /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
+   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
+  getAsksWaitingCount() {
+    return this.read("/api/v1/me/asks/waiting-count", {});
+  }
+
+  /** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks,
+   *  which the project page's Blocked on you draws. A project that does not exist is 404
+   *  `PROJECT_NOT_FOUND`. Needs the `person` scope. */
+  getProjectAsksWaitingCount(key: string) {
+    return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
+  }
+
+  /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
+   *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
+   *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
+   *  page count per session. Needs the `person` scope. */
+  getSessionAskCounts() {
+    return this.read("/api/v1/me/asks/by-session", {});
   }
 
   /** `PUT /api/v1/me/asks/{id}/snooze`: fold this inbox row away for the caller until
@@ -1812,8 +1856,24 @@ export class DispatchApiClient {
     return this.send(askHandOnRequest(id, askedOf), bounds);
   }
 
+  /** `GET /api/v1/agents`: every session the Envoy listener lists, each with what the Agents page,
+   *  the machines' pages and the pickers draw. Only a reader of every session reads it, and only
+   *  while it is open (`useAgentRows` in `features/refs/agent-registry.ts`). */
   listAgents() {
     return this.read("/api/v1/agents", {});
+  }
+
+  /** `GET /api/v1/agents/states`: the state of each session `sessions` names and of the session
+   *  holding each role `roles` names, one `id=` and one `role=` per value, 1 to 100 values in
+   *  all, ordered by session id. A live session's `last_seen` is null, so a heartbeat changes no
+   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. */
+  async listAgentStates(sessions: readonly string[], roles: readonly string[]) {
+    const page = await this.read(
+      "/api/v1/agents/states",
+      {},
+      { id: [...sessions], role: [...roles] }
+    );
+    return page.items ?? [];
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
@@ -2226,12 +2286,19 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  listArtifacts(key: string) {
-    return this.read("/api/v1/issues/{key}/artifacts", { key });
+  /** `GET /api/v1/issues/{key}/artifacts`: the issue's artifacts. With `include_deleted`, its
+   *  deleted documents too, each carrying who deleted it and when (`deleted_at`, `deleted_by`),
+   *  which the page of a deleted document reads, since every read of it by its own address
+   *  answers `410 ARTIFACT_DELETED`. */
+  listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
+    return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
   }
 
-  listProjectArtifacts(key: string, unlinked?: boolean) {
-    return this.read("/api/v1/projects/{key}/artifacts", { key }, { unlinked });
+  /** `GET /api/v1/projects/{key}/artifacts`: the project's artifacts and its issues' but their
+   *  specs, or with `unlinked` the project's own alone. With `include_deleted`, the deleted
+   *  documents too, as `listArtifacts` reads them. */
+  listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
+    return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
@@ -2256,10 +2323,17 @@ export class DispatchApiClient {
     return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
   }
 
-  /** Removes a document of an issue that is still untouched. Dispatch refuses one that holds
-   *  anything, in a sentence that names which test it failed. */
+  /** Deletes a document of an issue or of a project, on an open or a closed issue. Dispatch keeps
+   *  its rows and marks it deleted, and refuses the primary document and a role document
+   *  (`409 ARTIFACT_NOT_DELETABLE`); a second delete of a deleted document answers as the first. */
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
+  }
+
+  /** Restores a deleted document with every version, comment, ask, review and link it kept, and
+   *  answers it live; a restore of a live document changes nothing and answers it too. */
+  restoreArtifact(id: string, bounds: WriteBounds) {
+    return this.post("/api/v1/artifacts/{id}/restores", { id }, undefined, bounds);
   }
 
   getArtifact(id: string) {

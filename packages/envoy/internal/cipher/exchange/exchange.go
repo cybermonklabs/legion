@@ -202,8 +202,9 @@ type Claims struct {
 	// LegionStatus is true for the token of a Legion daemon's own entry: an account entry that
 	// names a project and fixes the session oauthwire.LegionDaemonSessionPrefix + that project, compared
 	// exactly, case included. Such a token is ProjectScopeNamed and holds the OAuth scope
-	// oauthwire.ScopeLegionStatus too (oauth.writeProjectScope), which Dispatch reads as leave to
-	// write a Legion issue's status. A pod's decision alone sets it (the kubernetes identity
+	// oauthwire.ScopeLegionStatus too (oauth.writeProjectScope), which Dispatch reads as the proof
+	// of the daemon's own token for its step records, its plans and its role-holder publications.
+	// A pod's decision alone sets it (the kubernetes identity
 	// provider), and reads the session the entry fixes, never Session: an entry that fixes no
 	// session takes Session from the request, which may name any session. So a pod whose request
 	// names legion-daemon:<its project> gets no LegionStatus, and neither does an entry that
@@ -211,6 +212,15 @@ type Claims struct {
 	// sets it: a job entry, whose Project is empty, a read entry, a workflow, a machine, a
 	// person's sign-in and a dev box never do, whatever session they carry.
 	LegionStatus bool
+	// IssueCreate is true for the token of an account entry marked by
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: a project controller's own Kubernetes service account
+	// naming one project and a person and fixing no session. Such a token is ProjectScopeNamed
+	// with that one project and holds the OAuth scope oauthwire.ScopeIssueCreate when not narrowed
+	// to reading (oauth.writeProjectScope), which Dispatch holds strictly to that one project for
+	// issue creation. Only the kubernetes identity provider sets it, never alongside LegionStatus;
+	// a job entry, a read entry, an entry naming no project or no person, an entry fixing a
+	// session, a workflow, a machine, a person's sign-in and a dev box never set it.
+	IssueCreate bool
 	// Principal is who the session name belongs to, and is not a claim of the minted token: it is
 	// what the broker records as the name's holder, so a caller that may exchange cannot mint a
 	// token naming a session another principal writes under, unless the broker pairs the caller's

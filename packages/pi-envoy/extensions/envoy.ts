@@ -285,6 +285,7 @@ import {
   cardWakeRecord,
   type EnvoyCardMarker,
   STARTUP_TURN_CAP_MS,
+  startupTurnCap,
 } from "../src/card-wake";
 import { type ControllerInbound, controllerInbound, readBackTold } from "../src/controller-inbound";
 import {
@@ -537,11 +538,10 @@ const LATE_BTW_NOTE =
   "This BTW was asked while this session was not taking messages. It is shown for your " +
   "information only: it runs no side turn and needs no answer. Dispatch shows whether it was " +
   "answered.";
-/** What the sender of a targeted Dispatch message to a Legion controller is told when the
- *  controller does not take it: only a person's requests, the daemon's wakes and escalations
- *  reach it (`controllerInbound`). */
-const CONTROLLER_REFUSAL =
-  "The message was not sent: a Legion controller takes only a person's requests and the daemon's wakes and escalations.";
+/** What the sender of a person's targeted Dispatch request to a Legion controller is told when
+ *  the request does not match the copy Dispatch stored (`checkControllerRequest`). */
+const CONTROLLER_UNMATCHED_REQUEST =
+  "The message was not sent: it does not match the request Dispatch stored for this controller.";
 // Use Dispatch's accept window, measured from confirmation on Pi's clock.
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
@@ -1864,6 +1864,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
+    // A sent start-turn mark's cap: STARTUP_TURN_CAP_MS, or the shorter one a test sets in
+    // ENVOY_STARTUP_TURN_CAP_MS, which no deployment sets and which never lengthens it.
+    startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
     // names a file.
     record: cardWakeRecord(process.env),
@@ -2976,7 +2979,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             ("target" in item && item.target === delivery.replyFields.target))
       )
     ) {
-      return refuse(CONTROLLER_REFUSAL);
+      return refuse(CONTROLLER_UNMATCHED_REQUEST);
     }
     if (!relayOpen(owner)) return sendAgain();
     // Dispatch has not accepted the request as a user turn. Let the relay send it again after
@@ -3048,20 +3051,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const subject = relayed.subject;
     let raw = relayed.data;
     let rendered = renderInbound(raw, session, subject);
-    // A Legion controller receives only the daemon notices it reads back. A delivery is a hint
-    // naming the outbox key it was published under, and the notice shown is the one the daemon
-    // answers for that key to the controller's grant (`readControllerNotice`, set by pi-legion's
-    // controller session), never the hint's body: its event is that key, so every copy of one
-    // notice is one delivery, and the claim and the ledger below read that identity. A hint the
-    // daemon answers no notice of this project's controller for is dropped, and so is a hint
-    // while the daemon serves no read-back, since such a daemon marks no notice; one whose read
-    // failed goes back to the listener to be sent again. A notice the daemon answers as an alert
-    // is dropped too (`readBackTold`): the controller hears no alert. Either way nothing is claimed
-    // or recorded, and the line says which. An unmarked notice on a controller lane is shown as it
-    // came while the daemon serves no read-back, as it was before the read-back, and dropped once
-    // it does, since that daemon marks every notice it publishes.
+    // A Legion controller receives a daemon notice only as the notice it reads back. A delivery
+    // is a hint naming the outbox key it was published under, and the notice shown is the one the
+    // daemon answers for that key to the controller's grant (`readControllerNotice`, set by
+    // pi-legion's controller session), never the hint's body: its event is that key, so every
+    // copy of one notice is one delivery, and the claim and the ledger below read that identity. A
+    // hint the daemon answers no notice of this project's controller for is dropped, and so is a
+    // hint while the daemon serves no read-back, since such a daemon marks no notice; one whose
+    // read failed goes back to the listener to be sent again. A notice the daemon answers as an
+    // alert is dropped too (`readBackTold`): the controller hears no alert. Either way nothing is
+    // claimed or recorded, and the line says which. An unmarked notice on a controller lane is
+    // shown as it came while the daemon serves no read-back, as it was before the read-back, and
+    // dropped once it does, since that daemon marks every notice it publishes.
     const controller = publishedInterface?.roleClaim.controllerProcess === true;
-    const hint = controller ? controllerInbound(rendered) : undefined;
+    const hint = controller
+      ? controllerInbound(rendered, { session, role: registrationState.heldRole() })
+      : undefined;
     if (hint !== undefined && (hint.kind === "daemon" || hint.kind === "unmarked")) {
       const key = hint.kind === "daemon" ? hint.key : undefined;
       const read = publishedInterface?.roleClaim.readControllerNotice;
@@ -3166,15 +3171,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : undefined;
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
     try {
-      // A Legion controller is told daemon notices it read back and a person's input, and nothing
-      // else: an event it is not told is decided here, before the accept, the inbox, any body or
-      // picture, and any card, turn or side turn, so no path shows it to the model. One with no
-      // Dispatch attempt is recorded in the delivery ledger and settled in the ordered handoff, so
-      // no redelivery shows it. A targeted Dispatch message is refused to its sender, so the
-      // attempt does not wait for an acceptance that never comes. A person's targeted request must
-      // match a stored Dispatch delivery before Dispatch's accept spends its attempt
-      // (`checkControllerRequest`). A run of a watched workflow is a GitHub event like any other,
-      // whatever subject carried it: the daemon alerts on those runs itself.
+      // A Legion controller is told daemon notices it read back, a person's input and the requests
+      // other agents address to it: a message to its session or on its role topic, and a Dispatch
+      // event that targets or mentions it. An event it is not told (`controllerInbound`'s `drop`:
+      // a GitHub event, Envoy's own notice, a bot's Slack post, an agent's message or Dispatch event
+      // addressed elsewhere) is decided here, before the accept, the inbox, any body or picture,
+      // and any card, turn or side turn, so no path shows it to the model. It is recorded in the
+      // delivery ledger and settled in the ordered handoff, so no redelivery shows it. Every
+      // targeted Dispatch delivery is addressed to the controller, so no dropped event holds a
+      // Dispatch attempt to answer. A person's targeted request must match a stored Dispatch
+      // delivery before Dispatch's accept spends its attempt (`checkControllerRequest`). An agent's
+      // request takes the path it takes in every other session. A run of a watched workflow is a
+      // GitHub event like any other, whatever subject carried it: the daemon alerts on those runs
+      // itself.
       const inbound = held !== undefined && !repeat ? hint : undefined;
       const controllerDrop = inbound?.kind === "drop";
       if (controllerDrop) {
@@ -3184,11 +3193,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           source: rendered.envelope?.source ?? "unknown",
           subject,
         });
-        const attempt = rendered.delivery;
-        if (held !== undefined && attempt !== undefined) {
-          refuseControllerTarget(owner, relayed, held, attempt, CONTROLLER_REFUSAL, session);
-          return;
-        }
       }
       // The person a targeted Dispatch request comes from, as its frame names them.
       const person =
@@ -8423,12 +8427,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         case EnvoyToolOperation.slackPost: {
           const posted = await postSlackReply({
             channel: stringFor(parameters, "channel"),
-            threadTs: stringFor(parameters, "thread_ts"),
+            threadTs: optionalStringFor(parameters, "thread_ts"),
             text: stringFor(parameters, "text"),
           });
           return toolSuccess(
-            `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`,
-            { channel: posted.channel, thread_ts: posted.threadTs, ts: posted.ts }
+            posted.threadTs === undefined
+              ? `posted ${posted.ts} in ${posted.channel}`
+              : `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`,
+            {
+              channel: posted.channel,
+              ...(posted.threadTs === undefined ? {} : { thread_ts: posted.threadTs }),
+              ts: posted.ts,
+            }
           );
         }
       }

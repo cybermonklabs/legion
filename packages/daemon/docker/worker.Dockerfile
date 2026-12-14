@@ -186,7 +186,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261211-212232 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261212-072304 pin, jj's at its
 # 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -198,7 +198,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=c66e931af284ca2654c9bf424e6b1d3ca4fe72c670b30ac4788bb25e5adefd52
+ARG OMP_SHA256=9cdff773930a040180504985595fe1e27c2cf15148ccb0dca45e6b6e0b720ff8
 ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -233,7 +233,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v45
+ARG LEAK_CHECK_TAG=leak-check-v47
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -368,9 +368,9 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` prints them
 # at any time. A commit that moves one of the three lines without the other two fails the tar
 # stage's `sha256sum --check --strict`.
-ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
+ARG TAR_VERSION=1.35+dfsg-4ubuntu0.5
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
-ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a7798d04c4
 # UBUNTU_SNAPSHOT is a Snapshot ID of Ubuntu's snapshot service (https://snapshot.ubuntu.com): a
 # UTC time in the form YYYYMMDDTHHMMSSZ. The address
 # https://snapshot.ubuntu.com/ubuntu/<ID>/pool/main/t/tar/<file> serves the archive's pool as it
@@ -384,7 +384,7 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # not TAR_..., because scripts/e2e/tar-pin.sh tells a person to paste its three lines over the
 # `ARG TAR_` lines (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be
 # pasted over.
-ARG UBUNTU_SNAPSHOT=20261203T000000Z
+ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
 # musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
@@ -831,8 +831,7 @@ WORKDIR /src/packages/daemon
 # directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
 # packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
-# at the version that go.work's replace holds:
-# .github/ci-notes/ci.md, "The gorilla/websocket hold").
+# at the version that go.work's replace holds, the one the pinned ygo fork requires).
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.
@@ -1997,8 +1996,8 @@ FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # initdb copies this sample into each cluster, including the browser harness's own cluster
 # (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage. The sample
-# turns pg_textsearch's segment compression off for the reason
-# .github/pgvector-textsearch/pgvector-textsearch.Dockerfile gives: 1.5.1 cannot read a compressed
+# turns pg_textsearch's segment compression off for the reason the header of
+# .github/scripts/postgres-service-settings.sh gives: 1.5.1 cannot read a compressed
 # posting block near a segment's end.
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
@@ -2504,7 +2503,7 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
 # The push step beside the hook, root's in the same directory: for a push the leak check cleared
-# whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
+# whose destination is on the deployment's trusted list, `legion leak-check pre-push` runs it with
 # git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
 # out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check

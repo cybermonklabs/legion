@@ -123,15 +123,12 @@ const IndexBuildMaintenanceWorkMem = "1GB"
 
 // indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
 // own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, to
-// statement_timeout and transaction_timeout 0, and to client_min_messages error.
+// statement_timeout and, when available, transaction_timeout 0, and to client_min_messages error.
 //
-// statement_timeout and transaction_timeout at 0: a build of minutes outlasts a bound that a role
-// or a database default may give the session, and either bound ends the session before the build
-// commits, which leaves the index INVALID. lock_timeout still bounds each wait of the build
-// (IndexBuildLockTimeout). transaction_timeout exists from PostgreSQL 17, and on an older server
-// the read of the session's settings (currentSettings, which passes no missing_ok) would fail
-// 42704 at the first build migration; 17 is the floor already, since pg_textsearch needs it, so
-// no supported server meets that.
+// A build of minutes outlasts a statement or transaction timeout a role or database default may
+// give the session, leaving the index INVALID. lock_timeout still bounds each wait of the build
+// (IndexBuildLockTimeout). transaction_timeout exists from PostgreSQL 17; PostgreSQL 16 has no
+// such limit to clear or restore. Dispatch still requires PostgreSQL 17 for pg_textsearch.
 //
 // client_min_messages at error, so the build sends its client no NOTICE and no WARNING. Postgres
 // sends each message it sends the client at once (send_message_to_frontend, elog.c), and learns
@@ -165,11 +162,12 @@ const indexBuildSettings = `select set_config('maintenance_work_mem',
               then current_setting('maintenance_work_mem') else $1 end, false),
        set_config('max_parallel_maintenance_workers', '0', false),
        set_config('statement_timeout', '0', false),
-       set_config('transaction_timeout', '0', false),
+       case when current_setting('transaction_timeout', true) is null then null
+            else set_config('transaction_timeout', '0', false) end,
        set_config('client_min_messages', 'error', false)`
 
-// indexBuildSettingNames are the settings indexBuildSettings sets, which ExecNonTransactional reads
-// first and gives back on return.
+// indexBuildSettingNames are the settings indexBuildSettings may set, which ExecNonTransactional
+// reads first and gives back on return when the server supports them.
 var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_maintenance_workers", "statement_timeout", "transaction_timeout", "client_min_messages"}
 
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
@@ -257,7 +255,9 @@ type Locking struct {
 	// diagnosis's reads, bounded by LockTimeout. Each is armed on Clock as
 	// clock.Deadline.WithTimeout arms it: the zero value, production's, keeps each its own
 	// duration; a moment, such as the one at which a test's waits give up, ends each there; and
-	// no end arms none of them. No other bound of the runner reads it.
+	// no end arms none of them. Under the zero value, the restore after a migration statement that
+	// succeeded has no bound at all (ExecNonTransactional, not a build that outlives its context).
+	// No other bound of the runner reads it.
 	Deadline clock.Deadline
 	// Clock is what the runner's timers run on, and what the time the budget spends is read on;
 	// nil is clock.Real().
@@ -495,23 +495,39 @@ func setConfig(local bool, settings []setting) (string, []any) {
 	return query.String(), args
 }
 
-// currentSettings reads the session's value of each setting that names holds, in the same order,
-// so that a caller that sets them for the session can give each its value back.
+// currentSettings reads the session's values in order for a later restore. transaction_timeout
+// alone is optional: PostgreSQL 16 does not have it. Every other unknown name is still an error.
 func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]setting, error) {
 	reads := make([]string, len(names))
 	args := make([]any, len(names))
 	current := make([]setting, len(names))
-	values := make([]any, len(names))
+	destinations := make([]any, len(names))
+	var transactionTimeout *string
 	for i, name := range names {
-		reads[i] = fmt.Sprintf("current_setting($%d)", i+1)
-		args[i] = name
 		current[i].name = name
-		values[i] = &current[i].value
+		if name == "transaction_timeout" {
+			reads[i] = fmt.Sprintf("current_setting($%d, true)", i+1)
+			destinations[i] = &transactionTimeout
+		} else {
+			reads[i] = fmt.Sprintf("current_setting($%d)", i+1)
+			destinations[i] = &current[i].value
+		}
+		args[i] = name
 	}
-	if err := conn.QueryRow(ctx, "select "+strings.Join(reads, ", "), args...).Scan(values...); err != nil {
+	if err := conn.QueryRow(ctx, "select "+strings.Join(reads, ", "), args...).Scan(destinations...); err != nil {
 		return nil, err
 	}
-	return current, nil
+	available := current[:0]
+	for _, s := range current {
+		if s.name == "transaction_timeout" {
+			if transactionTimeout == nil {
+				continue
+			}
+			s.value = *transactionTimeout
+		}
+		available = append(available, s)
+	}
+	return available, nil
 }
 
 // LockTimeoutRetryPause is the first pause between the attempts of a step whose lock wait timed
@@ -593,9 +609,9 @@ const deadlineInterval = 100 * time.Millisecond
 // diagnosisCleanupTimeout, 1 s), 8 s in all. The rollback of the attempt's transaction comes on
 // top: one round trip on the attempt's open connection, of a transaction the cancel has already
 // aborted, which no constant of this package bounds, since the transaction is the caller's. A
-// concurrent build or drop has no transaction: ExecNonTransactional gives its session's settings
-// back within diagnosisCleanupTimeout more, and its caller closes the connection under a bound of
-// its own.
+// failed concurrent build or drop has no transaction: ExecNonTransactional gives its session's
+// settings back within diagnosisCleanupTimeout more. Dispatch then closes its connection under a
+// bound of its own; the broker keeps its connection until the migration run ends.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 // errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts, before their
@@ -611,7 +627,7 @@ func (l Locking) retryBudgetRefusal(what, name string) error {
 }
 
 // BeforeStep is what a runner calls before it begins a step of its run, what name, that no retry
-// begins for it, such as the broker's one transaction of its pending migrations. Where l is a
+// begins for it, such as a broker transaction applying a batch of pending migrations. Where l is a
 // run's (ForRun), it sets that step's cut: now plus what is left of the run's budget, from which
 // the lock watch of an Exec or ExecNonTransactional in the step cancels a wait that holds readers
 // (budgetCut). Without it the step would run under the cut of the run's last attempt, which can
@@ -672,17 +688,17 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 	return Locking{}.RetryLockTimeouts(ctx, migration, attempt)
 }
 
-// RetryLockTimeouts runs attempt, which applies the migration named migration in a transaction of
-// its own, until it succeeds, fails with anything but a *LockTimeoutError, or has timed out with
-// what its budget has spent, plus the next pause, past l's RetryBudget (LockTimeoutRetryBudget in
-// production), or with a pause that woke past it, whatever the attempt's number. The budget is
-// l's run's (ForRun), or one of this call's own where ForRun was not called, and only the
-// attempts that time out, with their diagnoses, and the pauses spend it, on l's Clock. It makes
-// the first attempt whatever the budget: a run whose budget is spent past its end has already
-// ended at the step that spent it. Once each attempt has returned, it runs the diagnosis of the
-// holders that the attempt's *LockTimeoutError holds (DiagnoseLockTimeout), after the attempt's
-// transaction has rolled back, its connection has been returned and any session-level lock
-// around it has been released. It logs each timed-out attempt at WARN with its number, what the
+// RetryLockTimeouts runs attempt, which applies the migration named migration, until it succeeds,
+// fails with anything but a *LockTimeoutError, or has timed out with what its budget has spent,
+// plus the next pause, past l's RetryBudget (LockTimeoutRetryBudget in production), or with a
+// pause that woke past it, whatever the attempt's number. The budget is l's run's (ForRun), or one
+// of this call's own where ForRun was not called, and only the attempts that time out, with their
+// diagnoses, and the pauses spend it, on l's Clock. It makes the first attempt whatever the budget:
+// a run whose budget is spent past its end has already ended at the step that spent it. Once each
+// attempt returns, it runs the diagnosis of the holders that the attempt's *LockTimeoutError holds
+// (DiagnoseLockTimeout). Dispatch has released its attempt's connection and session key by then;
+// the broker keeps its acquired connection and, on a mixed run, its session key until the run ends.
+// It logs each timed-out attempt at WARN with its number, what the
 // budget has spent, the budget and its error, which names the lock, the sessions holding it and
 // their diagnoses (LockTimeoutError), and pauses on l's Clock before the next, doubling from
 // LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s). The last
@@ -744,11 +760,10 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 // attempt. A negative RetryBudget is refused before the first attempt (retryBudgetRefusal).
 //
 // After each attempt it runs the diagnosis that the attempt's *LockTimeoutError holds
-// (DiagnoseLockTimeout), before the WARN that prints it. Each attempt its callers pass has rolled
-// back its transaction, returned its pooled connection and released any session-level lock taken
-// around the attempt (such as Dispatch's migration advisory lock, or closed a non-transactional
-// migration's connection) by the time it returns, so the diagnosis's dial and reads hold none of
-// them.
+// (DiagnoseLockTimeout), before the WARN that prints it. Dispatch's attempt has returned its
+// pooled connection and released its session key before the diagnosis. The broker retains its
+// connection and, on a mixed run, its session key across attempts, diagnoses and pauses; its
+// failed transaction has rolled back.
 //
 // Each WARN it writes names the attempt, as spent what the run's timed-out attempts and pauses
 // have spent of the budget with that attempt, the budget, and as lock_timeout the
@@ -1074,8 +1089,9 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 // diagnosis read on a connection from WatchConn, or one dialed using conn's configuration and
 // signIn. SQLSTATE 55P03, or 57014 other than statement_timeout after the watch sent a cancel,
 // returns a *LockTimeoutError with the last wait, watch error and Postgres error; RunDeadline is
-// set for the latter. The diagnosis is deferred until the attempt releases its transaction and
-// locks (DiagnoseLockTimeout). Where outlives is true, its diagnosis can run after ctx ends.
+// set for the latter. The diagnosis is deferred until the attempt returns and its failed transaction
+// has ended (DiagnoseLockTimeout); a caller may retain a session lock. Where outlives is true, its
+// diagnosis can run after ctx ends.
 func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, outlives bool, fn func(context.Context) error) error {
 	dial := l.WatchConn
 	if dial == nil {
@@ -1134,12 +1150,12 @@ func isStatementTimeout(pgErr *pgconn.PgError) bool {
 // DiagnoseLockTimeout runs the diagnosis of the holders that err's *LockTimeoutError names, once,
 // and fills its Diagnoses; for any other error, nil among them, it does nothing. Exec and
 // ExecNonTransactional leave that diagnosis pending in the error they return (watchExec), because
-// it dials a connection and reads, and run before the attempt ends it would hold open the aborted
-// transaction, the attempt's pooled connection, any session-level lock the caller took around the
-// attempt (Dispatch's migration advisory lock among them) and, inside a savepoint, an outer
-// transaction's locks. RetryLockTimeouts and RetryVersionTableLockTimeouts call it after each
-// attempt has returned; a runner that calls Exec outside them calls it once the attempt's
-// transaction has rolled back. The diagnosis runs within LockTimeout, and its cleanup within
+// it dials a connection and reads, and run before the attempt ends it can hold the aborted
+// transaction and, inside a savepoint, an outer transaction's locks. RetryLockTimeouts and
+// RetryVersionTableLockTimeouts call it after each attempt has returned. Dispatch also releases its
+// attempt's connection and session key by then; the broker retains its connection and, on a mixed
+// run, its session key until the run ends. A runner that calls Exec outside them calls it once the
+// attempt's transaction has rolled back. The diagnosis runs within LockTimeout, and its cleanup within
 // diagnosisCleanupTimeout, or each by the Locking's Deadline, on the Locking's Clock
 // (diagnoseHolders). An error that an attempt wraps around the *LockTimeoutError before this runs
 // must render its message when it is read, not when it is made: fmt.Errorf writes its message

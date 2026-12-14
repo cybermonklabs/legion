@@ -10,6 +10,8 @@ Shared Actions artifact and log proof readers run through `.github/workflows/ci-
 
 Envoy's Postgres-backed Go tests run against the server `DISPATCH_TEST_DATABASE_URL` names, and the secrets broker's against the one `BROKER_TEST_DATABASE_URL` names; `packages/envoy/scripts/test-postgres.sh` starts one as CI does and sets both: [`docs/testing/the-server-dispatch_test_database_url-names.md`](testing/the-server-dispatch_test_database_url-names.md) says why a server started another way is not the same test.
 
+The leak guard's recording push tests require the pinned strace recorder: [`docs/testing/prepush-strace-recorder.md`](testing/prepush-strace-recorder.md) documents `LEGION_PREPUSH_STRACE` and installation.
+
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 

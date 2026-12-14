@@ -30,7 +30,7 @@ const NoCurlLinked = "-X main.leakguardCurl=" + NoCurl
 // record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
 // the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of
 // the pod's; list as its trusted list (prepushRepositoriesFile) and check as its push step
-// (prepushCheckPath), so it reads no list and execs no push step of the pod's; and deadline, the
+// (prepushCheckPath), so it reads no list and runs no push step of the pod's; and deadline, the
 // building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
 // built binary sets on a program it starts takes what is left of it, none where deadline is
 // empty. Callers pass their linked values as arguments.

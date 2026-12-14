@@ -80,7 +80,7 @@ var prepushZero = strings.Repeat("0", 40)
 
 // prepushKit is a legion built from the head for the harness, and the files its link names and the
 // pushes run: the trusted list it reads (prepushRepositoriesFile), the hooks directory whose
-// prepush-check it execs (prepushCheckPath), with prepush-work beside it, beside a copy of the
+// prepush-check it runs (prepushCheckPath), with prepush-work beside it, beside a copy of the
 // pod's pre-push hook pointed at that legion, and copies of the pod's git and jj wrappers in bin,
 // pointed at that legion, that hooks directory and the real git and jj. bound is the bound its
 // copy of prepush-check holds.

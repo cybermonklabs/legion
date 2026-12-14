@@ -28,6 +28,12 @@ describe("the projects a command line names", () => {
     ]);
   });
 
+  test("wildcard project patterns pass through unchanged apart from case", () => {
+    expect(
+      projectsOnCommandLine(["--project=CHROMIUM-VIEW-ACK-*", "--project", "*timing", "--list"])
+    ).toEqual(["chromium-view-ack-*", "*timing"]);
+  });
+
   test("a cluster that ends in `--project` names projects as `--project` does", () => {
     // Commander reads the rest of `-x-project` after the flag `-x` as `--project`.
     expect(projectsOnCommandLine(["-x-project=Stub"])).toEqual(["stub"]);

@@ -52,10 +52,11 @@ type Kubernetes struct {
 	// image probe run in gVisor whatever it says.
 	Sandbox SandboxConfig
 	// Resources are the reservations of the two pods the daemon builds: every issue pod's, whose
-	// one container runs all six workflow roles (runtime.kubernetes.resources.issue), and the
-	// controller's, whose pod a daemon under `controller: daemon` launches
-	// (runtime.kubernetes.resources.controller). After load both are filled field by field: the
-	// file's value where it sets one, the daemon's default (DefaultResources) otherwise. CPU and
+	// one container runs Legion's six workflow roles and each role of the deployment
+	// (runtime.kubernetes.resources.issue), and the controller's, whose pod a daemon under
+	// `controller: daemon` launches (runtime.kubernetes.resources.controller). After load both are
+	// filled field by field: the file's value where it sets one, the daemon's default
+	// (DefaultResources) otherwise. CPU and
 	// Memory are the container's limits; CPURequest and MemoryRequest its requests, each equal to
 	// its limit unless the file sets a lower one. With every request equal to its limit, as the
 	// defaults are, every Legion pod is Guaranteed and bursts past nothing; a request below its limit
@@ -531,8 +532,9 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // the broker; and that pod token's lifetime. The audience defaults to Cipher's own
 // (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
-// second projected token every enrolled pod carries, the identity the broker's exchange trades for
-// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
+// second projected token every enrolled pod carries, or under Config.ControllerOnlyExchange only
+// the daemon-launched controller's pod, the identity the broker's exchange trades for a broker
+// token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
 type AgentSecretsConfig struct {
 	URL                string
 	TokenFile          string
@@ -2737,9 +2739,11 @@ func readReservation(fields map[string]*yaml.Node, field string) (Reservation, e
 // checkKubernetesKeys refuses a file whose keys outside the block leave a pod unable to run, or
 // set something no pod uses. Every URL a pod dials must be one it can reach, so none of them may
 // fall back to a loopback default; the host's Oh My Pi has no counterpart in a pod. The Envoy
-// bearer's file is required unless the block's agent_secrets sets exchange_audience: then every
-// enrolled pod carries an identity its sessions trade for broker tokens of their own, and the
-// daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
+// bearer's file is required here unless the block's agent_secrets sets exchange_audience: then
+// each pod the exchange reaches carries an identity its sessions trade for broker tokens of their
+// own, and the daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
+// Under controller_only_exchange without dispatch_token_broker, resolveControllerOnlyExchange
+// still requires the file, since only the controller's pod carries that identity.
 func checkKubernetesKeys(file fileConfig) error {
 	secrets := file.Kubernetes.AgentSecrets
 	exchange := secrets != nil && secrets.ExchangeAudience != ""

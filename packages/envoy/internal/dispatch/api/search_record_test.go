@@ -419,7 +419,7 @@ func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float3
 
 // renameMessages takes messages away from the search's statements, so a keyword search of the
 // present fails with SQLSTATE 42P01 on this test's own database: its bm25 read names messages to
-// leave out deleted posts (searchBM25PostStands), and its keyword statement's message arm names it
+// leave out deleted posts (searchBM25OwnerFilter), and its keyword statement's message arm names it
 // too. It is a failure of a statement that is no bound and no cancel.
 func renameMessages(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -819,8 +819,12 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
+		if step == searchStepIndexes {
+			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
+			continue
+		}
 		if step == searchStepEmbed {
 			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
 			continue

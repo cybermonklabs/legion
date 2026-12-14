@@ -2291,6 +2291,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		// (Delivery.Carried, takeBackConfirmation).
 		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.moveTelling(p.ID, "")
+		m.disownTurn()
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
@@ -2385,7 +2386,9 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
 		m.answered(r.DeliveryID)
-		return true, m.takeBackPending(ctx, taskUnread)
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return true, err
 	case r.DeliveryID != p.ID && m.outstandingPrompt(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
 	case r.Replayed || r.DeliveryID != p.ID:
@@ -3295,7 +3298,9 @@ func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o r
 	case !p.ConfirmedAt.IsZero() && !m.sendUnanswered():
 		m.log.Warn("supervise: a prompt whose wait for its turn ran out was answered with no turn, so the turn taken for it was another's; the task goes back to waiting",
 			"delivery", id, "pending", p.ID, "outcome", string(o), "why", why)
-		if err := m.takeBackPending(ctx, read); err != nil {
+		err := m.takeBackPending(ctx, read)
+		m.disownTurn()
+		if err != nil {
 			return err
 		}
 		if m.claim.State == StateIdle {
@@ -3660,7 +3665,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 // process in no pod (a tmux pane) adds nothing.
 func register(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile); err != nil {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
 		return err
 	}
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
@@ -3699,7 +3704,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // and refused the same way register's is (staleRegistration).
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile); err != nil {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
 		return err
 	}
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
@@ -4062,8 +4067,9 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 // Sandbox is that claim's and nothing else (Runtime.Release, releaseControllerSandbox) — so an
 // issue's pod and the disk it owns go with the separately fenced IssueSuspend, or with the tree
 // cleanup once every claim of the tree has retired. That is why a merged close leaves the
-// implementer's pod standing: its five siblings take this close and no IssueSuspend is queued
-// (workflow/linger.go). A release that fails changes nothing, so the close can be asked again.
+// implementer's pod standing: every other claim of the issue takes this close and no IssueSuspend
+// is queued (workflow/linger.go). A release that fails changes nothing, so the close can be asked
+// again.
 //
 // The claim keeps the session it recorded, both halves of it. A done issue is reopened — a person
 // moves it back, a production check fails — and its roles are started again on the same issue,

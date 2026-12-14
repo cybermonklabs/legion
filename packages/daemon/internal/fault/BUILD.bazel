@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fault",
+    srcs = [
+        "fault.go",
+        "postgres.go",
+        "proc.go",
+        "provider.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/fault",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/tlsalert",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "fault_test",
+    srcs = [
+        "boundary_reads_flow_test.go",
+        "boundary_reads_forms_r3_test.go",
+        "boundary_reads_forms_test.go",
+        "boundary_reads_test.go",
+        "fault_test.go",
+        "postgres_test.go",
+        "proc_test.go",
+        "provider_test.go",
+        "rules_test.go",
+    ],
+    # The boundary inventory lists and type-checks the daemon module in the checkout: the go
+    # command reads the workspace and module files (//:go_work) and the trees of the modules the
+    # daemon builds from.
+    data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":fault"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtypes",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@org_golang_x_sys//unix",
+        "@org_golang_x_tools//go/cfg",
+    ],
+)

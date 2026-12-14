@@ -870,3 +870,69 @@ func TestRedactPasswordReadsAValueByLibpqsRules(t *testing.T) {
 		}
 	}
 }
+
+// Setting is the value libpq reads for a key, so a caller learns the file a connection would read
+// a key from without connecting: a URL's query value, percent-decoded, a keyword DSN's value,
+// quoted or not, and "" for a key the DSN gives no value. A repeated key is the last entry's, in
+// both forms, which is what libpq and pgx take and what a first-wins reader gets wrong. A value
+// that names the scheme but that pgx reads as no URL is one keyword up to its first "=", so its
+// query names nothing.
+func TestSettingIsTheValueLibpqReadsOfARepeatedKey(t *testing.T) {
+	for _, tc := range []struct{ name, dsn, key, want string }{
+		{"a URL's query value", "postgres://db.invalid:5432/legion?sslmode=verify-full&sslkey=/keys/client.key", "sslkey", "/keys/client.key"},
+		{"a URL's query value percent-decoded", "postgres://db.invalid:5432/legion?passfile=%2Fkeys%2Fdsn%20pgpass", "passfile", "/keys/dsn pgpass"},
+		{"the last of a URL's repeated query keys", "postgres://db.invalid:5432/legion?passfile=/keys/first&passfile=/keys/last", "passfile", "/keys/last"},
+		{"a keyword DSN's value", "host=db.invalid user=legion passfile=/keys/dsn-pgpass", "passfile", "/keys/dsn-pgpass"},
+		{"a keyword DSN's quoted value", `host=db.invalid passfile='/keys/dsn pgpass' sslmode=require`, "passfile", "/keys/dsn pgpass"},
+		{"the last of a keyword DSN's repeated keys", "host=db.invalid passfile=/keys/first passfile=/keys/last", "passfile", "/keys/last"},
+		{"a key the DSN names not at all", "postgres://db.invalid:5432/legion?sslmode=disable", "passfile", ""},
+		{"a URL's database, which its path names", "postgres://db.invalid:5432/legion?sslmode=disable", "database", "legion"},
+		{"a mistyped scheme, which pgx reads as one keyword", "POSTGRES://db.invalid:5432/legion?passfile=/keys/dsn-pgpass", "passfile", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Setting(tc.dsn, tc.key); got != tc.want {
+				t.Errorf("Setting(%q, %q) = %q, want %q", tc.dsn, tc.key, got, tc.want)
+			}
+		})
+	}
+}
+
+// URLHasPassword finds a password wherever a reader of a postgres URL takes one: pgx's user info
+// and query, read as pgx decodes them, a user info a reader ends at the last "@" ahead of the host,
+// and a query a reader cuts at the URL's first "?". A URL with none, and a value that is no URL,
+// have none. Each password is made up and built from parts.
+func TestURLHasPasswordReadsEveryPlaceAReaderTakesOne(t *testing.T) {
+	at, password := "@", "zqtail0123"
+	for _, tc := range []struct {
+		name, dsn string
+		want      bool
+	}{
+		{"a user info's password", "postgres://legion:" + password + at + "db.invalid/legion", true},
+		{"a password holding a #", "postgres://legion:zq#" + password + at + "db.invalid/legion", true},
+		{"a password holding a ?", "postgresql://legion:zq?" + password + at + "db.invalid/legion", true},
+		{"a space before the password", "postgres://legion: " + password + at + "db.invalid/legion", true},
+		{"a user name holding a #", "postgres://leg#ion:" + password + at + "db.invalid/legion", true},
+		{"a user name holding an @", "postgres://legion" + at + "server:" + password + at + "db.invalid/legion", true},
+		{"a password holding an @", "postgres://legion:zq" + at + password + at + "db.invalid/legion", true},
+		{"a query password", "postgres://db.invalid/legion?password=" + password, true},
+		{"a query sslpassword", "postgres://db.invalid/legion?sslmode=verify-full&sslpassword=" + password, true},
+		{"a query password after a URL value", "postgres://db.invalid/legion?application_name=https://ci.example&password=" + password, true},
+		{"a percent-encoded query key", "postgres://db.invalid/legion?%70assword=" + password, true},
+		{"a space before a query key's =", "postgres://db.invalid/legion?password =" + password, true},
+		{"a query after a ? in the user name", "postgres://legion?password=" + password + at + "db.invalid/legion", true},
+		{"a user info's password an empty query password overrides", "postgres://legion:" + password + at + "db.invalid/legion?password=", true},
+		{"no password", "postgres://legion" + at + "db.invalid:5432/legion?sslmode=require&application_name=https://ci.example", false},
+		{"an encoded @ in the user name", "postgres://legion%40server" + at + "db.invalid/legion", false},
+		{"an @ in the database name", "postgres://db.invalid:5432/team" + at + "legion", false},
+		{"an empty query password", "postgres://db.invalid/legion?password=&sslmode=require", false},
+		{"another parameter's upper-case key", "postgres://db.invalid/legion?PASSWORD=" + password, false},
+		{"a keyword DSN, which is no URL", "host=db.invalid password=" + password, false},
+		{"a URL of another scheme", "https://legion:" + password + at + "db.invalid/legion", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := URLHasPassword(tc.dsn); got != tc.want {
+				t.Errorf("URLHasPassword(%q) = %v, want %v", tc.dsn, got, tc.want)
+			}
+		})
+	}
+}

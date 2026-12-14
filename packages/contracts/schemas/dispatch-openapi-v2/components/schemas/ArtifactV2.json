@@ -23,6 +23,13 @@
     "created_by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
     "id": {
       "type": "string"
     },

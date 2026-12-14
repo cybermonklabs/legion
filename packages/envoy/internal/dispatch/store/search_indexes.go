@@ -33,8 +33,10 @@ import (
 // database default sets does not end it: the build's settings set both to 0 (pgmigrate's
 // indexBuildSettings). So the boot builds them before it serves only where search_items is small,
 // and otherwise a background task of the serving process builds them
-// (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all eleven
-// are valid (SearchIndexesReady, api's searchIndexesReady).
+// (cmd/dispatch/startup_search_indexes.go). Under load the background build can take over an hour,
+// 3.6 to 5 times the idle-host time. A search of the present answers meanwhile from the indexes
+// that are valid (MissingSearchIndexes, api's searchIndexesMissing), marked degraded
+// indexes_building.
 
 // SearchIndex is one index a search of the present reads on search_items: its name, and the
 // statement that builds it concurrently, whose IF NOT EXISTS skips an index already built.
@@ -43,10 +45,19 @@ type SearchIndex struct {
 	Statement string
 }
 
-// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them: the partial
-// indexes the scans read, one a kind, first, so the indexes a search reads most directly are
-// built soonest; then the two over every kind, whose statistics alone the read scores on; then
-// the GIN index the count reads; and last the btree index of each kind's newest items.
+// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them, which is the
+// order a search of the present gets them back in while they build: each step makes the search it
+// answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
+// steps come first. The btree index of each kind's newest items, seconds to build, so a query of
+// conditions alone answers at once; the three over the names, seconds, so the title list finds
+// issues and documents by their titles from the first minute; the five over one kind's text, the
+// small kinds first and the documents' last (on the fast host the asks' and the messages' took
+// seconds, the issues' 36.5 s, the comments' 105.6 s, the documents' 350.0 s), each kind's body
+// list answering once its own is built; the GIN index the count reads (98.6 s), until which the
+// count is that of the hits found; and last the bm25 index over every kind's text (498.6 s), until
+// which the read scores each candidate on its own kind's index rather than on every kind's.
+// No two of them build at once: CREATE INDEX CONCURRENTLY takes SHARE UPDATE EXCLUSIVE, which
+// conflicts with itself, so a second build on search_items waits for the first.
 //
 // The five over the text of one kind (search_items_bm25_<kind>). The body list holds the best
 // contracts.SearchKindDepth matches of each kind the search asks for. One index over every kind
@@ -57,7 +68,7 @@ type SearchIndex struct {
 // names it by name, as a partial bm25 index needs (to_bm25query's second argument), and repeats
 // its predicate. Its scores are on its own kind's corpus statistics, so the read orders the five
 // lists' hits together by their scores on search_items_bm25, the index over every kind
-// (searchBM25ReadSQL). An unfiltered search scans that index for candidate scores.
+// (searchBM25ReadSQL), which no list scans.
 //
 // The two over the names of issues and of documents (search_items_name_bm25_<kind>), which the
 // title list reads for those kinds, as the body list reads one index a kind. An issue's title and
@@ -70,15 +81,20 @@ type SearchIndex struct {
 // together by their scores on search_items_name_bm25, the index over every name.
 //
 // search_items_bm25, over every item's text, and search_items_name_bm25, over every non-empty
-// name, let the read compare scores across kinds. An unfiltered search scans the text index for
-// candidate scores. A Boolean scan of the name index finds the few matching names.
-// Each index covers the column concatenated with an empty string, not the column itself. The
-// per-kind candidate scans order by `s.text <@>` and name a kind's partial index. pg_textsearch
-// refuses a statement whose planner chose another bm25 index of the same column (SQLSTATE 42809).
-// The score scan orders by the indexed text expression. The API's searchBM25ReadSQL decides when
-// it runs and when to score a candidate from text instead.
-// The configuration of every bm25 index is 'english', the one every search column is built with; k1
-// and b are pg_textsearch's defaults, 1.2 and 0.75.
+// name, are what the read scores every candidate on, so the scores of an issue, a document and a
+// comment compare; no list scans either in score order, and their statistics are what they are
+// for. The text opens with the item's name where it has one: an issue's key and title, a
+// document's name and slug. Each indexes its column concatenated with the empty string, not the
+// column: a list's scan orders by `s.text <@>` and names its kind's partial index, and
+// pg_textsearch refuses a statement whose planner chose another bm25 index of the same column
+// (SQLSTATE 42809, "query specifies index ... but planner chose index ..."), as a planner did on a
+// small table with an index over the column. No scan orders by the expression, so no planner
+// chooses these for a list's ordered scan, and scoring a text on one reads its statistics all the
+// same: 300 items scored on it and on an index of the column answered the same scores. The title
+// list reads search_items_name_bm25 only by a Boolean scan (`@@`) of that concatenated name,
+// which finds the names that hold every word of a query where they are few (api's
+// searchBM25EveryWordNames). The configuration of every bm25 index is 'english', the one every
+// search column is built with; k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -106,26 +122,8 @@ type SearchIndex struct {
 // worker, the settings the migration runner gives a concurrent build, since BuildSearchIndexes
 // builds through the runner's own ExecNonTransactional.
 var searchIndexes = []SearchIndex{
-	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'issue';`},
-	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'document';`},
-	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'comment';`},
-	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'ask';`},
-	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'message';`},
+	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
+    on search_items (kind, written_at desc, id);`},
 	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
     on search_items using bm25 (name)
     with (text_config = 'english')
@@ -134,17 +132,35 @@ var searchIndexes = []SearchIndex{
     on search_items using bm25 (name)
     with (text_config = 'english')
     where kind = 'document' and name <> '';`},
-	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
-    on search_items using bm25 ((text || ''))
-    with (text_config = 'english');`},
 	{"search_items_name_bm25", `create index concurrently if not exists search_items_name_bm25
     on search_items using bm25 ((name || ''))
     with (text_config = 'english')
     where name <> '';`},
+	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
+    on search_items using bm25 (text)
+    with (text_config = 'english')
+    where kind = 'ask';`},
+	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
+    on search_items using bm25 (text)
+    with (text_config = 'english')
+    where kind = 'message';`},
+	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
+    on search_items using bm25 (text)
+    with (text_config = 'english')
+    where kind = 'issue';`},
+	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
+    on search_items using bm25 (text)
+    with (text_config = 'english')
+    where kind = 'comment';`},
+	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
+    on search_items using bm25 (text)
+    with (text_config = 'english')
+    where kind = 'document';`},
 	{"search_items_search", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
-	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
-    on search_items (kind, written_at desc, id);`},
+	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
+    on search_items using bm25 ((text || ''))
+    with (text_config = 'english');`},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
@@ -453,22 +469,54 @@ func searchIndexState(ctx context.Context, conn *pgx.Conn, name string) (searchI
 	return searchIndexLeftover, nil
 }
 
-// SearchIndexesReady reads, in one statement of the catalog, whether every one of searchIndexes
-// exists on search_items, valid, ready and live, which is when a search of the present can read
-// them (api's searchIndexesReady).
-func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
+// SearchIndexSet is a set of searchIndexes, one bit for each, at its place in searchIndexes: the
+// indexes MissingSearchIndexes reads missing or not valid, which a search of the present reads
+// around, and the zero set where every one is built.
+type SearchIndexSet uint32
+
+// searchIndexBit is the bit of the index name in a SearchIndexSet, and 0 for a name that is none of
+// searchIndexes.
+func searchIndexBit(name string) SearchIndexSet {
+	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+	if at < 0 {
+		return 0
+	}
+	return 1 << at
+}
+
+// Has is whether the set holds the index name, one of searchIndexes; no set holds another name.
+func (set SearchIndexSet) Has(name string) bool {
+	return set&searchIndexBit(name) != 0
+}
+
+// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexes are not on
+// search_items valid, ready and live, which is when a search of the present can read them: none
+// where every one is built (the zero set), and every one where search_items is not there. A
+// search of the present reads around the ones it answers (api's searchIndexesMissing).
+func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	names := make([]string, len(searchIndexes))
 	for i, index := range searchIndexes {
 		names[i] = index.Name
 	}
-	var ready bool
-	if err := s.Pool.QueryRow(ctx, `select count(*) = $2
+	var valid []string
+	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable,
-		names, len(names)).Scan(&ready); err != nil {
-		return false, fmt.Errorf("read whether the search indexes are built: %w", err)
+		names).Scan(&valid); err != nil {
+		return 0, fmt.Errorf("read which search indexes are built: %w", err)
 	}
-	return ready, nil
+	missing := SearchIndexSet(1)<<len(searchIndexes) - 1
+	for _, name := range valid {
+		missing &^= searchIndexBit(name)
+	}
+	return missing, nil
+}
+
+// SearchIndexesReady is whether every one of searchIndexes is on search_items valid, ready and
+// live (MissingSearchIndexes answers none), which ends the background build's task.
+func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
+	missing, err := s.MissingSearchIndexes(ctx)
+	return missing == 0 && err == nil, err
 }
 
 // SearchItemsSize is pg_total_relation_size of search_items: its heap, its TOAST and every index

@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // DecisionCard is where the browser reader draws a decision card in a body: Position is the place,
@@ -38,7 +40,9 @@ type DecisionCard struct {
 // It is read-only. It reads markdown and names a place in it: it parses nothing differently,
 // refuses nothing, mints no block id, stores nothing and touches no tree, budget or document of its
 // caller's. Every existing parse, refusal and schema rule stands as it did; a body this names is
-// refused by its caller, never here.
+// refused by its caller, never here. It reads the body as Parse does: a byte order mark the body
+// starts with is dropped before its first line (text.WithoutLeadingMark), as the reader drops it,
+// so an `ask` opened behind one mark is found, and one behind two is not.
 func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	card, err := findDecisionCard(markdown)
 	if err != nil {
@@ -49,14 +53,16 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	return card, card.Position > 0
 }
 
-// findDecisionCard reads markdown as the document's parse first reads it: each U+0000 as U+FFFD
-// and each lone carriage return as a line feed (loneCRsAsLineFeeds), which ends a line there as
-// the browser's parser does. It makes no second reading with the lone carriage returns as text, as
-// that parse does where the line-feed reading refuses a body (parseMarkdown): the browser draws
-// its card from the reading that ends a line at each of them, whatever the server refuses.
+// findDecisionCard reads markdown as the document's parse first reads it: past the byte order mark
+// it may start with (text.WithoutLeadingMark), each U+0000 as U+FFFD and each lone carriage return
+// as a line feed (loneCRsAsLineFeeds), which ends a line there as the browser's parser does. It
+// makes no second reading with the lone carriage returns as text, as that parse does where the
+// line-feed reading refuses a body (parseMarkdown): the browser draws its card from the reading
+// that ends a line at each of them, whatever the server refuses.
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
-	source := []byte(nulAsReplacement(markdown))
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	source := []byte(nulAsReplacement(unmarked))
 	loneCRsAsLineFeeds(source)
 	if card := cardInSource(source); card.Position > 0 {
 		return card, nil

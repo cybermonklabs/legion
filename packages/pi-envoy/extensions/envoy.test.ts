@@ -227,15 +227,21 @@ type DispatchCardActor = {
   readonly id: string;
 };
 
-/** A Dispatch comment delivery frame addressed to ses_delivery, on issue CORE-1, written by
- *  `actor` (a person by default). `bodyTruncated` says the event carries the body's first part
- *  alone, so the session reads the comment whole before it renders it (`wholeCarriedBody`). */
+/** A Dispatch comment delivery frame addressed to `sessionID` (ses_delivery unless given), on
+ *  issue CORE-1, written by `actor` (a person by default). `bodyTruncated` says the event carries
+ *  the body's first part alone, so the session reads the comment whole before it renders it
+ *  (`wholeCarriedBody`). */
 function targetedCommentEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
-  frame: { readonly actor?: DispatchCardActor; readonly bodyTruncated?: boolean } = {}
+  frame: {
+    readonly actor?: DispatchCardActor;
+    readonly bodyTruncated?: boolean;
+    readonly sessionID?: string;
+  } = {}
 ): string {
   const actor = frame.actor ?? { id: "alice", kind: "user" };
+  const sessionID = frame.sessionID ?? "ses_delivery";
   return JSON.stringify({
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
@@ -266,13 +272,13 @@ function targetedCommentEnvelope(
         attempt: 1,
         mode,
         comment_id: "33333333-3333-4333-8333-333333333333",
-        target: "session:ses_delivery",
+        target: `session:${sessionID}`,
       },
     }),
     payload_summary: `Comment ${dedupeKey}`,
     source: "dispatch",
     source_event_id: "1",
-    topic: "notifications.agent.ses_delivery",
+    topic: `notifications.agent.${sessionID}`,
     trace_id: dedupeKey,
   });
 }
@@ -7156,6 +7162,28 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("slack_post posts a new channel message when the call names no thread", async () => {
+    const rig = await slackPostRig({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
+    try {
+      const result = await rig.tool.execute("", {
+        channel: "C00000000",
+        text: "Filed as ACME-12.",
+      });
+
+      expect(result.isError).not.toBe(true);
+      expect(result.content[0]?.text).toBe("posted 1700000000.000200 in C00000000");
+      expect(result.details).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
+      expect(rig.posts).toEqual([
+        {
+          authorization: "Bearer xoxb-granted",
+          body: { channel: "C00000000", text: "Filed as ACME-12." },
+        },
+      ]);
+    } finally {
+      rig.stop();
+    }
+  });
+
   test("slack_post surfaces Slack's refusal verbatim and posts once", async () => {
     const rig = await slackPostRig({ ok: false, error: "not_in_channel" });
     try {
@@ -10824,12 +10852,18 @@ console.log(JSON.stringify(args));
     expect(left).not.toContain(mention);
   });
 
-  // A Legion controller receives daemon wakes, escalations and requests from people.
-  // A peer's message and a GitHub event pushed
-  // first are dropped before any card, and the daemon's wake pushed after them is the first card
-  // the session is shown. A person's Dispatch message is shown too, as the next card. The control
-  // is the same frames to a session whose process is no controller: the peer's message is its
-  // first card.
+  // A Legion controller receives daemon wakes, escalations, requests from people and the requests
+  // other agents address to it. A peer's message sent to the controller's session, pushed first,
+  // is its first card; a GitHub event, a hint the daemon answers no notice for and an agent's
+  // message on a topic not addressed to the controller, pushed after it, are dropped before any
+  // card, and the daemon's wake among them is the next card the session is shown, as the daemon
+  // read it back. An agent's message on its role topic is the next card. An agent's comment that
+  // mentions the controller is shown and refused to nobody, and a person's Dispatch message is
+  // shown too. A targeted frame the session cannot read is refused by name, as every session
+  // refuses it. The control is the first five frames (the peer's message, the GitHub event, the
+  // marked hint, the wake and the message addressed elsewhere) to a session whose process is no
+  // controller: it is shown the GitHub event and the message addressed elsewhere, and reads no
+  // notice back.
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -10922,28 +10956,96 @@ console.log(JSON.stringify(args));
       }),
       trace_id: "trace-person",
     }),
+    // An agent's comment that mentions the controller, as Dispatch delivers it to the controller's
+    // session: a targeted comment whose actor is the agent's session.
+    mention: targetedCommentEnvelope("aside", "controller-agent-mention", {
+      actor: { kind: "session", id: "ses_peer" },
+      sessionID: "ses_controller",
+    }),
+    // An agent's message on the controller's role topic, as the listener forwards it to the
+    // role's holder.
+    rolePeer: JSON.stringify({
+      event_id: "evt-role-peer",
+      source: "agent",
+      source_event_id: "agent.ses_peer.2",
+      source_session: "ses_peer",
+      topic: "notifications.role.legion-acme-controller",
+      dedupe_key: "envoy.role.forward.publish.role-peer",
+      issued_at: 1,
+      payload_summary: "ACME-7 waits on your order",
+      payload: "ACME-7 waits on your order",
+      trace_id: "trace-role-peer",
+    }),
+    // An agent's message on a topic that is not addressed to the controller.
+    elsewhere: JSON.stringify({
+      event_id: "evt-elsewhere",
+      source: "agent",
+      source_event_id: "agent.ses_peer.3",
+      source_session: "ses_peer",
+      topic: "notifications.legion.acme.ACME-7",
+      dedupe_key: "envoy.forward.publish.elsewhere",
+      issued_at: 1,
+      payload_summary: "ACME-7 tests pass",
+      payload: "ACME-7 tests pass",
+      trace_id: "trace-elsewhere",
+    }),
+    // An agent's targeted Dispatch message to the controller that the renderer cannot read
+    // (`rejectedDelivery`): it names its attempt, which the session refuses by name.
+    unreadable: JSON.stringify({
+      event_id: "dispatch-controller-unreadable",
+      source: "dispatch",
+      source_event_id: "1",
+      topic: "notifications.agent.ses_controller",
+      dedupe_key: "dispatch-controller-unreadable",
+      issued_at: 1,
+      payload_summary: "Can this ship?",
+      payload: JSON.stringify({
+        event: {
+          actor: { id: "ses_peer", kind: "session" },
+          issue_key: "CORE-1",
+          payload: { body: "Can this ship?", id: "44444444-4444-4444-8444-444444444444" },
+          type: "message.created",
+        },
+        delivery: { attempt: 1, mode: "aside" },
+      }),
+      trace_id: "dispatch-controller-unreadable",
+    }),
   };
   for (const controller of [true, false]) {
     test(
       controller
-        ? "a controller process shows its session a daemon wake and a person's request, and drops a peer's message and a GitHub event"
-        : "control: a process that is no controller shows its session a peer's message first",
+        ? "a controller process shows its session a peer's message, a daemon wake it read back, a message on its role topic, an agent's mention and a person's request, drops a GitHub event and a message addressed elsewhere, and refuses an unreadable targeted frame by name"
+        : "control: a process that is no controller shows its session the GitHub event and the message addressed elsewhere, and reads nothing back",
       async () => {
-        globalThis.fetch = standInFetch(async (input, init) =>
-          responseWithRegistration(input, init, {})
-        );
+        process.env.DISPATCH_URL = "http://dispatch.test";
+        process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+        const role = "legion-acme-controller";
+        // Every reply the session posts on a Dispatch delivery, a refusal among them.
+        const replies: unknown[] = [];
+        globalThis.fetch = standInFetch(async (input, init) => {
+          const path = new URL(input.toString()).pathname;
+          if (path === "/v1/roles/set") {
+            return response({
+              session_id: "ses_controller",
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if ((init?.method ?? "GET") === "POST" && path.endsWith("/reply")) {
+            replies.push(JSON.parse(init?.body?.toString() ?? "null"));
+          }
+          return responseWithRegistration(input, init, {});
+        });
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?controller-inbound-${controller}`
         );
         const fixture = createPi();
-        let shown = Promise.withResolvers<void>();
-        await envoyExtension({
-          ...fixture.pi,
-          sendMessage: (message, options) => {
-            fixture.pi.sendMessage(message, options);
-            shown.resolve();
-          },
-        });
+        await envoyExtension(fixture.pi);
+        const shownIds = (): (string | undefined)[] =>
+          fixture.messages.map(
+            (message) => (decode(message) as { envoy?: { id?: string } }).envoy?.id
+          );
         envoyPluginInterface().roleClaim.controllerProcess = controller;
         // The daemon's read-back with the controller's grant (pi-legion's controller session sets
         // it): it answers the one notice it published, under legion-outbox:1, whose reason is the
@@ -10965,28 +11067,50 @@ console.log(JSON.stringify(args));
               }
             : { kind: "none" };
         };
-        await fixture.handlers.get("session_start")?.({}, sessionContext("ses_controller"));
+        const context = sessionContext("ses_controller");
+        await fixture.handlers.get("session_start")?.({}, context);
+        await claimEnvoyRole("ses_controller", role, context);
         const agent = natsState.controls.get("notifications.agent.ses_controller");
         if (agent === undefined) throw new Error("agent subject was not subscribed");
         agent.push(controllerFrames.peer);
         agent.push(controllerFrames.github);
         agent.push(controllerFrames.forged);
         agent.push(controllerFrames.wake);
-        await shown.promise;
-        const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
+        agent.push(controllerFrames.elsewhere);
+        await until("the first card", () => fixture.messages.length >= 1);
+        expect(shownIds()[0]).toBe("evt-peer");
         if (!controller) {
-          expect(first.envoy?.id).toBe("evt-peer");
+          await until(
+            "the cards of the GitHub event and of the message addressed elsewhere",
+            () => shownIds().includes("evt-github") && shownIds().includes("evt-elsewhere")
+          );
+          expect(read).toEqual([]);
           return;
         }
+        await until("the second card", () => fixture.messages.length >= 2);
         expect(read).toEqual(["legion-outbox:999", "legion-outbox:1"]);
-        expect(fixture.messages).toHaveLength(1);
-        expect(fixture.messages[0]).toContain("read back from the daemon");
-        expect(fixture.messages[0]).toContain("legion-outbox:1");
-        shown = Promise.withResolvers<void>();
+        expect(fixture.messages[1]).toContain("read back from the daemon");
+        expect(fixture.messages[1]).toContain("legion-outbox:1");
+        agent.push(controllerFrames.rolePeer);
+        await until("the third card", () => fixture.messages.length >= 3);
+        expect(shownIds()[2]).toBe("evt-role-peer");
+        agent.push(controllerFrames.mention);
+        await until("the fourth card", () => fixture.messages.length >= 4);
+        expect(fixture.messages[3]).toContain("Comment controller-agent-mention");
         agent.push(controllerFrames.person);
-        await shown.promise;
-        expect(fixture.messages).toHaveLength(2);
-        expect(fixture.messages[1]).toContain("Raise ACME-7 to P1.");
+        await until("the fifth card", () => fixture.messages.length >= 5);
+        expect(fixture.messages[4]).toContain("Raise ACME-7 to P1.");
+        expect(replies).toEqual([]);
+        agent.push(controllerFrames.unreadable);
+        await until("the refusal of the unreadable targeted frame", () => replies.length >= 1);
+        expect(replies).toEqual([
+          {
+            actor: { id: "ses_controller", kind: "session" },
+            attempt: 1,
+            error: "Invalid Dispatch targeted delivery frame",
+          },
+        ]);
+        expect(fixture.messages).toHaveLength(5);
       }
     );
   }
@@ -12044,7 +12168,7 @@ console.log(JSON.stringify(args));
       unstoreHandovers,
       failHandBacks,
       /** How many hand-backs the listener still fails: 0 once it has failed every one
-       *  `failHandBacks` named, the client's retry 250 ms after a failure included. */
+       *  `failHandBacks` named, the client's retry 125–250 ms after a failure included. */
       handBacksStillFailing: (): number => failingHandBacks,
       failRoleReads,
       onHandBack: (hook: () => void) => {
@@ -13814,7 +13938,7 @@ console.log(JSON.stringify(args));
   test("holds of one role abandoned under two sessions are each waited out, neither read as a newer holder", async () => {
     // The waits are real: the role move is abandoned on a real timer, read as the move starts,
     // and the deadline is long enough for a hand-back to fail twice — the client retries a
-    // failure once, 250 ms later — so only the move this case wedges is ever abandoned.
+    // failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const topic = `notifications.role.${role}`;
@@ -13893,7 +14017,7 @@ console.log(JSON.stringify(args));
   test("a refusal an abandoned move read does not take the role from the claim that replaced it", async () => {
     // The waits are real: the role move is abandoned on a real timer, read as the move starts,
     // and the deadline is long enough for the hand-back below to fail twice — the client retries
-    // a failure once, 250 ms later — so only the move this case wedges is ever abandoned.
+    // a failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const notice = "notifications.legion.ACME.controller";
@@ -14176,7 +14300,7 @@ console.log(JSON.stringify(args));
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
     };
-    // The client sends a failed listener call once more 250 ms later, on the real clock, so the
+    // The client sends a failed listener call once more 125–250 ms later, on the real clock, so the
     // pass that fails outlives the tick that started it and a tick fired meanwhile is swallowed
     // by the heartbeat's `healing` latch. The heartbeat is therefore driven until the hand-back
     // is seen at the listener rather than for a guessed wait.
@@ -14279,9 +14403,9 @@ console.log(JSON.stringify(args));
   // pass ever hands it back, so the listener keeps naming this session for a role it gave up,
   // routing that role's tasks to a session that no longer does that work.
   test("a settle abandoned mid-hand-back restores the hold whose hand-back failed, for a later pass to hand back", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts,
-    // and the deadline is long enough for the first hand-back below to fail twice — the client
-    // retries a failure once, 250 ms later — so only the move this case wedges is ever abandoned.
+    // The waits are real: the role move is abandoned on a real timer, read as the move starts, and
+    // the deadline is long enough for the first hand-back below to fail twice — the client retries
+    // a failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const {
         fixture,
@@ -14320,8 +14444,8 @@ console.log(JSON.stringify(args));
       await handingBack.reached;
       await settled("the navigation's pass, abandoned at its deadline", Promise.resolve(navigated));
 
-      // The listener fails that hand-back (the client retries a failure once, 250 ms later), and
-      // the loop ends past its deadline with that failure in hand.
+      // The listener fails that hand-back (the client retries a failure once, 125–250 ms later),
+      // and the loop ends past its deadline with that failure in hand.
       const settledSoFar = handedBack.length;
       handingBack.release();
       await navigated;
@@ -14394,8 +14518,8 @@ console.log(JSON.stringify(args));
       // Another process resumes ses_lk and claims the role: ses_lk is its live holder now.
       holders.set(role, "ses_lk");
 
-      // The abandoned hand-back finally fails (the client retries a failure once, 250 ms later),
-      // and its loop ends past its deadline.
+      // The abandoned hand-back finally fails (the client retries a failure once, 125–250 ms
+      // later), and its loop ends past its deadline.
       failHandBacks(2);
       handingBack.release();
       await navigated;
@@ -14526,7 +14650,7 @@ console.log(JSON.stringify(args));
   test("a pass that adopts a hold and fails the hand-back of the same role under another session records that hold for the listener to reap", async () => {
     // The waits are real: the model's role move is abandoned on a real timer, read as the move
     // starts, and the deadline is long enough for a hand-back to fail twice — the client retries
-    // a failure once, 250 ms later — so only the moves this case wedges are ever abandoned.
+    // a failure once, 125–250 ms later — so only the moves this case wedges are ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const {

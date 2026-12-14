@@ -16,9 +16,10 @@ body: |-
   names are written. A query of plain words matches an item holding any of them, and a word Postgres
   reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
   A query that writes a double quote, an exclusion or an `OR` matches what its own
-  `websearch_to_tsquery` matches, so its other words are then required too, and ranks by its own
-  words that tsquery's positive part holds: search reads operators as Postgres does and has no rule
-  of its own for them. A query of conditions alone lists the newest items of each kind that meet
+  `websearch_to_tsquery` matches, which offers what stands on either side of an `OR` as
+  alternatives and requires together the words and phrases written side by side without one, and
+  ranks by its own words that tsquery's positive part holds: search reads operators as Postgres
+  does and has no rule of its own for them. A query of conditions alone lists the newest items of each kind that meet
   them, read in that order through the btree index `search_items_kind_written_at` and stopped at
   each kind's 100, so on a copy of production's shape (701,617 items) `the -spec` read its
   candidates in 12 ms to 14 ms warm and 1.1 s from a cold cache; and one Postgres's parser cannot
@@ -32,8 +33,9 @@ body: |-
   reachable hits that count leaves out (an issue named by key, a meaning hit), so it may exceed
   1,000; `total_capped` says the count stopped at its
   cap. A search of the present answers `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of
-  `search_items` has finished, while that fill's record is missing, and while the search indexes
-  are still being built. A search at a past time keeps its statements, and its count has no cap.
+  `search_items` has finished and while that fill's record is missing; while search indexes are
+  still being built it answers from the ones built, marked `degraded: indexes_building`. A search
+  at a past time keeps its statements, and its count has no cap.
   On 74,500 items of 1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold
   cache before and about 0.8 s after, and about 0.2 s warm. A search that finds all four of the
   process's meaning-search slots held no longer fails at once with `503 SEARCH_BUSY`. It waits in

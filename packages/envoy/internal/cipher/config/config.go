@@ -440,6 +440,28 @@ type Config struct {
 	// production start, one whose store (BROKER_SECRETS_STORE) is no development store, is
 	// refused naming it.
 	AirlockTestIAMCredentialsURL string
+	// BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS: the <host>:<port> of the cluster API an azure-login
+	// secret's TokenRequest mint is made at, in place of the address in KUBERNETES_SERVICE_HOST
+	// and KUBERNETES_SERVICE_PORT, so a release of such a secret mints at a stand-in cluster
+	// while the broker's own KUBERNETES_SERVICE_HOST stays empty, as a broker outside a cluster
+	// has it. Empty is that address. A value with no host or no port refuses the start. For the
+	// broker's local stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is
+	// no development store, is refused naming it.
+	AirlockTestKubernetesAddress string
+	// BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE: the file of the token an azure-login secret's
+	// TokenRequest mint presents to the cluster's API, in place of the pod's mounted
+	// ServiceAccount token (/var/run/secrets/kubernetes.io/serviceaccount/token), so a release of
+	// such a secret mints at a stand-in cluster as a pod. Read again at each such mint; empty is
+	// the mounted file. For the broker's local stack alone: a production start, one whose store
+	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
+	AirlockTestKubernetesTokenFile string
+	// BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE: a PEM file of the CA an azure-login secret's
+	// TokenRequest mint trusts the cluster's API by, in place of the CA mounted beside the pod's
+	// token (/var/run/secrets/kubernetes.io/serviceaccount/ca.crt), so the mint trusts a stand-in
+	// cluster's certificate. Read again at each such mint; empty is the mounted file. For the
+	// broker's local stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is
+	// no development store, is refused naming it.
+	AirlockTestKubernetesCAFile string
 	// BROKER_AIRLOCK_TEST_DIAL_ALLOW: whitespace-separated <host>:<port> addresses the airlock
 	// proxy may dial although the address they resolve to is one it never dials - a loopback,
 	// cluster, link-local or private address. It is a list rather than a switch for loopback
@@ -934,8 +956,9 @@ type Config struct {
 	// Identity is each identity provider's own settings, loaded by its package
 	// (internal/cipher/identity/boot's Load): BROKER_K8S_OIDC_ISSUER, BROKER_K8S_OIDC_AUDIENCE,
 	// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
-	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS and
-	// BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes provider);
+	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes
+	// provider);
 	// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_VM_SERVICES,
 	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
 	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_SIGNIN_DEVICE_AUDIENCE (the google provider);
@@ -979,14 +1002,18 @@ type Config struct {
 	// seed the hub seals each request to. Each file is read at start and refused unless it holds
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
-	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find or
-	// ossv-find-consumers; webhook-listener is the listener that receives GitHub's webhook, the
-	// one listener whose grant publishes GitHub's lane; jsread is the JetStream reader, whose grant
-	// reads every stream's and consumer's names and infos and no message (natsgrant.JSRead): its
-	// entry takes no machine id and refuses -, and a deployment lists one for each account its
-	// Legion pods run under; stepdown is the leader step-down service, whose grant only publishes
-	// the leader step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
+	// listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown,
+	// ossv-find or ossv-find-consumers; webhook-listener is the listener that receives GitHub's
+	// webhook, the one listener whose grant publishes GitHub's lane; jsread is the JetStream
+	// reader, whose grant reads every stream's and consumer's names and infos and no message
+	// (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment lists one
+	// for each account its Legion pods run under; proof-frontier reads only the Dispatch consumers
+	// for its listed projects (natsgrant.ProofFrontier). List at most one
+	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
+	// -, or empty;
+	// stepdown is the leader step-down service, whose grant only publishes the leader
+	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
@@ -1961,6 +1988,22 @@ func mappedAccountRefusal(cfg *Config) error {
 	return nil
 }
 
+// parseAirlockTestKubernetesAddress reads BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS, the stand-in
+// cluster API's <host>:<port>, trimmed; empty is unset. It refuses a value net.SplitHostPort does
+// not read, and one whose host or port is empty, since the minter's base URL would then name no
+// cluster. The refusal does not quote the value, so a URL with a password pasted there would not
+// print.
+func parseAirlockTestKubernetesAddress(value string) (string, error) {
+	address := strings.TrimSpace(value)
+	if address == "" {
+		return "", nil
+	}
+	if host, port, err := net.SplitHostPort(address); err != nil || host == "" || port == "" {
+		return "", errors.New("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS must be <host>:<port>, with neither empty")
+	}
+	return address, nil
+}
+
 // parseAirlockTestDialAllow reads BROKER_AIRLOCK_TEST_DIAL_ALLOW's whitespace-separated
 // <host>:<port> addresses, in order. It refuses, naming the entry: one that is no host and
 // port, and one whose port is not a number, since an address the proxy compares a CONNECT
@@ -2795,7 +2838,15 @@ func Load(getenv func(string) string) (Config, error) {
 	// minter bases above are: a URL no exchange can be made at fails that release, at the minter.
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
+	// The azure-login minter's stand-in cluster: its address must name a host and a port, which
+	// the minter joins into its base URL, and its two files are read as given, as the minter
+	// stand-ins above are: a file the mint cannot read fails that release, at the minter.
 	var testSwitchErr error
+	if cfg.AirlockTestKubernetesAddress, testSwitchErr = parseAirlockTestKubernetesAddress(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS")); testSwitchErr != nil {
+		return Config{}, testSwitchErr
+	}
+	cfg.AirlockTestKubernetesTokenFile = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE"))
+	cfg.AirlockTestKubernetesCAFile = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE"))
 	if cfg.AirlockTestDialAllow, testSwitchErr = parseAirlockTestDialAllow(getenv("BROKER_AIRLOCK_TEST_DIAL_ALLOW")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}

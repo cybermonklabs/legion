@@ -11,4 +11,5 @@ go_test(
     name = "testtmp_test",
     srcs = ["placement_test.go"],
     embed = [":testtmp"],
+    tags = ["x86_64"],
 )

@@ -70,13 +70,14 @@
     },
     {
       "id": "G6",
-      "reads": "the ledger's pending review, the readers of it before the batch runs and the settlement that holds a transaction's ledger, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
+      "reads": "the ledger's pending review, the readers of it before the batch runs, the settlement that holds a transaction's ledger and the reads ahead of an ask block's write that keep it, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
       "anchors": [
         ["envoy/internal/dispatch/docs/ledger.go", "func (l *Ledger) PendingReview("],
         ["envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"],
         ["envoy/internal/dispatch/docs/ledger.go", "type Ledger struct {"],
         ["envoy/internal/dispatch/docs/ledger.go", "func recordPendingReview("],
         ["envoy/internal/dispatch/docs/settlement.go", "type settlement struct {"],
+        ["envoy/internal/dispatch/docs/ask_roll_window.go", "type blockWriteReads struct {"],
         ["envoy/internal/dispatch/api/write_advice.go", "func newestReviewAsApproval("],
         ["envoy/internal/dispatch/api/write_advice.go", "func supersededBy("]
       ],
@@ -336,11 +337,12 @@
     },
     {
       "id": "G19",
-      "reads": "the document removal's untouched check, which reads whether a review names the document and nothing of the review",
-      "anchors": [["envoy/internal/dispatch/api/artifact_removal.go", "func artifactIsUntouched("]],
+      "reads": "the document removal's untouched check, which read whether a review names the document and nothing of the review",
+      "anchors": [],
       "mode": "go typed",
       "held": [],
-      "later": []
+      "later": [],
+      "removed": "https://github.com/cybermonklabs/legion/pull/6573 deleted the untouched check with the removal it guarded: the delete keeps every row of a document and reads no review"
     },
     {
       "id": "G20",
@@ -490,7 +492,7 @@
     },
     {
       "id": "C2",
-      "reads": "ArtifactSchema, nested in the created, renamed and removed payloads",
+      "reads": "ArtifactSchema, nested in the created, renamed, removed and restored payloads",
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -507,6 +509,10 @@
         [
           "contracts/src/dispatch-api-documents.ts",
           "export const ArtifactRemovedEventPayloadSchema = z"
+        ],
+        [
+          "contracts/src/dispatch-api-documents.ts",
+          "export const ArtifactRestoredEventPayloadSchema = z"
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -843,6 +849,7 @@
     "ArtifactApprovalSchema",
     "ArtifactRemovedEventPayloadSchema",
     "ArtifactRenamedEventPayloadSchema",
+    "ArtifactRestoredEventPayloadSchema",
     "ArtifactReviewEventPayloadSchema",
     "ArtifactSchema",
     "ArtifactVersionEventPayloadSchema",
