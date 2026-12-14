@@ -357,7 +357,7 @@ func TestARequestDeleteNeverRemovesANewerRequest(t *testing.T) {
 
 // A store opened on a handle its caller gives (WithKeyValue) and a writer bound to one
 // (WithWriterKeyValue) make no bucket and read nothing of a connection: over a bucket deleted under
-// the handle neither makes it again, where the listener's own Open, the control, makes it. A handle
+// the handle neither makes it again, and the listener's connection-based Open refuses it. A handle
 // that is not open, or that is of another bucket, is refused. A store on the processor's marked
 // handle writes marked, a record through its write path at the revision each attempt read and a
 // mark of that record through its compare-and-swap (casState), and still writes marked once a
@@ -403,10 +403,16 @@ func TestAStoreOnAGivenHandleMakesNoBucketAndWritesMarkedAfterARewatch(t *testin
 	if _, err := js.StreamInfo("KV_" + bus.CIStateBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("the CI bucket's stream after a store and a writer on a given handle: %v, want %v", err, natsgo.ErrStreamNotFound)
 	}
-	openStore(t, conn)
-	if _, err := js.StreamInfo("KV_" + bus.CIStateBucket); err != nil {
-		t.Fatalf("control: the listener's own Open made no CI bucket: %v", err)
+	if control, err := Open(t.Context(), conn, logger); !errors.Is(err, bus.ErrBucketMissing) {
+		if control != nil {
+			control.StopWatch()
+		}
+		t.Fatalf("control: the listener's own Open returned %v, want %v", err, bus.ErrBucketMissing)
 	}
+	if _, err := js.StreamInfo("KV_" + bus.CIStateBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("control: the CI bucket's stream after the listener's own Open: %v, want %v", err, natsgo.ErrStreamNotFound)
+	}
+	makeCIBucket(t, conn)
 
 	r := &handleRig{conn: conn, reads: js}
 	store, err := Open(t.Context(), nil, logger, WithKeyValue(openedHandle(t, conn, bus.CIStateBucket).MarkedBy(bus.IntakeProcessorMark)))

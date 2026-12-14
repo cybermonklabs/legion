@@ -6,5 +6,9 @@ body: |-
   and run bank-isolated API-observation regressions alongside other tests.
   Provision independent listener test servers before startup, and exclude
   fixture setup from the probe's program-only API observation window.
+  Restricted-grant census fixtures start after administrative provisioning, and gated
+  restarts do not connect through a deliberately closed gate before launching.
+  CI-store handle checks retain the missing-bucket refusal and restore only their fixture.
+  The admin server closes its bound listener even when shutdown precedes Serve registration.
 custom:
   Issue: pr7752

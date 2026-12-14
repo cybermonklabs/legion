@@ -82,9 +82,21 @@ func (s *Server) Open() error {
 	return nil
 }
 
-func (s *Server) Addr() net.Addr                 { return s.listener.Addr() }
-func (s *Server) Errors() <-chan error           { return s.errors }
-func (s *Server) Stop(ctx context.Context) error { return s.http.Shutdown(ctx) }
+func (s *Server) Addr() net.Addr       { return s.listener.Addr() }
+func (s *Server) Errors() <-chan error { return s.errors }
+
+// Stop shuts the HTTP server down gracefully, then closes the listener Open bound: Shutdown closes
+// only listeners whose Serve has registered, and Open's Serve goroutine may not have run yet. The
+// listener a registered Serve already closed answers net.ErrClosed, which is no failure.
+func (s *Server) Stop(ctx context.Context) error {
+	err := s.http.Shutdown(ctx)
+	if s.listener != nil {
+		if closeErr := s.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			err = errors.Join(err, closeErr)
+		}
+	}
+	return err
+}
 
 // Handler makes exactly one upstream request for a listed hook, without following its Link or
 // redirect. GitHub's status, every body byte and every Link value are returned unchanged.

@@ -977,7 +977,7 @@ func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 	t.Run("control: the listener's grant", func(t *testing.T) {
 		t.Parallel()
 		_, uri := startGrantedServer(t, natsgrant.Listener(machineID))
-		listener := startCensusListener(t, asUser(t, uri, "listener"), machineID)
+		listener := startCensusListenerAsIs(t, asUser(t, uri, "listener"), machineID)
 		testwait.Until(t, "the listener to serve every census series", func() ([]string, bool) {
 			body := scrape(t, listener.Port)
 			missing := slices.DeleteFunc(slices.Clone(censusSeriesNames), func(name string) bool { return strings.Contains(body, "# TYPE "+name+" ") })
@@ -1000,7 +1000,7 @@ func TestTheCensusRunsUnderTheListenerGrant(t *testing.T) {
 	t.Parallel()
 	const machineID = "census-under-grant"
 	server, uri := startGrantedServer(t, natsgrant.Listener(machineID))
-	listener := startCensusListener(t, asUser(t, uri, "listener"), machineID)
+	listener := startCensusListenerAsIs(t, asUser(t, uri, "listener"), machineID)
 	wire := newCensusWire(t, asUser(t, uri, "admin"), nil)
 	wire.caughtUp(t)
 	hold := listener.Control.Arm(t, listenertest.BarrierCensusBeforeFetch, listenertest.Selector{})

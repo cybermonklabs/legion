@@ -2274,10 +2274,21 @@ type censusListener struct {
 // startCensusListener starts a listener process of the census build as machineID against the NATS
 // at uri, with its observation control server and env added to its environment, and waits until
 // it holds its binding and its census has read the stream's consumer list once, from when it can
-// count.
+// count. It provisions the server first (provisionListenerServer), since no listener creates a
+// bucket it copies.
 func startCensusListener(t *testing.T, uri, machineID string, env ...string) *censusListener {
 	t.Helper()
-	started := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Observe: true, Env: env})
+	provisionListenerServer(t, uri, env)
+	return startCensusListenerAsIs(t, uri, machineID, env...)
+}
+
+// startCensusListenerAsIs is startCensusListener without the provisioning: the listener starts on
+// the server as the test left it, for a test that provisioned the server as another user
+// (startGrantedServer) because the listener's own grant does not let the harness read the
+// fixture's marker or create a bucket.
+func startCensusListenerAsIs(t *testing.T, uri, machineID string, env ...string) *censusListener {
+	t.Helper()
+	started := listenertest.StartAsIs(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Observe: true, Env: env})
 	listener := &censusListener{Listener: started, machineID: machineID}
 	t.Cleanup(func() {
 		if t.Failed() {
