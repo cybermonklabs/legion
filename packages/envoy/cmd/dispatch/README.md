@@ -2613,6 +2613,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A block keeps its changed version across a respelling: the block index compares a moved block's reading in place, not its bytes (`refs.PlanBlocks`).
   A write that leaves its version owed records the version's block listing in `document_version_listings`, and the block-index reconciliation indexes owed versions in order, one per transaction.
   A build that predates that table records no listing, so for its owed versions the reconciliation carries forward only the rows whose blocks read the same in their places (`refs.CarryRows`), and gives every other block a new version.
+  Nor does such a build record a version's block sums, so the first read of a block of a document that owes such versions parses each of them once and records their sums in `document_version_sums` (migration `20261214151500`), which every later read in any process takes them from; the reconciliation records them for a retired document, which it does not index, and deletes each row once the index holds its version.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
@@ -6050,6 +6051,7 @@ The tick's transaction takes its cursor row first, then those rows, and only the
 The tick's `dispatch: block index` line carries `events=`, the events it read, `marked=`, the documents it marked, `comments=`, the comments it gave their nodes, and `another_build=`, whether a live process of the registry (`server_processes`) registered a commit other than this process's own (`main.buildCommit`, which `docs.Deps.BuildCommit` carries), which decides nothing of what the tick marks (`TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore`) and decides whether it owes the object pass (below).
 The same line carries `same=`, `different=`, `unknown=` and `ambiguous=`: how every block indexing of the process, in a request or in a tick, answered the blocks it compared in place since the line before, so a rollout shows how often the comparison could not read a block.
 It carries `parsed=` too: how many versions those indexings read whole themselves, rather than taking the read the write already made of the version it writes: an upload's read-back, or an agent edit's stored-text check of the text its settlement stores, which the server holds only until that settlement indexes it.
+It carries `sums=`, how many versions of retired documents the tick recorded the block sums of, and `owed_unlisted=`, how many documents owed a block index still hold a version with neither a listing nor recorded sums, which a read of one of their blocks would parse: once it is zero, no read parses a stored version again.
 The migration's two tables are new and hold no row at deploy.
 
 That release also writes an issue, a document, an ask and a message with no node, a file it uploads to an agent's conversation appends no event at all, and its removal of a document states nothing, so the node this build wrote for it stands behind no row.
