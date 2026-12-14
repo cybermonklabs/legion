@@ -20,6 +20,8 @@
 // mailbox, stream identity and attempt-chain acceptance. Each attempt reports its own gap once.
 // Registration markers activate only when their source sequence and native.RegistrationStream of
 // their source identity match the registration pair returned by the service.
+// Session decodes a tail result's restored_through with native.DecodeRestoredThrough; after a
+// stream replacement, markers at or below that boundary cannot activate, nor can any when absent.
 //
 // An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
 // malformed one is a permanent refusal. A higher format blocks later work for that context with

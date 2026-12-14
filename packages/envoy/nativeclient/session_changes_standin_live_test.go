@@ -237,14 +237,14 @@ func (h *headResponder) serve(msg *nats.Msg) {
 				head = h.registration(req.Change, req.Topics, native.TokenAnswer{Scope: req.Scope, ReadOnly: req.ReadOnly, Projects: req.Projects})
 				h.heads[cid] = head
 			}
-			respond(h.t, msg, listenerwire.CatchupRegisterAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupRegisterResult{
+			respond(h.t, msg, listenerwire.CatchupRegisterResult{
 				Commit: *h.commit(head, req.Change), MailboxStreamID: h.r.writer.MailboxIdentity(),
 				AccountedSeq: head.Registration.Watermark.Seq, AccountedAt: head.Registration.Watermark.At,
-			}})
+			})
 		}
 	case listenerwire.CatchupVerbFollow:
 		if req, ok := decoded[listenerwire.CatchupFollowRequest](h.t, msg); ok {
-			ans := listenerwire.CatchupFollowAnswer{RequestID: req.RequestID, Refusal: refusal}
+			var commit *native.ContextCommitAnswer
 			if refusal == nil {
 				topics := followsOf(head.Follows)
 				for _, topic := range req.Topics {
@@ -254,24 +254,40 @@ func (h *headResponder) serve(msg *nats.Msg) {
 				}
 				head = h.changed(head, req.Change, listenerwire.CatchupChangeFollow, topics)
 				h.heads[cid] = head
-				ans.Result = h.commit(head, req.Change)
+				commit = h.commit(head, req.Change)
 			}
-			respond(h.t, msg, ans)
+			respondContext(h.t, msg, req.Change, commit, refusal)
 		}
 	case listenerwire.CatchupVerbRetire:
 		if req, ok := decoded[listenerwire.CatchupRetireRequest](h.t, msg); ok {
-			ans := listenerwire.CatchupRetireAnswer{RequestID: req.RequestID, Refusal: refusal}
+			var commit *native.ContextCommitAnswer
 			if refusal == nil {
 				if head.Status != listenerwire.CatchupStatusRetired {
 					head = h.changed(head, req.Change, listenerwire.CatchupChangeRetirement, followsOf(head.Follows))
 					h.heads[cid] = head
 				}
-				ans.Result = h.commit(head, req.Change)
+				commit = h.commit(head, req.Change)
 			}
-			respond(h.t, msg, ans)
+			respondContext(h.t, msg, req.Change, commit, refusal)
 		}
 	default:
 		h.t.Errorf("the session sent %s, which no case here answers", msg.Subject)
+	}
+}
+
+func respondContext(t *testing.T, msg *nats.Msg, change string, commit *native.ContextCommitAnswer, refusal *listenerwire.CatchupRefusal) {
+	var body []byte
+	var err error
+	if refusal != nil {
+		body, err = native.EncodeContextRefusal(*nativeRefusal(change, refusal))
+	} else {
+		body, err = native.EncodeContextCommitAnswer(*commit)
+	}
+	if err == nil {
+		err = msg.Respond(body)
+	}
+	if err != nil {
+		t.Errorf("answer %s: %v", msg.Subject, err)
 	}
 }
 
@@ -363,13 +379,13 @@ func TestLibsVProtocolARetirementOfALostRetiredHeadRecoversOnlyWhileRunning(t *t
 			held.Release()
 			if ending {
 				report := endedWell(t, testwait.Receive(t, "the session's end", reports))
-				var answer *listenerwire.CatchupRetireAnswer
+				var answer *native.ContextRefusal
 				for _, rt := range report.Retirements {
 					if rt.Context == r.ctx {
-						answer = &rt.Answer
+						answer = rt.Refusal
 					}
 				}
-				if answer == nil || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnknown {
+				if answer == nil || answer.Refused != native.ContextRefusalUnknown {
 					t.Fatalf("the end reported %+v, want the old context's unknown refusal", report.Retirements)
 				}
 				if regs := registrations(t, tap, r.ctx); len(regs) != 0 {

@@ -17,8 +17,9 @@ import (
 // context's reply prefix, <prefix>.<token>, whose token is 128 random bits drawn for that one
 // send. A reply is taken only on the token of a request in flight, only when it decodes as the
 // answer that request expects, and, for a catch-up or role read answer, only when it names the
-// request's id (a receipt answer, its receipt_seq): anything else under the prefix is dropped and
-// counted. The machine then takes one answer per attempt, the first that names it.
+// request's id (a context change's bare answer, its change id; a receipt answer, its
+// receipt_seq): anything else under the prefix is dropped and counted. The machine then takes one
+// answer per attempt, the first that names it.
 //
 // A context has at most one request of each kind in flight, and one role read, one receipt and
 // one lease read for each role mailbox, so each kind holds a slot: a new send in a slot ends the
@@ -32,6 +33,7 @@ type requestKind int
 const (
 	requestTail requestKind = iota
 	requestCatchup
+	requestInherited
 	requestRegister
 	requestDeadLetter
 	requestRetire
@@ -59,6 +61,8 @@ type pendingRequest struct {
 	roleRead  native.RoleCatchupRequest
 	attempt   uint64
 	receipt   native.RoleReceiptRequest
+	change    string
+	staged    *stagedChange
 }
 
 // what names the request in a count's detail: its catch-up verb, "role", "receipt" or "lease".
@@ -93,6 +97,8 @@ func (s *Session) request(c *contextLink, e Effect) {
 		catchup(requestTail, listenerwire.CatchupVerbTail, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendCatchup:
 		catchup(requestCatchup, listenerwire.CatchupVerbCatchup, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+	case SendInherited:
+		catchup(requestInherited, listenerwire.CatchupVerbInherited, e.Request.Request, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendRegistration:
 		catchup(requestRegister, listenerwire.CatchupVerbRegister, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendDeadLetter:
@@ -136,12 +142,19 @@ func (s *Session) request(c *contextLink, e Effect) {
 	default:
 		panic(fmt.Sprintf("nativeclient: %T is no request", e))
 	}
+	if err == nil {
+		body, err = s.prepareChange(c, p, e, body)
+	}
 	if err != nil {
 		s.unsent(c, p, err)
 		return
 	}
 	if c.link == nil {
 		s.unsent(c, p, errNotConnected)
+		return
+	}
+	if p.staged != nil {
+		s.publishRequest(c, p, body)
 		return
 	}
 	token := id.New()
@@ -196,6 +209,25 @@ func (s *Session) reply(c *contextLink, msg *nats.Msg) {
 		}
 		return
 	}
+	if p.change != "" && msg.Header.Get("Nats-Service-Error-Code") == "400" {
+		word := listenerwire.CatchupRefusalCode(msg.Header.Get("Nats-Service-Error"))
+		switch word {
+		case listenerwire.CatchupRefusalBadRequest, "private_subject", listenerwire.CatchupRefusalRestrictedLane:
+			c.endRequest(token, p)
+			var err error = &ServiceRefused{Code: string(word)}
+			if p.slot.kind == requestFollow || p.slot.kind == requestUnfollow {
+				err = &TopicsRefused{Refusal: listenerwire.CatchupRefusal{Code: word}}
+			}
+			s.step(s.contextInput(c, p, nil, nil, nil, err))
+			return
+		}
+	}
+	if handled, err := s.stagedAnswer(c, p, msg.Data); handled || err != nil {
+		if err != nil {
+			s.count(c.id, CountReplyRefused, p.what()+": "+err.Error())
+		}
+		return
+	}
 	in, err := s.answer(c, p, msg.Data)
 	if err != nil {
 		s.count(c.id, CountReplyRefused, p.what()+": "+err.Error())
@@ -221,46 +253,31 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 		if err == nil {
 			err = named(a.RequestID)
 		}
-		// native.DecodeRestoredThrough defines the shared restore-boundary field, but the
-		// service's CatchupTailResult does not carry it yet. With no boundary from the service,
-		// the machine waits rather than guess which markers a restore kept.
-		return TailAnswer{Now: now, Context: c.id, Answer: a}, err
+		var restored *uint64
+		if a.Result != nil {
+			restored = a.Result.RestoredThrough
+		}
+		return TailAnswer{Now: now, Context: c.id, Answer: a, RestoredThrough: restored}, err
 	case requestCatchup:
 		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](data)
 		if err == nil {
 			err = named(a.RequestID)
 		}
 		return CatchupAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestRegister:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterAnswer](data)
+	case requestInherited:
+		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](data)
 		if err == nil {
 			err = named(a.RequestID)
 		}
-		return RegistrationAnswer{Now: now, Context: c.id, Answer: a}, err
+		return InheritedAnswer{Now: now, Context: c.id, Answer: a}, err
+	case requestRegister, requestRetire, requestFollow, requestUnfollow:
+		return s.contextAnswer(c, p, data)
 	case requestDeadLetter:
 		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterAnswer](data)
 		if err == nil {
 			err = named(a.RequestID)
 		}
 		return DeadLetterAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestRetire:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupRetireAnswer](data)
-		if err == nil {
-			err = named(a.RequestID)
-		}
-		return RetirementAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestFollow:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupFollowAnswer](data)
-		if err == nil {
-			err = named(a.RequestID)
-		}
-		return FollowAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestUnfollow:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupUnfollowAnswer](data)
-		if err == nil {
-			err = named(a.RequestID)
-		}
-		return UnfollowAnswer{Now: now, Context: c.id, Answer: a}, err
 	case requestRoleCatchup:
 		a, err := native.DecodeRoleCatchupAnswer(data, p.roleRead)
 		return RoleCatchupAnswer{Now: now, Context: c.id, Answer: a}, err

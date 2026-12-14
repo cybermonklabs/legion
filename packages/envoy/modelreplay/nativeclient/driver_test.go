@@ -370,7 +370,7 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 			at = registration{sid: r.post.sid, tail: len(r.post.items), now: r.post.now}
 		}
 		r.heard[c] = max(r.heard[c], at.now)
-		return []client.Input{client.RegistrationAnswer{Now: now, Context: e.Context, Answer: listenerwire.CatchupRegisterAnswer{
+		return []client.Input{client.RegistrationAnswer{Now: now, Context: e.Context,
 			RequestID: e.Request.RequestID,
 			Result: &listenerwire.CatchupRegisterResult{
 				Commit: native.ContextCommitAnswer{
@@ -379,7 +379,7 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 				},
 				MailboxStreamID: streamName(at.sid), AccountedAt: epochTime(k.accAt),
 			},
-		}}}, nil
+		}}, nil
 	case client.SendCatchup:
 		c := r.byID[e.Context]
 		if r.leaving[c] {

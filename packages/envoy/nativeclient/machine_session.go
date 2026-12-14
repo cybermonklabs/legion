@@ -129,7 +129,7 @@ func (m *Machine) retire(c *contextState, now time.Time) {
 // end reports. A result retires the context; a retry refusal asks again after its interval; a
 // retired or unknown refusal of a running session's retirement checks the tail first; any other
 // refusal, and every refusal at the session's end, is final, and leaves the context registered.
-func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans listenerwire.CatchupRetireAnswer) {
+func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans RetirementAnswer) {
 	rt := c.retiring
 	if rt == nil || rt.id == "" || ans.RequestID != rt.id {
 		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbRetire))
@@ -138,10 +138,12 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans listenerw
 	rt.id = ""
 	m.disarm(c, TimerRetirement)
 	if m.ending {
-		m.report = append(m.report, RetirementReport{Context: c.id, SentAt: rt.sentAt, AnsweredAt: now, Answer: ans})
+		m.report = append(m.report, RetirementReport{Context: c.id, SentAt: rt.sentAt, AnsweredAt: now, Result: ans.Result, Refusal: ans.Refusal, Err: ans.Err})
 	}
-	ref, r := ans.Refusal, ans.Result
+	ref, r := contextRefusal(ans.Refusal), ans.Result
 	switch {
+	case ans.Err != nil:
+		m.count(c, CountRefusal, ans.Err.Error())
 	case ref == nil && r != nil:
 		c.registered = false
 	case ref != nil && retryable(ref.Code):

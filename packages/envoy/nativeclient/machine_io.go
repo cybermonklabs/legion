@@ -66,11 +66,22 @@ type CatchupAnswer struct {
 	Answer  listenerwire.CatchupCatchupAnswer
 }
 
-// RegistrationAnswer is the answer to a SendRegistration request.
-type RegistrationAnswer struct {
+// InheritedAnswer is the answer to a SendInherited request, which comes after the read's last
+// frame.
+type InheritedAnswer struct {
 	Now     time.Time
 	Context string
-	Answer  listenerwire.CatchupRegisterAnswer
+	Answer  listenerwire.CatchupInheritedAnswer
+}
+
+// RegistrationAnswer is the answer to a SendRegistration request.
+type RegistrationAnswer struct {
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *listenerwire.CatchupRegisterResult
+	Refusal   *native.ContextRefusal
+	Err       error
 }
 
 // RequestFailed is a request the driver could not send, or that ended with no answer on the
@@ -152,9 +163,12 @@ type DeadLetterAnswer struct {
 
 // RetirementAnswer is the answer to a SendRetirement request.
 type RetirementAnswer struct {
-	Now     time.Time
-	Context string
-	Answer  listenerwire.CatchupRetireAnswer
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *native.ContextCommitAnswer
+	Refusal   *native.ContextRefusal
+	Err       error
 }
 
 // ChangeTopics is a follow (Verb listenerwire.CatchupVerbFollow) or an unfollow
@@ -171,16 +185,31 @@ type ChangeTopics struct {
 
 // FollowAnswer is the answer to a SendFollow request.
 type FollowAnswer struct {
-	Now     time.Time
-	Context string
-	Answer  listenerwire.CatchupFollowAnswer
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *native.ContextCommitAnswer
+	Refusal   *native.ContextRefusal
+	Err       error
 }
 
 // UnfollowAnswer is the answer to a SendUnfollow request.
 type UnfollowAnswer struct {
-	Now     time.Time
-	Context string
-	Answer  listenerwire.CatchupUnfollowAnswer
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *native.ContextCommitAnswer
+	Refusal   *native.ContextRefusal
+	Err       error
+}
+
+// ContextPartStored refreshes a logical change's answer wait after one staged request completes.
+// RequestID is the machine-local attempt, not a field of the part answer.
+type ContextPartStored struct {
+	Now       time.Time
+	Context   string
+	RequestID string
+	Verb      listenerwire.CatchupVerb
 }
 
 // ChangeScope moves the session from its context From to the new context To, in the order of a
@@ -228,6 +257,7 @@ func (in Disconnected) contextID() string        { return in.Context }
 func (in LiveMessage) contextID() string         { return in.Context }
 func (in TailAnswer) contextID() string          { return in.Context }
 func (in CatchupAnswer) contextID() string       { return in.Context }
+func (in InheritedAnswer) contextID() string     { return in.Context }
 func (in RegistrationAnswer) contextID() string  { return in.Context }
 func (in RequestFailed) contextID() string       { return in.Context }
 func (in HostAnswer) contextID() string          { return in.Context }
@@ -242,6 +272,7 @@ func (in RetirementAnswer) contextID() string    { return in.Context }
 func (in ChangeTopics) contextID() string        { return in.Context }
 func (in FollowAnswer) contextID() string        { return in.Context }
 func (in UnfollowAnswer) contextID() string      { return in.Context }
+func (in ContextPartStored) contextID() string   { return in.Context }
 func (in ChangeScope) contextID() string         { return in.From }
 func (in EndSession) contextID() string          { return "" }
 func (in Suspend) contextID() string             { return "" }
@@ -252,6 +283,7 @@ func (in Disconnected) when() time.Time        { return in.Now }
 func (in LiveMessage) when() time.Time         { return in.Now }
 func (in TailAnswer) when() time.Time          { return in.Now }
 func (in CatchupAnswer) when() time.Time       { return in.Now }
+func (in InheritedAnswer) when() time.Time     { return in.Now }
 func (in RegistrationAnswer) when() time.Time  { return in.Now }
 func (in RequestFailed) when() time.Time       { return in.Now }
 func (in HostAnswer) when() time.Time          { return in.Now }
@@ -266,6 +298,7 @@ func (in RetirementAnswer) when() time.Time    { return in.Now }
 func (in ChangeTopics) when() time.Time        { return in.Now }
 func (in FollowAnswer) when() time.Time        { return in.Now }
 func (in UnfollowAnswer) when() time.Time      { return in.Now }
+func (in ContextPartStored) when() time.Time   { return in.Now }
 func (in ChangeScope) when() time.Time         { return in.Now }
 func (in EndSession) when() time.Time          { return in.Now }
 func (in Suspend) when() time.Time             { return in.Now }
@@ -299,6 +332,15 @@ type SendTail struct {
 type SendCatchup struct {
 	Context string
 	Request listenerwire.CatchupCatchupRequest
+}
+
+// SendInherited sends an inherited read of the predecessors' mail,
+// envoy.catchup.v1.inherited.session.<sid>.<ctx>: its request id, the progress made since the last
+// report an answer took, and the predecessor it goes on from. Its frames come on the context's live
+// subject, and its answer as InheritedAnswer.
+type SendInherited struct {
+	Context string
+	Request listenerwire.CatchupInheritedRequest
 }
 
 // SendRoleCatchup sends an ordered read of one held role mailbox,
@@ -392,7 +434,9 @@ type RetirementReport struct {
 	Context    string
 	SentAt     time.Time
 	AnsweredAt time.Time
-	Answer     listenerwire.CatchupRetireAnswer
+	Result     *native.ContextCommitAnswer
+	Refusal    *native.ContextRefusal
+	Err        error
 }
 
 // Close closes a connection: with Context "", the session's, at its end after the EndReport or at
@@ -459,6 +503,7 @@ type Count struct {
 
 func (SendTail) effect()         {}
 func (SendCatchup) effect()      {}
+func (SendInherited) effect()    {}
 func (SendRoleCatchup) effect()  {}
 func (SendRegistration) effect() {}
 func (SendDeadLetter) effect()   {}
@@ -646,6 +691,9 @@ const (
 	TimerRetirement TimerKind = "retirement"
 	// TimerChange is the deadline or retry of a context's first pending follow or unfollow.
 	TimerChange TimerKind = "change"
+	// TimerInherited is the deadline of an inherited read's answer (Periods.CatchupAnswer), or the
+	// retry of a refused or failed one.
+	TimerInherited TimerKind = "inherited"
 )
 
 // Timer is one timer of one context, and of one of its role mailboxes when Mailbox names it.

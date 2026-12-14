@@ -120,6 +120,9 @@ func (m *Machine) deadLetterAnswer(c *contextState, now time.Time, ans listenerw
 	switch {
 	case ref == nil && r != nil:
 		c.item = nil
+		if m.passInherited(c, it.frame) {
+			return
+		}
 		m.pass(c, it.frame)
 		m.queueWrite(c, native.OutcomeRefused)
 	default:

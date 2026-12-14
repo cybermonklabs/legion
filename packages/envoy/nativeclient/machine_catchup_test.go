@@ -217,12 +217,12 @@ func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 			}
 			none[nativeclient.WritePosition](t, r.host(g.Ticket, nativeclient.HostApplied))
 
-			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 				RequestID: reg.Request.RequestID,
 				Result: &listenerwire.CatchupRegisterResult{
 					Commit: commitOf(reg.Request, 12, 30, r.now), MailboxStreamID: streamA, AccountedSeq: 30, AccountedAt: r.now,
 				},
-			}})
+			})
 			w := one[nativeclient.WritePosition](t, effects)
 			want := *positionAt(r.ctx, 30, 30)
 			want.RegistrationSeq, want.ReadSeq, want.AccountedAt, want.Outcome = 12, 0, r.now, native.OutcomeRegistered
@@ -405,12 +405,12 @@ func TestAMissingPositionRegistersBeforeReadingEvenWhenActivationWasKnown(t *tes
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.WritePosition](t, effects)
 
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 		RequestID: reg.RequestID,
 		Result: &listenerwire.CatchupRegisterResult{
 			Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA, AccountedSeq: 2, AccountedAt: r.now,
 		},
-	}})
+	})
 	none[nativeclient.SendCatchup](t, effects)
 	none[nativeclient.Deliver](t, effects)
 	w := one[nativeclient.WritePosition](t, effects)
@@ -470,9 +470,9 @@ func TestARegistrationKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
 	}
 	refused := func(req listenerwire.CatchupRegisterRequest, code listenerwire.CatchupRefusalCode, wait uint64) []nativeclient.Effect {
 		t.Helper()
-		return r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
-			RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: code, RetryAfterMs: &wait},
-		}})
+		return r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
+			RequestID: req.RequestID, Refusal: &native.ContextRefusal{Change: req.Change, Refused: string(code), RetryAfterMs: wait},
+		})
 	}
 
 	effects = refused(first, listenerwire.CatchupRefusalTransferPending, 5000)
@@ -497,13 +497,13 @@ func TestARegistrationKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
 	req = retried("a reconnect", reconnect)
 
 	stale := &listenerwire.CatchupRegisterResult{Commit: commitOf(first, 9, 4, r.now), MailboxStreamID: streamA}
-	wantCounts(t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+	wantCounts(t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 		RequestID: first.RequestID, Result: stale,
-	}}), nativeclient.CountStaleAnswer)
+	}), nativeclient.CountStaleAnswer)
 	r.tailOK(one[nativeclient.SendTail](t, reconnect).Request.RequestID, streamA, 4)
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 		RequestID: req.RequestID, Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(req, 9, 4, r.now), MailboxStreamID: streamA},
-	}})
+	})
 	read := one[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))
 	effects = r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
 		RequestID: read.Request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
@@ -585,10 +585,10 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 			commit := commitOf(reg, tc.registration, 40, r.now)
 			commit.RegistrationStream = tc.stream
 			accountedAt := r.now.Add(-30 * time.Second)
-			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 				RequestID: reg.RequestID,
 				Result:    &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: streamA, AccountedSeq: 35, AccountedAt: accountedAt},
-			}})
+			})
 			// The position the context held: registration 5 of registrationStream, read_seq 40 and
 			// the watermark 40 at t0.
 			want := *positionAt(r.ctx, 40, 40)
@@ -628,10 +628,10 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 	reg := one[nativeclient.SendRegistration](t, effects).Request
 	r.tailOK(one[nativeclient.SendTail](t, effects).Request.RequestID, streamA, 25)
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 		RequestID: reg.RequestID,
 		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 9, 20, r.now), MailboxStreamID: streamA},
-	}})
+	})
 	none[nativeclient.SendCatchup](t, effects)
 	w := one[nativeclient.WritePosition](t, effects)
 	want := native.NativePosition{MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, RegistrationStream: registrationStream, Outcome: native.OutcomeRegistered}
@@ -708,12 +708,12 @@ func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *tes
 			effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 			reg := one[nativeclient.SendRegistration](t, effects).Request
 			early := one[nativeclient.SendTail](t, effects).Request.RequestID
-			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 				RequestID: reg.RequestID,
 				Result: &listenerwire.CatchupRegisterResult{
 					Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA, AccountedSeq: 2, AccountedAt: r.now,
 				},
-			}})
+			})
 			none[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))
 
 			effects = r.gone(r.ctx, early, code)
@@ -742,10 +742,10 @@ func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *tes
 		effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 		reg := one[nativeclient.SendRegistration](t, effects).Request
 		early := one[nativeclient.SendTail](t, effects).Request.RequestID
-		effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+		effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 			RequestID: reg.RequestID,
 			Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA},
-		}})
+		})
 		r.written(one[nativeclient.WritePosition](t, effects).Write)
 		again := one[nativeclient.SendTail](t, r.gone(r.ctx, early, listenerwire.CatchupRefusalUnknown)).Request.RequestID
 		effects = r.gone(r.ctx, again, listenerwire.CatchupRefusalUnknown)
@@ -763,10 +763,10 @@ func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *tes
 		effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 		reg := one[nativeclient.SendRegistration](t, effects).Request
 		early := one[nativeclient.SendTail](t, effects).Request.RequestID
-		effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+		effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 			RequestID: reg.RequestID,
 			Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA},
-		}})
+		})
 		r.written(one[nativeclient.WritePosition](t, effects).Write)
 		one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
 		effects = r.gone(r.ctx, early, listenerwire.CatchupRefusalUnknown)

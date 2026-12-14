@@ -4,6 +4,7 @@ package nativeclient_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -617,16 +618,15 @@ func TestEndSessionRetiresTheContextAndReportsEachAnswer(t *testing.T) {
 		if err != nil {
 			return
 		}
-		answer := listenerwire.CatchupRetireAnswer{RequestID: req.RequestID, Result: &native.ContextCommitAnswer{
+		answer := native.ContextCommitAnswer{
 			Change: req.Change, Seq: 7, RegistrationSeq: r.registration, RegistrationStream: stream,
 			Watermark: native.ContextWatermark{At: time.Now()},
-		}}
+		}
+		data, _ := native.EncodeContextCommitAnswer(answer)
 		if len(requests.all()) == 0 {
-			retry := uint64(listenerwire.CatchupUnavailableRetryAfterMs)
-			answer = listenerwire.CatchupRetireAnswer{RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}
+			data, _ = native.EncodeContextRefusal(native.ContextRefusal{Change: req.Change, Refused: native.ContextRefusalUnavailable, RetryAfterMs: listenerwire.CatchupUnavailableRetryAfterMs})
 		}
 		requests.add(req)
-		data, _ := listenerwire.EncodeCatchup(answer)
 		_ = msg.Respond(data)
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in: %v", err)
@@ -651,7 +651,7 @@ func TestEndSessionRetiresTheContextAndReportsEachAnswer(t *testing.T) {
 		return n, n >= 2
 	})
 	reports := endedWell(t, testwait.Receive(t, "the session's end", done)).Retirements
-	if len(reports) != 2 || reports[0].Answer.Refusal == nil || reports[0].Answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || reports[1].Answer.Result == nil || reports[1].SentAt.Before(reports[0].AnsweredAt) {
+	if len(reports) != 2 || reports[0].Refusal == nil || reports[0].Refusal.Refused != native.ContextRefusalUnavailable || reports[1].Result == nil || reports[1].SentAt.Before(reports[0].AnsweredAt) {
 		t.Fatalf("the end reported %+v, want the unavailable answer, then the retry's result", reports)
 	}
 	if all := requests.all(); all[0].Change != all[1].Change || all[0].RequestID == all[1].RequestID {
@@ -820,13 +820,13 @@ func TestLibsVSendDialTheEndRetiresThreeContextsAtOnce(t *testing.T) {
 	r.moveTo(s, "DOCS", "INFRA")
 	r.moveTo(s, "DOCS")
 	report := endedWell(t, testwait.Receive(t, "the session's end", endOf(t, s)))
-	reported := map[string]listenerwire.CatchupRetireAnswer{}
+	reported := map[string]nativeclient.RetirementReport{}
 	var firstAnswer time.Time
 	for _, rt := range report.Retirements {
 		if _, twice := reported[rt.Context]; twice {
 			t.Fatalf("the end reported context %s's retirement twice: %+v", rt.Context, report.Retirements)
 		}
-		reported[rt.Context] = rt.Answer
+		reported[rt.Context] = rt
 		if firstAnswer.IsZero() || rt.AnsweredAt.Before(firstAnswer) {
 			firstAnswer = rt.AnsweredAt
 		}
@@ -835,7 +835,7 @@ func TestLibsVSendDialTheEndRetiresThreeContextsAtOnce(t *testing.T) {
 		t.Fatalf("the end reported %+v, want one answer of each of %q, the registered context's a result", report.Retirements, contexts)
 	}
 	for _, ctx := range contexts[1:] {
-		if a := reported[ctx]; a.Refusal == nil || a.Refusal.Code != listenerwire.CatchupRefusalUnknown {
+		if a := reported[ctx]; a.Refusal == nil || a.Refusal.Refused != native.ContextRefusalUnknown {
 			t.Fatalf("context %s, never registered, answered %+v, want the service's unknown", ctx, a)
 		}
 	}
@@ -905,15 +905,15 @@ func TestLibsVSendDialAFailedRetirementLeavesItsContextRegisteredAndTheEndCloses
 		}
 	})
 	report := endedWell(t, ended)
-	answers := map[string]listenerwire.CatchupRetireAnswer{}
+	answers := map[string]nativeclient.RetirementReport{}
 	for _, rt := range report.Retirements {
 		if _, twice := answers[rt.Context]; twice {
 			t.Fatalf("the end reported context %s's retirement twice: %+v", rt.Context, report.Retirements)
 		}
-		answers[rt.Context] = rt.Answer
+		answers[rt.Context] = rt
 	}
-	if failed := answers[r.ctx]; len(answers) != 2 || answers[moved].Result == nil || failed.RequestID != request.RequestID ||
-		failed.Refusal == nil || failed.Refusal.Code != listenerwire.CatchupRefusalBadRequest {
+	var failed *nativeclient.ServiceRefused
+	if len(answers) != 2 || answers[moved].Result == nil || !errors.As(answers[r.ctx].Err, &failed) || failed.Code != string(listenerwire.CatchupRefusalBadRequest) {
 		t.Fatalf("the end reported %+v, want the first context's bad_request of request %s and the moved-to context's result", report.Retirements, request.RequestID)
 	}
 	// EndSession returns once the session has closed, after every count it made.
@@ -1107,9 +1107,9 @@ func endWithAPendingReconnect(t *testing.T) {
 		reported[rt.Context] = rt
 	}
 	unknown := func(rt nativeclient.RetirementReport) bool {
-		return rt.Answer.Refusal != nil && rt.Answer.Refusal.Code == listenerwire.CatchupRefusalUnknown
+		return rt.Refusal != nil && rt.Refusal.Refused == native.ContextRefusalUnknown
 	}
-	if len(reported) != 3 || reported[a].Answer.Result == nil || !unknown(reported[b]) || !unknown(reported[c]) {
+	if len(reported) != 3 || reported[a].Result == nil || !unknown(reported[b]) || !unknown(reported[c]) {
 		t.Fatalf("the end reported %+v, want a's result and b's and c's unknown", report.Retirements)
 	}
 	if !reported[b].AnsweredAt.Before(reported[a].AnsweredAt) {

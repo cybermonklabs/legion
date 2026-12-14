@@ -94,6 +94,101 @@ func TestAReplyIsTakenOnlyOnItsRequestsTokenAsTheAnswerItExpects(t *testing.T) {
 	}
 }
 
+func TestSessionTailRestoreBoundaryControlsMarkerActivation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, through string
+		first, final  uint64
+		refused       bool
+	}{
+		{name: "kept marker at boundary", through: "2", final: 3},
+		{name: "refused tail then new identity", through: "2", final: 3, refused: true},
+		{name: "present zero", through: "0", first: 2, final: 2},
+		{name: "absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 7, 7), nil)
+			tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+			if tc.refused {
+				wait := uint64(1000)
+				answerOn(r, tail, listenerwire.CatchupTailAnswer{
+					RequestID: r.tailRequest(tail),
+					Refusal:   &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait},
+				}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+				r.clock.AwaitArmedAt(t, "the refused tail's retry", t0.Add(time.Second))
+				view, err := r.s.View(testwait.Context(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if view.Held != "" || view.MailboxStreamID != streamA || view.MailboxSeq != 7 || len(r.host.calls.all()) != 0 {
+					t.Fatalf("refused tail changed identity, position or host effects: view %+v, host %+v", view, r.host.calls.all())
+				}
+				r.clock.Advance(time.Second)
+				tail = r.requestOf(listenerwire.CatchupVerbTail, 2)
+			}
+			r.inject(&nats.Msg{Subject: tail.msg.Reply, Data: restoredTailJSON(r.tailRequest(tail), tc.through)})
+			read := r.catchupRequest(r.requestOf(listenerwire.CatchupVerbCatchup, 1))
+			if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != streamB {
+				t.Fatalf("restore read %+v, want read_seq 0 under %s", read, streamB)
+			}
+			for _, step := range []struct {
+				seq, last, point uint64
+			}{{2, 0, tc.first}, {3, 2, tc.final}} {
+				r.frame(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, step.seq, streamB, read.RequestID, step.last, nil))
+				testwait.Until(t, "the registration marker passed", func() (nativeclient.ContextView, bool) {
+					v, err := r.s.View(testwait.Context(t))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return v, v.ReadSeq >= step.seq
+				})
+				point, known := nativeclient.SessionActivationPoint(r.s, r.ctx)
+				if known != (step.point != 0) || point != step.point {
+					t.Fatalf("restored_through %q after marker %d: activation (%d,%t), want (%d,%t)", tc.through, step.seq, point, known, step.point, step.point != 0)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionTailRestoreRefusesMalformedBoundaryWithoutConsumingTheRequest(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"4", "-1", "1.5", "null"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 7, 7), nil)
+			tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+			r.inject(&nats.Msg{Subject: tail.msg.Reply, Data: restoredTailJSON(r.tailRequest(tail), raw)})
+			r.answerTail(tail, 7)
+			read := r.catchupRequest(r.requestOf(listenerwire.CatchupVerbCatchup, 1))
+			if read.MailboxSeq == nil || *read.MailboxSeq != 7 || read.ReadSeq != nil {
+				t.Fatalf("restored_through %s above tail 3 or not a whole number was accepted: read %+v, want the corrected answer's mailbox_seq 7", raw, read)
+			}
+			var refused []nativeclient.Count
+			for _, c := range r.counts.all() {
+				if c.Reason == nativeclient.CountReplyRefused {
+					refused = append(refused, c)
+				}
+			}
+			if len(refused) != 1 || !strings.Contains(refused[0].Detail, native.RestoredThroughField) {
+				t.Fatalf("restored_through %s: refused replies %+v, want one naming the boundary", raw, refused)
+			}
+			if calls := r.host.calls.all(); len(calls) != 0 {
+				t.Fatalf("refused boundary reached the host: %+v", calls)
+			}
+		})
+	}
+}
+
+func restoredTailJSON(request, through string) []byte {
+	field := ""
+	if through != "" {
+		field = `,"restored_through":` + through
+	}
+	return fmt.Appendf(nil, `{"request_id":%q,"result":{"mailbox_stream_id":%q,"tail_seq":3,"tail_at":"2026-12-01T12:00:00Z","predecessor_mail":false%s}}`, request, streamB, field)
+}
+
 // The agent-stream control subject takes a message with no reply subject only as the exact watch
 // control, and a replay, history or interrupt request only with a reply subject; the host's
 // answer to a request goes to its reply subject. Catches: a session that takes any message on its
@@ -304,20 +399,20 @@ func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	ended := endOf(t, r.s)
 	first := r.requestOf(listenerwire.CatchupVerbRetire, 1)
 	retry := uint64(1000)
-	answerOn(r, first, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(first).RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	answerOn(r, first, native.ContextRefusal{Change: r.retireRequest(first).Change, Refused: native.ContextRefusalUnavailable, RetryAfterMs: retry}, native.EncodeContextRefusal)
 	r.clock.AwaitArmedAt(t, "the retirement's retry", t0.Add(time.Second))
 	r.clock.Advance(time.Second)
 	second := r.requestOf(listenerwire.CatchupVerbRetire, 2)
 	if a, b := r.retireRequest(first), r.retireRequest(second); a.Change != b.Change || a.RequestID == b.RequestID {
 		t.Fatalf("the retirement went as %+v, then as %+v; want its change id again under a new request id", a, b)
 	}
-	answerOn(r, second, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(second).RequestID, Result: retiredBy(r.retireRequest(second))}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	answerOn(r, second, *retiredBy(r.retireRequest(second)), native.EncodeContextCommitAnswer)
 	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil {
 		t.Fatalf("EndSession: %v", got.err)
 	}
 	reports := got.report.Retirements
-	if len(reports) != 2 || reports[0].Answer.Refusal == nil || reports[1].Answer.Result == nil ||
+	if len(reports) != 2 || reports[0].Refusal == nil || reports[1].Result == nil ||
 		!reports[0].SentAt.Equal(t0) || !reports[1].SentAt.Equal(t0.Add(time.Second)) || !reports[1].AnsweredAt.Equal(t0.Add(time.Second)) {
 		t.Fatalf("the end reported %+v, want the unavailable answer to the retirement sent at t0, then the result of the one sent a second later", reports)
 	}
@@ -390,10 +485,8 @@ func TestARegistrationKeepsItsChangeIDAndItsCommitAnswerIsTheFirstWrite(t *testi
 	}
 	accountedAt := t0.Add(-time.Minute)
 	answered := func(p published) {
-		answerOn(r, p, listenerwire.CatchupRegisterAnswer{
-			RequestID: r.registerRequest(p).RequestID,
-			Result:    &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: streamA, AccountedSeq: 18, AccountedAt: accountedAt},
-		}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterAnswer])
+		answerOn(r, p, listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: streamA, AccountedSeq: 18, AccountedAt: accountedAt},
+			listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
 	}
 	answered(first)
 	r.countOf(nativeclient.CountReplyUnmatched, 1)
@@ -426,16 +519,13 @@ func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing
 		t.Fatalf("the host was first shown %+v, want the context_unknown gap", r.hostCall(1))
 	}
 	accountedAt := t0.Add(30 * time.Second)
-	answerOn(r, reg, listenerwire.CatchupRegisterAnswer{
-		RequestID: r.registerRequest(reg).RequestID,
-		Result: &listenerwire.CatchupRegisterResult{
-			Commit: native.ContextCommitAnswer{
-				Change: r.registerRequest(reg).Change, Seq: registrationSeq, RegistrationSeq: registrationSeq, RegistrationStream: restoredStream,
-				Watermark: native.ContextWatermark{Seq: 40, At: t0},
-			},
-			MailboxStreamID: streamA, AccountedSeq: 35, AccountedAt: accountedAt,
+	answerOn(r, reg, listenerwire.CatchupRegisterResult{
+		Commit: native.ContextCommitAnswer{
+			Change: r.registerRequest(reg).Change, Seq: registrationSeq, RegistrationSeq: registrationSeq, RegistrationStream: restoredStream,
+			Watermark: native.ContextWatermark{Seq: 40, At: t0},
 		},
-	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterAnswer])
+		MailboxStreamID: streamA, AccountedSeq: 35, AccountedAt: accountedAt,
+	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
 	want := *start
 	want.RegistrationStream, want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = restoredStream, 0, 35, accountedAt, native.OutcomeRegistered
 	// The start's confirmation is the first store, the registration's write the second.
@@ -864,7 +954,7 @@ func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetiremen
 		t.Fatal("the old context's retirement did not go on the connection its reconnect dialled")
 	}
 	for _, p := range []published{first, oldRetire} {
-		answerOn(r, p, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(p).RequestID, Result: retiredBy(r.retireRequest(p))}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+		answerOn(r, p, *retiredBy(r.retireRequest(p)), native.EncodeContextCommitAnswer)
 	}
 	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil || len(got.report.Retirements) != 2 {
