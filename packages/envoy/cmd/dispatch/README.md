@@ -6622,9 +6622,9 @@ An ordered scan of `search_items_bm25` for candidate scores stays out of the rea
 the index's scores are the float4 scores described above, so they can order candidates apart from their texts.
 The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, and the title list scores names from their text too.
-The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `ReadBM25`, `beginSearchScan`):
+The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
-The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`beginSearchRead`, `ReadBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
+The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`beginSearchRead`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list of a question that ranks by a word holds only items whose vector holds one of its words.
 The same settings set `default_text_search_config` to `english`, the configuration pg_textsearch requires of a Boolean scan of its indexes, which parses the left side of `@@` with that setting.
 Every server Dispatch runs on must set `pg_textsearch.compress_segments` off (production's Cloud SQL as a database flag, test servers on their command line) until Dispatch requires `pg_textsearch` 1.6.0:
@@ -6642,68 +6642,21 @@ on a copy of production's shape, 701,617 items, `the -spec` read 1,420 items and
 A search of the present answers and counts no comment or message a delete has marked:
 its keyword arms join only a post whose own row has no `deleted_at`, and its count and the newest items a question of conditions alone lists read that `deleted_at` by the post's primary key for each row they take (`searchBM25PostStands`), as a search at a past time leaves deleted posts out, since the worker rewrites a deleted post's row from the cleared body only a tick after the delete commits and the cleared row's empty vector still meets a question of conditions alone (`the -ferry`).
 
-Meaning search has a current embedder and an optional next embedder.
-`DISPATCH_EMBEDDER` selects the current embedder's place: AWS Bedrock (`bedrock`, the default) or Azure AI Foundry (`azure`).
-Bedrock calls Cohere Embed v4 through `us.cohere.embed-v4:0`, with the AWS SDK's region and credentials.
-Azure calls the model served by `DISPATCH_AZURE_EMBED_DEPLOYMENT`, whose default deployment name is `embed-v-4-0`.
-Its `DISPATCH_AZURE_EMBED_*` settings name the endpoint, deployment and tokens-per-minute quota.
-It authenticates with the deployment's API key or the shared keyless Azure sign-in through Microsoft Entra.
-`DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT` can send queries to another deployment of the same endpoint.
-That query model must share the passage model's vector space, since both use the passage deployment's identity.
-
-`DISPATCH_EMBED_SIZE`, `DISPATCH_EMBED_TEXT_VERSION` and `DISPATCH_EMBED_FLOOR` configure the current set's vector width, text version and similarity floor.
-Their defaults remain 1,536, text version 1 and 0.25.
-The storage bound is 1 to 2,000 dimensions, but the model must support the requested width.
-Bedrock accepts only 256, 512, 1,024 or 1,536, and refuses another width at startup.
-Azure's supported widths depend on its deployment, and the client refuses an answer of a different width.
-The floor is a number from 0 to 1, applied to the set that search reads.
-
-`DISPATCH_NEXT_EMBEDDER=azure` configures a next embedder beside the current one.
-Its endpoint, passage deployment and quota are required: `DISPATCH_NEXT_AZURE_EMBED_ENDPOINT`, `DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT` and `DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE`.
-It shares the current embedder's Azure credential settings, even when the current embedder is on Bedrock.
-`DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT` optionally names its query deployment.
-`DISPATCH_NEXT_EMBED_SIZE`, `DISPATCH_NEXT_EMBED_TEXT_VERSION` and `DISPATCH_NEXT_EMBED_FLOOR` configure its set, with the same defaults as the current set.
-Without `DISPATCH_NEXT_EMBEDDER`, the other `DISPATCH_NEXT_*` settings are refused.
-Search and the related-item check read the current set until the next set passes the move conditions below.
-
-Bedrock with no AWS region logs `dispatch: meaning search unavailable` and leaves meaning search off.
-Then, and whenever the query's embedding fails, a search answers by keyword alone with `degraded: embedder_unavailable`.
+Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
+AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).
+Bedrock with no AWS region logs `dispatch: meaning search
+unavailable` and leaves meaning search off;
+then, and whenever the query's embedding fails, a search answers by keyword alone with `degraded: embedder_unavailable`.
 A local harness embeds without a model service:
 `DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
-Each vector set has an embedder identity, a text version and a fixed vector width.
-The legacy `embeddings` table records each vector's identity in `model`, while `embedding_set_rows` takes its identity from `embedding_sets`.
-The identity is `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure.
-Search compares a query only with the set of that identity and text version, at that set's width and floor.
-An existing live set of the same identity and text version must keep its stored width.
-
-At text version 1, an issue's embedding text joins its title with its latest primary document version.
-It uses the title alone when that document's markdown is empty or only white space.
-At text version 2, the text starts with `<key>: <title>`, then a blank line and the start of that document's markdown.
-`embedding_issue_spec_runes()` defines that start's length, currently 30,000 Unicode characters.
-The measurement helper `embedding_issue_text_at(key, title, spec, spec_runes)` accepts an explicit length.
-These text builders do not change the title and whole spec the answerer reads for an issue hit.
+Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
+An issue's embedding text joins its title with its latest primary document version, or uses its title alone while the document is blank.
 The [store documentation](../../internal/dispatch/store/README.md) and [embedding queue package](../../internal/dispatch/embedqueue/) define enqueueing.
 Other embedded content uses windows of its blocks.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
 A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within a window budget (**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows**, above).
-A window holds at most 1,200 characters of block text, and a heading starts a new one.
-Its context precedes the blocks, so a passage at the end of a long document carries a vector of its own.
-At text version 1, that context is the document's name and nearest heading, the issue's title for a comment or message, or the question for an ask's part.
-Text version 2 adds owner context:
-
-- An issue-owned document carries its issue's key and title, then the document's name and nearest heading.
-
-- A comment or message on an issue carries the issue's key and title.
-
-- An ask's part on an issue carries the issue's key and title, then its question.
-
-- An ask's part on a project document carries the project's key and document's name, then its question.
-
-- A comment on a project document carries the document's name.
-  A direct message has no owner context.
-
-The text version changes the context, not the window's id or the blocks it covers (`itemblocks.PassageContext`, `itemblocks.Windows`).
+A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 A new spec version schedules embedding work again.
 This lets meaning search and the related-item check below find an issue with a terse title by what its spec says.
@@ -6712,25 +6665,14 @@ The [embedding queue package](../../internal/dispatch/embedqueue/) defines repai
 Only the block index decides which windows exist.
 A repair that invented a window could embed text no reader can reach.
 A server with no embedder runs no pass.
-In the legacy `embeddings` table, identity repair requires a successful embedding before it drops another identity's vectors or re-admits its dead rows.
-It uses a successful call from this process's queue, or embeds a short fixed canary when those rows exist and no call has succeeded.
-Until then, it leaves those vectors and dead rows unchanged and logs one WARN with the identity, error and counts.
-A misnamed Azure deployment, refused credential or throttled canary therefore drops nothing.
-A pass with no such rows makes no canary call.
-Identity repair continues while the process runs, but only for the legacy table.
-Each set in `embedding_set_rows` fixes its identity and has no identity-replacement step.
+Before repair drops another identity's vectors or re-admits its dead rows, the configured embedder must answer successfully:
+an embedding this process's queue made has succeeded, or, when none has yet and such rows exist, the pass embeds a short fixed canary text and it succeeds.
+Until then the pass leaves those vectors and dead rows as they are and logs one WARN naming the identity, the canary's error and how many of each it left, so a misnamed Azure deployment (which answers `404 DeploymentNotFound`) or a refused credential drops nothing, and a throttled canary waits too;
+a pass with no such rows calls the embedder not at all.
+Repair continues to check for identity changes while the process runs.
 The [embedding queue package](../../internal/dispatch/embedqueue/) defines the retry schedule and how repairs coordinate with live writes and other processes.
-`GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` report embedding freshness, failures and the oldest wait for work.
-Their top-level `identity`, `place`, `model`, `total` and `kinds` describe the configured current set, even after search moves to the next set.
-`not_indexed` distinguishes kinds that search does not index from covered kinds with nothing left to embed.
-With a next embedder configured, `next` reports its `identity`, `place`, `model`, `text_version`, `size`, `filled`, `total` and `kinds`.
-`filled` requires a recorded fill and valid indexes.
-The fill records marked owners, completed windows, a row for every issue and folded counts.
-It does not mean that every row has a vector.
-The fill record stays, but `filled` becomes false while a required index is missing or invalid.
-After a move, `last_move` reports the newest move's `moved_at`, `from`, `to`, `to_lacking`, `to_failed` and `from_failed`.
-Each of `from` and `to` names the set's identity and text version.
-The three counts are the next set's lacking and failed items and the current set's failed items when the move was recorded.
+The search coverage report describes embedding freshness, failures and the oldest wait for work.
+It distinguishes kinds that search does not index from covered kinds with nothing left to embed.
 The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
 This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
 The coverage report includes a session count from `route_roster`.
@@ -6750,55 +6692,26 @@ A report failure alone does not repeat completed repair work.
 The [embedding queue package](../../internal/dispatch/embedqueue/) defines repair reporting.
 The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
 
-One embedder identity is active at a time **in the legacy `embeddings` table**.
-Its coordinator is the one row of `embedder_active` (migration `20261101030538_embedder_active`, `internal/dispatch/embedqueue/active.go`).
-Each process registers its current embedder's identity as `server_processes.embedder_identity`.
-That identity stays active while any live process carries it.
-Otherwise, the earliest-started live process with an identity supplies the successor.
-With no such process, the process checking supplies its own identity, as the first process does when no active row exists.
-Only processes of that active identity run the legacy table's embedding queue and identity repair.
-A process with another identity can still embed queries, but finds only stored vectors of its own identity.
-
-Each process also registers its current and optional next set in `server_processes.vector_set_ids`.
-Its queues start after that registration, one per configured set.
-Every process configured for a set in `embedding_set_rows` can fill it, independently of the legacy table's active identity.
-Search and the related-item check each take one snapshot of the set, query embedder and floor before embedding the query.
-A move during the request does not mix the two sets.
-Committed moves notify the other processes, and the counts loop also reloads their search state after each fold.
+One embedder identity is active at a time, the one row of `embedder_active` (migration `20261101030538_embedder_active`, `internal/dispatch/embedqueue/active.go`).
+Each process registers its embedder's identity in `server_processes` (`embedder_identity`), and the active identity stays active while any live process carries it, so a restart or a roll of the processes that carry it keeps it.
+When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
+with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
+A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders agree on one identity.
+When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
+Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
+A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
+Background embedding and identity repair act only for the active embedder identity.
+A process with another identity defers that background work, but still embeds search queries with its own identity.
+It finds only vectors of that identity, so it can answer by keyword alone without degradation or an error.
+Its coverage report also uses its own identity.
+The [embedding queue package](../../internal/dispatch/embedqueue/) defines identity handover.
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
 
-To change the model, vector width or text version without searching an incomplete replacement, configure a next embedder beside the current one.
-A build that does not write `embedding_set_rows` can hold the block-index lease and leave that next set incomplete.
-Dispatch fills the next set and builds its indexes while search continues to read the current set.
-After each counts fold, it moves search only when:
-
-- Both sets remain live, and the next set has a recorded fill.
-
-- Every required index of the next set is valid, and no owner is owed its windows in that set.
-
-- No kind in the next set has a lacking item.
-
-- The next set has at least as many items of each kind as the current set.
-
-- The next set has no more failed items in total than the current set.
-
-- The next set holds a row with the same kind and id as each item the current set counts whose source search still reads: an issue, a comment, a message or an ask that exists, or a document that exists and is not deleted.
-  A window's id comes from its blocks, so it is the same at both text versions.
-  The per-kind count alone is not enough, because one owner's extra windows can hide another owner's missing ones.
-  Dispatch checks this only once the conditions above hold, because the check reads every key of both sets while the fold holds the counts lock.
-  Each fold after a check that found items missing probes only those items, and Dispatch checks every key again only once each of them has its row, is no longer counted, or has lost its source.
-
-Dispatch records the move and its counts in `embedding_set_moves`.
-Search then uses the next set's embedder and floor, while both configured sets continue receiving new text.
-The coverage report still counts the configured current set and reports the next set separately.
-
-After the move, give the current embedder the next embedder's endpoint, passage deployment, query deployment, quota, width, text version and floor.
-Remove the next embedder's settings.
-Registration reuses the moved set, so search reads its stored vectors immediately without embedding the corpus again.
-Old vectors remain while a live process names their set, and for ten minutes after a registration last named it.
-Once those protections end, background maintenance removes the old storage and keeps the catalog and move records.
-Changing only the current embedder is supported, but can select an empty set that search sees only as it fills.
-The coverage route answers `503 SEARCH_COVERAGE_NOT_FILLED` until that current set is filled and its indexes are valid.
+Moving a deployment to another place or Azure deployment is a release like any other.
+While both builds serve, the processes of the old identity keep it active and embed, and the processes of the new one answer meaning search by text alone.
+Once the last process of the old identity has left the registry, the new identity becomes active:
+its pass drops every vector the old identity made, and search finds by meaning only what the new identity has embedded, and the coverage route counts the rest as lacking, until the pass and the queue have re-embedded it at the place's background pace;
+a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.
 A model change on Azure takes a new deployment name, since the identity names the deployment, not the model behind it.
 
 Every match is ranked on one list across the kinds, by one score, rather than on a list of its own merged with the others by the position it holds there.
@@ -6862,8 +6775,7 @@ It holds the ranked results as each result's kind and id in rank order, with no 
 The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found: the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
 A search that found no meaning slot free within its 2 s wait and answered by its keyword half alone, with `degraded: "embedder_unavailable"` or `503 SEARCH_BUSY` where that found nothing, holds no `fallback_reason`: the record names that fallback by its `shape`, `keyword-busy`, and its `meaning_slot` step, which ends `timed_out`.
 Its answer carries the value an embedder failure's carries, which every released client reads as keyword-only, so the record's `shape` is what tells a busy search (`keyword-busy`) from one whose embedder failed (`keyword-degraded`).
-`embedder` and `text_version` name the vector set the meaning statement read: its embedder's identity and the text version from the request's set snapshot.
-Both are null for a search that read none: a keyword-only one, one that fell back, or one that ran no statement.
+`embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
 `steps` lists each step that ran, in order, as `{name, us, outcome}`: `search_indexes` (only while an index is missing, outcome `indexes_building`; its time covers the fill check, catalog read and queue drain), `keys`, `numnode`, `meaning_slot` (an interactive search's wait for a meaning slot, listed only where all four were held when it came: `ok` where one came free within 2 s, `timed_out` where none did and it searched by keywords alone, `canceled` where its own context ended first), `embed`, `statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
 A record an older build stored can also hold `rarest_words` and `broadened_statement`, the steps of its second search over the question's rarest words.
 No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
