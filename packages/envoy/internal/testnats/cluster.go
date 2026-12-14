@@ -449,8 +449,9 @@ func (c *Cluster) MetaLeader() int {
 // has applied the removal (nats-server v2.15.1 processClusterDeleteStream,
 // processClusterDeleteConsumer), so the meta leader can apply it after the delete answered. Until it
 // does, it holds the assignment, and while its own copy still counts the deleted leader as the
-// group's it answers no read of the stream or the consumer; the members that applied the removal
-// hold no assignment, which only the meta leader answers as not found (jsStreamInfoRequest,
+// group's it answers no read of the stream or the consumer, and once that copy names no leader it can
+// answer the cluster's no-leader error (10008, isGroupLeaderless); the members that applied the
+// removal hold no assignment, which only the meta leader answers as not found (jsStreamInfoRequest,
 // jsConsumerInfoRequest). The removal was committed before the delete answered, so it is at or below
 // the commit index read after. Unlike AwaitStreamApplied, it needs no member to lead a stream.
 func (c *Cluster) AwaitMetaApplied(t testing.TB) {

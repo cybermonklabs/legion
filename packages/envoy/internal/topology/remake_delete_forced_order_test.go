@@ -15,6 +15,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// remakeDecoy is the consumer whose assignment TestForcedOrderTheRemakeConfirmsAnUnansweredDelete
+// holds every member before applying.
+const remakeDecoy = "remake-decoy"
+
 // A delete retry's real not-found answer can coexist with the old applied consumer. Each member
 // is held before applying an earlier decoy assignment, so none can apply the durable's removal or
 // answer its first delete. The meta leader still accepts that delete and tracks its in-flight
@@ -48,7 +52,7 @@ func TestForcedOrderTheRemakeConfirmsAnUnansweredDelete(t *testing.T) {
 		t.Logf("held before the decoy assignment: %s", hold.Reached(t))
 	}
 
-	_, traced, trace := tracedAdminOn(t, h.cluster.URL())
+	traced, trace := tracedAdminOn(t, h.cluster.URL())
 	admin := &deleteConfirmationRelease{JetStreamContext: traced, t: t, trace: trace, holds: holds, previous: previous}
 	h.admin = admin
 	change := func(c *nats.ConsumerConfig) {
