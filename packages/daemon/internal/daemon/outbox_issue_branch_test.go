@@ -273,13 +273,14 @@ func TestAMissingBranchIsMadeAtTheBase(t *testing.T) {
 	}
 }
 
-// A branch that holds commits after the merge is someone's work: the row leaves it where it
-// stands, writes nothing, and tells the owning architect, naming the branch's tip, that the next
-// change's task that starts the working copy at the branch is told to merge the base forward.
+// A branch that holds commits after the merge, which the merged head does not hold, is someone's
+// work: the row leaves it where it stands, writes nothing, and tells the owning architect, naming
+// the branch's tip, that the next change's task that starts the working copy at the branch is told
+// to merge the base forward.
 func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextLater},
-		map[string]string{nextBaseHead + "..." + nextLater: "diverged"})
+		map[string]string{nextBaseHead + "..." + nextLater: "diverged", nextLater + "..." + nextMergedHead: "diverged"})
 	r.run(mergedFrom("main"))
 	creates, moves, tip := r.github.writes()
 	if len(creates) != 0 || len(moves) != 0 || tip != nextLater {
@@ -288,6 +289,30 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	told := r.told()
 	if len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) || !strings.Contains(told[0][1], nextBranch) {
 		t.Fatalf("told %v, want one next-change-workspace notice naming %s at %s", told, nextBranch, nextLater)
+	}
+}
+
+// The issue's own branch goes to the first task to start, which need not be the task that merges:
+// after the merge of a plan of several tasks it stands at that task's head, which the task that
+// merges joined, so the merged head holds it. It holds nothing the merge left out, so the row moves
+// it to the base's head, only while it still points at that head, and nobody is told.
+//
+// The fault it catches is that branch left at its old head and the owning architect told after
+// every such merge (its control: TestABranchWithCommitsAfterTheMergeIsLeftAndTold, a tip the merged
+// head does not hold).
+func TestABranchAtAHeadTheMergeJoinedMovesToTheBase(t *testing.T) {
+	t.Parallel()
+	joined := strings.Repeat("5", 40)
+	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: joined},
+		map[string]string{nextBaseHead + "..." + joined: "diverged", joined + "..." + nextMergedHead: "ahead"})
+	r.run(mergedFrom("main"))
+	creates, moves, tip := r.github.writes()
+	if len(creates) != 0 || len(moves) != 1 || moves[0]["sha"] != nextBaseHead || moves[0]["before"] != joined ||
+		moves[0]["force"] != true || tip != nextBaseHead {
+		t.Fatalf("creates %v and moves %v, the branch at %s; want one forced move from %s to %s", creates, moves, tip, joined, nextBaseHead)
+	}
+	if told := r.told(); len(told) != 0 {
+		t.Fatalf("told %v, want nobody", told)
 	}
 }
 
@@ -308,7 +333,7 @@ func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 		clears bool
 	}{
 		{name: "left as someone's work", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater},
-			compared: map[string]string{nextBaseHead + "..." + nextLater: "diverged"}},
+			compared: map[string]string{nextBaseHead + "..." + nextLater: "diverged", nextLater + "..." + nextMergedHead: "diverged"}},
 		{name: "already at the base", refs: map[string]string{"main": nextBaseHead, nextBranch: nextBaseHead}},
 		{name: "a create of a branch GitHub has", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater}, create: true, clears: true},
 		{name: "control: moved", refs: map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, clears: true},

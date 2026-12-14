@@ -33,6 +33,13 @@ import (
 // it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
 // it, whatever its plan holds later.
 //
+// A next change of the issue (OnNextChange: the generation is the issue's next change) also counts
+// each name an earlier generation gave, save the issue's own branch: that generation's work merged,
+// and GitHub keeps each of its branches, the join branches with them, at the head it stood at then,
+// so a task of the next change takes a name GitHub does not have, which the task's branch row makes
+// at the head of its base. The issue's own branch is given again to the first task to start, as in
+// every generation, and the next change's issue_branch row moves it to the head of its base.
+//
 // The name is written on the task's row and among the names the generation gave, with whether the
 // plan held the task alone. The generation's task rows are locked first, so two transactions that
 // start two tasks of the issue at one time give their names one after the other. A task the plan
@@ -73,20 +80,31 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if !held {
 		return "", fmt.Errorf("%s: the plan holds no such task", describe)
 	}
-	names, err := tx.Query(ctx, `select branch, one_task from plan_branches where issue = $1 and generation = $2`, task.issue, int64(task.generation))
+	names, err := tx.Query(ctx, `select branch, one_task, generation = $2 from plan_branches where issue = $1 and (generation = $2
+		or (generation < $2 and branch <> $3 and exists (select 1 from issues where key = $1 and next_change = $2)))`,
+		task.issue, int64(task.generation), claim.IssueBranch(task.issue))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	type nameRow struct {
 		branch  string
 		oneTask bool
+		current bool
 	}
-	gave, err := pgx.CollectRows(names, func(row pgx.CollectableRow) (nameRow, error) {
+	named, err := pgx.CollectRows(names, func(row pgx.CollectableRow) (nameRow, error) {
 		var r nameRow
-		return r, row.Scan(&r.branch, &r.oneTask)
+		return r, row.Scan(&r.branch, &r.oneTask, &r.current)
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
+	}
+	var gave []nameRow
+	for _, r := range named {
+		if r.current {
+			gave = append(gave, r)
+		} else {
+			given[r.branch] = true
+		}
 	}
 	alone := len(tasks) == 1
 	if !alone || slices.ContainsFunc(gave, func(r nameRow) bool { return !r.oneTask }) {

@@ -278,6 +278,7 @@ go_test(
         "main_test.go",
         "memory_guard_test.go",
         "merge_close_test.go",
+        "merge_closes_other_tasks_test.go",
         "merge_forward_agree_test.go",
         "merge_forward_children_test.go",
         "merge_forward_hold_test.go",

@@ -4756,8 +4756,9 @@ type Store interface {
 	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
-	// the generation has given no task, even one a later version removed. The one task of a plan of
-	// one takes the issue's own branch again where the generation gave each of its names to the one
+	// the generation has given no task, even one a later version removed, and that no earlier
+	// generation gave where this one is the issue's next change. The one task of a plan of one
+	// takes the issue's own branch again where the generation gave each of its names to the one
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)

@@ -42,19 +42,22 @@ type Result struct {
 // change of its issue: base is the branch the merge that change starts from went into (the newest
 // merge of the run in the issue's own repository), and mergedHead is the final head of that
 // merge's pull request. It reads the branch's ref, and moves it only where its tip is
-// mergedHead, with force, since a squash merge leaves the base on a commit that does not descend
+// mergedHead, or a commit mergedHead holds (GitHub's compare of the two answers `ahead`): the head
+// of another task's branch that the task that merges joined, as the issue's branch holds where the
+// first task to start was not the one that merges. Either tip holds nothing the merge left out. The
+// move is made with force, since a squash merge leaves the base on a commit that does not descend
 // from the merged head. A branch GitHub does not have is created at the base's head (Made). A
 // branch that already stands at the base's head, or at a commit that holds it (GitHub's compare of
 // the two answers `ahead`), is left as it stands (Stands), so a second call for the same change
 // writes nothing. Any other tip is left too (Left): it holds commits after the merge, which are
 // someone's work. A base GitHub no longer has is replaced by fallback, the repository's recorded
-// default branch.
+// default branch. An empty mergedHead names no merged work, and moves no branch GitHub has.
 //
 // The move is GitHub's GraphQL mutation updateRefs through graphql, a client of GitHub's GraphQL
 // endpoint with the same token, whose beforeOid makes it conditional on the ref still pointing at
-// mergedHead (moveFrom): REST's ref update takes no expected old commit, so a push that landed
+// the tip it read (moveFrom): REST's ref update takes no expected old commit, so a push that landed
 // between the read and the write would be lost to the force. A move GitHub refuses because the
-// branch moved meanwhile reads the branch again and judges its new tip as any other (Left or
+// branch moved meanwhile reads the branch again and judges its new tip by the base alone (Left or
 // Stands), so a push in that window stays on the branch. A create is no such risk: GitHub refuses
 // the create of a ref that exists.
 //
@@ -120,8 +123,27 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 			return Result{}, fmt.Errorf("create %s on %s at %s: GitHub answered that it exists, and the branch is gone", ref, repo, head)
 		}
 	}
-	if tip == mergedHead && tip != head {
-		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, mergedHead, head)
+	if tip != head && tip != mergedHead {
+		held, err := Holds(ctx, github, repo, tip, head)
+		if err != nil {
+			return Result{}, err
+		}
+		merged := false
+		if !held && mergedHead != "" {
+			if merged, err = Holds(ctx, github, repo, mergedHead, tip); err != nil {
+				return Result{}, err
+			}
+		}
+		if !merged {
+			result.Tip, result.Outcome = tip, Left
+			if held {
+				result.Outcome = Stands
+			}
+			return result, nil
+		}
+	}
+	if tip != head {
+		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head)
 		if err != nil {
 			return Result{}, err
 		}

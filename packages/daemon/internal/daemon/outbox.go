@@ -7726,12 +7726,13 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 
 // startBranchAtBase moves the branch of issue's next change to the head of the base the merge it
 // starts from merged into (record.BranchFrom, from the issue's start merge, Issue.NextChangeStart)
-// (ghbranch.Reset), as the implement App, as createBranch writes a branch: from the merged head
-// alone, a missing branch made there, a tip that already holds the base left. The move is GitHub's
-// GraphQL updateRefs, made only while the branch still points at the merged head, so a push that
-// lands after the row's read stays on the branch. A base GitHub no longer has, or one the start
-// merge does not name, is the recorded default branch. A tip that is neither the merged head nor
-// holds the base is left where it stands: its commits are someone's work. The
+// (ghbranch.Reset), as the implement App, as createBranch writes a branch: from the merged head,
+// or from a commit the merged head holds (the head of another task that the task that merges
+// joined, where that task took the issue's branch), a missing branch made there, a tip that already
+// holds the base left. The move is GitHub's GraphQL updateRefs, made only while the branch still
+// points at the tip the row read, so a push that lands after the row's read stays on the branch. A
+// base GitHub no longer has, or one the start merge does not name, is the recorded default branch.
+// Any other tip is left where it stands: its commits are someone's work. The
 // owning architect is told so (`next-change-workspace`), and has the base merged forward before the
 // change's work goes on, which the start of the working copy at the branch also says to the role
 // whose task's send runs it, where the branch is behind the base (supervise's startedNote). Only a
@@ -7930,7 +7931,7 @@ func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest
 // empty commit.
 func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Result) record.Notice {
 	branch := workspace.Bookmark(issue)
-	why := fmt.Sprintf("Its tip is not the merged head %s and does not hold the head %s of %s, so Legion did not move it.",
+	why := fmt.Sprintf("Its tip is neither the merged head %s nor a commit that head holds, and does not hold the head %s of %s, so Legion did not move it.",
 		from.MergedHead, result.Head, result.Base)
 	if from.MergedHead == "" {
 		why = fmt.Sprintf("Legion does not know the head of the merge the next change's branch starts from. The tip does not hold the head %s of %s, so Legion did not move it.",
