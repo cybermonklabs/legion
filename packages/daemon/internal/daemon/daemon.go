@@ -3746,7 +3746,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	deaths := recordedDeaths(s.claims)
 	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), stalePluginBootBound())
 	if len(deaths) > 0 {
-		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, but where an end from outside the pod left a claim owing no work",
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, except that a claim an end from outside the pod left owing no work is let go with its session kept",
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {

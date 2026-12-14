@@ -1268,8 +1268,7 @@ What each part is for:
   logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
-  priority gives no wake a preference.
+  out in one turn, so the queues change the order of a wave and never its rate.
 
   When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
   and join sequence. It keeps the original join time and turn. A resume, retry or fresh session

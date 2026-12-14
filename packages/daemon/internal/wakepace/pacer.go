@@ -54,8 +54,8 @@ func (q Queue) String() string {
 // fourth while both wait. The share is between the queues and reads no rank: a first-queue wake of
 // a low rank still goes ahead of a second-queue wake of a high one. Rank orders the places of one
 // queue among themselves; the share keeps the bound below for every First place, whatever ranks
-// wait in Second, so a high-ranked Second place waits behind lower-ranked First places for at
-// most that bound.
+// wait in Second. A Second place of a high rank waits behind at most firstRun First let-outs for
+// each Second let-out up to its own, and a place bound to a moment (LetOutBy) leaves at it.
 //
 // A place that enters First — at its Join, a later Mark, or the return of a kept place
 // (KeptPlace.Rejoin) — is let out within k+2+floor(k/3) turns of that entry, whatever Second

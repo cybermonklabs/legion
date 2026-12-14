@@ -234,10 +234,11 @@ func TestEndsFromOutsideFarPastTheLimitNeverFailAReadyAgentHoldingItsTask(t *tes
 	}
 }
 
-// An end from outside the pod that finds the claim's agent ready with no work outstanding — idle
-// between assignments, holding no task, in no turn — is continued uncharged as any other is,
-// however many come: a pod the cluster repacks now and then costs the claim nothing, and it is
-// never failed for it.
+// In a daemon with no workflow (Deps.OwesWork nil), where every claim owes work, an end from
+// outside the pod that finds the claim's agent ready with no work outstanding — idle between
+// assignments, holding no task, in no turn — is continued uncharged as any other is, however many
+// come: a pod the cluster repacks now and then costs the claim nothing, and it is never failed for
+// it.
 func TestEndsFromOutsideFarPastTheLimitNeverFailAnIdleClaim(t *testing.T) {
 	ends := farPastTheLimit()
 	for _, kind := range outsideEndClaims {
@@ -401,10 +402,11 @@ func TestAStartEndedFromOutsideFarPastTheLimitNeverFailsAClaimHoldingItsTask(t *
 	}
 }
 
-// A claim with no task whose pod something outside it ends again and again while its agent
-// starts is continued uncharged exactly as a claim holding its task is (endedFromOutside). A claim
-// relaunched with no task is an ordinary start — an architect a message woke, the controller, a
-// phase worker between assignments.
+// In a daemon with no workflow (Deps.OwesWork nil), where every claim owes work, a claim with no
+// task whose pod something outside it ends again and again while its agent starts is continued
+// uncharged exactly as a claim holding its task is (endedFromOutside). A claim relaunched with no
+// task is an ordinary start — an architect a message woke, the controller, a phase worker between
+// assignments.
 func TestAStartWithNoTaskEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t *testing.T) {
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
