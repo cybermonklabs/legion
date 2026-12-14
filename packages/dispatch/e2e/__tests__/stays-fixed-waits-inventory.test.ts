@@ -1,3 +1,6 @@
+/** Job: bun test reports no fixed wait of its own accord, so this file reads every test file of
+ *  web/src and every harness file that stays in the lane and refuses each fixed wait it finds,
+ *  unless the subject table below names that wait with its reason. */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";

@@ -1,3 +1,6 @@
+/** Job: bun test lets a row, hook or file set a timeout longer than its command's guard, so this
+ *  file reads the web/src tests, the harness files that stay in the lane and each lane's command,
+ *  and refuses any guard they set of their own or any `--timeout` above the 60 s guard. */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";

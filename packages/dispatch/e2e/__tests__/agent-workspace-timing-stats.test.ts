@@ -1,3 +1,7 @@
+/** Job: no browser row checks the arithmetic of the timing rows' rule (INFRA-7716 R5), so this
+ *  file holds its case table: five readings, every one taken, and the median of them held to the
+ *  row's bound. Each row below is one case, with the verdict and the median that case must come
+ *  to. */
 import { expect, test } from "bun:test";
 
 import {
@@ -7,10 +11,6 @@ import {
   sampleLine,
   takeEvery,
 } from "../agent-workspace-timing-stats";
-
-// The case table of the timing rows' rule (INFRA-7716 R5): five readings, every one taken, and
-// the median of them held to the row's bound. Each row below is one case, with the verdict and
-// the median that case must come to.
 
 /** The bound of the ordinary wake, which the single-bound cases are read against. */
 const BOUND_MS = 500;
