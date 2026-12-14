@@ -12,6 +12,7 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
   contentsPane,
@@ -39,6 +40,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
@@ -1365,5 +1367,67 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
       await arrival;
       await page.unroute("**/assets/IssuePage-*.js", hold);
     }
+  });
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": the stored
+// page choice removes the phone dialog holding focus without a focusout.
+// SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
+test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedTallSpec, async (page, { key, requirements }) => {
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, presetPath(key, "spec"));
+    const spec = issuePage(page).locator("[data-spec-tree]");
+    await expect(spec, "the real Spec tree did not finish drawing").toBeVisible();
+    await expect(
+      spec.locator("[data-spec-statement]"),
+      "the Spec tree did not draw the seeded requirement rows"
+    ).toHaveCount(requirements.length);
+    const second = await page.context().newPage();
+    await second.goto("/settings");
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "the second tab did not read the stored outline choice").toBeChecked();
+    await page.bringToFront();
+    // Main survives the host swap. The old cleanup would return to it, so a detached opener
+    // cannot make this row pass without the margin's veto.
+    const main = page.getByRole("main");
+    const opener = await main.evaluateHandle((element) => element);
+    const scroller = await page.locator(":root").evaluateHandle((element) => element);
+    await main.evaluate((element) => element.focus({ preventScroll: true }));
+    await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
+    await nextFrames(page);
+    await expect(main, "the persistent opener took no focus").toBeFocused();
+    await page.keyboard.press("Shift+M");
+    const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
+    await expect(dialog, "the row opened no phone margin dialog").toBeVisible();
+    await expect(detailsClose(page), "the phone dialog took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    expect(
+      await scroller.evaluate((box) => box.scrollTop),
+      "the scroll comparison started at the top"
+    ).toBeGreaterThan(0);
+    await choice.uncheck();
+    await expect(choice, "the second tab kept the outline choice").not.toBeChecked();
+    await expect(
+      issuePage(page),
+      "the stored choice did not replace the first tab's host"
+    ).toHaveCount(0);
+    await expect(dialog, "the stored choice left the phone dialog open").toHaveCount(0);
+    await expect(main, "the host swap removed the persistent opener").toHaveCount(1);
+    expect(
+      await opener.evaluate((element) => element.isConnected),
+      "the host swap disconnected the saved opener"
+    ).toBe(true);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab replaced the open phone margin host"
+    );
   });
 });

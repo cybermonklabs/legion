@@ -100,7 +100,7 @@ func heldParagraphs(markdown string, blocks []model.ArtifactBlock) (ids, texts [
 
 // paragraphNode is a paragraph of a document tree, with block id id and text body.
 func paragraphNode(id, body string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: id}, Children: []*pmdoc.Node{{Type: "text", Text: body}}}
+	return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: []*pmdoc.Node{{Type: "text", Text: body}}}
 }
 
 // closedSpec is a spec whose paragraph cites CORE-2, beside an ask block no settlement has indexed.
@@ -230,7 +230,7 @@ func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	const inserted = "5a3e0c1d-7b2f-4e6a-9c8d-1f2e3d4c5b6a"
 	editLiveTree(t, service, spec, func(tree *pmdoc.Node) *pmdoc.Node {
 		for index, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == held[2] {
+			if child.ID() == held[2] {
 				tree.Children = slices.Insert(tree.Children, index+1, paragraphNode(inserted, "Same."))
 				return tree
 			}
@@ -361,7 +361,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 				var movedNode *pmdoc.Node
 				children := make([]*pmdoc.Node, 0, len(tree.Children)+1)
 				for _, child := range tree.Children {
-					id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
+					id := child.ID()
 					switch id {
 					case moved:
 						movedNode = child

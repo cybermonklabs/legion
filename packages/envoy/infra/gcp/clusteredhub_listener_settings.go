@@ -66,7 +66,10 @@ func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListener
 // NetworkPolicy admits the tailnet entry's pods and the pods of clientNamespaces alone to, and
 // where each tailnet host forwards the Tailscale Service's port 9020; it reaches NATS through the
 // hub's client Service. Its machine id is tailnet.serviceName by default with tailnet and
-// required without it, where no other name of the hub's is the listener's. Without tailnet,
+// required without it, where no other name of the hub's is the listener's, and is held, naming
+// <path>.machineId, to the durable of the listener's consumer-name mode
+// (core.CheckMachineIDInMode): with consumerNames fresh that is a fresh name, listener-<id>~ and
+// 22 characters, so a plain id fits up to 223 bytes rather than 246. Without tailnet,
 // clientNamespaces names at least one namespace, since nothing else reaches the listener. The
 // credential it requires of a caller is clusteredHubListenerCredentialFor's to resolve. A listener
 // that requires none answers on the Service's tailnet name and on every further address
@@ -90,13 +93,15 @@ func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListener
 // oidcIssuer, whose URL the cluster's API server takes as an audience on GKE, which would make the
 // NATS token spendable there and a token minted for the API server a bearer the auth service
 // admits. Its machine id is then held, naming <path>.machineId, to the part of the rule the auth
-// service reads a BROKER_NATS_SERVICES entry's machine id by that core.CheckMachineID, which holds
-// it in either mode, does not already hold: natsgrant.ServiceMachineID, the part the entry's form
-// makes, an id natsgrant.MachineIDToken takes that holds neither '/' nor '=' and is not '-'.
-// core.CheckMachineID holds the other part, bus.CheckListenerMachineID. A dotted id, which core
-// refuses in the seeded mode because it names the listener's user, names no user here and is
-// taken, and an id holding '/' or '=', or the id '-', which core takes, is refused, since no entry
-// can name it. A seed in natsAudience is clusteredHubSeededInput's to refuse, before any of these.
+// service reads a BROKER_NATS_SERVICES entry's machine id by that core.CheckMachineIDInMode, which
+// holds it in either mode, does not already hold: natsgrant.ServiceMachineID, the part the entry's
+// form makes, an id natsgrant.MachineIDToken takes that holds neither '/' nor '=' and is not '-'.
+// core.CheckMachineIDInMode holds the other part, bus.CheckListenerMachineID, or with
+// consumerNames fresh the stricter bus.CheckFreshListenerMachineID, so the auth service takes every
+// id core takes. A dotted id, which core refuses in the seeded mode because it names the
+// listener's user, names no user here and is taken, and an id holding '/' or '=', or the id '-',
+// which core takes, is refused, since no entry can name it. A seed in natsAudience is
+// clusteredHubSeededInput's to refuse, before any of these.
 func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHubListenerArgs, path string, s clusteredHubSettings) (*clusteredHubListener, *listenerUser, error) {
 	if l == nil {
 		if args.Tailnet != nil {
@@ -119,7 +124,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 	default:
 		return nil, nil, core.InputErrorf(path+".machineId", "%s.machineId is required without tailnet, whose serviceName is the listener's machine id by default", path)
 	}
-	if err := core.CheckMachineID(path+".machineId", machineID); err != nil {
+	if err := core.CheckMachineIDInMode(path+".machineId", machineID, l.ConsumerNames); err != nil {
 		return nil, nil, err
 	}
 	byToken := l.NatsAudience != ""

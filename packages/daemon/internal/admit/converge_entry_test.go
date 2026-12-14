@@ -38,7 +38,7 @@ type convergeRow struct {
 	// required of a row that is not started and is never set on one that is.
 	flip func(*convergeRow)
 	// stands is the phase the member is in, which names the role that works it
-	// (phase.RoleFor).
+	// (phase.RoleFor). At step it is the role of the running step (record.Issue.WorkerAt).
 	stands phase.Phase
 	// lingers records the root as a park left it: phase done at a status that is not todo, with
 	// a linger deadline ahead.
@@ -330,7 +330,7 @@ func startsNow(t *testing.T, pool *pgxpool.Pool, cases []convergeCase) map[strin
 // of the project does (intake.EntrySweep, the daemon's tickEntrySweep).
 func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "entry-sweep", eventID, intake.EntrySweep{}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", eventID, intake.EntrySweep{}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -355,6 +355,7 @@ func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID 
 // Admission.Apply), so a pass that read the start it had just written as missing would write one
 // for every pass until the lane ran.
 func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsPhasesRowNames(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)
@@ -377,6 +378,7 @@ func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsPhasesRowNames(t *tes
 // to drift: a shape the pass sends work to and the sweep does not would mean a worker waiting on
 // the project's next fact for work the record already names.
 func TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)

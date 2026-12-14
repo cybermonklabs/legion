@@ -120,13 +120,16 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 	t.Parallel()
 	issueOf := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.Fact) string {
 		t.Helper()
-		var issue string
+		var issues []string
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			issue, err = engine.factIssue(context.Background(), tx, fact)
+			issues, err = engine.factIssues(context.Background(), tx, fact)
 			return err
 		})
-		return issue
+		if len(issues) == 0 {
+			return ""
+		}
+		return issues[0]
 	}
 	t.Run("a pull request recorded under a renamed repository's old name", func(t *testing.T) {
 		t.Parallel()

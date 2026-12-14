@@ -92,6 +92,8 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	done.Status = "done"
 	backlogged := newsMember(child, phase.Implementing)
 	backlogged.Status = "backlog"
+	checking := newsMember(child, phase.Step)
+	checking.Running = checkerRunning
 
 	for _, tc := range []struct {
 		name  string
@@ -273,6 +275,15 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 			}},
 		},
 		{
+			name: "a step of a role the deployment defines is held by the role of the running step, as a phase of Legion's own workers is",
+			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+				Members: []Issue{newsMember(newsRoot, phase.Implementing), checking},
+				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5}),
+					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
+			want: TreeNews{Members: []MemberNews{{Issue: child, Agent: "checker", Phase: phase.Step, Items: []NewsItem{specNews(new(4), 5)}}},
+				Untold: map[string]UntoldReason{newsRoot: UntoldTaken}},
+		},
+		{
 			name: "a deployment that gates no step owes nothing",
 			facts: NewsFacts{Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing)},
@@ -296,8 +307,8 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 	member := newsMember(newsRoot, phase.Step)
 	member.Running = []RunningStep{
-		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p"},
-		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "critic", Phase: phase.Step, Agent: "q"},
+		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p", RunsAsAgent: "p"},
+		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "critic", Phase: phase.Step, Agent: "q", RunsAsAgent: "q"},
 	}
 	took := func(agent claim.Agent, version int) DesignTold {
 		told := holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: version})

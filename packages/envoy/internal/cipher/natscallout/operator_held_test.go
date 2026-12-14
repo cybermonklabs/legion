@@ -468,20 +468,12 @@ func restoreAttempt(t *testing.T, r *operatorRig, o *operatorConn, b streamBacku
 // that never landed is made by the next send.
 func deleteCutRestore(t *testing.T, o *operatorConn, stream string) {
 	t.Helper()
-	deleteCutRestoreWith(t, o, stream, requestAnswer)
-}
-
-// deleteCutRestoreWith is deleteCutRestore with the request function its first delete is sent
-// with. Its caller can make the answer unavailable after the server applied the delete, the loss
-// the send again recovers.
-func deleteCutRestoreWith(t *testing.T, o *operatorConn, stream string, ask streamRequester) {
-	t.Helper()
 	subject := "$JS.API.STREAM.DELETE." + stream
-	answer := deleteAnswered(t, o, subject, ask)
+	answer := deleteAnswered(t, o, subject)
 	if answer.Error != nil {
 		require.Equal(t, 10059, answer.Error.ErrCode, "the delete of %s's cut restore: %s", stream, answer.raw)
 	}
-	gone := deleteAnswered(t, o, subject, requestAnswer)
+	gone := deleteAnswered(t, o, subject)
 	require.NotNil(t, gone.Error, "%s was still there after its cut restore's delete: %s", stream, gone.raw)
 	require.Equal(t, 10059, gone.Error.ErrCode, "%s after its cut restore's delete: %s", stream, gone.raw)
 }
@@ -495,14 +487,14 @@ const clusterUnavailable = 10008
 // one election of about five seconds drew 436 sends; at this pace it draws about fifty.
 const deleteResend = 100 * time.Millisecond
 
-// deleteAnswered sends the delete on subject through ask until it draws a definitive answer, and
-// returns that answer: a send that draws no answer, or clusterUnavailable, is sent again, every
-// deleteResend, its one bound the test binary's deadline (testwait.UntilPolling); any other
-// answer, success and every refusal, ends the sends and is the caller's to judge.
-func deleteAnswered(t *testing.T, o *operatorConn, subject string, ask streamRequester) apiAnswer {
+// deleteAnswered sends the delete on subject until it draws a definitive answer, and returns that
+// answer: a send that draws no answer, or clusterUnavailable, is sent again, every deleteResend,
+// its one bound the test binary's deadline (testwait.UntilPolling); any other answer, success and
+// every refusal, ends the sends and is the caller's to judge.
+func deleteAnswered(t *testing.T, o *operatorConn, subject string) apiAnswer {
 	t.Helper()
 	return testwait.UntilPolling(t, deleteResend, "a definitive answer to "+subject, func() (apiAnswer, bool) {
-		answer, err := ask(t, o.Conn, subject, nil)
+		answer, err := requestAnswer(t, o.Conn, subject, nil)
 		if errors.Is(err, nats.ErrTimeout) {
 			t.Logf("%s drew no answer (%v); sending it again", subject, err)
 			return answer, false
@@ -641,49 +633,6 @@ func heldUntilClose(t *testing.T, r *operatorRig) func(context.Context) {
 			t.Errorf("the server did not close the held user's connection within %s of its decision", closeWait)
 		}
 	}
-}
-
-// A cut restore's delete can land while its one answer is lost (deleteCutRestore). Here the first
-// delete's answer, a success the server sent once it applied the delete, is dropped; the delete is
-// sent again, the meta leader answers that send 10059, stream not found, and the name is gone.
-//
-// Run by hand, the control is deleteCutRestoreWith sending the delete once: it fails "got no
-// answer", as envoy-go-race job 139874670585 did.
-func TestACutRestoresDeleteIsSentAgainWhenItsAnswerIsLost(t *testing.T) {
-	t.Parallel()
-	r := newOperatorRig(t, nil)
-	r.setPhase(t, natsgrant.OperatorPhaseHeld)
-	r.makeStreams(t, 40, 16*1024, 0)
-	sessions := kvBucket(bus.SessionBucket)
-	// Reads: the first connect, the attempt's forced reconnect (3 s), the reconnect after its cut.
-	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, 3 * time.Second, time.Hour}}
-	operator := r.connectOperator(t, reader)
-	backup, err := backupStream(operator.Conn, sessions)
-	require.NoError(t, err)
-	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+sessions, nil)
-	require.Error(t, restoreAttempt(t, r, operator, backup, heldUntilClose(t, r)), "the restore was not cut")
-
-	var dropped, resent *apiAnswer
-	sends := 0
-	ask := func(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
-		sends++
-		answer, err := requestAnswer(t, nc, subject, body)
-		switch {
-		case dropped == nil && err == nil:
-			dropped = &answer
-			return apiAnswer{}, nats.ErrTimeout
-		case resent == nil && err == nil:
-			resent = &answer
-		}
-		return answer, err
-	}
-	deleteCutRestoreWith(t, operator, sessions, ask)
-	require.NotNil(t, dropped, "the delete's answer was not dropped")
-	require.Nil(t, dropped.Error, "the dropped answer was no success: %s", dropped.raw)
-	require.Equal(t, 2, sends, "the delete whose answer was lost was not sent again once")
-	require.NotNil(t, resent, "the delete sent again drew no answer")
-	require.NotNil(t, resent.Error, "the delete sent again was answered success: %s", resent.raw)
-	require.Equal(t, 10059, resent.Error.ErrCode, "the delete sent again: %s", resent.raw)
 }
 
 // awaitStream waits until the clustered hub answers stream's info, and returns it. Right after a

@@ -164,11 +164,11 @@ func TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn
 		if err != nil {
 			return err
 		}
-		named = record.NameAgents(earlier, []record.PlanStep{
+		named = record.NameAgents(earlier, nil, nil, []record.PlanStep{
 			{Issue: "LEGION-208", Generation: 3, Task: "a", Position: 1, Role: "planner"},
 			{Issue: "LEGION-208", Generation: 3, Task: "a", Position: 2, Role: "implementer"},
 			{Issue: "LEGION-208", Generation: 3, Task: "a", Position: 3, Role: "reviewer"},
-		}, nil)
+		})
 		return nil
 	}); err != nil {
 		t.Fatalf("delete the earlier owner's plans and name the new one: %v", err)

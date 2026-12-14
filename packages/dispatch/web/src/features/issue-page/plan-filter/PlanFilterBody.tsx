@@ -2,6 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -33,10 +34,11 @@ import { focusedNodeOf, IssueTree, landOnRow, useReleaseFocus } from "../IssueTr
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
 import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
-import type { FailedRead, OutlineReads } from "../outline-reads";
+import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
 import { estimateWords, neededIds, planTaskRows } from "./gantt-rows";
@@ -59,7 +61,7 @@ export type PlanRead = "plan" | "statements" | "steps";
 /** A read that failed before it first answered, with the press that asks that read alone again:
  *  whether it runs again (`retrying`), and which failure it is (`failure`), as the slot reads
  *  them (`slots/view-plan.tsx`). Those three mean what they mean on the outline's line
- *  (`outline-reads.ts`'s `FailedRead`); `read` says which of the view's reads failed. */
+ *  (`tree-read-state.ts`'s `FailedRead`); `read` says which of the view's reads failed. */
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
   readonly read: PlanRead;
 };
@@ -459,6 +461,7 @@ export function PlanFilterBody({
         </>
       ) : (
         <PlanChart
+          {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
           axisTicks={axisTicks}
           draws={draws}
           due={due}
@@ -513,15 +516,18 @@ export function PlanFilterBody({
  * An address that names a task puts the focus on its row, a cycle's included, and holds the row
  * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
  * the rows around it are still arriving and push it down the page. The hold is the chart's, and
- * ends as it leaves the page.
+ * ends as it leaves the page. The landing takes the following's acts (`addressActs`), including
+ * the frame before focus; see the module doc of `components/focus-place.ts`.
  */
 function PlanChart({
+  addressActs,
   axisTicks,
   due,
   entries,
   onLanded,
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
+  readonly addressActs?: RefObject<AbortController | undefined>;
   /** How many ticks the chart's axis column allows, where the chart has said. */
   readonly axisTicks: number | undefined;
   /** The issue's due date, `YYYY-MM-DD`, where it has one. */
@@ -542,9 +548,9 @@ function PlanChart({
   const land = useCallback(
     (row: HTMLElement, key: string) => {
       onLanded(key);
-      landOnRow(row, landingHold);
+      landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
     },
-    [onLanded]
+    [addressActs, onLanded]
   );
   return <GanttChart {...chart} layout={layout} onLand={land} />;
 }
@@ -561,7 +567,7 @@ function useChartRelease(onLeave: () => void) {
 
 /** What the body says of each read that failed before it first answered: the outline's own
  *  words for that read, since the outline reads the same blocks and draws the same failure on
- *  load (`outline-reads.ts`), the plan for the plan document's blocks, which hold its tasks, and
+ *  load (`useIssueTree.ts`), the plan for the plan document's blocks, which hold its tasks, and
  *  the spec for the spec's blocks, which hold the statements; and the steps read's own line, for
  *  the runs Legion recorded. */
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {

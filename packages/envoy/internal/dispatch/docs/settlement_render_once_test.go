@@ -31,8 +31,8 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	// repair to make and something to version.
 	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == "ask-block" {
-				node.Attrs["state"], node.Attrs["answered_by"] = "answered", "mallory"
+			if node.ID() == "ask-block" {
+				node.Attrs.Block["state"], node.Attrs.Block["answered_by"] = "answered", "mallory"
 				return false
 			}
 			return true
@@ -56,7 +56,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 		// write no version at all.
 		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-				if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == "ask-block" {
+				if node.ID() == "ask-block" {
 					withoutStoredAskAttributes(node)
 					return false
 				}
@@ -80,7 +80,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 		t.Fatalf("latest version = %d, want %d: the settlement wrote no version of the edited document", versions, versionsBefore+1)
 	}
 	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nContext after.\n"
-	markdown, offsets := roomRendering(t, service, artifactID)
+	markdown, offsets := renderedRoom(t, service, artifactID)
 	if markdown != want {
 		t.Fatalf("the room renders %q, want %q", markdown, want)
 	}
@@ -123,7 +123,7 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 		// update.
 		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.EnsureBlockIDs(tree)
-			copyID.Store(tree.Children[len(tree.Children)-1].Attrs[pmdoc.BlockIDAttr])
+			copyID.Store(tree.Children[len(tree.Children)-1].ID())
 			return tree
 		})
 	}
@@ -149,10 +149,10 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	if repairs := pmdoc.BlockIDRepairCount(tree); repairs != 0 {
 		t.Fatalf("the room has %d blocks left to stamp, want none", repairs)
 	}
-	if held, _ := tree.Children[len(tree.Children)-1].Attrs[pmdoc.BlockIDAttr].(string); held != stamped {
+	if held := tree.Children[len(tree.Children)-1].ID(); held != stamped {
 		t.Fatalf("the pasted callout carries id %q, want %q, the other writer's: the settlement's stamp minted one", held, stamped)
 	}
-	markdown, offsets := roomRendering(t, service, artifactID)
+	markdown, offsets := renderedRoom(t, service, artifactID)
 	if !strings.Contains(markdown, "#"+stamped) {
 		t.Fatalf("the room renders %q, want the pasted callout's id %q in it", markdown, stamped)
 	}
@@ -160,9 +160,9 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	requireLatestVersionMarkdown(t, service, artifactID, markdown)
 }
 
-// roomRendering is the room's live document rendered with its block offsets, as a settlement
+// renderedRoom is the room's live document rendered with its block offsets, as a settlement
 // renders the tree it versions.
-func roomRendering(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {
+func renderedRoom(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	markdown, offsets, err := renderTreeWithOffsets(liveTree(t, service, artifactID))
 	if err != nil {

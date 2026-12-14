@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -136,7 +137,7 @@ func (w *WorkflowSignals) restore(work workflowWork) {
 // or run_tuples differs from its count now (workflowMoved). A project the page reads whole
 // computes every row already, both counts included, so it is not compared. A key that names no
 // issue names nothing.
-func workflowIssues(ctx context.Context, q Querier, work workflowWork, projects map[string]projectStanding) ([]touch, error) {
+func workflowIssues(ctx context.Context, q store.Queryer, work workflowWork, projects map[string]projectStanding) ([]touch, error) {
 	touches := []touch{}
 	if len(work.keys) > 0 {
 		rows, err := q.Query(ctx, `select project_key, key from issues where key = any($1)`, work.keys)
@@ -176,7 +177,7 @@ func workflowIssues(ctx context.Context, q Querier, work workflowWork, projects 
 // the tuples of each row's plans and runs through the indexes of workflowstore.PlanTuplesOf and
 // workflowstore.RunTuplesOf, and a pass makes it at the consumer's start and after each connection
 // of its listener alone.
-func workflowMoved(ctx context.Context, q Querier, project string) ([]string, error) {
+func workflowMoved(ctx context.Context, q store.Queryer, project string) ([]string, error) {
 	rows, err := q.Query(ctx, workflowMovedQuery, project)
 	if err != nil {
 		return nil, fmt.Errorf("compare the plans and runs of %s's stored rows: %w", project, err)

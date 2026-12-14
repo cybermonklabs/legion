@@ -44,7 +44,7 @@ export interface GanttCycle {
 
 export type GanttEntry = GanttCycle | { readonly kind: "row"; readonly row: GanttRow };
 
-/** The document part of a block node's id, `<slug>#b-<block id>` (`tree-drafts.ts`'s
+/** The document part of a block node's id, `<slug>#b-<block id>` (`statement-rules.ts`'s
  *  `blockNodeId`), and `""` for a node that is no block of a document. */
 function documentOf(id: string): string {
   const at = id.lastIndexOf("#b-");

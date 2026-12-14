@@ -17,8 +17,12 @@ import (
 // No test waits for a slot while it holds one, and that is what ends every wait. A test counts the
 // slots of the tests above it as its own (processSlots):
 //   - A test's first process waits for a slot, and the test holds none while it waits.
-//   - A test that runs n processes at once and calls t.Parallel reserves them before its first
-//     start (reserve). It takes the n at once, in its turn, and holds none while it waits.
+//   - A test that runs n processes at once and calls t.Parallel reserves them before the first
+//     start that runs beside another of its own (reserve). It takes the n at once, in its turn,
+//     and holds none while it waits. A memory row opens every template another test can build
+//     before it reserves, so no slot is held while it waits for that build. A snapshot that runs
+//     a server before the reservation runs it as the row's first process and gives its slot back
+//     before reserving.
 //   - A process that a test starts while another of its own runs takes one of the test's reserved
 //     slots. A test that runs alone (no t.Parallel in it or above it) can instead take a free slot
 //     at once, and is refused by name when none is free. Neither waits. In a parallel test with no
@@ -154,9 +158,10 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 }
 
 // reserve takes n slots for t, all of them before it returns, and holds them until t ends. A
-// parallel test that runs n Dispatch processes at once calls it before its first start, and each
-// start of it or of its subtests then takes a reserved slot without waiting (take). It takes the n
-// at once, in its turn, and neither t nor a test above it holds a slot while it waits.
+// parallel test that runs n Dispatch processes at once calls it before the first start that runs
+// beside another of its own. Each later start of it or of its subtests takes a reserved slot
+// without waiting (take). It takes the n at once, in its turn, and neither t nor a test above it
+// holds a slot while it waits.
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()

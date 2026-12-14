@@ -63,6 +63,9 @@ const (
 	PassStateAbandoned PassState = "ended_without_completing"
 )
 
+// PassOutcomes are the stored outcomes; running and abandoned are read-time states.
+var PassOutcomes = []PassState{outcomeComplete, outcomeDeadline, outcomeRateLimit, outcomeCancelled}
+
 // insertPass opens a pass's row. The counts and the outcome are left null: a pass that has not
 // ended has counted nothing, and a zero would read as a pass that found nothing to do.
 const insertPass = `

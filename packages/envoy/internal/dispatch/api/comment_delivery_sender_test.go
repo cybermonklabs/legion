@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -230,7 +231,7 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, state
 }
 
@@ -645,7 +646,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 		}
 	}))
 	// A cleanup, not a defer: it runs once the test's context has ended, which lets a held lookup go.
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	issue := createInteractionIssue(t, handler, "TEST", "Concurrent lookups", "before")
 
@@ -1347,7 +1348,7 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 			Listen: deps.Store.Pool.Listener,
 		}).Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "the outbox beside the test to return once cancelled", stopped)
 	})
@@ -1361,7 +1362,7 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 func withMentionClaimRefresh(t *testing.T, served *server, period time.Duration) {
 	t.Helper()
 	joinRegisteredMentions(t, served)
-	served.mentions = newMentionSender(served.lifetime, period, served.sendCommentMention,
+	served.mentions = newMentionSender(served.lifetime, nil, period, served.sendCommentMention,
 		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 }
 
@@ -1374,7 +1375,7 @@ func withMentionClaimRefresh(t *testing.T, served *server, period time.Duration)
 func withMentionClaimRefreshOn(t *testing.T, served *server, refreshes *clocktest.Fake) {
 	t.Helper()
 	joinRegisteredMentions(t, served)
-	served.mentions = newMentionSenderOn(served.lifetime, mentionClaimRefresh, refreshes, served.sendCommentMention,
+	served.mentions = newMentionSenderOn(served.lifetime, nil, mentionClaimRefresh, refreshes, served.sendCommentMention,
 		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 }
 
@@ -1410,7 +1411,7 @@ func newMentionSenderOnHeld(
 	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	release func(context.Context, []mentionClaim) error,
 ) *mentionSender {
-	return newMentionSenderOn(lifetime, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
+	return newMentionSenderOn(lifetime, nil, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
 }
 
 // stopMentionSender ends sender's lifetime with stop and waits, through the shared wait, for its

@@ -377,8 +377,8 @@ func patchP0Refusal(key string, write p0Write, move priorityMove, decision patch
 // resolves to, and, for a close after which key resolves through a parent, that parent's. It
 // answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
 // under the owner lock decide each write this read lets through: a close whose priorities move
-// between the two reads can settle the documents and is then refused there, as a close
-// judgeSpecWriter refuses can be. An issue that is not there is left to the lock step's own answer.
+// between the two reads can settle the documents and is then refused there. An issue that is not
+// there is left to the lock step's own answer.
 func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWriter, key string, write p0Write) error {
 	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
@@ -395,19 +395,23 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 	return err
 }
 
+// specWriterArchitectRole is the role of parent's issue_role_session_holders row whose session files a new
+// issue with no priority of its own under a P0 parent without the p0 scope
+// (refuseNewChildP0WithoutScope): the architect, the first role of legionclaim.Roles.
+const specWriterArchitectRole = "architect"
+
 // refuseNewChildP0WithoutScope is the one rule of a new issue with no priority of its own under
 // parent (J2 of dispatch://INFRA-5793): such an issue resolves to what parent resolves to, so where
 // parent reads P0 the create makes a new P0 issue, and from a credential that does not hold p0 it
 // is 403 OAUTH_SCOPE_REQUIRED naming p0 unless the writer is the written project's controller
-// or the writer's session is parent's architect. For the architect exception, the session is
-// the one in parent's own issue_role_holders row with the role architect, which the Legion
+// or the writer's session is parent's architect. For the architect exception, the session is a
+// session in one of parent's own issue_role_session_holders rows with the role architect, which the Legion
 // daemon of parent's project publishes, in whatever project parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on
-// a credential that proves it (model.Actor.Proven), as judgeSpecWriter counts an architect; while
-// it is off, a credential that proves no session, such as the shared token, names the session it
-// acts as. A create that names a priority of its own is not asked: refuseP0WithoutScope judges it
-// alone.
+// a credential that proves it (model.Actor.Proven); while it is off, a credential that proves no
+// session, such as the shared token, names the session it acts as. A create that names a priority
+// of its own is not asked: refuseP0WithoutScope judges it alone.
 //
 // createIssue asks it twice. First on the pool, before the near-copy gate writes its
 // near_copy_checks row, so a refused create writes nothing: there it answers nothing for a parent

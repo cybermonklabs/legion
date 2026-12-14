@@ -603,11 +603,21 @@ func TestEverySecretFormNamesTheSourceItUses(t *testing.T) {
 		} {
 			t.Run(form.args[0], func(t *testing.T) {
 				useStdin(t, form.stdin)
+				// A store with no restore call refuses `restore` instead of running it, naming
+				// secretstore.ErrNoRestore, and still prints its one "using" line.
+				noRestore := form.args[0] == "restore" && !store.restores()
+				want := 0
+				if noRestore {
+					want = 1
+				}
 				prefix := "agent-secrets secret " + form.args[0] + ": using "
 				stderr := &usingWatch{prefix: prefix, calls: store.calls, callsBefore: -1}
 				started := store.calls()
-				if code := runSecretForms(store.stores().env(), form.args, io.Discard, stderr); code != 0 {
-					t.Fatalf("exit %d, stderr %q; want 0", code, stderr.String())
+				if code := runSecretForms(store.stores().env(), form.args, io.Discard, stderr); code != want {
+					t.Fatalf("exit %d, stderr %q; want %d", code, stderr.String(), want)
+				}
+				if noRestore && !strings.Contains(stderr.String(), secretstore.ErrNoRestore.Error()) {
+					t.Fatalf("stderr %q; want the restore refused: %s", stderr.String(), secretstore.ErrNoRestore)
 				}
 				var using int
 				for _, line := range strings.Split(stderr.String(), "\n") {
@@ -618,7 +628,8 @@ func TestEverySecretFormNamesTheSourceItUses(t *testing.T) {
 				if using != 1 {
 					t.Fatalf("stderr %q holds %d lines starting %q, want exactly one", stderr.String(), using, prefix)
 				}
-				if made := store.calls() - started; stderr.callsBefore != started || made == 0 {
+				// A refused restore makes no store call at all: the store has none to make.
+				if made := store.calls() - started; stderr.callsBefore != started || made == 0 && !noRestore {
 					t.Fatalf("the form made %d store calls before the line naming its credential and %d in all; want none before it, and at least one", stderr.callsBefore-started, made)
 				}
 			})

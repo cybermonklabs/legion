@@ -1,6 +1,7 @@
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { threadIdShape } from "./codex-thread-id"
 
 /**
  * What a Codex session's transcript says, one line at a time.
@@ -154,7 +155,9 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
 
 export interface TranscriptFollower {
   stop(): void
-  readonly caughtUp: Promise<void>
+  /** Reads through a size snapshot taken after this call, even when another read is in flight.
+   *  A missing file waits for a later poll. Stop releases pending reads without reading more. */
+  read(signal?: AbortSignal): Promise<void>
 }
 
 const TRANSCRIPT_POLL_MS = 500
@@ -163,22 +166,32 @@ const TRANSCRIPT_POLL_MS = 500
  * Hands every line of the transcript at `path` to `onLine`, from its first line, then each line
  * Codex appends, whole lines only: a line still being written waits for its newline. A file that
  * does not exist yet is waited for. Change notifications wake it early; a poll covers a
- * filesystem that sends none.
+ * filesystem that sends none. Each callback also gets the complete UTF-8 line's byte start,
+ * so a queued input can be correlated to a later journal row without trusting wall-clock time.
  */
 export function followTranscript(
   path: string,
-  onLine: (line: string) => void,
+  onLine: (line: string, byteStart: number) => void,
   options: { readonly pollMs?: number; readonly warn?: (text: string) => void } = {},
 ): TranscriptFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
   let offset = 0
+  let lineOffset = 0
   let partial = ""
   let stopped = false
   let reading = false
   let again = false
   let watcher: FSWatcher | undefined
-  const caughtUp = Promise.withResolvers<void>()
-  const decoder = new TextDecoder()
+  let requested = 0
+  const readers = new Map<number, () => void>()
+  const finishRead = (through: number): void => {
+    for (const [request, resolve] of readers) {
+      if (request > through) break
+      readers.delete(request)
+      resolve()
+    }
+  }
+  let decoder = new TextDecoder()
 
   const read = async (): Promise<void> => {
     if (stopped) return
@@ -190,6 +203,9 @@ export function followTranscript(
     try {
       do {
         again = false
+        // A request made after this pass starts needs another pass: this one's size snapshot
+        // may already be stale, even while its lines or its file close are still being awaited.
+        const through = requested
         let handle: Awaited<ReturnType<typeof open>> | undefined
         try {
           handle = await open(path, "r")
@@ -200,6 +216,8 @@ export function followTranscript(
           const { size } = await handle.stat()
           if (size < offset) {
             offset = 0
+            lineOffset = 0
+            decoder = new TextDecoder()
             partial = ""
           }
           while (offset < size && !stopped) {
@@ -212,11 +230,13 @@ export function followTranscript(
             while (newline >= 0) {
               const line = partial.slice(0, newline)
               partial = partial.slice(newline + 1)
-              if (line.trim() !== "" && !stopped) onLine(line)
+              const byteStart = lineOffset
+              lineOffset += Buffer.byteLength(line) + 1
+              if (line.trim() !== "" && !stopped) onLine(line, byteStart)
               newline = partial.indexOf("\n")
             }
           }
-          caughtUp.resolve()
+          finishRead(through)
         } finally {
           await handle.close()
         }
@@ -240,12 +260,25 @@ export function followTranscript(
   timer.unref?.()
   void read()
   return {
-    caughtUp: caughtUp.promise,
+    read: (signal) => {
+      if (signal?.aborted) return Promise.reject(signal.reason)
+      if (stopped) return Promise.resolve()
+      const request = ++requested
+      const result = Promise.withResolvers<void>()
+      const abort = (): void => {
+        readers.delete(request)
+        result.reject(signal?.reason)
+      }
+      readers.set(request, result.resolve)
+      signal?.addEventListener("abort", abort, { once: true })
+      void read()
+      return result.promise.finally(() => signal?.removeEventListener("abort", abort))
+    },
     stop: () => {
       stopped = true
       clearInterval(timer)
       watcher?.close()
-      caughtUp.resolve()
+      finishRead(requested)
     },
   }
 }
@@ -326,12 +359,6 @@ const foundTranscripts = new Map<string, string>()
 const missedTranscripts = new Map<string, number>()
 /** How long a thread `findTranscript` found no transcript for is not looked for again. */
 const TRANSCRIPT_MISS_MS = 30_000
-
-/** Whether `id` has the shape of a Codex thread id: letters, digits and hyphens, nothing a path
- *  or a glob could read otherwise. */
-export function threadIdShape(id: string): boolean {
-  return /^[0-9A-Za-z-]+$/.test(id)
-}
 
 export async function findTranscript(home: string, threadId: string): Promise<string | null> {
   if (!threadIdShape(threadId)) return null
