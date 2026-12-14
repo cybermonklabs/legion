@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // censusNodeSideBlocks is the size of the document TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics
@@ -81,7 +82,7 @@ func TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics(t *testing.T) {
 			t.Fatalf("turn autovacuum off on %s: %v", table, err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze `+strings.Join(tables, ", ")); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze `+strings.Join(tables, ", ")); err != nil {
 		t.Fatalf("analyze the tables the census reads before any block has a node: %v", err)
 	}
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {

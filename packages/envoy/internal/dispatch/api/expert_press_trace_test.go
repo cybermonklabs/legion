@@ -76,16 +76,20 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
+	// These request budgets include the timeout save/set/restore statements used by their backlink
+	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
+	// these totals without adding client calls.
+	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             11 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             9 + timeoutBookkeepingStatements,
 		expertPressColdComments:      5,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
-		expertPressSendName:          36,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
+		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements,
+		"cookie-post-comment":        34 + 4*timeoutBookkeepingStatements,
+		expertPressSendName:          36 + 2*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements,
+		expertPressAskReply:          36 + 4*timeoutBookkeepingStatements,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,

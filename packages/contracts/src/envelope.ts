@@ -117,7 +117,9 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
  * all, because its producer can give two distinct events one: the MCP bridge's content hash
  * (LEGION-423), the Go daemon's outbox row id, which restarts with each new store (LEGION-426).
  * The stream decides its MsgId by the same rule (`contracts.DedupeKeyNamesTheUpstreamEvent`), and
- * every host decides its own dedupe by this one.
+ * every host decides its own dedupe by this one. The stream also gives the Go daemon's outbox key a
+ * MsgId, made of the key and the envelope's `payload_summary` and `payload` (`bus.MsgIDKey`), so it
+ * stores the daemon's republish of one row once and a distinct message under the key as its own.
  */
 export function dedupeKeyNamesItsEvent(envelope: {
   readonly source?: string | undefined;

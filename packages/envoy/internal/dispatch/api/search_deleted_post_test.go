@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // A search of the present leaves out a comment or a message its delete has marked, at the read
@@ -104,7 +105,7 @@ func TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs(t *testing.T) {
 		t.Fatalf("write the comments: %v", err)
 	}
 	drainSearchItems(t, ctx, database)
-	if _, err := database.Pool.Exec(ctx, `analyze search_items`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze search_items`); err != nil {
 		t.Fatalf("analyze search_items: %v", err)
 	}
 	parameters := searchParameters{text: "the -ferry", limit: searchDefaultLimit, viewer: everyProjectViewer}

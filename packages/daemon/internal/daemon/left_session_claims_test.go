@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -294,7 +295,7 @@ type leftConn struct {
 	onPrompt func()
 }
 
-func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *leftConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	hook := c.onPrompt
 	c.onPrompt = nil
@@ -302,7 +303,7 @@ func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) error
 	if hook != nil {
 		hook()
 	}
-	return c.Conn.Prompt(ctx, deliveryID, message)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 // beforeNextPrompt arms hook for the next prompt alone.
@@ -688,10 +689,10 @@ func (r *leftRig) releases() {
 }
 
 // later moves the rig's clock past the longest backoff a waiting release takes
-// (record.RetryBackoffMost) and runs every release due then.
+// (fault.BackoffMost) and runs every release due then.
 func (r *leftRig) later() {
 	r.t.Helper()
-	r.clock.advance(record.RetryBackoffMost + time.Second)
+	r.clock.advance(fault.BackoffMost + time.Second)
 	r.releases()
 }
 

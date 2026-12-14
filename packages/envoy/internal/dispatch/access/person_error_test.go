@@ -23,7 +23,8 @@ type failingRow struct{}
 func (failingRow) Scan(...any) error { return errDatabaseGone }
 
 // failAtTx is a transaction whose statement number failAt fails as a database that stopped
-// answering fails it, and whose every other statement runs on the real transaction.
+// answering fails it, and whose every other statement runs on the real transaction. A batch, the
+// one round trip of a lock wait (store.ExecLockWait), counts as one statement, and fails whole.
 type failAtTx struct {
 	pgx.Tx
 	failAt, seen int
@@ -54,6 +55,22 @@ func (tx *failAtTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	}
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
+
+func (tx *failAtTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	if tx.fails() {
+		return failingBatch{}
+	}
+	return tx.Tx.SendBatch(ctx, b)
+}
+
+// failingBatch is the results of a batch the database did not answer: each of its statements
+// fails, and so does its close.
+type failingBatch struct{ pgx.BatchResults }
+
+func (failingBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, errDatabaseGone }
+func (failingBatch) Query() (pgx.Rows, error)         { return nil, errDatabaseGone }
+func (failingBatch) QueryRow() pgx.Row                { return failingRow{} }
+func (failingBatch) Close() error                     { return errDatabaseGone }
 
 // The person every read and write below is about, a full member. Each part of the address is
 // distinctive, so a part that reached an error is found whichever part it is.

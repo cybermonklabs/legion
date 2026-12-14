@@ -98,6 +98,7 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
+	OutboxKindWorkerEvent    OutboxKind = "worker_event"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -213,6 +214,7 @@ const (
 	LaneDocuments   OutboxLane = "documents"
 	LaneRecord      OutboxLane = "record"
 	LaneState       OutboxLane = "state"
+	LaneWorker      OutboxLane = "worker"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -227,6 +229,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneWorker:      {OutboxKindWorkerEvent},
 }
 
 // LaneOf is the lane that runs kind.
@@ -1338,8 +1341,8 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // any defect. No earlier release decodes the kind, so block A of the done-by-checks migration
 // deletes its unsent rows.
 //
-// A claim-write-refused notice names a claim whose write the store refused for good (supervise's
-// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// A claim-write-refused notice names a claim whose write the store refused for good under
+// fault.ClaimWrite: the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. Its Role is the claim's role, and its Reason names the claim, the store call, the stored
 // and the refused state, the SQLSTATE and the constraint, and says what the architect and the
@@ -1477,8 +1480,8 @@ func NoticePerClaim(kind NoticeKind) bool {
 // claim; "suspend" stops its process and keeps its session; "release" stops its process and keeps
 // its session too, as one role stop of an idle pod's release, and is its own op rather than a
 // second "suspend" because the open-issue invariant reads the op to say which act it is reading —
-// a suspend stops a role of an issue the workflow is taking out, a release stops a role of an
-// issue that stays in the workflow and comes back at the next wake; "step_stop" stops the process
+// a suspend stops a role of an issue the workflow is taking out, a release stops a role whose
+// claim and session wait for its next wake; "step_stop" stops the process
 // of the step a stopped task ran and keeps its session, as a suspend does and from the same source
 // (the daemon), and is its own op for the same reason a release is: the stopped task's issue stays
 // in the workflow, held, until a later version of its plan starts the task again (workflow's
@@ -1744,9 +1747,10 @@ type SuperviseRequest struct {
 	// open at that look with the look open) instead of on the generation and the lingering tree.
 	CheckLook int `json:"checkLook,omitempty"`
 	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
-	// Each merge's check counts its looks from one. The outbox only starts the look of the
-	// check this row identifies. A zero opening is from a release before the field and
-	// can identify only the newest check at generation zero.
+	// A wake or cancelled release's resume with CheckLook zero also names the open check whose
+	// inter-look wait it resumes, without a look task or report. That row is fenced on this check
+	// and its worker claim, not the issue's phase. Each merge's check counts its looks from one.
+	// A look with a zero opening is an older row and can identify only the newest generation-zero check.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
 	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
 	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the
@@ -2215,11 +2219,13 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // generations and this row's ID fence a start or a re-admission that came after, as an
 // IssueSuspend's do.
 //
-// Unlike a close, the issue stays in the workflow: the claims keep their phase and their pending
-// task, and the next wake for one of the roles brings a new pod, whose workspace provisioning makes
-// again from what was pushed to the issue's branch. The check took the pod only because the
-// workspace held nothing that was not pushed. A new pod of a kept Sandbox mounts the volume the
-// last pod used.
+// Unlike a close, the release ends no claim: the claims keep their phase and their pending task,
+// and the next wake of a claim the pod serves brings a new pod, whose workspace provisioning makes
+// again from what was pushed to the issue's branch. For an issue in the workflow that is a wake of
+// any of its roles; for a pod an open production check or a retro after a close keeps, only the
+// check's worker between looks (workflow.CheckWakeOf) or a claim the retro uses
+// (workflow.RetroWakeOf). The check took the pod only because the workspace held nothing that was
+// not pushed. A new pod of a kept Sandbox mounts the volume the last pod used.
 //
 // PodUID, on the teardown of a release whose check reads the workspace first, through a live role
 // or the pod's launcher, is the pod that check was queued over (IssueWorkspaceCheck.PodUID): the
@@ -2792,8 +2798,8 @@ type MergeReadAnswer struct {
 // transaction that moves the check's wake: workflow's checkWakeDue, for an issue back in the
 // workflow, which finishes the row it came from, and a failure of the checking role's claim
 // between looks, which names the next look later (workflow's failedBetweenLooks) and leaves the
-// row before it standing. Nothing else wakes a check: no boot, no build and no deploy event reads
-// production any more.
+// row before it standing. Nothing else starts a look: no boot, no build and no deploy event reads
+// production any more. A message can resume the checking session without starting a look.
 //
 // Look is the look the check stood at when the wake was named, so a row left over from an earlier
 // look starts nothing. OpenedAt identifies the check, since each merge's check counts
@@ -3724,20 +3730,6 @@ type PullRequestBranchRead struct {
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
 
-// retryBackoffDoublings is how many times a row's backoff doubles before it stops at
-// RetryBackoffMost.
-const retryBackoffDoublings = 6
-
-// RetryBackoffMost is the longest a row waits to run again after a failed run: the backoff's cap.
-const RetryBackoffMost = time.Second << retryBackoffDoublings
-
-// RetryBackoff is how long a row waits to run again after a failed run, given its attempts before
-// that run (the count RetryOutbox raises): one second, doubled at each attempt, at most
-// RetryBackoffMost. The daemon's outbox sets a retried row's next run by it.
-func RetryBackoff(attempts int) time.Duration {
-	return time.Second << min(max(attempts, 0), retryBackoffDoublings)
-}
-
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
 	if err := validateOutboxPayload(issue, payload); err != nil {
@@ -3897,6 +3889,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindStateBoot:
 		value := StateBoot{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindWorkerEvent:
+		value := WorkerEvent{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -4460,6 +4458,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err
 		}
+	case WorkerEvent:
+		if err := value.validate(); err != nil {
+			return err
+		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")
@@ -4818,7 +4820,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
 //
 // `claim-write-refused` is a claim write the store refused for good (supervise's refusedWrite and
-// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// fault.ClaimWrite): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. Workflow's claimWriteRefused writes it, in the fact that internal/daemon's
 // claimWriteRefused applies once for each claim, generation, SQLSTATE and constraint, so a second

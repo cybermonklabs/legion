@@ -102,7 +102,7 @@ func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigg
 		t.Fatal(err)
 	}
 	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed,
-		sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
+		sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlNoStatementTimeout, sqlVacuumAnalyze, commitTriggerSQL}
 	if !slices.Equal(db.ran, want) {
 		t.Fatalf("statements run %q, want %q", db.ran, want)
 	}

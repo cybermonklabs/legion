@@ -364,6 +364,7 @@ with Docker, Bun, and Go installed:
    A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
+   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch`, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
 
 2. Build the web app:
 
@@ -983,8 +984,10 @@ Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no fla
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration at start under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
-with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
-timeout. A migration that exceeds its timeout fails that start.
+with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
+migration that declares one for a build is refused; a concurrent index drop runs under its declared
+bound (`-- pgmigrate:statement-timeout`) or ten minutes. A migration that exceeds its timeout fails
+that start.
 Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the

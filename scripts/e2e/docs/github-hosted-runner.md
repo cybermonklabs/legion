@@ -3,7 +3,7 @@
 [`.github/workflows/e2e.yaml`](../../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh`, `live-rig-cleanup-order.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
@@ -39,6 +39,10 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `CLAIM_COMPACTION_EVIDENCE_DIR`
 
+- `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR`
+
+- `COMPOSED_WORKFLOWS_EVIDENCE_DIR`
+
 - `CONFLICT_ACCEPTING_EVIDENCE_DIR`
 
 - `CONFLICT_MERGER_EVIDENCE_DIR`
@@ -62,6 +66,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `LATE_COMPLETION_EVIDENCE_DIR`
 
 - `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`
+
+- `LIVE_RIG_CLEANUP_ORDER_EVIDENCE_DIR`
 
 - `LIVE_RIG_SMOKE_EVIDENCE_DIR`
 
@@ -92,6 +98,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
 
 - `REGISTER_GATE_BASIS_EVIDENCE_DIR`
+
+- `RESULTS_MANY_HEADS_EVIDENCE_DIR`
 
 - `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
 

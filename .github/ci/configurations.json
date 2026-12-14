@@ -618,6 +618,30 @@
       ]
     },
     {
+      "name": "dispatch-floor",
+      "architecture": "x86-64",
+      "execution": "native",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-plugin-pack.yaml",
+        "job": "dispatch-floor",
+        "matrix": [{}],
+        "deadline_minutes": 25,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-floor/dispatch-floor",
+          "patterns": [
+            "//scripts:dispatch_floor_test",
+            "//scripts:dispatch_floor_control_test",
+            "//.github/ci/jobs:dispatch-floor_steps"
+          ]
+        }
+      ]
+    },
+    {
       "name": "dispatch-memory-cistore",
       "architecture": "arm64",
       "execution": "bazel",
@@ -762,7 +786,8 @@
         "--config=twobuild",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
       ],
       "tag": "twobuild",
       "executor": {
@@ -1374,6 +1399,7 @@
             "//packages/envoy/internal/oidc:oidc_test",
             "//packages/envoy/internal/dispatch/delivery/...",
             "//packages/envoy/internal/dispatch/store/...",
+            "//packages/envoy/rolegeneration/...",
             "-//packages/envoy/internal/dispatch/store:all",
             "-//packages/envoy/internal/dispatch/delivery:delivery_alone_test",
             "-//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test"
@@ -1550,6 +1576,7 @@
             "//packages/envoy-client:bun_test_dispatch_keyed_resend",
             "//packages/envoy-client:bun_test_moved_approval_advice",
             "//packages/envoy-client:bun_test_followers",
+            "//packages/envoy-client:bun_test_issue_blocker",
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",

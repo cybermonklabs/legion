@@ -19,7 +19,10 @@ go_library(
 
 go_test(
     name = "deliveryaudit_test",
-    srcs = ["deliveryaudit_test.go"],
+    srcs = [
+        "deliveryaudit_test.go",
+        "statement_timeout_test.go",
+    ],
     data = glob(["testdata/**"]),
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
@@ -40,6 +43,8 @@ go_test(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

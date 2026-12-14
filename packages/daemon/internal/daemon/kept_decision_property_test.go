@@ -551,13 +551,13 @@ func (c *keptConn) standDown(gate *keptGate) bool {
 	return true
 }
 
-func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *keptConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	gate := c.gate
 	c.gate = nil
 	c.mu.Unlock()
 	if gate == nil {
-		return c.Conn.Prompt(ctx, deliveryID, message)
+		return c.Conn.Prompt(ctx, send, message)
 	}
 	close(gate.arrived)
 	select {
@@ -570,7 +570,7 @@ func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) error
 	if gate.refusal != nil {
 		return *gate.refusal
 	}
-	return c.Conn.Prompt(ctx, deliveryID, message)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 // keptRefusal is the agent answering a prompt `success: false`, as the stream's refusal carries

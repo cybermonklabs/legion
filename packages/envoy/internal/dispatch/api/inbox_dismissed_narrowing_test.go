@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The plan TestScanRowsReadsEveryScanNodeOfAPlan reads (testdata/explain-scan-kinds.json) was
@@ -128,7 +129,7 @@ func seedDismissedNarrowing(t *testing.T) *dismissedScaleShape {
 	if tied != dismissedNarrowingTieLast-dismissedNarrowingTieFirst+1 || agents == 0 || agents == tied {
 		t.Fatalf("tied %d threads, %d of them Agent roots, want %d of both kinds", tied, agents, dismissedNarrowingTieLast-dismissedNarrowingTieFirst+1)
 	}
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
 	return shape
@@ -163,7 +164,7 @@ func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
 	if tag.RowsAffected() != int64(count) {
 		t.Fatalf("put back %d threads, want %d", tag.RowsAffected(), count)
 	}
-	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, shape.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze after the put-back: %v", err)
 	}
 }

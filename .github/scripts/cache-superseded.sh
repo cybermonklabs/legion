@@ -23,7 +23,8 @@
 #                          created before KEEP's whose build commit is KEEP's, an ancestor of
 #                          KEEP's, or unreadable from the key, and keeps a later or diverged
 #                          commit's and one whose order cannot be read, since two runs at one head
-#                          can build two releases.
+#                          can build two releases. ROLLBACK_KEEP retains the fixed rollback
+#                          entry on REF across normal previous-release cache pruning.
 #
 # Its environment: KEEP; REF, the ref whose new entry is kept (github.ref), whose entries alone the
 # commit and hash modes read, where build mode reads every ref's; SHA (commit and build modes,
@@ -120,7 +121,7 @@ case "$mode" in
   build)
     : "${SHA:?"SHA must name this run's commit (github.sha)"}"
     # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
-    shape='^dispatch-(previous|first-rollout|base)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
+    shape='^dispatch-(previous|first-rollout|base|floor)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
     shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
     if ! [[ $KEEP =~ $shape ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"
@@ -150,8 +151,9 @@ case "$mode" in
     # jq's `$` also matches before a final newline, so a key of KEEP's shape ending in one would
     # split its record: the newline guard stands beside the anchored test for that reason.
     jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" --arg shape "$shape" \
-      --arg keep_commit "$keep_commit" --argjson own "$own" "$INDEXED"'
+      --arg keep_commit "$keep_commit" --arg rollback_keep "${ROLLBACK_KEEP:-}" --argjson own "$own" "$INDEXED"'
       | select((.key | startswith($prefix)) and (.ref != $ref or ($own and $at > $kept)))
+      | select(.ref != $ref or .key != $rollback_keep)
       | (.id | if type == "number" then tostring else "invalid" end) as $id
       | if .ref == $ref and $id != "invalid" and (.key | (contains("\n") | not) and test($shape))
           and .key[-40:] != $keep_commit
