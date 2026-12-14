@@ -12,12 +12,12 @@
   "sourceTransformCommit": "6808dfd9e60c55d789e255790a4c64c56da8d267",
   "patch": {
     "file": "cloudmap-computed.patch",
-    "sha256": "5fb294326cc9976cd709e526d601ad7970c071c5a10f83579c795b86dd14591e",
+    "sha256": "6cc30d7dbe508e4816d0c022b827cefe460c903c043b676c5f334a660a76a538",
     "upstreamURL": "https://github.com/hashicorp/terraform-provider-aws/pull/51045"
   },
   "goVersion": "1.26.8",
   "preparedTerraformTree": "ebd331f038089d79a4cb831925b67dbbed208933",
-  "patchedTerraformTree": "27ccb664fc877a24aa355da2323bb1bd4fd26d78",
+  "patchedTerraformTree": "98307b30d52e67af92b4156c32503a7f0f0ef422",
   "notices": {
     "goLicenses": "github.com/google/go-licenses/v2@v2.0.1",
     "apacheLicenseFiles": [
