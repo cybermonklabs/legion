@@ -1,0 +1,70 @@
+# The composed step's obligation table
+
+The composed step (`internal/core/daemon`) holds the one table of obligations that every pure core opens, closes and withdraws through the effects `Open`, `Close` and `Moot` of `internal/core`.
+Its generic part is the table: `StepTable` in `internal/core/daemon/table.go`.
+This directory holds its exact Lean copy, the copy's theorems, their witnesses and their planted faults.
+The routing of each core's events into the composed step is in that core's own files, not here.
+
+## Files
+
+- `Table.lean`: the copy of `table.go`, field for field and rule for rule: `Limits`, `Entry`, `Highest`, `Table`, `TableEvent`, `TableEffect`, `stepTable`.
+- `TableWire.lean`: the byte encoding of those types (`Codec.Wire`, with each law proved) and their round-trip marks (`Codec.Mark`).
+- `TableLink.lean`: the exports `cores_daemon_table_load`, `cores_daemon_table_step` and `cores_daemon_table_roundtrip`, which `internal/core/daemon/leancopy` links.
+- `TableSpec.lean`: the statements, each over a step function of the table's shape, so the copy's proof and a planted fault's refutation state the same thing.
+- `TableProofs.lean`: the proofs for `stepTable`, for every `Limits`, each checked to rest only on `propext`, `Classical.choice` and `Quot.sound`.
+- `TableWitnesses.lean`: reachable sequences under the default limits, evaluated by `decide`.
+- `Faults/`: one module per planted fault, each with a theorem `¬ <statement>` proved by a concrete sequence.
+
+The Go side:
+
+- `internal/core/daemon/lean_test.go`: `TestStepAgreesWithLean` compares the bytes of the whole next table and of every effect after each event, over 16 fixed seeds of 400 events with their own limits, from two starts: the empty table, and one whose outage item count and effect identities are at the edge of `int64`.
+  A Go list that is empty and not nil counts as a difference, since the bytes cannot tell it from nil.
+  It names the first event at which the two differ; its subtests are the Go planted faults, and each must first differ from the copy at the first event where it answers otherwise than `StepTable`.
+  `FuzzStepAgreesWithLean` is the same comparison over seeds a fuzzer draws, for the deep run.
+  `TestTableCodecRoundTrip` sends each type's values to the copy and back.
+- `internal/core/daemon/generate_test.go`: the generator, and `TestFixedSeedsReachEveryInput`, which fails when the fixed sequences stop reaching an input of the table, the zero skip of the outage item count, or one of its effects.
+- `internal/core/daemon/leancopy/lean_test.go`: `TestLean_<theorem>` for each theorem, witness and fault refutation.
+
+## The episode rule
+
+The table keeps each open obligation as an entry, and for each kind and subject the highest episode it opened (`Highest`).
+An Open makes an entry only when its episode is above that Highest, and raises the Highest to it; an Open at or below it is a replay and changes nothing.
+An entry leaves the table at once when it ends.
+A Close, or a Moot by a withdrawing event, of an identity with no entry is late, and changes nothing, at or below its Highest; above it the table never opened the episode, and refuses it with `refuse_end`.
+A Moot whose By is not one of the shared leaf's withdrawals (`core.Withdrawal`: `TaskStopped`, `EntrySuperseded`, `TaskWithdrawn`, `NoLongerWanted`, `Backlog`, `ProjectPause`, `RunEnd`, `NothingToTell`) changes nothing and is refused with `refuse_moot`, so its core hears that the table did not take it.
+So the state holds the open obligations and one row per kind and subject, and an episode that ended is never opened again.
+
+## The theorems
+
+| Theorem | What it states | Planted faults that refute it |
+| --- | --- | --- |
+| `obligation_created` | A valid Open of an episode above its Highest makes one entry, created at the event's runner time, with the work point (its `until`, else the creation time plus its bound's work limit), the deadline (the work point plus P = s + 2n + 5r), the controller point (the deadline minus s/2 + n + 3r) and the outage point (the deadline minus r), raises its Highest to that episode, and asks the runner for a point event at each of the three points. An Open at or below its Highest changes nothing. An Open above it with no `until` and a bound no core names makes none and is answered `refuse_open`. No other event makes an entry. From the empty table, a run holds each identity at most once, and makes an entry of each identity at most once, also after the entry left. | `RepeatOpen`, `AcceptInvalidOpen`, `DropPointRequests` |
+| `obligation_kept` | An entry stays with its identity, owner, creation time, points and deadline unless the event is a permitted end that names it (a Close of it, a Moot of it by a withdrawing event, or a carried notice of it once a notice went), and a permitted end removes it from the table. No event lowers a Highest. A Moot by no withdrawing event changes no entry and no Highest and is answered `refuse_moot`. A Close, or a withdrawing Moot, of an identity with no entry changes nothing at or below its Highest and is answered `refuse_end` above it. From the empty table, each entry's episode is at or below its Highest. A restart is an event, so it removes none. | `DropOnRestart`, `MoveDeadline`, `MootAnyBy`, `PruneUnended`, `AcceptCloseNeverOpened`, `KeepEnded`, `IgnoreBadMoot` |
+| `outage_item_holds` | From the empty table, every entry in an outage item is in the item open now; an entry at its outage point is then in the open item; an item ends only when no entry of it is left. | `EndItemEarly` |
+| `deadline_met` | When the runner applies an entry's outage point event within its allowance r of the point the step asked for, that event's runner time is by the deadline the entry was made with, and from it on the entry has left the table by a permitted end or is in an outage item. Its one assumption is that allowance. It bounds runner time, the table's only time: that the runner commits that step and its `outage_join` is accepted within r is the runner's contract, which `TestRunnerKeepsObligations` is to show. | `LateOutagePoint` |
+| `owner_told_at_check` | The owner notice goes only at an owner check of an entry, after a point event of its work point at or after that point, and when no Close and no withdrawing Moot of it was applied before. That the opening core's step comes between the work point and the owner check is the composed step's: it gives the table the core's Close or Moot, then the owner check. | `TellAtWorkPoint`, `TellBeforeWorkPoint` |
+| `effects_emitted` | The step that acts on an entry emits the effect of its act: at or after the work point, an entry whose work point had not come answers `work_point`, for the core that opened it; an owner check of an entry whose work point came and whose owner was not told answers `owner_notice` to its owner; at or after the controller point, an entry whose controller was not told answers `controller_notice`; at or after the outage point, an entry in no outage item answers `outage_join` with the item it joins, never 0. An entry whose notice a turn carried has left the table, so each act is of an open entry; the requests for the three points are `obligation_created`'s. | `DropWorkPoint`, `DropOwnerNotice`, `DropControllerNotice`, `DropOutageJoin` |
+
+`outageWrap_reached`: from a table whose outage item count is the last `Int64`, the next item is the least `Int64`, which is not 0. The count wraps, as Go's `int64` does: the comparison reaches the wrap from a third start (`LastOutage` = `MaxInt64`), `nextOutage_ne_zero` proves for every table that an item number is never 0, and saturating would number two items alike.
+
+The witnesses: `everyPoint_reached` reaches the work point, the owner check, the controller point, the outage point and the end of the outage item; `wakeAtWorkPoint_tells_no_one` is a declared wait its core closes at its work point; `endings_reached` ends one entry by a withdrawing Moot and one by a carried notice, beside a replayed Open, a refused Moot by no withdrawing event, a refused Open, a restart, a refused Close of an episode never opened and a late Close; `pastAllowance_breaks_deadline` lets the outage point event come later than r after its point, and at the deadline the entry has no outcome and no outage item.
+
+The Go planted faults: a restart drops an entry; a work point moves the deadline of its entry; a Moot by no withdrawing event ends its entry; a Moot by no withdrawing event is ignored in silence; an Open of no work limit makes an entry; a Close of an episode never opened is ignored; the work point tells the owner before the step of its core; the outage item count wraps to 0; the outage item count stops at the last int64; the step answers no effects as an empty list that is not nil.
+
+## Timers, retries, queues, caches and restarts
+
+- Timers: each entry's work point, controller point and outage point (`Entry.WorkPoint`, `ControllerPoint`, `OutagePoint`), fixed with its deadline (`Entry.Deadline`) when the entry is made. The step asks the runner for each point by an `ask_point` effect, and acts on it at a `point` event at or after it.
+- Retries: none in the table. The runner retries a refused commit, repeats an effect whose result it does not know, and applies each stored event once. The inputs are also safe to repeat here: a repeated Open is at or below its Highest and makes nothing, each point acts once (`WorkDue`, `ControllerTold`, `Outage`), the owner is told once (`OwnerTold`), and a repeated Close, Moot or carried notice of an entry that left is late. A refused Open makes no entry and raises no Highest, so the same Open again is answered `refuse_open` again, under a new effect identity; so is a refused Close or Moot.
+- Queues: none. `Table.Entries` keeps the order the entries opened in, `Table.Highest` the order each kind and subject was first opened, and the effects the order the step emits them in, with identities minted from `Table.LastEffect`.
+- Caches: none.
+- Restarts: a `restart` event changes nothing, since no field lives only in memory.
+
+## What this copy does not cover
+
+- The kinds of obligation whose cores are not in the composed step yet: their routing, their bounds and their part of `obligation_created` come with each core's own files.
+  The leaf names three bounds (`start`, `deliver`, `notice`); a kind with a limit of its own, such as a declared wait, gives its end as `Until`.
+- Who the owner and the controller are, and whether the owner is eligible: the delivery core decides; the table names the owner the core gave and asks for the controller.
+- The outage item's record (its recipient and the last start error of each entry): the item's executor writes it from `outage_join` and `outage_end`.
+- The runner's contract: `TestRunnerKeepsObligations` waits for the runner in `internal/corerun`.
+- A theorem of its own for the controller notice: the comparison and `TestStepTable` cover it.
+- Times wrap as `int64` on both sides, and the comparison draws limits and times that wrap; `deadline_met` is stated over the points the table computed, so it holds when they wrap.
