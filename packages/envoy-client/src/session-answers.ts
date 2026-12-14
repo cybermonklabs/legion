@@ -625,8 +625,6 @@ export interface SessionAnswersSnapshot {
   readonly options: RenderSessionAnswersOptions & { readonly now: number };
   /** The kind/id identities the renderer actually printed, excluding capped or expired items. */
   readonly shown: readonly SessionAnswerIdentity[];
-  /** The drawn text of each shown item after filtering, so another filter keeps its block tags. */
-  readonly rendered?: readonly string[];
 }
 
 /** Whether `value`, a snapshot read back from a record (a hook's outcome file, a session entry),
@@ -810,15 +808,17 @@ export function sessionAnswersPrintedTargeted(snapshot: SessionAnswersSnapshot):
  * with no `targeted: true` (every item an older Dispatch sends, an untargeted issue message, a
  * comment, an answer) is never left out, and the read goes on as it is.
  *
- * The list keeps its cut: each item it printed and left in prints with the same bytes, under the
- * same header and window, and the left-out line counts the same items, so no item the character
- * cap left out takes the place of one left out here. An item the cap left out is never left out
- * here either, since the list shows none of its words. `words` and `since` are the remaining
- * items' (`sessionAnswersWindow`), so the request after the take, whose read is otherwise the
- * same, shows the change. When no item is left to print and the cap left none out, the read
- * carries what `sessionAnswersTextOrFailure` gives for no list. `read` itself, the same object,
- * when it has no snapshot or prints no item to leave out. Each host filters the list it carries
- * through this, so the rule is one rule.
+ * The list keeps its cut: under the same header and window, each item it printed and left in
+ * prints as a list of the remaining items prints it, its blocks drawn again against what is in
+ * front of them (`TextInFront`), so no block keeps a tag that only a left-out item made it take;
+ * and the left-out line counts the same items, so no item the character cap left out takes the
+ * place of one left out here. An item the cap left out is never left out here either, since the
+ * list shows none of its words. `words` and `since` are the remaining items'
+ * (`sessionAnswersWindow`), so the request after the take, whose read is otherwise the same, shows
+ * the change. When no item is left to print and the cap left none out, the read carries what
+ * `sessionAnswersTextOrFailure` gives for no list. `read` itself, the same object, when it has no
+ * snapshot or prints no item to leave out. Each host filters the list it carries through this, so
+ * the rule is one rule.
  */
 export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
@@ -840,13 +840,10 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   const leftOut = listedCount(snapshot.items, inWindow, options.total) - snapshot.shown.length;
   const shownKeys = new Set(snapshot.shown.map(({ kind, id }) => JSON.stringify([kind, id])));
   const printed = inWindow.filter((item) => shownKeys.has(JSON.stringify([item.kind, item.id])));
-  let rendered = snapshot.rendered;
-  if (rendered === undefined) {
-    const original = new TextInFront(listHeader(options));
-    rendered = printed.map((item) => original.card(renderSessionAnswerItemAt(item, options.asOf)));
-  }
-  const drawn = rendered;
-  const blocks = printed.flatMap((item, index) => (isHeld(item) ? [] : [drawn[index] as string]));
+  const list = new TextInFront(listHeader(options));
+  const blocks = printed
+    .filter((item) => !isHeld(item))
+    .map((item) => list.card(renderSessionAnswerItemAt(item, options.asOf)));
   const items = snapshot.items.filter((item) => !isHeld(item));
   // The items left out here are among those the server sent, so the count of the ones it did not
   // send stays what it was.
@@ -866,7 +863,6 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
       items,
       options: kept,
       shown: snapshot.shown.filter((identity) => !isHeld(identity)),
-      rendered: blocks,
     },
   };
 }

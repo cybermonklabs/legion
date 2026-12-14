@@ -255,12 +255,13 @@ filegroup(
 )
 
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
-# src/claude-rows.ts, and scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts), for
-# //scripts/e2e/lib:typecheck.
+# src/claude-rows.ts, and scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts, which
+# imports hooks/words-in-front.ts), for //scripts/e2e/lib:typecheck.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "hooks/mod-protocol.ts",
+        "hooks/words-in-front.ts",
         "src/claude-rows.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],

@@ -1981,21 +1981,6 @@ function listText(...items: SessionAnswer[]): string {
   return text;
 }
 
-/** Removes only the fixture items named, keeping each other printed item's bytes and the cap. */
-function listWithout(items: readonly SessionAnswer[], ...removed: SessionAnswer[]): string {
-  const rendered = renderSessionAnswers(items, { now: TAKE_NOW });
-  if (rendered.text === undefined) throw new Error("the items render no list");
-  const paragraphs = rendered.text.split("\n\n");
-  const tail = paragraphs.length - 1 - rendered.shown.length;
-  if (tail !== 0 && tail !== 1) throw new Error("a fixture item holds a blank line");
-  const kept = rendered.shown.flatMap((identity, index) =>
-    removed.some((item) => item.kind === identity.kind && item.id === identity.id)
-      ? []
-      : [paragraphs[index + 1] as string]
-  );
-  return [paragraphs[0], ...kept, ...paragraphs.slice(1 + rendered.shown.length)].join("\n\n");
-}
-
 /** What a session's record proves it took: the messages `ids` name, and no
  *  `pi.sendUserMessage` turn. */
 function takesOf(...ids: string[]): SessionTakes {
@@ -2026,7 +2011,7 @@ test("a targeted message the session has not taken leaves the list; the request 
     ...requestOf(read, branchOf(ask), session),
     takes: () => takesOf(takenSend.id),
   });
-  const without = listWithout(all, waitingSend);
+  const without = listText(takenSend, threadComment);
   expect(first).toEqual([skill, ask, listOf(without)]);
   expect(JSON.stringify(first)).not.toContain(waitingSend.text);
   expect(recordedFor(session)).toEqual([
@@ -2060,7 +2045,7 @@ test("a targeted message whose frame has not reached the plugin has no take and 
       [skill, ask],
       requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(ask))
     )
-  ).toEqual([skill, ask, listOf(listWithout([waitingSend, threadComment], waitingSend))]);
+  ).toEqual([skill, ask, listOf(listText(threadComment))]);
 
   // The same message from a Dispatch that names no target, even as the request's new input.
   const untargeted: SessionAnswer = {
@@ -2125,12 +2110,7 @@ test("rollout: a message whose typed turn or card the session file holds is take
       ...requestOf(read, branchOf(ask, reply)),
       takes: () => sessionTakes(entries, "ses_a"),
     })
-  ).toEqual([
-    skill,
-    ask,
-    reply,
-    listOf(listWithout([handledSend, typedSend, cardSend, threadComment], handledSend)),
-  ]);
+  ).toEqual([skill, ask, reply, listOf(listText(typedSend, cardSend, threadComment))]);
 });
 
 test("a command whose final outcome Dispatch names is taken whatever the record holds; `not_known` needs the session's take; a command the request carries as new input leaves the list", async () => {
@@ -2217,10 +2197,7 @@ test("a card and a `pi.sendUserMessage` turn the request carries as new input le
       ...requestOf(read, branchOf(ask, reply, card, textTurn)),
       takes,
     })
-  ).toEqual([
-    ...carrying,
-    listOf(listWithout([textSend, cardSend, threadComment, onIssue], textSend, cardSend)),
-  ]);
+  ).toEqual([...carrying, listOf(listText(threadComment, onIssue))]);
   const replied = [...carrying, answer];
   expect(
     await withSessionAnswers(replied, {
@@ -2266,7 +2243,7 @@ test("an answers message an earlier build sent that printed a targeted message t
   );
   const read = async () => answeredWith(waitingSend, threadComment);
   const messages = [skill, ask, reply];
-  const safe = listOf(listWithout([untargeted, threadComment], untargeted));
+  const safe = listOf(listText(threadComment));
   expect(
     await withSessionAnswers([...messages], requestOf(read, branchOf(ask, recorded, reply)))
   ).toEqual([skill, ask, safe, reply, safe]);
@@ -2299,7 +2276,7 @@ test("an older copy's list is read through this copy while the request carries a
       ...requestOf(read, branchOf(ask, typedTurn)),
       takes: () => takesOf(takenSend.id, waitingSend.id),
     })
-  ).toEqual([skill, ask, typedTurn, listOf(listWithout([waitingSend, takenSend], waitingSend))]);
+  ).toEqual([skill, ask, typedTurn, listOf(listText(takenSend))]);
   expect(reads).toBe(1);
 });
 
@@ -2314,7 +2291,7 @@ test("new-input ids are excluded from every rebuilt list, not only the current l
     },
     "a-before-input"
   );
-  const safe = listOf(listWithout([waitingSend, threadComment], waitingSend));
+  const safe = listOf(listText(threadComment));
   expect(
     await withSessionAnswers([skill, ask, reply, typedTurn], {
       ...requestOf(
@@ -2392,7 +2369,7 @@ test("an older extension copy's complete list is recovered from its local raw ca
         recoverSessionAnswersSnapshot(legacy, { session, url, env, reason, now: () => TAKE_NOW }),
       legacyFallback: (source) => paths.push(source),
     });
-    expect(messages).toEqual([skill, ask, listOf(targeted ? listWithout(items, item) : text)]);
+    expect(messages).toEqual([skill, ask, listOf(targeted ? listText(threadComment) : text)]);
     expect(reads).toBe(0);
     expect(paths).toEqual(["cache"]);
   }
@@ -2411,11 +2388,7 @@ test("a mixed-version list with no matching cache uses the ordinary ordered read
       legacyFallback: (source) => paths.push(source),
     }
   );
-  expect(messages).toEqual([
-    skill,
-    ask,
-    listOf(listWithout([waitingSend, threadComment], waitingSend)),
-  ]);
+  expect(messages).toEqual([skill, ask, listOf(listText(threadComment))]);
   expect(reads).toBe(1);
   expect(paths).toEqual(["read"]);
 });
@@ -2452,7 +2425,7 @@ test("a written local command report does not prove a final POST: not_known stay
     takes: () => sessionTakes(entries, "ses_a"),
   });
   const conversation = [skill, ask, report, afterReport];
-  const safe = listOf(listWithout([command, threadComment], command));
+  const safe = listOf(listText(threadComment));
   // Another assistant message has followed the report. It is no longer new input, so this
   // checks the durable proof, not just new-input exclusion, while the POST remains unconfirmed.
   expect(await withSessionAnswers([...conversation], request())).toEqual([...conversation, safe]);
@@ -2480,11 +2453,7 @@ test("an older copy's v1 decided marker does not bypass take filtering", async (
     messages,
     requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(ask))
   );
-  expect(result).toEqual([
-    skill,
-    ask,
-    listOf(listWithout([waitingSend, threadComment], waitingSend)),
-  ]);
+  expect(result).toEqual([skill, ask, listOf(listText(threadComment))]);
   // An older handler running after this one observes the safe decision and does not append
   // its own unfiltered list. Head-head copies still share only the take-aware v2 marker.
   expect(result !== undefined && older.has(result)).toBe(true);
@@ -2521,20 +2490,14 @@ test("a main-first handler's rebuild of its own record is taken off and not rebu
       branchOf(ask, mainRecord(ask, "a-main-first"), quoted, reply)
     )
   );
-  expect(result).toEqual([
-    skill,
-    ask,
-    quoted,
-    reply,
-    listOf(listWithout([waitingSend, threadComment], waitingSend)),
-  ]);
+  expect(result).toEqual([skill, ask, quoted, reply, listOf(listText(threadComment))]);
 });
 
 test("a list main placed last, with its record in the branch, gives way to this copy's list on the first request, main's rebuilds and its list again on the next, and this copy's list after the take", async () => {
   const session = {};
   const paths: string[] = [];
   const text = listText(waitingSend, threadComment);
-  const safe = listOf(listWithout([waitingSend, threadComment], waitingSend));
+  const safe = listOf(listText(threadComment));
   const request = (takes: SessionTakes, ...entries: unknown[]) => ({
     ...requestOf(
       async () => answeredWith(waitingSend, threadComment),
@@ -2549,11 +2512,7 @@ test("a list main placed last, with its record in the branch, gives way to this 
   const first = await withSessionAnswers([skill, ask, listOf(text)], request(NO_TAKES));
   expect(first).toEqual([skill, ask, safe]);
   expect(recordedFor(session)).toMatchObject([
-    {
-      after: messageKey(ask),
-      blocks: [listWithout([waitingSend, threadComment], waitingSend), REPLACES],
-      taken_rule: true,
-    },
+    { after: messageKey(ask), blocks: [listText(threadComment), REPLACES], taken_rule: true },
   ]);
   // The next request: main rebuilt its record and this copy's after `ask`, and, the newest record
   // lacking the Send its read holds, placed its list again after the last message and recorded it.

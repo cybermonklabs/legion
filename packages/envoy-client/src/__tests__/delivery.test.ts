@@ -5180,13 +5180,18 @@ describe("the review events Dispatch's event log answered", () => {
     );
   }
 
-  /** Whether the renderer skips `raw`, and the Dispatch part of its card. */
+  /** Whether the renderer skips `raw`, the Dispatch part of its card's fields, and the words of
+   *  its blocks by the name of the field that holds them. */
   function card(raw: string) {
     const rendered = renderInbound(raw, reader);
-    const decoded = decode(rendered.content) as {
-      envoy: { dispatch: Record<string, unknown> & { payload: Record<string, unknown> } };
+    const { envoy, blocks } = cardOf<{
+      dispatch: Record<string, unknown> & { payload: Record<string, unknown> };
+    }>(rendered.content);
+    return {
+      skip: rendered.skip,
+      dispatch: envoy.dispatch,
+      words: blocks.map(({ name, text }) => [name, text]),
     };
-    return { skip: rendered.skip, dispatch: decoded.envoy.dispatch };
   }
 
   test("baseline own and carried review frames stay readable", () => {
@@ -5206,7 +5211,7 @@ describe("the review events Dispatch's event log answered", () => {
         payload: { name: payload.name, version: payload.version },
       });
       if (scenario === "carried_approved") {
-        expect(baseline.dispatch.payload.reason).toBe(carriedReason);
+        expect(baseline.words).toEqual([["reason", carriedReason]]);
       }
 
       const withProvenance = {
@@ -5215,6 +5220,7 @@ describe("the review events Dispatch's event log answered", () => {
       };
       const carried = card(frame(withProvenance));
       expect(carried.skip, scenario).toBe(false);
+      expect(carried.words, scenario).toEqual(baseline.words);
       expect(carried.dispatch, scenario).toEqual(
         provenance === null
           ? baseline.dispatch

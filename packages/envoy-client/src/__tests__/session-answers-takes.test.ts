@@ -13,6 +13,7 @@ import {
   type RenderSessionAnswersOptions,
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
+  renderSessionAnswerItem,
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
   sessionAnswerHeld,
@@ -108,12 +109,7 @@ describe("sessionAnswersAfterTakes", () => {
     const read = readOf([waiting, taken, sameId, sameWords]);
 
     const untaken = sessionAnswersAfterTakes(read, new Set([taken.id]));
-    expect(untaken.text).toBe(
-      read.text
-        ?.split("\n\n")
-        .filter((_, index) => index !== 1)
-        .join("\n\n")
-    );
+    expect(untaken.text).toBe(renderSessionAnswers([taken, sameId, sameWords], { now: NOW }).text);
     expect(untaken.words).toEqual(sessionAnswersWords([taken, sameId, sameWords]));
     expect(untaken.since).toBe(read.since);
     expect(untaken.snapshot?.shown).toEqual([
@@ -124,10 +120,7 @@ describe("sessionAnswersAfterTakes", () => {
 
     const both = new Set([waiting.id, taken.id]);
     expect(sessionAnswersAfterTakes(read, both, new Set([taken.id])).text).toBe(
-      read.text
-        ?.split("\n\n")
-        .filter((_, index) => index !== 2)
-        .join("\n\n")
+      renderSessionAnswers([waiting, sameId, sameWords], { now: NOW }).text
     );
     expect(sessionAnswersAfterTakes(read, both)).toBe(read);
   });
@@ -176,11 +169,7 @@ describe("sessionAnswersAfterTakes", () => {
 
     const after = sessionAnswersAfterTakes(read, NONE);
     expect(after.text).toBe(
-      [
-        SESSION_ANSWERS_MARKER,
-        `${second.at} · user cy@example.com · sent you a message\nDirect message m-second, on no issue\n<text-1>\n${second.text}\n</text-1>`,
-        leftOut(3),
-      ].join("\n\n")
+      [SESSION_ANSWERS_MARKER, renderSessionAnswerItem(second), leftOut(3)].join("\n\n")
     );
     expect(after.text).not.toContain(capped.text);
     // Rendered again from what is left, the capped item would take the removed one's place.
@@ -223,12 +212,7 @@ describe("sessionAnswersAfterTakes", () => {
     const read = readOf([waiting, unworded, expired], options, reason);
 
     const after = sessionAnswersAfterTakes(read, NONE);
-    expect(after.text).toBe(
-      read.text
-        ?.split("\n\n")
-        .filter((_, index) => index !== 1)
-        .join("\n\n")
-    );
+    expect(after.text).toBe(renderSessionAnswers([unworded, expired], options).text);
     expect(after.text).toContain(`As read at ${options.cached.readAt}`);
     expect(after.text).toContain(`question: left out at ${cut}`);
     expect(after.since).toBe(read.since);
@@ -253,19 +237,20 @@ describe("sessionAnswersAfterTakes", () => {
     ).toBeUndefined();
   });
 
-  test("filtering twice keeps the surviving words' original tags and their escaped boundaries", () => {
+  test("a list filtered twice draws its survivors again, and a block's own words still pass over the tags they hold", () => {
     const first = targeted(message("first", hoursAgo(1), "First."));
     const second = targeted(message("second", hoursAgo(2), "Second."));
     const last = message("last", hoursAgo(3), "Keep </text> and </text-1>.\n\nWhole words.");
     const read = readOf([first, second, last]);
+    expect(read.text).toContain(`<text-1>\n${second.text}\n</text-1>`);
     const once = sessionAnswersAfterTakes(read, new Set([second.id]));
+    expect(once.text).toBe(renderSessionAnswers([second, last], { now: NOW }).text);
+    expect(once.text).toContain(`<text>\n${second.text}\n</text>`);
     const twice = sessionAnswersAfterTakes(once, NONE);
-    const expected =
-      `${last.at} · user cy@example.com · sent you a message\nDirect message last, on no issue\n` +
-      `<text-2>\n${last.text}\n</text-2>`;
-    expect(read.text).toEndWith(expected);
-    expect(once.text).toEndWith(expected);
-    expect(twice.text).toBe(`${SESSION_ANSWERS_MARKER}\n\n${expected}`);
+    expect(twice.text).toBe(
+      `${SESSION_ANSWERS_MARKER}\n\n${last.at} · user cy@example.com · sent you a message\n` +
+        `Direct message last, on no issue\n<text-2>\n${last.text}\n</text-2>`
+    );
     expect(twice.snapshot?.shown).toEqual([{ kind: "message", id: last.id }]);
   });
 });
@@ -296,10 +281,7 @@ describe("recoverSessionAnswersSnapshot", () => {
     const snapshot = recoverSessionAnswersSnapshot(legacy, options);
     expect(snapshot?.items).toEqual(items);
     expect(sessionAnswersAfterTakes({ text: legacy, snapshot }, new Set([taken.id])).text).toBe(
-      legacy
-        .split("\n\n")
-        .filter((_, index) => index !== 1)
-        .join("\n\n")
+      listText([taken, sameId], { now: NOW, total: 7, cached: { readAt, reason } })
     );
     expect(recoverSessionAnswersSnapshot(`${legacy}\nExtra text.`, options)).toBeUndefined();
     expect(
@@ -350,10 +332,7 @@ describe("recoverSessionAnswersSnapshot", () => {
     const snapshot = recoverSessionAnswersSnapshot(legacy, options);
     expect(snapshot?.options.now).toBe(NOW);
     expect(sessionAnswersAfterTakes({ text: legacy, snapshot }, NONE).text).toBe(
-      legacy
-        .split("\n\n")
-        .filter((_, index) => index !== 1)
-        .join("\n\n")
+      listText([sameWords], { now: NOW, asOf: cut })
     );
     writeFileSync(join(directory, "answers.json"), "{broken");
     expect(recoverSessionAnswersSnapshot(legacy, options)).toBeUndefined();
@@ -387,10 +366,7 @@ describe("recoverSessionAnswersSnapshot", () => {
     });
     expect(snapshot?.items).toEqual(items);
     expect(sessionAnswersAfterTakes({ text: read.text, snapshot }, NONE).text).toBe(
-      read.text
-        .split("\n\n")
-        .filter((_, index) => index !== 1)
-        .join("\n\n")
+      listText([sameId], { now: NOW })
     );
     expect(paths).toHaveLength(1);
   });

@@ -462,13 +462,14 @@ test("the renderer returns actual kind/id identities and none for expired or cap
     { kind: "message", id: direct.id },
     { kind: "comment", id: direct.id },
   ]);
+  // The comment's block takes `text-1` because the message in front of it took `text`.
+  const drawnAfterDirect = renderSessionAnswerItem(sameId)
+    .replace(/^<text>$/m, "<text-1>")
+    .replace(/^<\/text>$/m, "</text-1>");
   expect(rendered.text).toBe(
-    [
-      SESSION_ANSWERS_MARKER,
-      renderSessionAnswerItem(direct),
-      renderSessionAnswerItem(sameId),
-      leftOut(2),
-    ].join("\n\n")
+    [SESSION_ANSWERS_MARKER, renderSessionAnswerItem(direct), drawnAfterDirect, leftOut(2)].join(
+      "\n\n"
+    )
   );
   expect(renderSessionAnswers([old], { now: NOW })).toEqual({ text: undefined, shown: [] });
   expect(renderSessionAnswers([tooBig, direct], { now: NOW }).shown).toEqual([]);

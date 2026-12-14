@@ -1830,10 +1830,7 @@ test("an earlier release's cached refresher list is recovered with the failure i
   const context = contextOf(run, "SessionStart")
   expect(context).not.toContain("LEGACY-CACHED-UNTAKEN")
   expect(context).toBe(
-    text
-      .split("\n\n")
-      .filter((_, index) => index !== 1)
-      .join("\n\n"),
+    renderSessionAnswers([kept], { now: Date.now(), total: 1, cached }).text as string,
   )
   expectWithinDeadline(run)
 })
