@@ -329,7 +329,9 @@ import {
   type CarriedAnswers,
   carriedAnswers,
   LEGACY_OMISSIONS,
+  type SessionAnswersRequest,
   withSessionAnswers,
+  withSessionAnswersSent,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
 import {
@@ -904,8 +906,9 @@ function envoySkillsDirectory(): string {
 
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
 // inside the `context` handler would not do that: Oh My Pi catches it and sends the request anyway.
-// A session that already sent another text keeps sending that one until its next compaction
-// (`withDispatchFirst`), and gets this one once at its tail (`dispatchFirstChange`).
+// A session that already sent another text, or recorded that it sent none, keeps sending what it
+// sent until its next compaction (`withDispatchFirst`), and gets this one once at its tail
+// (`dispatchFirstChange`).
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 // The `dispatch` command this plugin ships: `bin/` is one directory above this module in both
@@ -6997,12 +7000,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   // A session whose branch shows it reading another dispatch-first text than this process loaded,
-  // which a process of another plugin build sent, gets the loaded text once as a hidden message
-  // after its last message (`dispatchFirstChange`). Oh My Pi appends a `nextTurn` message with no
-  // `triggerTurn` to an idle session at once, to the agent's messages and to the session file
+  // which a process of another plugin build sent, or no text, because a process with Dispatch off
+  // made its requests, gets the loaded text once as a hidden message after its last message
+  // (`dispatchFirstChange`). Oh My Pi appends a `nextTurn` message with no `triggerTurn` to an idle
+  // session at once, to the agent's messages and to the session file
   // (`AgentSession.sendCustomMessage` at the pin), so every later request carries it at that
   // place, after every byte the requests before it sent. With Dispatch off at load the session
-  // gets no such message, and keeps the text it sent until its next compaction.
+  // gets no such message, and keeps what it sent until its next compaction.
   const tellDispatchFirstChange = (context: SessionContext): void => {
     if (!atStart.dispatch.enabled) return;
     const message = dispatchFirstChange(
@@ -7423,8 +7427,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // A task subagent reads its parent's list, so its own file cannot prove the parent's takes.
-  // An unreadable record proves no local take; explicit final command outcomes still count.
+  // What the durable record of `session`, the session whose list a request reads, proves it took
+  // of the people's targeted Dispatch messages (`sessionTakes`): every entry of that session's
+  // file, read off its live session manager, which is `own`'s, the request's, for the session the
+  // request was built from (`ownID`), and the host roster's for a `task` subagent's parent. No
+  // other session's file stands in: an unreadable record proves no local take. Explicit final
+  // command outcomes still count, and every untargeted item stays. The failure is logged once
+  // until the record can be read again. It awaits nothing and asks the network nothing.
   const takesUnread = new Set<string>();
   const answersTakes = (
     session: string,
@@ -7464,9 +7473,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return NO_TAKES;
   };
 
-  // A disabled launch still rebuilds the skill and card text earlier launches sent. Only a
-  // launch with Dispatch or inbound enabled may fix a delivery for a card with no record.
+  // Every card in a request says when this session got it, beside when it was sent
+  // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
+  // for the present time. Every session that reaches Dispatch, Legion panes and `task` subagents
+  // included, also carries the dispatch-first skill on every request at the head, where its
+  // bytes change only at a compaction (`withDispatchFirst`), and on every request of its main
+  // loop what people wrote to it: every answers message an earlier request sent, which the
+  // session records and each request rebuilds at its old place with its old bytes, and a new one
+  // after the last message when the read shows a change (`withSessionAnswers`). The host runs
+  // this handler on its side turns, its handoff prompt and a remote compaction's conversions too;
+  // `withSessionAnswers` reads nothing for those, carries the answers messages sent where they
+  // went, and records nothing for them. A process that started with Dispatch off reads nothing:
+  // it carries the skill text and the answers messages an earlier process sent, where they went
+  // (`withSessionAnswersSent`), and, with Envoy's inbound off too, gives a card only the time the
+  // session records for it. Oh My Pi hands this handler no abort signal: it races the handler
+  // against the run's own and drops what an aborted handler returns, and the handler goes on to
+  // its read, which it shares and which goes on to fill the cache, and to its decision and its
+  // record, which come after those of every earlier request of the session, so the request after
+  // it rebuilds what it recorded (`withSessionAnswers`).
   pi.on("context", async (event, context) => {
+    // The host's own live id, as `message_end` reads it: this one process serves one session at
+    // a time and moves between them, and a session that followed the same topic reads the same
+    // event when its own host writes it, not when the session before it did (`../src/card-age`).
+    // It is also the session the request is built from, as it began: the host can move to
+    // another session while the read waits, and an answers message this request sent, like the
+    // branch it reads again after the read, belongs to this one alone.
     const id = context.sessionManager.getSessionId();
     const aged = cardAges.annotate(
       event.messages,
@@ -7484,16 +7515,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           pi.appendEntry(DISPATCH_FIRST_SENT_ENTRY, sent);
         } catch (error) {
           logger.warn(
-            "envoy: the dispatch-first message this request sent could not be recorded in the session file",
+            "envoy: which dispatch-first message this request sent, if any, could not be recorded in the session file",
             { error: messageFor(error) }
           );
         }
       },
     });
-    if (!atStart.dispatch.enabled) {
-      const result = withSkill ?? aged;
-      return result === undefined ? undefined : { messages: result };
-    }
     const branchForAnswers = (session: string): (() => readonly unknown[]) | undefined => {
       if (session === "" || session === id) return undefined;
       const manager = liveAgentSession(session)?.sessionManager;
@@ -7504,6 +7531,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const knownAnswersSession =
       sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
     let answersBranch = branchForAnswers(knownAnswersSession);
+    // The session whose list the request reads, once its read resolved it: the one whose
+    // record of the people's messages it took decides which targeted messages the list holds.
     let answersSession = knownAnswersSession;
     const resolveAnswersSession = async (): Promise<string> => {
       const session = await replyAddress(context, id);
@@ -7511,7 +7540,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
       return session;
     };
-    const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
+    const answers: SessionAnswersRequest = {
       // The session's branch, read before the read and again after it: undefined once the host
       // is on another session than `id`, whose branch is not this request's, and the request
       // then decides from the branch as it began, and `record` below writes nothing.
@@ -7521,7 +7550,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           : undefined,
       session: context.sessionManager,
       id,
-      // Read again after the answers read: compaction may have started while it waited.
+      // Read off the live `AgentSession` (`liveSessionCompacting`). A session the registry does
+      // not list reads as not compacting. It is read after the read too, so it asks about `id`,
+      // the session the request was built from, and not the one the host may have moved to
+      // while the read waited.
       compacting: () => liveSessionCompacting(id),
       read: async () => sessionAnswersText(await resolveAnswersSession()),
       withdrawals: () => answersBranch?.(),
@@ -7583,13 +7615,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
             : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
         ),
-    });
+    };
+    const messages = atStart.dispatch.enabled
+      ? await withSessionAnswers(withSkill ?? aged ?? event.messages, answers)
+      : withSessionAnswersSent(withSkill ?? aged ?? event.messages, answers);
     const result = messages ?? withSkill ?? aged;
     return result === undefined ? undefined : { messages: result };
   });
 
-  // The host also calls this for a card's wake, with an empty prompt, so only the shared
-  // delivery path arms that card's nudge period.
+  // A typed user turn begins one nudge period. The shared arming path also handles a
+  // person-authored Dispatch card before its agent-initiated run starts. The host runs
+  // `before_agent_start` for a card's run too, with `reason: "wake"` and an empty prompt
+  // (`#prepareTriggeredTurn` in `agent-session.ts`), so the guard below returns at once for it
+  // and only the shared path arms that card.
   pi.on("before_agent_start", async (event, context) => {
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);

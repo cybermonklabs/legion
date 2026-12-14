@@ -677,11 +677,12 @@ function rebuilt(
  * (`rebuilt`), and no other change: no read, nothing appended after the last message and nothing
  * recorded. This is what a conversion that `withSessionAnswers` reads nothing for carries: a side
  * turn and the handoff prompt, whose last message must stay their own prompt, a remote
- * compaction's conversion up to its cut, and the repeat of a conversion while the session
- * compacts. Each converts the conversation the main loop's requests sent, so with the messages
- * they sent at the same places it repeats their bytes up to its own new messages. Undefined when
- * the request holds none of them. A result is added to `decided`, so no other copy of this
- * extension rebuilds them a second time.
+ * compaction's conversion up to its cut, the repeat of a conversion while the session compacts,
+ * and every request of a process that started with Dispatch off (`withSessionAnswersSent`). Each
+ * converts the conversation the main loop's requests sent, so with the messages they sent at the
+ * same places it repeats their bytes up to its own new messages. Undefined when the request holds
+ * none of them. A result is added to `decided`, so no other copy of this extension rebuilds them a
+ * second time.
  */
 function withSentRebuilt(
   messages: readonly unknown[],
@@ -1066,6 +1067,23 @@ export function withSessionAnswers(
   request: SessionAnswersRequest
 ): Promise<unknown[] | undefined> {
   return withAnswersContext(messages, request, ALONE);
+}
+
+/**
+ * `messages` for a request of a process that started with Dispatch off, which reads no list:
+ * every answers message the session's branch records rebuilt where it went, and nothing read,
+ * appended or recorded (`withSentRebuilt`). An earlier process with Dispatch on may have sent
+ * them, and this one converts the conversation those requests sent, so it repeats their bytes.
+ * Undefined when another copy of this extension already decided the request, or the request
+ * holds none of them.
+ */
+export function withSessionAnswersSent(
+  messages: readonly unknown[],
+  request: SessionAnswersRequest
+): unknown[] | undefined {
+  if (decided.has(messages)) return undefined;
+  markDecided(messages);
+  return withSentRebuilt(messages, request.branch() ?? [], request, ALONE);
 }
 
 /** Whether `entries` record an answers message an older copy sent (no `taken_rule`) right after a

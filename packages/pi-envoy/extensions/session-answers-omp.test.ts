@@ -75,7 +75,8 @@ type OneRoute =
  *  next one: a prompt, a manual compaction, a `/btw` side question, a handoff, an Envoy delivery
  *  (`DELIVERER`) that starts a turn or, quiet, only joins the conversation, or a person's Send
  *  the session takes (`TAKER`). A restart ends omp and starts it again over the same session
- *  (`--resume`), as a pod's next life resumes the session its idle release left. */
+ *  (`--resume`), as a pod's next life resumes the session its idle release left; with `dispatch:
+ *  false` the next life starts with no Dispatch configured, and every life after it too. */
 type Step =
   | { readonly prompt: string }
   | { readonly compact: true }
@@ -84,7 +85,7 @@ type Step =
   | { readonly deliver: string; readonly quiet?: true }
   | { readonly take: { readonly id: string; readonly body: string } }
   | { readonly route: Route }
-  | { readonly restart: true };
+  | { readonly restart: true; readonly dispatch?: false };
 
 /**
  * An extension standing in for an Envoy delivery, which the stand-in's Envoy listener cannot
@@ -290,6 +291,11 @@ function carriesList(request: Request): boolean {
   return messagesOf(request).some((message) => isSessionAnswersText(textOf(message)));
 }
 
+/** The request's messages without its answers messages. */
+function withoutList(request: Request): unknown[] {
+  return messagesOf(request).filter((message) => !isSessionAnswersText(textOf(message)));
+}
+
 /** Messages as JSON with their cache anchors set aside: the binary sends an anchored text message
  *  as a block with `cache_control` and an unanchored one as a plain string, which the Messages API
  *  reads as that one text block, so both are written as blocks and the anchors dropped. */
@@ -404,13 +410,22 @@ async function hiddenFailure(home: string): Promise<string> {
  * Runs an ordinary session (the Envoy extension from this checkout, Dispatch configured, no Legion
  * environment) through `steps` on the real Oh My Pi. Each turn is answered by `reply`, or `Answer
  * N.`; each compaction summary call with a fixed summary; every other side call with a label.
- * `reply` may hold a response with a promise and change the answers route; cleanup releases it.
- * `inputTokens` sets reported usage to trigger speculative compaction. `methodOrder` selects
- * compaction methods and `model` adds models.yml lines. `twoCopies` loads this extension twice
- * through distinct hard links. `entries` instead loads extension files in the given order,
- * allowing two builds and an intervening fault extension. `env` adds environment variables.
- * `warm` builds the model catalog before launch. `until` runs before stdin closes.
- * Returns served requests, main-loop turns, step arrival positions and transcript directories.
+ * `reply` may change the answers route as the stand-in answers a turn, and may answer with a
+ * promise, which the stand-in waits on at most until the case ends. `inputTokens` is the input
+ * token count the stand-in reports for a turn, enough of which starts a speculative compaction.
+ * `methodOrder` is the
+ * compaction's (`[soft]` by default) and `model` lines go on the stand-in model's entry in
+ * models.yml. With `twoCopies`, omp loads the extension twice: from this checkout and through a
+ * hard link to it beside it, which both omp and Bun take for another file (omp loads a symlink and
+ * its target once). `entries` names the extension files omp loads in place of this checkout's
+ * extension, in the order given, which is the order the host runs their handlers in: two builds of
+ * the plugin, each from a checkout of its own with its own installed modules, and any test-only
+ * extension between them. `env` goes into omp's environment beside the plugin's own variables.
+ * With `warm`, the profile's model catalog is built before the session starts.
+ * Once the steps have settled, `until` is awaited before omp's stdin closes. Returns every request
+ * the stand-in served, in order of arrival, the main loop's turns among them, how many requests
+ * had arrived when each step was sent (`sentAfter`, route changes and restarts left out), and the
+ * directory the session's transcripts are in.
  */
 async function runSession(
   binary: string,
@@ -597,6 +612,7 @@ async function runSession(
   /** omp over the session, with `args` after the harness's flags; its cleanup goes on `cleanup`
    *  after the stand-in's, so it is killed before the stand-in stops. Every life of the session
    *  appends to the one wait record. */
+  let dispatch = true;
   const start = (args: readonly string[]) =>
     spawnRpc(
       binary,
@@ -607,8 +623,7 @@ async function runSession(
         sessions,
         env: {
           ENVOY_URL: base,
-          DISPATCH_URL: base,
-          DISPATCH_TOKEN,
+          ...(dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
           [ANSWERS_WAIT_RECORD_FILE]: waitRecord,
           ...options.env,
         },
@@ -633,6 +648,7 @@ async function runSession(
       // omp exits once its stdin closes, as a pod's process ends at its idle release, and the
       // next process resumes the session from its transcript, as the pod's next life does.
       await rpc.end();
+      if (step.dispatch === false) dispatch = false;
       rpc = start(["--resume", await resumeId(sessions)]);
       continue;
     }
@@ -1752,6 +1768,39 @@ test.skipIf(skipped)(
   }
 );
 
+// A life with Dispatch off reads nothing, yet its requests convert the conversation the earlier
+// lives' requests sent, and those carried the answers message the first life placed.
+test.skipIf(skipped)(
+  "K1 M1b: a session resumed with Dispatch off keeps its recorded answer messages at their places",
+  async () => {
+    const item = answer("ask_l1r", "Keep it after Dispatch goes away.", 1);
+    const session = await runSession(binary(), [
+      { route: { kind: "list", items: [item] } },
+      { prompt: "First question." },
+      { prompt: "Second question." },
+      { restart: true, dispatch: false },
+      { prompt: "Third question." },
+      { prompt: "Fourth question." },
+    ]);
+
+    const [first, before, after, next, ...rest] = session.turns;
+    if (first === undefined || before === undefined || after === undefined || next === undefined) {
+      throw new Error("want four turns");
+    }
+    expect(rest).toEqual([]);
+    const [placed] = listsOf(first);
+    if (placed === undefined) throw new Error("the first request carries no list");
+    expect(listsOf(before)).toEqual([placed]);
+    expect(textOf(messagesOf(after).at(-1))).toBe("Third question.");
+    expect({
+      relaunch: describeDifference(firstRequestDifference(before.body, after.body)),
+      next: describeDifference(firstRequestDifference(after.body, next.body)),
+    }).toEqual({ relaunch: undefined, next: undefined });
+    expect(listsOf(next)).toEqual([placed]);
+    expect(session.answers.filter((read) => read.index > before.index)).toEqual([]);
+  }
+);
+
 // Two builds of this plugin in one Oh My Pi, each run as the real module entry of a checkout of
 // its own with its own installed modules, neither importing the other's: first
 // `extensions/envoy.ts` of a checkout of main, which LEGION_TEST_MAIN_PI_ENVOY_ENTRY names, then
@@ -1963,13 +2012,7 @@ function expectTwoBuildRequests(
   for (const turn of turns.slice(0, 2)) {
     expect(JSON.stringify(messagesOf(turn))).not.toContain(marker);
   }
-  expect(
-    textOf(
-      messagesOf(turns[2] as Request)
-        .filter((message) => !isSessionAnswersText(textOf(message)))
-        .at(-1)
-    )
-  ).toContain(marker);
+  expect(textOf(withoutList(turns[2] as Request).at(-1))).toContain(marker);
   expect(
     turns.map((turn) => listsOf(turn).map(({ text }) => text)),
     "the answers messages of each request, in order"
@@ -2038,13 +2081,7 @@ test.skipIf(skipped || mainEntry === undefined)(
     // The item carries no targeted field, so the list holds it, as main's does, before the take
     // too: only the take's own request, whose turn is no list, is checked for the words.
     expect(session.turns).toHaveLength(4);
-    expect(
-      textOf(
-        messagesOf(session.turns[2] as Request)
-          .filter((message) => !isSessionAnswersText(textOf(message)))
-          .at(-1)
-      )
-    ).toContain(marker);
+    expect(textOf(withoutList(session.turns[2] as Request).at(-1))).toContain(marker);
     expect(session.turns.map((turn) => listsOf(turn).map(({ text }) => text))).toEqual([
       [list],
       [list],
