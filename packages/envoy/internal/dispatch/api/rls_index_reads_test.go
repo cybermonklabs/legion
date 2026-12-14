@@ -1341,8 +1341,8 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"pull_request_heads_repo_head": {group: "G", readers: []indexReader{
 		{at: "delivery/pull_request_heads.go var headStoredAtQuery (HeadStoredAt)", form: indexFormOwnerLookup,
-			explain: withLookup(groupGRecorded("select exists", func(ctx context.Context, q store.Queryer) error {
-				_, err := delivery.HeadStoredAt(ctx, q, groupGRepo, groupGHead, delivery.HeadAnswers{})
+			explain: withLookup(groupGRecorded("bool_or(not attribution_complete", func(ctx context.Context, q store.Queryer) error {
+				_, _, err := delivery.HeadStoredAt(ctx, q, groupGRepo, groupGHead, groupCTextEnd, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_heads_at_commit", groupGRepo, groupGHead)},
 		{at: "delivery/linked_pull_requests.go const linkedHeadJoin (HeadsAttributedTo)", form: indexFormOwnerLookup,

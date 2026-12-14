@@ -342,6 +342,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261208164633_message_source_project":           {"messages": {"AccessExclusiveLock"}},
 		"20261208173638_message_source_rules":             {},
 		"20261209083726_primary_version_issue_lock_order": {},
+		"20261209140658_pull_request_heads_attribution_complete": {
+			"pull_request_heads": {"AccessExclusiveLock"},
+		},
 		// The owner lookup of a session write's advice count makes one function and changes only
 		// the catalog: the analysis of its body opens events under ACCESS SHARE alone, so it takes
 		// no lock above ACCESS SHARE on a table that existed before, and the inventory counts no
@@ -374,7 +377,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		// The mark table is created by a pending migration, so this lock is counted only in
 		// the all-table inventory; the policy and trigger-mode change read and rewrite no row.
-		"20261213161747_row_security_artifact_deletions": {},
+		"20261213161747_row_security_artifact_deletions":   {},
 		"20261213235000_row_security_parsed_session_rules": {},
 	}
 
