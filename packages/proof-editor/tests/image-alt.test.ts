@@ -4,7 +4,7 @@
  * every alt as it always has.
  */
 import { beforeAll, expect, test } from "bun:test";
-import type { DocumentJSON } from "../src/document-json.js";
+import { type DocumentJSON, documentFromJSON } from "../src/document-json.js";
 import { createEngineHost } from "../src/engine-host.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
@@ -49,7 +49,7 @@ function serverRead(markdown: string): unknown {
 }
 
 function browserWrite(doc: DocumentJSON): string {
-  return browser.serializeMarkdown(browser.schema.nodeFromJSON(doc));
+  return browser.serializeMarkdown(documentFromJSON(browser.schema, doc));
 }
 
 // main's pmdoc/escape_test.go server pins, then the standalone `<b>` and the picture caption

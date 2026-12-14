@@ -4,8 +4,9 @@ import { joinSplitReferences } from "./inline-attention.js";
  * What a write given a ceiling throws where the output one of its writings has assembled passes
  * the ceiling (`WritingBound`, ./engine-host.ts). The host answers it as the write's refusal of
  * the kind `ceiling`, as a read answers the element stop it throws (./element-stop.ts). The writer's
- * choice among spellings beside U+0085 (./without-empty-texts.ts) takes a whole writing that passes
- * it as one that does not fit; a standalone trial that passes its own bound refuses the write.
+ * choices among spellings beside U+0085 (./without-empty-texts.ts) and among an image's alt labels
+ * (./image-alt.ts) take a whole writing that passes it as one that does not fit; a standalone trial
+ * that passes its own bound refuses the write.
  */
 export class PastTheCeiling extends Error {
   constructor(readonly ceiling: number) {

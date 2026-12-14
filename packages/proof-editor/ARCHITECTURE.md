@@ -17,7 +17,9 @@
 
 - `src/headless-engine.ts`: the one Markdown reader and writer, shared by the browser facade and the Go engine host.
   Its internal write requires the actual caller role, browser or server.
-  Only the directive extension's inline-colon precaution in bracketed-link labels and destinations varies by role; the reader, all other escaping and the serializer assembly stay shared.
+  Two precautions vary by role: the directive extension's inline-colon precaution in bracketed-link labels and destinations, and the escaping of an image's alt label; the reader, all other escaping and the serializer assembly stay shared.
+
+- `src/image-alt.ts`: an image's alt label in a server write, as the server wrote it before the one engine where that label reads back as the escaped one does; a browser write escapes every label.
 
 - `src/written-values.ts` and `src/quoted-list-spacing.ts`: serializer values and flow boundaries.
   Typed-block and footnote lines inside a tight item must not add blank lines that spread it, except where a blank line is necessary to keep two blocks apart.
