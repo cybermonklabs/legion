@@ -272,8 +272,10 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != tc.place {
 				t.Fatalf("task a after the stop is %s at %+v, want stopped at %+v", task.State, task.Place, tc.place)
 			}
-			if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.HandoffRecord != "implement-1" {
-				t.Fatalf("the implementer's row after its completion = %+v, want implement-1 recorded as its handoff", row)
+			var recorded string
+			if err := pool.QueryRow(t.Context(), `select handoff_record from phases where issue = $1 and role = 'implementer' and step_task = 'a' and step_place = 1`,
+				root.Key).Scan(&recorded); err != nil || recorded != "implement-1" {
+				t.Fatalf("the implementer's row of step 1 after its completion records %q (%v), want implement-1 as its handoff", recorded, err)
 			}
 			before := reportedOf(t, pool, engine, root.Key, tc.role, true)
 
