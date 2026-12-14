@@ -76,7 +76,7 @@ func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schem
 		page.Set("schema_creatable", *schemaCreatable)
 	}
 	answer.Admission.State = model.AdmissionReadOnly
-	if admitsWriting(open, fleet, schemaPageOf(page), pmdoc.DocumentSince(tree)) {
+	if open || admitsWriting(open, fleet, schemaPageOf(page), pmdoc.DocumentSince(tree)) {
 		answer.Admission.State = model.AdmissionWritable
 	}
 	if retired {
