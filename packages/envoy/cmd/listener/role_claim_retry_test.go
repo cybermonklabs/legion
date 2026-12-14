@@ -75,7 +75,8 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
 	waitForRegistry(t, outside)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRetryRig{
 		t:        t,
 		relay:    relay,

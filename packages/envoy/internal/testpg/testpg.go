@@ -23,7 +23,7 @@ import (
 // Image is CI's Postgres service: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.5.1
 // preloaded (.github/ci-images.yaml's pgvector-textsearch row). The envoy-infra-go job pulls it
 // before the natslive tests run, so a test does not fetch it in the middle of a lane.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:f1287bb73e2ff32caddfe5377fc76e530e10a2811d9e0f8f6769ed61bde4fd83"
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
 // spelled here rather than taken from internal/dispatch/store/storetest, which declares the same
@@ -73,7 +73,7 @@ func databaseOn(t testing.TB, raw string) string {
 // again, and returns its postgres database's loopback connection URL. The container ends with t.
 // command, where given, replaces the image's own command, as a CI service's `command:` line does
 // (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one,
-// compression is disabled explicitly rather than relying on the image's sample configuration.
+// the command disables compression, which the pinned image leaves on.
 func containerURL(t testing.TB, command ...string) string {
 	t.Helper()
 	if len(command) == 0 {

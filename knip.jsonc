@@ -61,8 +61,6 @@
         "scripts/semantic-line-breaks.ts",
         // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
         "scripts/sessions/message-wait.ts",
-        // .github/scripts/ci_citations.py runs it.
-        ".github/scripts/ci_citations_code.ts",
         // packages/daemon/docker/worker.Dockerfile runs both.
         "packages/daemon/docker/resolve-playwright-core.mjs",
         "packages/daemon/docker/webkit-launch.mjs",
