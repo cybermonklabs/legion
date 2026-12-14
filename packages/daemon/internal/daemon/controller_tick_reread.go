@@ -48,7 +48,7 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 // read, since the tick is also the controller's daily-report wake and the only wake a tree
 // waiting on a refused root claim gets.
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) ([]intake.IssueStatus, []record.BlockerMerge) {
-	keys, parents, stored, recorded, err := w.waitedOn(ctx)
+	keys, parents, stored, err := w.waitedOn(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
 		return nil, nil
@@ -59,34 +59,25 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) ([]intake.IssueSt
 	readings := make(map[string]intake.DispatchIssue)
 	issues := make(map[string]dispatch.Issue)
 	observed := w.sourceTodoReadings(ctx, w.readObserved(ctx, keys, parents, readings, issues), readings)
-	return observed, w.readMerges(ctx, stored, recorded, issues, observed)
+	return observed, w.readMerges(ctx, stored, issues, observed)
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
 // read-only transaction: blockers.WaitedOn's selection of the keys, of the parents whose
 // Dispatch children the turn reads, among them every issue whose own first phase the
-// children-first rule can hold (record.ChildrenFirstCandidates), and of the blockers whose merge
-// it reads, with the merge read the store holds of each and the pull requests the record holds of
-// each (record.Store.PullRequestSetsOf). It judges under the daemon's own rule, and the clock it
-// hands over decides nothing there; it is the runtime's own (clockNow), the one every other
-// judgement of this runtime reads.
-func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, []record.BlockerMerge, map[string][]record.PullRequest, error) {
+// children-first rule can hold (record.ChildrenFirstCandidates), and of the blockers the daemon
+// does not record whose merge it reads, with the merge read the store holds of each. It judges
+// under the daemon's own rule, and the clock it hands over decides nothing there; it is the
+// runtime's own (clockNow), the one every other judgement of this runtime reads.
+func (w *workflowRuntime) waitedOn(ctx context.Context) ([]string, []string, []record.BlockerMerge, error) {
 	var keys, parents []string
 	var merges []record.BlockerMerge
-	var recorded map[string][]record.PullRequest
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if keys, parents, merges, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow()); err != nil || len(merges) == 0 {
-			return err
-		}
-		blocking := make([]string, len(merges))
-		for i, merge := range merges {
-			blocking[i] = merge.Issue
-		}
-		recorded, err = w.records.PullRequestSetsOf(ctx, tx, blocking)
+		keys, parents, merges, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow())
 		return err
 	})
-	return keys, parents, merges, recorded, err
+	return keys, parents, merges, err
 }
 
 // readObserved is Dispatch's answer for keys and for the children of parents, in every project:

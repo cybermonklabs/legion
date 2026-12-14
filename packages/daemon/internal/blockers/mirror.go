@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,12 +65,21 @@ func NewMirror(store record.Store, project string) *Mirror {
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
+		if err := m.acceptStarted(ctx, tx, []string{fact.Key}); err != nil {
+			return intake.Result{}, err
+		}
 		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, Status: fact.Status, Blockers: fact.Blockers,
 			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank}
 		reading := readingOf(observed)
 		reading.Applied = true
 		if err := m.put(ctx, tx, reading); err != nil {
 			return intake.Result{}, err
+		}
+	case intake.PullRequestOpened:
+		if issue, onBranch := claim.BranchIssue(fact.Branch); onBranch {
+			if err := m.acceptStarted(ctx, tx, []string{issue}); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	case intake.DispatchClaim:
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
@@ -104,7 +114,11 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			}
 		}
 		if len(fact.Merges) > 0 {
-			if err := m.acceptStarted(ctx, tx, fact.Merges); err != nil {
+			read := make([]string, len(fact.Merges))
+			for i, merge := range fact.Merges {
+				read[i] = merge.Issue
+			}
+			if err := m.acceptStarted(ctx, tx, read); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -128,13 +142,27 @@ func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchRead
 }
 
 // acceptStarted records, for every issue of the project the daemon has started (startedIssues),
-// each of its blockers among merges whose stored read shows its work merged and whose merge no
-// start of the issue's generation has accepted yet (record.Store.AcceptBlockers). It runs before
-// the turn's reads replace the stored ones: a read that shows a new pull request or a reopen from
-// done of a merged blocker then takes no slot from an issue that started while the blocker had
-// merged, while each issue that has not started judges the new read afresh. Only this handler
-// writes a merge read, so the stored read is the one every judgement since the last turn made.
-func (m *Mirror) acceptStarted(ctx context.Context, tx pgx.Tx, merges []record.BlockerMerge) error {
+// each of its blockers among blockers whose merge the store shows now (workMerged) and whose merge
+// no start of the issue's generation has accepted yet (record.Store.AcceptBlockers). It runs
+// before the fact that may undo that merge is written: the turn's reads of blockers the daemon
+// does not record, and, for one it records, a Dispatch event of it (a reopen from done, a link
+// taken) or a pull request opened on its branch. A started issue then keeps its slot whatever that
+// fact shows, while each issue that has not started judges it afresh. A blocker whose merge the
+// store does not show costs one read and accepts nothing.
+func (m *Mirror) acceptStarted(ctx context.Context, tx pgx.Tx, blockers []string) error {
+	held, err := Load(ctx, tx, m.store, m.project, blockers)
+	if err != nil {
+		return err
+	}
+	merged := make(map[string]bool, len(blockers))
+	for _, blocker := range blockers {
+		if row, ok := held[blocker]; ok && workMerged(row.Merge) {
+			merged[blocker] = true
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
 	issues, err := m.store.LiveIssues(ctx, tx, m.project)
 	if err != nil {
 		return fmt.Errorf("list the issues of %s that may accept a merge: %w", m.project, err)
@@ -159,10 +187,6 @@ func (m *Mirror) acceptStarted(ctx context.Context, tx pgx.Tx, merges []record.B
 	if err != nil {
 		return err
 	}
-	read := make(map[string]bool, len(merges))
-	for _, merge := range merges {
-		read[merge.Issue] = true
-	}
 	for _, issue := range issues {
 		if _, begun := started[issue.Key]; !begun {
 			continue
@@ -170,7 +194,7 @@ func (m *Mirror) acceptStarted(ctx context.Context, tx pgx.Tx, merges []record.B
 		var accepted []string
 		for _, blocker := range rows[issue.Key].Blockers {
 			generation, already := rows[issue.Key].Accepted[blocker]
-			if read[blocker] && workMerged(rows[blocker].Merge) && (!already || generation != issue.Generation) {
+			if merged[blocker] && (!already || generation != issue.Generation) {
 				accepted = append(accepted, blocker)
 			}
 		}

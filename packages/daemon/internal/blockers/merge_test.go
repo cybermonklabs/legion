@@ -274,7 +274,9 @@ func TestTheTurnReadsAMergedBlockerUntilTheIssueItHeldStarts(t *testing.T) {
 		return keys, merges
 	}
 	t.Run("an unmerged blocker", func(t *testing.T) {
-		keys, merges := waitedOn(t, func(tx pgx.Tx, records record.Store) { seedMergeWaiter(t, tx, records, "LEGION-1", "OTHER-9", "in_progress") })
+		keys, merges := waitedOn(t, func(tx pgx.Tx, records record.Store) {
+			seedMergeWaiter(t, tx, records, "LEGION-1", "OTHER-9", "in_progress")
+		})
 		if !slices.Equal(keys, []string{"OTHER-9"}) || !reflect.DeepEqual(merges, []record.BlockerMerge{{Issue: "OTHER-9"}}) {
 			t.Fatalf("keys %v and merges %+v, want OTHER-9 in both, with no stored read", keys, merges)
 		}
@@ -353,6 +355,89 @@ func TestAMergeThatEndsAWaitLeavesTheRankDecisionBehind(t *testing.T) {
 		}
 		if facts := judge(tx); facts.RankCurrent || facts.RankReason != record.RankReasonWaitingChanged {
 			t.Fatalf("after the merge the decision is current %t (%q), want it behind with %q", facts.RankCurrent, facts.RankReason, record.RankReasonWaitingChanged)
+		}
+	})
+}
+
+// A blocker the daemon records is judged from its own pull_requests rows, which GitHub's events
+// keep, with no read: its merge into the issue's default branch ends the wait, an open pull request
+// beside it holds the wait, and the mirror's reopen of the blocker from done after the merge holds
+// it again. The turn reads no merge of such a blocker, and a started issue accepts its merge before
+// a pull request opened on its branch can undo it.
+func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	const waiting, started, blocker = "LEGION-1", "LEGION-2", "LEGION-9"
+	pull := func(number int, state record.PullRequestState) record.PullRequest {
+		pr := record.PullRequest{Issue: blocker, Repo: "acme/widgets", Number: number, Branch: "legion/" + blocker, Base: "main", State: state, HeadSHA: "head"}
+		if state == record.PullRequestMerged {
+			pr.MergedAt = mergedAt
+		}
+		return pr
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedMergeWaiter(t, tx, records, waiting, blocker, "verifying")
+		seedMergeWaiter(t, tx, records, started, blocker, "verifying")
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: started, Index: 0, AdmittedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		recorded := record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying", Phase: phase.Merging, Generation: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}
+		if err := records.PutIssue(ctx, tx, recorded); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPullRequest(ctx, tx, pull(7, record.PullRequestMerged)); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := Load(ctx, tx, records, testProject, []string{waiting})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Unfinished(rows, waiting); len(got) != 0 {
+			t.Fatalf("with its one pull request merged into main the blocker holds %s on %v, want nothing", waiting, got)
+		}
+		if keys, _, merges, err := WaitedOn(ctx, tx, records, testProject, nil, now); err != nil || len(merges) != 0 || slices.Contains(keys, blocker) {
+			t.Fatalf("the turn reads keys %v and merges %+v (%v), want no read of a blocker the daemon records", keys, merges, err)
+		}
+		if _, err := mirror.Apply(ctx, tx, intake.PullRequestOpened{Repo: "acme/widgets", Number: 8, Branch: "legion/" + blocker, HeadSHA: "head8", Base: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPullRequest(ctx, tx, pull(8, record.PullRequestOpen)); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = Load(ctx, tx, records, testProject, []string{waiting, started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Unfinished(rows, waiting); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("with a pull request open beside the merged one the blocker holds %s on %v, want %s", waiting, got, blocker)
+		}
+		if got := waitsOf(rows, record.Issue{Key: started, Tree: started, Phase: phase.Implementing, Generation: 1}, record.LineFacts{}); len(got) != 0 {
+			t.Fatalf("the started issue waits on %v, want nothing: it accepted the merge before the pull request opened", got)
+		}
+	})
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedMergeWaiter(t, tx, records, waiting, blocker, "done")
+		recorded := record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "done", Phase: phase.Done, Generation: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}
+		if err := records.PutIssue(ctx, tx, recorded); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPullRequest(ctx, tx, pull(7, record.PullRequestMerged)); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testProject, Seq: 2, Status: record.Carry("in_progress")}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := Load(ctx, tx, records, testProject, []string{waiting})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Unfinished(rows, waiting); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("after the blocker was reopened from done its earlier merge holds %s on %v, want %s", waiting, got, blocker)
 		}
 	})
 }

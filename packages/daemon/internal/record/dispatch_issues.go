@@ -54,6 +54,8 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			case when $14 then $3 else 0 end)
 		on conflict (key) do update set project = excluded.project,
 			dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
+			reopened_at = case when $5 and (held.status_seq = 0 or held.status_seq < $3) and held.status = 'done' and excluded.status <> 'done'
+				then now() else held.reopened_at end,
 			status = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then excluded.status else held.status end,
 			status_seq = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then $3 else held.status_seq end,
 			parent = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then excluded.parent else held.parent end,
@@ -183,7 +185,12 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank,
 			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at,
-			(select jsonb_object_agg(a.blocker, a.generation) from blocker_acceptances a where a.dependent = i.key)
+			(select jsonb_object_agg(a.blocker, a.generation) from blocker_acceptances a where a.dependent = i.key),
+			(select coalesce(jsonb_agg(jsonb_build_object('repo', p.repo, 'number', p.number, 'state', p.state, 'base', p.base,
+					'defaultBranch', case when lower(p.repo) in (lower(r.repo), lower(r.github_repo)) then r.default_branch else '' end,
+					'mergedAt', p.merged_at)), '[]'::jsonb)
+				from issues r left join pull_requests p on p.issue = r.key where r.key = i.key group by r.key),
+			i.reopened_at
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key left join blocker_merges m on m.issue = i.key
 		where i.key = any(array(
 			select unnest($1::text[])
@@ -196,14 +203,19 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	var mirrored []DispatchIssueRow
 	for rows.Next() {
 		var row DispatchIssueRow
-		var readAt, reopened *time.Time
+		var readAt, reopened, leftDone *time.Time
 		var known, historyKnown *bool
-		var pulls, accepted []byte
+		var pulls, accepted, recorded []byte
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
-			&readAt, &known, &pulls, &historyKnown, &reopened, &accepted); err != nil {
+			&readAt, &known, &pulls, &historyKnown, &reopened, &accepted, &recorded, &leftDone); err != nil {
 			return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 		}
-		if row.Merge, err = scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened); err != nil {
+		if recorded != nil {
+			row.Merge, err = recordedMerge(row.Key, recorded, leftDone)
+		} else {
+			row.Merge, err = scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if accepted != nil {

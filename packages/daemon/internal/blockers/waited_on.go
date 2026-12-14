@@ -56,12 +56,15 @@ const ReadFanout = 25
 //
 // merges is each issue whose merge the tick reads (record.BlockerMerge), with the read the store
 // holds of it, or only its key where it holds none: every blocker that Dispatch does not show done
-// of an issue whose links a decider judges, a root on the line the rule does not exempt, a child a
-// blocker can hold where it stands, and a started issue that stands in the line for its wait
-// (record.LineWaitingOnIssue). A blocker whose work has merged holds no issue, so Blocked leaves it
-// out, but it stays among keys and merges until every issue it held has started: until then each
-// judgement applies the rule afresh, and a blocker that opens a new pull request or is reopened
-// from done holds the issue again, which only a read of the blocker can show.
+// and that the daemon does not record, of an issue whose links a decider judges, a root on the line
+// the rule does not exempt, a child a blocker can hold where it stands, and a started issue that
+// stands in the line for its wait (record.LineWaitingOnIssue). A blocker the daemon records is
+// judged from its records, which GitHub's and Dispatch's events keep current
+// (record.BlockerMerge.Recorded), so no tick reads its merge. Another blocker sends the daemon no
+// event of its pull requests, so a blocker whose work has merged, which holds no issue and which
+// Blocked therefore leaves out, stays among keys and merges until every issue it held has started:
+// until then each judgement applies the rule afresh, and a blocker that opens a new pull request or
+// is reopened from done holds the issue again, which only a read of the blocker can show.
 //
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
@@ -90,7 +93,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 	for _, dependent := range linksJudged(issues, line) {
 		for _, blocker := range rows[dependent].Blockers {
 			row, mirrored := rows[blocker]
-			if _, repeated := merged[blocker]; repeated || mirrored && row.Status == doneStatus {
+			if _, repeated := merged[blocker]; repeated || mirrored && (row.Status == doneStatus || row.Merge != nil && row.Merge.Recorded) {
 				continue
 			}
 			merged[blocker] = struct{}{}

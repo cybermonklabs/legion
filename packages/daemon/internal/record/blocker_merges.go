@@ -41,6 +41,10 @@ type BlockerMerge struct {
 	// status, zero where it never did.
 	HistoryKnown bool
 	ReopenedAt   time.Time
+	// Recorded says the merge was judged from the record of an issue the daemon holds
+	// (pull_requests, kept current by events) rather than from a read: no read refreshes it, and
+	// it is never stored.
+	Recorded bool
 }
 
 func (s *Postgres) PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge BlockerMerge) error {
@@ -98,6 +102,41 @@ func scanBlockerMerge(key string, readAt *time.Time, known *bool, pulls []byte, 
 	}
 	if err := json.Unmarshal(pulls, &merge.PullRequests); err != nil {
 		return nil, fmt.Errorf("decode the pull requests of %s's merge read: %w", key, err)
+	}
+	return merge, nil
+}
+
+// recordedMerge is the merge of key, an issue the record holds, from what the record keeps of it
+// rather than from any read: each pull request recorded for it (pull_requests), its state, base
+// and merge time, which GitHub's pull-request events and the link reads keep current, the issue's
+// own default branch for a pull request of its own repository, and "" (unread, which holds the
+// wait) for one of another, and leftDone, when the mirror last applied a reading that moved the
+// issue out of done. pulls is DispatchIssuesOf's JSON of those pull requests.
+func recordedMerge(key string, pulls []byte, leftDone *time.Time) (*BlockerMerge, error) {
+	merge := &BlockerMerge{Issue: key, Known: true, HistoryKnown: true, Recorded: true}
+	if leftDone != nil {
+		merge.ReopenedAt = leftDone.UTC()
+	}
+	var read []struct {
+		Repo          string           `json:"repo"`
+		Number        *int             `json:"number"`
+		State         PullRequestState `json:"state"`
+		Base          string           `json:"base"`
+		DefaultBranch string           `json:"defaultBranch"`
+		MergedAt      *time.Time       `json:"mergedAt"`
+	}
+	if err := json.Unmarshal(pulls, &read); err != nil {
+		return nil, fmt.Errorf("decode the pull requests recorded for %s: %w", key, err)
+	}
+	for _, pull := range read {
+		if pull.Number == nil {
+			continue
+		}
+		recorded := BlockerPullRequest{Repo: pull.Repo, Number: *pull.Number, State: pull.State, Base: pull.Base, DefaultBranch: pull.DefaultBranch}
+		if pull.MergedAt != nil {
+			recorded.MergedAt = pull.MergedAt.UTC()
+		}
+		merge.PullRequests = append(merge.PullRequests, recorded)
 	}
 	return merge, nil
 }

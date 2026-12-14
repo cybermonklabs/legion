@@ -14,17 +14,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readMerges is the turn's read of whether each blocker among stored has merged its work, the
-// merges blockers.WaitedOn names, each with the read the store holds of it, and recorded the pull
-// requests the record holds of each (record.Store.PullRequestSetsOf). It reads no blocker the turn
-// saw done (observed), which holds nothing whatever it merged. Each other blocker is read whole
+// readMerges is the turn's read of whether each blocker among stored, a blocker the daemon does not
+// record, has merged its work: the merges blockers.WaitedOn names, each with the read the store
+// holds of it. It reads no blocker the turn saw done (observed), which holds nothing whatever it
+// merged. Each other blocker is read whole
 // (readMerge), from Dispatch's answer of it: the turn's own single read where it made one
 // (issues), else one read of the issue the turn saw in the project's listing, which names no pull
 // request. A blocker the turn neither read singly nor saw listed is one Dispatch does not serve
 // now, or one whose listing failed, and is read as the zero Issue, with no request: that holds the
 // wait, as every failed read does. The mirror handler writes what it returns (blockers.Mirror).
-func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.BlockerMerge, recorded map[string][]record.PullRequest,
-	issues map[string]dispatch.Issue, observed []intake.IssueStatus,
+func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.BlockerMerge, issues map[string]dispatch.Issue,
+	observed []intake.IssueStatus,
 ) []record.BlockerMerge {
 	if len(stored) == 0 {
 		return nil
@@ -47,25 +47,22 @@ func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.Blocke
 				w.log.Warn("the controller tick's read of a blocker's pull requests failed; it holds its waits until the next read", "issue", held.Issue, "error", err)
 			}
 		}
-		merges = append(merges, w.readMerge(ctx, held, recorded[held.Issue], issue))
+		merges = append(merges, w.readMerge(ctx, held, issue))
 	}
 	return merges
 }
 
 // readMerge is the turn's read of one blocker's merge from issue, Dispatch's answer of it, at the
-// runtime's clock. Its pull requests are Dispatch's pull request of the issue, each pull request a
-// link of the issue names, and each the record holds of it, each once, by repository without case
-// and number. Each is read from GitHub (readBlockerPullRequest) unless held already shows it merged
-// with every value read, which no later read can change. The issue's event log is read for its last
-// reopen from done only where a pull request merged into its repository's default branch, which is
-// the one case it decides.
+// runtime's clock. Its pull requests are Dispatch's pull request of the issue and each pull request
+// a link of the issue names, each once, by repository without case and number. Each is read from
+// GitHub (readBlockerPullRequest) unless held already shows it merged with every value read, which
+// no later read can change. The issue's event log is read for its last reopen from done only where
+// a pull request merged into its repository's default branch, which is the one case it decides.
 //
 // An answer that names no pull request of the issue (Known false) — a Dispatch release that serves
 // none, or the zero Issue of a read that failed — holds the wait until the issue is done, so the
 // read asks GitHub nothing more.
-func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerge, recorded []record.PullRequest,
-	issue dispatch.Issue,
-) record.BlockerMerge {
+func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerge, issue dispatch.Issue) record.BlockerMerge {
 	merge := record.BlockerMerge{Issue: held.Issue, ReadAt: w.clockNow()}
 	if merge.Known = issue.PullRequestKnown && issue.LinksKnown; !merge.Known {
 		return merge
@@ -86,9 +83,6 @@ func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerg
 		if repo, number, ok := pullRequestOfLink(link.URL); ok {
 			add(repo, number)
 		}
-	}
-	for _, pull := range recorded {
-		add(pull.Repo, pull.Number)
 	}
 	defaultMerged := false
 	for _, candidate := range candidates {
