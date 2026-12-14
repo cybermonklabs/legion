@@ -17,7 +17,7 @@ manifests, patches/ and .bun-version), so a change to any of them reaches it.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/sh:defs.bzl", "job_url_inherit", "test_tags")
 
 _PINS = [
     "@bun//:bun",
@@ -99,6 +99,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             (directory if directory != None else native.package_name()) or ".",
         ] + options + ["--"] + command,
         env = env,
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
         tags = tags,
         **kwargs
     )

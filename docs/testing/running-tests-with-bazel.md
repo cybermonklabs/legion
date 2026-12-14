@@ -118,6 +118,6 @@ Service connection addresses remain ordinary connection settings, never proof th
 
 The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` adds.
 No target currently uses that opt-out, and it never lifts the `external` of a target tagged `requires-network` or one that names `job_services`, whose parts take its `job_services` too.
-The job's server URLs that `.bazelrc` passes reach only an `external` target, or one that names them in `env`, `env_inherit` or `job_services`; the macros set them empty for every other target.
+The job's server URLs reach only an `external` target, which inherits all five, and a service owner, which inherits those of its `job_services`: the Go, shell and Bun macros add them to its `env_inherit`, and `.bazelrc` passes them to no other test.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

@@ -59,9 +59,10 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs, which .bazelrc passes to every test with a bare
-# --test_env. A test that is not external, or that starts its own servers, takes them only where
-# it names them: in env, in env_inherit or, for an owner, as the URLs of its job_services.
+# The URLs of the servers a CI job runs. No configuration passes them to every test: the Go, shell
+# and Bun macros add them to a test's env_inherit, every one for an external test and those of its
+# job_services for a service owner (job_service_urls), so a test whose result may be reused reads
+# no job's server.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -70,14 +71,12 @@ JOB_URLS = [
     "LEGION_TEST_PG_DSN",
 ]
 
-def without_job_urls(env, env_inherit, kept = []):
-    """env, with each of JOB_URLS that env does not give, env_inherit does not name and kept does
-    not hold set empty: a test's own env overrides --test_env, so the job's URL reaches none of
-    its tests."""
-    return env | {key: "" for key in JOB_URLS if key not in env and key not in env_inherit and key not in kept}
+def with_job_urls(env_inherit, urls):
+    """env_inherit, with each of urls it does not name added."""
+    return list(env_inherit) + [key for key in urls if key not in env_inherit]
 
 def job_service_urls(job_services):
-    """The variables the services job_services names give a test, which an owner keeps from the job."""
+    """The variables the services job_services names give a test, which an owner inherits from the job."""
     return [key for service in job_services for key in SERVICES[service].env]
 
 def service_env(target, services, env):

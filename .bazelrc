@@ -60,19 +60,16 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
 # events go tool test2json makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
-# The environment the tests read to decide whether a missing tool fails or skips the test, and
-# the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
-# only where the job sets it.
+# The environment the tests read to decide whether a missing tool fails or skips the test. A bare
+# --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
+# servers a job starts reach no test from here: the test macros add them to the env_inherit of an
+# external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
+# test whose result may be reused reads none.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
 test:ci --test_env=LEGION_TEST_CLAUDE
 test:ci --test_env=LEGION_TEST_UV
-test:ci --test_env=LEGION_TEST_PG_DSN
-test:ci --test_env=DISPATCH_TEST_DATABASE_URL
-test:ci --test_env=BROKER_TEST_DATABASE_URL
-test:ci --test_env=LEGION_TEST_NATS_URL
-test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
 # bazel-test sets this to the pinned service/runtime inputs of the executing job, not just its
 # connection addresses. Changing an image, NATS binary or runtime setup invalidates test results.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID

@@ -57,7 +57,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "job_service_urls", "service_data", "service_env", "without", "without_job_urls")
+load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "job_service_urls", "service_data", "service_env", "with_job_urls", "without")
 load("//bazel/sh:defs.bzl", "step_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
@@ -67,18 +67,14 @@ _SERVICES = SERVICES
 _SANDBOX_EXITS = SANDBOX_EXITS
 
 # The tag of a go_test whose selected tests need no running server, though its sources reach a
-# server's helper. Such a target names no services, and each variable a service of _SERVICES gives
-# as its server's URL, and each of _JOB_NATS_URLS, is empty in the target's env: a test's own env
-# overrides --test_env, so the job's server URL .bazelrc still passes reaches none of its tests.
+# server's helper. Such a target names no services, and no variable a service of _SERVICES gives as
+# its server's URL, nor any of JOB_URLS, reaches it: it names none in env or env_inherit, and the
+# macros add none of JOB_URLS to its env_inherit.
 NO_TEST_SERVICES = "no-test-services"
 
-# The URLs of the NATS server a CI job runs. No service of _SERVICES gives them; a target tagged
-# NO_TEST_SERVICES takes each empty, so a job or a caller that sets one reaches none of its tests.
-_JOB_NATS_URLS = ["LEGION_TEST_NATS_MONITOR_URL", "LEGION_TEST_NATS_URL"]
-
 def _service_variables():
-    """Each variable a service of _SERVICES gives a test, and each of _JOB_NATS_URLS, sorted."""
-    names = list(_JOB_NATS_URLS)
+    """Each variable a service of _SERVICES gives a test, and each of JOB_URLS, sorted."""
+    names = list(JOB_URLS)
     for service in _SERVICES.values():
         for key in service.env:
             if key not in names:
@@ -88,10 +84,10 @@ def _service_variables():
 def no_services_env(name, services, env, env_inherit, inherited = []):
     """The env and env_inherit of the go_test `name`, tagged NO_TEST_SERVICES.
 
-    Each service URL variable is "" in its env and is none of its env_inherit (a variable Bazel
-    inherits overrides one the env gives). A URL variable the caller gives a value, or inherits,
-    is refused rather than dropped; one that go_test_part copied from its `of` (`inherited` names
-    "env" or "env_inherit") is dropped, since the part's own tests need no server.
+    No service URL variable is in its env or env_inherit. A URL variable the caller gives a value,
+    or inherits, is refused rather than dropped; one that go_test_part copied from its `of`
+    (`inherited` names "env" or "env_inherit") is dropped, since the part's own tests need no
+    server.
 
     Returns:
       struct(env, env_inherit, error), error "" when the target holds the tag's rules.
@@ -106,7 +102,7 @@ def no_services_env(name, services, env, env_inherit, inherited = []):
         if key in env_inherit and "env_inherit" not in inherited:
             return struct(env = env, env_inherit = env_inherit, error = "go_test %s: it is tagged %s, and env_inherit names %s, the URL of a job's server: its tests need no server, so it inherits no server's URL" % (name, NO_TEST_SERVICES, key))
     return struct(
-        env = {key: value for key, value in env.items() if key not in variables} | {key: "" for key in variables},
+        env = {key: value for key, value in env.items() if key not in variables},
         env_inherit = [variable for variable in env_inherit if variable not in variables],
         error = "",
     )
@@ -282,10 +278,10 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
     names the attributes go_test_part copied from its `of`."""
     env = kwargs.get("env", {})
     env_inherit = kwargs.get("env_inherit", [])
-    if "env" in inherited:
-        # The job URLs `of` took empty are `of`'s choice; the part makes its own below.
-        env = {key: value for key, value in env.items() if key not in JOB_URLS or value}
-        kwargs["env"] = env
+    if "env_inherit" in inherited:
+        # The job URLs `of` inherits are `of`'s; the part takes its own below.
+        env_inherit = [key for key in env_inherit if key not in JOB_URLS]
+        kwargs["env_inherit"] = env_inherit
     error = job_services_error(_label(name), services, job_services, tags)
     if error:
         fail(error)
@@ -299,9 +295,10 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         kwargs["env"] = env
         kwargs["env_inherit"] = env_inherit
     if not services:
-        # A target whose result may be reused reads no job's server it does not name.
-        if "external" not in test_tags(tags, cacheable = cacheable):
-            kwargs["env"] = without_job_urls(env, env_inherit)
+        # Only an external target inherits the job's servers: a target whose result may be reused
+        # reads none.
+        if NO_TEST_SERVICES not in tags and "external" in test_tags(tags, cacheable = cacheable):
+            kwargs["env_inherit"] = with_job_urls(env_inherit, JOB_URLS)
         if tools:
             _go_test_with_tools(name, data, tags, tools, cacheable, kwargs)
         else:
@@ -351,9 +348,9 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         test = run,
         services = [_SERVICES[service].label for service in services],
         data = data,
-        env = without_job_urls(env | given, env_inherit, kept = job_service_urls(job_services)),
+        env = env | given,
         args = kwargs.get("args", []),
-        env_inherit = env_inherit,
+        env_inherit = with_job_urls(env_inherit, job_service_urls(job_services)),
         # test_tags first: a target that leaves the sandbox stays external unless it is cacheable,
         # and service_test_tags then drops only the tags that leave the sandbox, keeping external
         # on a target that reads a job's server.

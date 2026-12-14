@@ -35,7 +35,7 @@ passes bash -n, a Python script compiles.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without", "without_job_urls")
+load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "with_job_urls", "without")
 
 # How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -55,10 +55,10 @@ def test_tags(tags, cacheable = False):
         return tags + ["external"]
     return tags
 
-def _test_env(env, tags, env_inherit):
-    """env of a test whose tags test_tags gave: a target whose result may be reused reads no
-    job's server it does not name, so it takes the job's URLs empty."""
-    return env if "external" in tags else without_job_urls(env, env_inherit)
+def job_url_inherit(env_inherit, tags):
+    """env_inherit of a test whose tags test_tags gave: only an external test inherits the job's
+    servers (JOB_URLS), so a test whose result may be reused reads none."""
+    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
 
 def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, **kwargs):
     """The harness src.
@@ -94,7 +94,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
             srcs = [src],
             data = data + ["//:bazel_pins"],
             args = args,
-            env = _test_env(env, test_tags(tags, cacheable = cacheable), kwargs.get("env_inherit", [])),
+            env = env,
+            env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
             tags = test_tags(tags, cacheable = cacheable),
             **kwargs
         )
@@ -115,7 +116,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
             srcs = [runner],
             data = [src] + data + ["//:bazel_pins"],
             args = runner_args + args,
-            env = _test_env(env, test_tags(tags, cacheable = cacheable), kwargs.get("env_inherit", [])),
+            env = env,
+            env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
             tags = test_tags(tags, cacheable = cacheable),
             **kwargs
         )
@@ -138,7 +140,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         name = name,
         test = ":" + name + "_inner",
         services = [SERVICES[service].label for service in services],
-        env = without_job_urls(env | given, kwargs.get("env_inherit", [])),
+        env = env | given,
         data = data,
         args = runner_args + args,
         tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"],
@@ -169,7 +171,8 @@ def step_test(name, command, directory = ".", data = [], tags = [], cacheable = 
         srcs = ["//bazel/sh:checkout.sh"],
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
-        env = _test_env(kwargs.pop("env", {}), test_tags(tags, cacheable = cacheable), kwargs.get("env_inherit", [])),
+        env = kwargs.pop("env", {}),
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = test_tags(tags, cacheable = cacheable),
         **kwargs
     )

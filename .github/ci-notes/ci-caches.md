@@ -1014,7 +1014,7 @@ These keys invalidate inputs but confer no cache eligibility.
 The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of the `external` that `no-sandbox` adds, for a target that runs outside the sandbox and still declares every file it reads, and no current target uses it.
 It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too): such a test is never served from the cache.
 A test of a job's server keeps `external` until its target starts that server itself.
-The URLs of the job's servers, which `.bazelrc` passes to every test, reach only a target that is `external` or names them: the macros set them empty in the env of every other target, and in an owner's env but those of its `job_services` (`bazel/go/services.bzl#without_job_urls`).
+The URLs of the job's servers reach a test only through the test macros (Go, shell and Bun), which add them to its `env_inherit`: every one to an `external` target, and to a service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); no configuration passes them to every test, so a target whose result may be reused reads none.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
