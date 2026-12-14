@@ -96,12 +96,22 @@ func (t *transcriptRows) holds(a JournalAttempt) (bool, error) {
 	return held, nil
 }
 
+// JournalPath is where this bridge's journal lies: JournalPath under the Claude configuration
+// directory the transcript read resolves (claudeConfigDir), for the session cfg names.
+func (cfg Config) JournalPath() (string, error) {
+	config, err := claudeConfigDir(cfg.Env)
+	if err != nil {
+		return "", err
+	}
+	return JournalPath(config, cfg.SessionID), nil
+}
+
 // openJournal opens the journal apart from the loop, which takes the outcome from journalOpening.
 func (b *bridge) openJournal(ctx context.Context) {
 	opened := make(chan journalOpened)
 	b.journalOpening = opened
-	config, err := claudeConfigDir(b.cfg.Env)
-	opts := JournalOptions{Path: JournalPath(config, b.cfg.SessionID), Sink: b.cfg.JournalSink, Holds: b.rows.holds, openFile: b.cfg.journalFile}
+	path, err := b.cfg.JournalPath()
+	opts := JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, openFile: b.cfg.journalFile}
 	stop := b.stop
 	go func() {
 		var j *Journal
@@ -310,8 +320,11 @@ func (b *bridge) notifyUnwritable(ops []*journalOp, err error) []*journalOp {
 
 // retryJournal is the end of the wait after a failure: the open, the flush of an unconfirmed
 // batch, or the append of what is kept, and the next queued frame, which a failure held back.
+// The journal counts as writable again until this try fails: with nothing kept to append, only a
+// held frame's own handover record can show that it records again.
 func (b *bridge) retryJournal(ctx context.Context) {
 	b.journalRetry = nil
+	b.journalDown = false
 	switch {
 	case b.journal == nil && b.journalOpening == nil:
 		b.openJournal(ctx)

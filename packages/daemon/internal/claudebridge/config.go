@@ -191,6 +191,9 @@ type Config struct {
 	// pipeRead, where set, wraps the raw connection the bridge reads Claude Code's stdout
 	// through, so a test can hold the bridge before and after it reads a line (claudeOutput).
 	pipeRead func(syscall.RawConn) syscall.RawConn
+	// readProc, where set, reads a file of /proc in place of os.ReadFile, so a test can fail
+	// the read of a process's identity (processLives).
+	readProc func(path string) ([]byte, error)
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has

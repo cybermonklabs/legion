@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -32,7 +34,8 @@ import (
 // Nothing is decided while the Claude Code process a handover names (its pid and start identity)
 // still lives: a second Claude Code on the same session would be a second actor.
 
-// attemptState is what the durable journal holds of one attempt, and what the restart decided.
+// attemptState is what the durable journal holds of one attempt, and what the restart decided:
+// outcome, and decided once the record of a taken outcome is durable.
 type attemptState struct {
 	handover *JournalRecord
 	earlier  bool // its newest handover came before this bridge's start
@@ -40,6 +43,7 @@ type attemptState struct {
 	refused  int
 	output   bool
 	outcome  string
+	decided  bool
 }
 
 const (
@@ -181,9 +185,7 @@ func (r recoveryRead) file(path string) error {
 		if json.Unmarshal(line[start:], &row) != nil {
 			continue
 		}
-		if row.Type == "user" && row.Message.Role == "user" && row.UUID != "" {
-			r.taken[row.UUID] = struct{}{}
-		}
+		row.addUserInputs(r.taken)
 		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
 			r.taken[row.Attachment.SourceUUID] = struct{}{}
 		}
@@ -208,11 +210,20 @@ func (b *bridge) recoverJournal() {
 	})
 	for _, a := range open {
 		h := b.attempts[a].handover
-		if h.ClaudePID != 0 && processLives(h.ClaudePID, h.ClaudeStart) {
-			b.log.Printf("the restart decides nothing yet: Claude Code %d (%s), which handed attempt %s over, still runs", h.ClaudePID, h.ClaudeStart, a.UUID)
-			b.recoverRetry = b.cfg.clock().After(rereadDelay)
-			return
+		if h.ClaudePID == 0 {
+			continue
 		}
+		lives, err := b.cfg.processLives(h.ClaudePID, h.ClaudeStart)
+		switch {
+		case err != nil:
+			b.log.Printf("the restart decides nothing yet: whether Claude Code %d, which handed attempt %s over, still runs is unknown: %v", h.ClaudePID, a.UUID, err)
+		case lives:
+			b.log.Printf("the restart decides nothing yet: Claude Code %d (%s), which handed attempt %s over, still runs", h.ClaudePID, h.ClaudeStart, a.UUID)
+		default:
+			continue
+		}
+		b.recoverRetry = b.cfg.clock().After(rereadDelay)
+		return
 	}
 	b.recovered = true
 	if len(open) == 0 {
@@ -238,16 +249,20 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	case readErr != nil:
 		b.log.Printf("the restart keeps attempt %s owed: the read of the restored transcript failed: %v", a.UUID, readErr)
 		s.outcome = recoveredOwed
+		// An earlier bridge wrote it, so its refusal says whether Claude Code wrote it is unknown.
+		b.offered[a.UUID] = struct{}{}
 		b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
 	case read.descends(a.UUID):
 		b.log.Printf("the restart takes attempt %s: the restored transcript holds it or a turn it began", a.UUID)
 		s.outcome = recoveredTaken
-		b.recordDecided(d, JournalOutcomeTaken)
+		// The take owes a settled line to a client answered undecided or owed before the
+		// restart (Journal.Receipts); the decided record keeps the restart's decision.
+		b.recordDecided(s, d, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: true})
 	case s.output || forwarded:
 		if s.taken {
 			b.log.Printf("the restart takes attempt %s with its turn incomplete: the journal holds output after its handover and a take of it", a.UUID)
 			s.outcome = recoveredTaken
-			b.recordDecided(d, JournalOutcomeTaken)
+			b.recordDecided(s, d)
 			return
 		}
 		b.log.Printf("the restart leaves attempt %s undecided: the journal holds output after its handover and no take of it", a.UUID)
@@ -258,6 +273,12 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		s.outcome = recoveredReplayed
 		d.line = h.Line
 		b.queue = slices.Insert(b.queue, 0, d)
+		// A frame with a native UUID is written only once a snapshot of the transcript is
+		// loaded (sendable). No inbox line need arrive to start that read, as one does for a
+		// delivery (deliver), so the replay starts it.
+		if b.native == nil && b.reading == nil {
+			b.readNative()
+		}
 	default:
 		b.log.Printf("the restart leaves attempt %s undecided: nothing the journal holds proves that no model response reached Claude Code after its handover", a.UUID)
 		s.outcome = recoveredUndecided
@@ -267,10 +288,20 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 
 func keepTrying(error) bool { return true }
 
-// recordDecided records a restart's decision of d.
-func (b *bridge) recordDecided(d delivery, outcome string) {
-	b.record(&journalOp{records: []JournalRecord{{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: outcome}},
-		durable: func() {}, unwritable: keepTrying})
+// recordDecided records a restart's taking of d, whose attempt is s, after records. A delivery
+// of it that arrives before the decision is durable waits for it (answeredFromJournal), and is
+// answered taken once it is.
+func (b *bridge) recordDecided(s *attemptState, d delivery, records ...JournalRecord) {
+	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken})
+	b.record(&journalOp{records: records,
+		durable: func() {
+			s.decided = true
+			for _, waiting := range b.takeEach(d.uuid) {
+				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
+				waiting.respond(nil)
+			}
+		},
+		unwritable: keepTrying})
 }
 
 // answeredFromJournal answers d from what the journal holds of its attempt, and answers whether
@@ -285,13 +316,33 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 	case s.refused >= 3:
 		b.log.Printf("Envoy delivery %s is refused: its client gave it up at its third refusal", d.id)
 		d.respond(errors.New("Claude Code refused this delivery three times; it is given up"))
-	case s.outcome == recoveredTaken:
+	case s.outcome == recoveredTaken && s.decided:
 		d.respond(nil)
+	case s.outcome == recoveredTaken:
+		b.pending = append(b.pending, *d)
 	case s.outcome == recoveredOwed:
 		b.refuseUnread(*d)
 	case s.outcome == recoveredUndecided:
 		b.holdUndecided(*d)
 	case s.outcome == recoveredReplayed:
+		return b.answeredReplayed(d)
+	default:
+		return false
+	}
+	return true
+}
+
+// answeredReplayed answers d, a delivery of an attempt the restart handed over once more, while
+// this bridge holds that frame: undecided while it is so, and otherwise as it is decided
+// (pending). Once the frame is decided, d is answered as any delivery of its UUID is
+// (answeredNatively), whose take waits for its record.
+func (b *bridge) answeredReplayed(d *delivery) bool {
+	h := b.handed[d.uuid]
+	held := b.recordingUUID == d.uuid || slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == d.uuid })
+	switch {
+	case h != nil && h.undecided:
+		b.holdUndecided(*d)
+	case h != nil || held:
 		b.pending = append(b.pending, *d)
 	default:
 		return false
@@ -307,25 +358,73 @@ func (b *bridge) recheckQueue() {
 }
 
 // processLives answers whether the process pid still runs with the start identity start
-// (processStart): a pid reused by another process is not it.
-func processLives(pid int, start string) bool {
-	now, err := processStart(pid)
-	return err == nil && now == start
+// (processStart). It is gone only where /proc has no process pid, or has one of another identity:
+// the pid reused later in this boot, or a boot other than the one start names. Any other failure
+// to read it, and a handover that recorded no start, leaves that unknown (err).
+func (cfg Config) processLives(pid int, start string) (bool, error) {
+	boot, err := cfg.bootID()
+	if err != nil {
+		return false, err
+	}
+	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ticks, err := startTicks(pid, stat)
+	if err != nil {
+		return false, err
+	}
+	if start == "" {
+		return false, fmt.Errorf("the handover recorded no start of process %d, which runs", pid)
+	}
+	return boot+":"+ticks == start, nil
 }
 
 // processStart is the start identity of process pid: the boot's id and the process's start time
-// in clock ticks since boot (/proc/<pid>/stat field 22), which no two processes of one boot share.
-func processStart(pid int) (string, error) {
-	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+// in clock ticks since boot (/proc/<pid>/stat field 22). Two processes of one boot can start at
+// the same tick, but not with the same pid, so the pid and this identity name one process.
+func (cfg Config) processStart(pid int) (string, error) {
+	boot, err := cfg.bootID()
 	if err != nil {
 		return "", err
 	}
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return "", err
 	}
-	// The command name, field 2, is in parentheses and may hold spaces; the fields after the last
-	// ')' are space-separated, the state (field 3) first.
+	ticks, err := startTicks(pid, stat)
+	if err != nil {
+		return "", err
+	}
+	return boot + ":" + ticks, nil
+}
+
+func (cfg Config) bootID() (string, error) {
+	boot, err := cfg.procFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(boot))
+	if id == "" {
+		return "", errors.New("/proc/sys/kernel/random/boot_id is empty")
+	}
+	return id, nil
+}
+
+func (cfg Config) procFile(path string) ([]byte, error) {
+	if cfg.readProc != nil {
+		return cfg.readProc(path)
+	}
+	return os.ReadFile(path)
+}
+
+// startTicks is field 22 of stat, process pid's /proc/<pid>/stat. The command name, field 2, is
+// in parentheses and may hold spaces; the fields after the last ')' are space-separated, the
+// state (field 3) first.
+func startTicks(pid int, stat []byte) (string, error) {
 	end := bytes.LastIndexByte(stat, ')')
 	if end < 0 {
 		return "", fmt.Errorf("/proc/%d/stat has no command name", pid)
@@ -334,5 +433,8 @@ func processStart(pid int) (string, error) {
 	if len(fields) < 20 {
 		return "", fmt.Errorf("/proc/%d/stat has %d fields after its command name", pid, len(fields))
 	}
-	return strings.TrimSpace(string(boot)) + ":" + fields[19], nil
+	if _, err := strconv.ParseUint(fields[19], 10, 64); err != nil {
+		return "", fmt.Errorf("/proc/%d/stat has start time %q: %w", pid, fields[19], err)
+	}
+	return fields[19], nil
 }

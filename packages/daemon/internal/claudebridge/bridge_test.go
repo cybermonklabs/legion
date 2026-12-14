@@ -781,6 +781,13 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 // its timers on clock, or on the wall clock where clock is nil.
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
+	return startRigWith(t, extra, clock, nil, args...)
+}
+
+// startRigWith is startRig with configure, where set, changing the bridge's Config before Run
+// starts: the journal's store and file seams, among them.
+func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Config), args ...string) *rig {
+	t.Helper()
 	dir := t.TempDir()
 	// Run opens the inbox under the process TMPDIR, so the rig places that directory itself, with
 	// room for the inbox's socket.
@@ -802,6 +809,9 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	outR, outW := io.Pipe()
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
+	if configure != nil {
+		configure(&cfg)
+	}
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())

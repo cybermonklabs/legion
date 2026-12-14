@@ -153,7 +153,8 @@ func (b *bridge) acknowledged(a receiptAck) {
 		b.log.Printf("ignoring an ack of %s: %v", a.ID, err)
 		return
 	}
-	b.record(&journalOp{records: []JournalRecord{record}, durable: func() {},
+	b.record(&journalOp{records: []JournalRecord{record},
+		durable: func() { b.log.Printf("the %s line of Envoy delivery %s is acknowledged", a.Of, a.ID) },
 		unwritable: func(err error) bool {
 			b.log.Printf("the ack of %s's %s line waits for the journal: %v", a.ID, a.Of, err)
 			return true

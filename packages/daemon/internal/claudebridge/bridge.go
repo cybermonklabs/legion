@@ -185,6 +185,8 @@ type bridge struct {
 	pending, undecided []delivery
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
 	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
+	// readWanted is a frame having become undecided while a read was under way: the next read
+	// may find what Claude Code recorded of it since (undecide).
 	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
 	// delivery's bound names (refuseUnread). unread is the native UUIDs refused because no read
 	// decided them, each with the number of the first read that started after its step's end, the
@@ -198,6 +200,7 @@ type bridge struct {
 	// math.MaxUint64, which no read reaches, and so has the legacy UUID it names: the bridge never
 	// wrote the Send, and never writes a line of either UUID afterwards.
 	retryRead   <-chan time.Time
+	readWanted  bool
 	readFailure error
 	unread      map[string]uint64
 
@@ -289,6 +292,9 @@ type bridge struct {
 	journalErr      error
 	rows            transcriptRows
 	recording       bool
+	// recordingUUID is the native UUID of the frame whose handover record recording waits for:
+	// that frame is in no queue or list until its record is durable or fails.
+	recordingUUID string
 	// attempts is what the durable journal holds of each attempt and what the restart decided of
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
 	// recoverRetry the wait for an earlier Claude Code to end before they are.
@@ -395,7 +401,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	_ = childStdout.Close()
 	b.log.Printf("started %s (pid %d) for session %s", cfg.Argv[0], cmd.Process.Pid, cfg.SessionID)
 	b.claudePID = cmd.Process.Pid
-	if b.claudeStart, err = processStart(b.claudePID); err != nil {
+	if b.claudeStart, err = cfg.processStart(b.claudePID); err != nil {
 		b.log.Printf("the handover records name Claude Code's pid alone: its start cannot be read: %v", err)
 	}
 	// A write blocked on a Claude Code that reads nothing ends with Claude Code: exec's Wait closes
@@ -859,14 +865,20 @@ func (b *bridge) sendNext(orElse func()) {
 		b.handTo(d, line, nil)
 		return
 	}
-	b.recording = true
-	op := &journalOp{records: []JournalRecord{b.handoverRecord(d, line)}}
+	b.recording, b.recordingUUID = true, d.uuid
+	records := []JournalRecord{b.handoverRecord(d, line)}
+	// A frame answered frame_unrecorded is owed its settled line in place of an answer: the
+	// owed mark goes in the handover's batch, durable before any take of it.
+	if d.held && d.receipts && d.answer == nil {
+		records = append(records, markRecord(JournalOwed, d))
+	}
+	op := &journalOp{records: records}
 	op.durable = func() {
-		b.recording = false
+		b.recording, b.recordingUUID = false, ""
 		b.handTo(d, line, op.release)
 	}
 	op.unwritable = func(err error) bool {
-		b.recording = false
+		b.recording, b.recordingUUID = false, ""
 		if held := d; b.holdUnrecorded(&held, err) {
 			b.queue = slices.Insert(b.queue, 0, held)
 		}

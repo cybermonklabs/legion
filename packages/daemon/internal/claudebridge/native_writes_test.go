@@ -83,11 +83,12 @@ func TestNativeWritesReadTheRowThatEndsEachTerminatedLine(t *testing.T) {
 		{name: "row whose strings hold braces, an escaped quote and an escaped backslash, appended after fragment cut inside a string", text: cutInString + quoted + "\n", written: true, end: len(cutInString) + len(quoted) + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			written := make(map[string]struct{})
-			end, _, err := readNativeWrites(strings.NewReader(row.text), written)
+			rows := nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{})}
+			end, _, err := readNativeWrites(strings.NewReader(row.text), rows)
 			if err != nil {
 				t.Fatalf("readNativeWrites error = %v, want none", err)
 			}
+			written := rows.written
 			_, found := written[dispatchUUID]
 			if found != row.written || len(written) > 1 {
 				t.Fatalf("native UUIDs = %v, want target written %t", written, row.written)
@@ -113,9 +114,11 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 		t.Run(row.name, func(t *testing.T) {
 			cfg := nativeFixture(t, row.text)
 			bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+			withTestJournal(t, bridge)
 			answer := make(chan InboxAnswer, 1)
 			deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
 			if row.written {
+				settleJournal(t, bridge)
 				select {
 				case got := <-answer:
 					if !got.OK {
@@ -149,8 +152,10 @@ func TestADeliveryIsTakenWhereACompleteRowThatIsNotJSONComesBeforeItsRow(t *test
 	malformed := `{"type":"user","uuid":"an-interrupted-row` + `{"type":"assistant","uuid":"the-resumed-row","message":{"role":"assistant"}}` + "\n"
 	text := malformed + nativeRow(dispatchUUID)
 	bridge := &bridge{cfg: nativeFixture(t, text), turn: "turn", log: log.New(io.Discard, "", 0)}
+	withTestJournal(t, bridge)
 	answer := make(chan InboxAnswer, 1)
 	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+	settleJournal(t, bridge)
 	select {
 	case got := <-answer:
 		if !got.OK {
@@ -175,8 +180,10 @@ func TestADeliveryIsTakenWhereACompleteRowThatIsNotJSONComesBeforeItsRow(t *test
 func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"`+dispatchUUID+`","message":{"role":"user","content":"original words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	withTestJournal(t, bridge)
 	answer := make(chan InboxAnswer, 1)
 	deliverReconciled(t, bridge, delivery{id: "new-envelope-id", uuid: dispatchUUID, content: "envoy: a replay card with other text", answer: answer})
+	settleJournal(t, bridge)
 	if got := <-answer; !got.OK {
 		t.Fatal(got.Error)
 	}

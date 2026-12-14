@@ -18,11 +18,14 @@ const otherUUID = "55555555-5555-4555-8555-555555555555"
 // msg, the frame it read: queued, started, completed and cancelled are its command_lifecycle
 // states; init a system init; echo its re-emission; row its user row in the transcript; fold a
 // queued_command attachment whose source_uuid is its UUID, and foldid one whose delivery_id alone
-// is; assistant an assistant line; gate:<name> waits for the test's release of name; and
-// result:<names>:<turns>[:pc] a result whose user_message_uuids lists self, other, both or empty
-// (an empty list), or carries no list at all (none), with num_turns turns, and with :pc the
-// prompt_check error of a turn stopped before its prompt was checked; and rec:<n> writes line n of
-// native.stdout.3.jsonl of the E6 soak recording (soakRecording) as it was recorded.
+// is; removed:<reason>[:other] the transcript's queue-operation that removes it, or with :other
+// another input, from Claude Code's queue with reason, or with none where reason is empty;
+// assistant an assistant line; gate:<name> waits
+// for the test's release of name; and result:<names>:<turns>[:pc] a result whose
+// user_message_uuids lists self, other, both or empty (an empty list), or carries no list at all
+// (none), with num_turns turns, and with :pc the prompt_check error of a turn stopped before its
+// prompt was checked; and rec:<n> writes line n of native.stdout.3.jsonl of the E6 soak recording
+// (soakRecording) as it was recorded.
 func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(string)) bool {
 	self := msg.UUID
 	for _, step := range strings.Split(spec, ",") {
@@ -51,6 +54,22 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 				attachment["source_uuid"], attachment["delivery_id"] = otherUUID, self
 			}
 			if appendTranscript(map[string]any{"type": "attachment", "uuid": "fold-" + self, "attachment": attachment}) != nil {
+				return false
+			}
+		case "removed":
+			reason, whose, _ := strings.Cut(arg, ":")
+			command := self
+			if whose == "other" {
+				command = otherUUID
+			}
+			// The shape of a dropped fold's removal in Claude Code 2.1.310's transcript
+			// (cg/fold-withheld-310, transcript line 46), and of an absorbed one's (line 29).
+			removal := map[string]any{"type": "queue-operation", "operation": "remove",
+				"timestamp": "2026-12-13T18:46:40.512Z", "sessionId": "s", "commandUuid": command}
+			if reason != "" {
+				removal["reason"] = reason
+			}
+			if appendTranscript(removal) != nil {
 				return false
 			}
 		case "assistant":
@@ -296,7 +315,8 @@ func TestAFoldAttachmentTakesTheAttemptItsSourceUUIDNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	const attempt, internal = "8721e9eb-e8fe-4319-86f4-64847a395353", "ed9fb8ee-848d-4e7b-a1ca-c8d459f32e75"
-	written, _, _, _, err := nativeFixture(t, string(recorded)).nativeWrites(nil)
+	rows, _, _, _, err := nativeFixture(t, string(recorded)).nativeWrites(nil)
+	written := rows.written
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,12 +336,12 @@ func TestNoQueueOperationLastPromptOrDropLineIsATake(t *testing.T) {
 		`{"type":"last-prompt","lastPrompt":"the Send's words","leafUuid":"` + dispatchUUID + `"}`,
 		`{"type":"system","subtype":"informational","uuid":"` + dispatchUUID + `","content":"Original prompt: the Send's words","prompt_submit_outcome":{"kind":"blocked_by_hook","prompt_kept":false}}`,
 	} {
-		written, _, _, _, err := nativeFixture(t, row+"\n").nativeWrites(nil)
+		rows, _, _, _, err := nativeFixture(t, row+"\n").nativeWrites(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(written) != 0 {
-			t.Fatalf("%s took %v", row, written)
+		if len(rows.written) != 0 || len(rows.dropped) != 0 {
+			t.Fatalf("%s took or dropped %+v", row, rows)
 		}
 	}
 }
@@ -524,5 +544,52 @@ func TestAStoppedFrameWithNoEvidenceIsUndecidedNotWithdrawn(t *testing.T) {
 	}
 	if n := r.writes(dispatchUUID); n != 1 {
 		t.Fatalf("the bridge wrote the stopped frame %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+// A fold a UserPromptSubmit hook dropped reports started then completed, with no echo and no
+// result naming it (cg/fold-withheld-310 stdout lines 43, 47-49), and its transcript records the
+// removal with reason dropped_by_hook and its UUID (line 46): positive evidence that Claude Code
+// did not take it, read as not taken without waiting for a bound. A fold Claude Code absorbed into
+// the running turn is removed too (absorbed_mid_turn), and was taken; any other reason, none, or
+// another input's removal decides nothing. An unmarked line whose frame stays undecided is owed
+// its answer, so it stays pending.
+func TestAHookDroppedFoldIsNotTakenOnlyForItsCommandUUID(t *testing.T) {
+	for _, row := range []struct {
+		name, steps string
+		want        string
+	}{
+		{"dropped by hook", "removed:dropped_by_hook", "refused"},
+		{"another input dropped by hook", "removed:dropped_by_hook:other", "pending"},
+		{"absorbed is not a refusal", "removed:absorbed_mid_turn", "pending"},
+		{"unknown reason", "removed:another_reason", "pending"},
+		{"missing reason", "removed:", "pending"},
+		{"kept fold", "echo,fold,removed:absorbed_mid_turn", "taken"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := startRig(t, readAhead, clock, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			line := InboxDelivery{ID: "fold", UUID: dispatchUUID, Message: "fold",
+				Content: "script queued,started,init," + row.steps + ",completed,assistant,result:other:1"}
+			inbox.writeLine(line)
+			r.stepEnds()
+			switch row.want {
+			case "refused":
+				if got := inbox.answer(); got != notTaken("fold") {
+					t.Fatalf("the dropped fold was answered %+v, want not taken", got)
+				}
+			case "taken":
+				if got := inbox.answer(); got != (InboxAnswer{ID: "fold", OK: true}) {
+					t.Fatalf("the kept fold was answered %+v, want taken", got)
+				}
+			default:
+				clock.raise(4 * unreadBound)
+				inbox.noAnswer()
+			}
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the fold %d times, want once", n)
+			}
+		})
 	}
 }

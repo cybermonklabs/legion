@@ -109,7 +109,7 @@ func (b *bridge) resultEvidence(in resultInputs) {
 		named := slices.Contains(in.named, uuid)
 		switch {
 		case named && in.promptCheck:
-			b.decideNotTaken(uuid)
+			b.decideNotTaken(uuid, "a prompt_check result names it")
 		case named && len(in.named) == 1 && in.turns >= 1:
 			b.decideTaken(uuid, JournalEvidenceResult)
 		case named:
@@ -291,13 +291,13 @@ func (b *bridge) decideTaken(uuid, evidence string) {
 	b.startQueued()
 }
 
-// decideNotTaken answers not taken every delivery of uuid the bridge holds, on a result that
-// names it as refused before its prompt was checked.
-func (b *bridge) decideNotTaken(uuid string) {
+// decideNotTaken answers not taken every delivery of uuid the bridge holds, on evidence that
+// Claude Code refused it: why.
+func (b *bridge) decideNotTaken(uuid, why string) {
 	found := b.takeEach(uuid)
 	delete(b.handed, uuid)
 	for _, d := range found {
-		b.log.Printf("Envoy delivery %s is not taken: a prompt_check result names it", d.id)
+		b.log.Printf("Envoy delivery %s is not taken: %s", d.id, why)
 		b.answerNotTaken(d)
 	}
 	b.startQueued()
@@ -314,6 +314,13 @@ func (b *bridge) undecide(uuid, why string) {
 	for _, d := range b.takeEach(uuid) {
 		b.log.Printf("Envoy delivery %s is undecided: %s", d.id, why)
 		b.holdUndecided(d)
+	}
+	// The transcript may record what decides it: its row, or a hook's drop of it
+	// (transcriptEvidence). A read under way may have passed that row, so the next one looks.
+	if b.reading == nil {
+		b.readNative()
+	} else {
+		b.readWanted = true
 	}
 	b.startQueued()
 }
