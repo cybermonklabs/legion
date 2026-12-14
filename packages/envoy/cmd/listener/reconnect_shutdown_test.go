@@ -43,7 +43,9 @@ type listenerRelay struct {
 	holdAfter int
 	// hook is what pause armed: it runs once, on the relay's own goroutine, before the bytes
 	// completing hookAfter matches of hookTrigger reach the server, and is cleared as it runs.
+	// hooks are pauseEach's later hooks, each armed for the next match as the one before runs.
 	hook        func()
+	hooks       []func()
 	hookTrigger []byte
 	hookAfter   int
 	links       []*listenerRelayLink
@@ -146,6 +148,10 @@ func (r *listenerRelay) shouldSwallow(link *listenerRelayLink, data []byte) bool
 	if r.hook != nil && bytes.Count(link.seen, r.hookTrigger) >= r.hookAfter {
 		hook := r.hook
 		r.hook = nil
+		if len(r.hooks) > 0 {
+			r.hook, r.hooks = r.hooks[0], r.hooks[1:]
+			r.hookAfter++
+		}
 		hook()
 	}
 	if r.holdAfter == 0 || bytes.Count(link.seen, r.trigger) < r.holdAfter {
@@ -213,11 +219,22 @@ func (r *listenerRelay) holdNextBind(t *testing.T) {
 // goroutine with this relay's lock held, so it must reach the server over a connection of its
 // own and call nothing on the relay. Like arm, it starts the count from here, and it runs once.
 func (r *listenerRelay) pause(trigger string, occurrence int, hook func()) {
+	r.pauseAt(trigger, occurrence, hook, nil)
+}
+
+// pauseEach is pause for each of the next matches of trigger in turn: hooks[0] runs before the
+// first is forwarded, hooks[1] before the second, and so on. The matches are counted on one link,
+// so a test that drops the links ends the chain.
+func (r *listenerRelay) pauseEach(trigger string, hooks ...func()) {
+	r.pauseAt(trigger, 1, hooks[0], hooks[1:])
+}
+
+func (r *listenerRelay) pauseAt(trigger string, occurrence int, hook func(), later []func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hookTrigger = []byte(trigger)
 	r.hookAfter = occurrence
-	r.hook = hook
+	r.hook, r.hooks = hook, later
 	for _, link := range r.links {
 		link.seen = nil
 	}
