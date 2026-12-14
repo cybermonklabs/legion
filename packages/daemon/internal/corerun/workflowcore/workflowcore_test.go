@@ -201,12 +201,16 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	if n := r.count(`select count(*) from core_events where core = $1 and subject = $2`, workflowcore.Name, issueKey); n != 0 {
 		t.Fatalf("spent keys = %d, want the refusal's key unspent", n)
 	}
+	// The engine re-sent the owed entry at every stale-entry refusal, so the core does: the report
+	// sent again owes the entry's task again and is refused again, keeping nothing more. The engine's
+	// send keeps the one start of that entry still queued.
 	again := r.apply(stale.Key, workflow.NewReport(0, stale))
-	if len(again.Effects) != 1 || again.Effects[0].Kind != workflow.EffectRefuse || again.Effects[0].Refuse.Code != "HANDOFF_STALE_ENTRY" {
-		t.Fatalf("the stale report sent again emitted %+v, want the refusal alone", again.Effects)
+	if len(again.Effects) != 2 || again.Effects[0].Kind != workflow.EffectOweEntry || again.Effects[0].Owe != owed ||
+		again.Effects[1].Kind != workflow.EffectRefuse || again.Effects[1].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+		t.Fatalf("the stale report sent again emitted %+v, want the owed entry again and the refusal", again.Effects)
 	}
-	if starts := r.starts(); len(starts) != 1 {
-		t.Fatalf("the outbox holds the starts %+v after the report sent again, want the first one alone", starts)
+	if starts := r.starts(); len(starts) != 1 || starts[0].Entry != 2 {
+		t.Fatalf("the outbox holds the starts %+v after the report sent again, want the entry's one start", starts)
 	}
 	if kept := r.keptIDs(); !reflect.DeepEqual(kept, []core.EffectID{1, 2}) {
 		t.Fatalf("kept effects = %v, want the owed entry and its open", kept)

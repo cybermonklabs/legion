@@ -168,6 +168,10 @@ type LineStep struct {
 	Attests    bool
 	Type       string
 	Owner      bool
+	// Lost is why no role may start the step, in the engine's words (Walk.lostWork): its role
+	// is one the deployment and the plan no longer define, or the plan defines it on a model the
+	// deployment does not list; "" for a step a role may start.
+	Lost string
 }
 
 type Run struct {
@@ -413,6 +417,9 @@ type Owe struct {
 	Report    Handoff
 	Reason    string
 	Failed    FailedInput
+	// Resent marks an owe_entry that sends again a task Owed still holds (rule 8c): it opens no
+	// wait, so the runner keeps no second owed copy of it.
+	Resent bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
