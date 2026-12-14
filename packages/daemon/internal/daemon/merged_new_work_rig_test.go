@@ -429,12 +429,12 @@ func (r *mnwRig) standing(kind string) int {
 }
 
 // delivered is each notice of kind that Envoy's publish route took on the controller's role topic
-// (withEnvoy), oldest first.
-func (r *mnwRig) delivered(kind string) []record.Notice {
+// (withEnvoy), oldest first, as the outbox marked it for the publish.
+func (r *mnwRig) delivered(kind string) []markedNotice {
 	r.t.Helper()
-	var notices []record.Notice
+	var notices []markedNotice
 	for _, published := range r.envoy.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(mnwToken))) {
-		var notice record.Notice
+		var notice markedNotice
 		if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
 			r.t.Fatalf("decode the payload %q the controller's role topic took: %v", published.Payload, err)
 		}
@@ -443,6 +443,25 @@ func (r *mnwRig) delivered(kind string) []record.Notice {
 		}
 	}
 	return notices
+}
+
+// retained is the notice the outbox kept for the controller's read-back of key before its publish
+// finished the row (store.RetainControllerNotice): the row's payload as the workflow queued it.
+func (r *mnwRig) retained(key string) markedNotice {
+	r.t.Helper()
+	id, ok := record.ParseOutboxKey(key)
+	if !ok {
+		r.t.Fatalf("the key %q of a delivered notice names no outbox row", key)
+	}
+	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, r.clock())
+	if err != nil || !found {
+		r.t.Fatalf("the notice kept for outbox row %d = found %t, %v; want the one published", id, found, err)
+	}
+	var notice markedNotice
+	if err := json.Unmarshal(kept.Payload, &notice); err != nil {
+		r.t.Fatalf("decode the notice %q kept for outbox row %d: %v", kept.Payload, id, err)
+	}
+	return notice
 }
 
 // noticed is how many notices of kind to an architect stand queued on key.

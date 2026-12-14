@@ -43,6 +43,22 @@ func failingAt(id, merge, result string) dispatch.CheckBlock {
 	return block
 }
 
+// blockLine is the one line of task that names block's id and its when. The id alone does not
+// find it: a look a result woke names that result's check in its first line too.
+func blockLine(t *testing.T, task string, block dispatch.CheckBlock) string {
+	t.Helper()
+	var named []string
+	for _, line := range strings.Split(task, "\n") {
+		if strings.Contains(line, block.BlockID) && strings.Contains(line, block.When) {
+			named = append(named, line)
+		}
+	}
+	if len(named) != 1 {
+		t.Fatalf("the lines of the task naming check %s and %s = %q, want one:\n%s", block.BlockID, block.When, named, task)
+	}
+	return named[0]
+}
+
 // readAt is the outbox's read of issue's checks coming back, begun while the issue stood at
 // generation, a minute after the clock stood.
 func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckReadAnswer) {
@@ -2660,10 +2676,10 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 					t.Fatalf("the reassessment's production target = %s, after_merge basis %s, default_branch basis %s; want %s, %s and the recorded %s",
 						got, lookResultBasis(after, recorded.SHA, got), lookResultBasis(branch, recorded.SHA, got), target, target, recorded.SHA)
 				}
-				if line := newsLine(t, task, "Check c-after, "); !strings.Contains(line, target) {
+				if line := blockLine(t, task, after); !strings.Contains(line, target) {
 					t.Fatalf("the reassessment's task line of c-after = %q, want it to name the production target %s", line, target)
 				}
-				if line := newsLine(t, task, "Check c-default, "); !strings.Contains(line, recorded.SHA) {
+				if line := blockLine(t, task, branch); !strings.Contains(line, recorded.SHA) {
 					t.Fatalf("the reassessment's task line of c-default = %q, want it to name the recorded merge %s", line, recorded.SHA)
 				}
 			}

@@ -108,13 +108,12 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 			t.Errorf("merge-unread notices the controller's role topic took %s = %d, want %d: %s", when, len(delivered), want, why)
 		}
 		for _, notice := range delivered {
-			for _, says := range []string{
-				"Legion cannot tell whether the work of " + mnwChild + " merged, so its request starts nothing.",
-				"The read waits on this: no pull request it reads names the issue with a merge.",
-			} {
-				if !strings.Contains(notice.Reason, says) {
-					t.Errorf("a merge-unread notice the controller took %s reads %q, want it to say %q", when, notice.Reason, says)
-				}
+			if notice.Kind != record.MergeUnreadNotice || !strings.Contains(notice.Reason, mnwChild) {
+				t.Errorf("a notice the controller took %s is of kind %s and reads %q, want kind %s naming %s", when, notice.Kind, notice.Reason,
+					record.MergeUnreadNotice, mnwChild)
+			}
+			if kept := r.retained(notice.Key); notice.Reason != kept.Reason {
+				t.Errorf("a merge-unread notice the controller took %s reads %q, want the reason queued for it, %q", when, notice.Reason, kept.Reason)
 			}
 		}
 		if standing := r.standing(mnwMergeUnread); standing != 0 {

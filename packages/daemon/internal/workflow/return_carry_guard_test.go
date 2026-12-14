@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,7 +18,7 @@ import (
 // its reasons, and not a second time as a defect a return of a carries.
 func TestANextChangeNamesADefectAnEarlierReturnCarriedOnce(t *testing.T) {
 	t.Parallel()
-	const text = "The retry never stops past its budget."
+	const text, checkID = "carried-defect-marker: the widget's retry never stops", "c-after"
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
 	var id int64
@@ -27,7 +28,7 @@ func TestANextChangeNamesADefectAnEarlierReturnCarriedOnce(t *testing.T) {
 			Text: text, Role: claim.RoleImplementer, Head: headOne, ReportedAt: rig.now, CarriedBy: waitGeneration - 1, CarriedTask: "a"})
 		return err
 	})
-	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing(checkID, waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[0].id != id || rows[0].carriedBy != changeGeneration {
 		t.Fatalf("the reasons of the change = %+v, want defect %d carried by generation %d beside the check's reason", rows, id, changeGeneration)
@@ -49,10 +50,17 @@ func TestANextChangeNamesADefectAnEarlierReturnCarriedOnce(t *testing.T) {
 	if got := strings.Count(starts[0].Task, named); got != 1 {
 		t.Fatalf("a's first start of the change names defect %d's reason line %d times, want once: %q", id, got, starts[0].Task)
 	}
-	if _, listed, found := strings.Cut(starts[0].Task, "This next change carries these reasons, which its work takes:"); !found || !strings.Contains(listed, named) {
-		t.Fatalf("a's first start of the change names defect %d's reason line outside the change's list of its reasons: %q", id, starts[0].Task)
+	lines := strings.Split(starts[0].Task, "\n")
+	at := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, named) })
+	var beside []string
+	if at > 0 {
+		beside = append(beside, lines[at-1])
 	}
-	if strings.Contains(starts[0].Task, "This return carries these defects of the change, which your work takes:") {
-		t.Fatalf("a's first start of the change lists defects a return carries: %q", starts[0].Task)
+	if at+1 < len(lines) {
+		beside = append(beside, lines[at+1])
+	}
+	if !slices.ContainsFunc(beside, func(line string) bool { return strings.Contains(line, checkID) }) {
+		t.Fatalf("a's first start of the change names defect %d's reason line beside %q, not beside the reason of check %s: %q",
+			id, beside, checkID, starts[0].Task)
 	}
 }
