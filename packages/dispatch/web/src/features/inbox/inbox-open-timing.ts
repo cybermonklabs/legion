@@ -248,6 +248,27 @@ export const inboxAgentQuery = (sessionId: string, read: InboxOpenReader = untim
     queryFn: () => read((press) => api.listAgentMessages(sessionId, press)),
   });
 
+/** Sends the read of `query` at the press that opens a row, unless the cache holds its answer or a
+ *  read of it is out; `beforeFetch` runs just before it is sent. Whoever draws the read keeps the
+ *  query and its errors. */
+export function startPressRead<T, TKey extends QueryKey>(
+  client: QueryClient,
+  query: UseQueryOptions<T, Error, T, TKey>,
+  beforeFetch?: () => void
+): void {
+  const options = client.defaultQueryOptions(query);
+  const before = client.getQueryState(options.queryKey);
+  if (before !== undefined && (before.data !== undefined || before.fetchStatus !== "idle")) return;
+  beforeFetch?.();
+  // fetchQuery/prefetchQuery disable an unspecified retry. Fetch the cache query as an
+  // observer does, with the same client defaults.
+  void client
+    .getQueryCache()
+    .build(client, options)
+    .fetch(options)
+    .catch(() => {});
+}
+
 /** Starts only the pressed thread's own cold read; its body keeps the query and its errors. */
 export function startInboxRowRead(
   client: QueryClient,
@@ -265,20 +286,12 @@ export function startInboxRowRead(
       build((request) => readInboxOpen(client, open, queryHash, true, request))
     );
     queryHash = options.queryHash;
-    const before = client.getQueryState(options.queryKey);
-    if (before !== undefined && (before.data !== undefined || before.fetchStatus !== "idle"))
-      return;
-    beforeFetch?.();
-    if (open?.isCurrent() && !open.press.marked) {
-      open.read = { hash: options.queryHash, route };
-    }
-    // fetchQuery/prefetchQuery disable an unspecified retry. Fetch the cache query as an
-    // observer does, with the same client defaults, and leave the refusal to the mounted body.
-    void client
-      .getQueryCache()
-      .build(client, options)
-      .fetch(options)
-      .catch(() => {});
+    startPressRead(client, options, () => {
+      beforeFetch?.();
+      if (open?.isCurrent() && !open.press.marked) {
+        open.read = { hash: options.queryHash, route };
+      }
+    });
   };
   const thread = inboxThreadRow(row.thread);
   if (thread.kind === "agent") {

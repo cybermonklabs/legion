@@ -118,6 +118,7 @@ import {
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
+import { startRequestDocumentReads } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -1966,7 +1967,12 @@ function InboxBody({
   );
   const startOpen = (id: string, event: Event | undefined) => {
     const timing = startOpenTiming(id, event);
-    if (id !== paneSelection.id) startInboxRowRead(queryClient, byId.get(id), timing);
+    if (id === paneSelection.id) return;
+    const row = byId.get(id);
+    startInboxRowRead(queryClient, row, timing);
+    if (row?.kind === "ask" && row.ask.kind === "approval") {
+      startRequestDocumentReads(queryClient, row.ask.approval);
+    }
   };
   const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
     startOpen(id, event);

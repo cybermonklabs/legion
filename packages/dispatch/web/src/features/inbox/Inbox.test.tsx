@@ -8570,6 +8570,8 @@ test("a short row names its kind: a decision block, an approval request, and any
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  // The approval request is listed first, so the column opens on it and reads its document.
+  const getArtifact = spyOn(api, "getArtifact").mockReturnValue(new Promise<never>(() => {}));
   const { unmount } = renderInbox();
 
   try {
@@ -8580,6 +8582,7 @@ test("a short row names its kind: a decision block, an approval request, and any
   } finally {
     unmount();
     narrow();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

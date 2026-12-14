@@ -33,6 +33,7 @@ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
+import { startPressRead } from "./inbox-open-timing";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
@@ -99,6 +100,21 @@ export function useRequestDocuments(
           : "awaiting",
     };
   });
+}
+
+/** Sends, at the press that opens the request, the read of its lead document that the column
+ *  draws it from and each read of `useRequestDocuments`, under the same keys, so its controls draw
+ *  once they answer rather than once the column settles. */
+export function startRequestDocumentReads(
+  client: QueryClient,
+  approval: AskApproval | undefined
+): void {
+  if (approval === undefined) return;
+  const ids = new Set([
+    approval.artifact_id,
+    ...approvalDocuments(approval).map(({ artifact_id }) => artifact_id),
+  ]);
+  for (const id of ids) startPressRead(client, artifactQueryOptions(id));
 }
 
 /** Draw Approve for a known waiting document or a failed read. The server decides the answer. */

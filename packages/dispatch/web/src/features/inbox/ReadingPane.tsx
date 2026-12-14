@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,7 +17,8 @@ import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { InboxOpenPaintScope, renewInboxOpenBodies } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
@@ -237,7 +239,6 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
  * - is held as one that mounted first is.
  */
 function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
   const hold = useCallback(
     (box: HTMLDivElement | null) => {
       const drawn = box?.firstElementChild;
@@ -294,10 +295,16 @@ function ApprovalBody({
   artifactId,
   ask,
   onAnswered,
+  open,
   viewer,
-}: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
+}: PaneFlowProps & {
+  approval: AskApproval;
+  artifactId: string;
+  open: InboxOpenTiming | undefined;
+}): ReactNode {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const questionContent = useRef<HTMLDivElement>(null);
   /** Where "Next change" stands in the marked blocks, and the question it stands in: another
    *  question is read from its first marked block, not from where the last one was left. */
   const nextChangeAt = useRef({ askId: ask.id, at: 0 });
@@ -316,7 +323,9 @@ function ApprovalBody({
   // A phone's reading view has a strip of one line and puts the head's controls under More, so
   // the item draws the request's state itself, where it wraps.
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  // Read at once rather than once the column settles: the request's controls are drawn from it,
+  // and the press that opened the request has most likely sent it (`startRequestDocumentReads`).
+  const artifactQuery = useQuery(artifactQueryOptions(artifactId));
   // The version the request is marked against: the document's last approval by any person, read
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
   const baselineQuery = useQuery({
@@ -332,6 +341,20 @@ function ApprovalBody({
 
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
+  // The request's completed result includes its documents' approval facts. A failed read keeps
+  // the base's fallback or Approve, but cannot report those facts as complete.
+  const controlsRead =
+    artifactQuery.isSuccess &&
+    documents.every(({ state }) => state === "approved" || state === "awaiting");
+  useLayoutEffect(() => {
+    if (!controlsRead || questionContent.current === null) return;
+    // Its early paint predates the controls. Renew renderer-owned targets, not the question's
+    // React tree, so the completed-stage paint keeps the reader's selection and focus.
+    renewInboxOpenBodies([
+      ...questionContent.current.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`),
+    ]);
+  }, [ask.id, controlsRead]);
+  useInboxOpenResult(open, controlsRead ? ask : undefined, ask.id, "ask");
   // The baseline the version is marked against, as the answer carried it: Go's reading where it
   // sent one, and the stored text itself where it did not - a pod of the build before this one,
   // or a version whose text is empty, for which the server builds no tree. The marks are drawn
@@ -394,7 +417,6 @@ function ApprovalBody({
   const opened = isText(versionQuery.data) ? ask.id : undefined;
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
   // column has moved it for the request they moved it in, and the next request is placed.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
@@ -465,6 +487,7 @@ function ApprovalBody({
         className={`mb-3 border-b pb-3 ${borderDefault}`}
         data-inbox-approval-question={ask.id}
         data-testid="pane-approval-question"
+        ref={questionContent}
       >
         <MarkdownBody
           markdown={ask.question}
@@ -487,9 +510,9 @@ function ApprovalBody({
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
     // on none of the document's reads. So do the replies under it, which the row carries. On a
-    // phone the request's state comes with the document, under the replies. Below them stands
-    // one box, `FloorHeld`: what it draws changes as the reads land, and it never grows shorter
-    // for that while the reader is on the request.
+    // phone the request's state comes under the replies once its documents are read. Below them
+    // stands one box, `FloorHeld`: what it draws changes as the reads land, and it never grows
+    // shorter for that while the reader is on the request.
     return (
       <>
         <InboxOpenPaintScope threadId={ask.id}>
@@ -497,42 +520,40 @@ function ApprovalBody({
           <ApprovalExchange ask={ask} key={ask.id} />
         </InboxOpenPaintScope>
         <FloorHeld per={ask.id}>
+          {onPhone && artifact !== undefined ? (
+            <div className="mb-3 flex flex-wrap empty:hidden">
+              {documents.length === 1 || requestDocumentsApproved(documents) ? (
+                <ApprovalChip artifact={artifact} size="compact" />
+              ) : (
+                <RequestAwaits documents={documents} />
+              )}
+            </div>
+          ) : null}
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
           ) : (
-            <>
-              {onPhone ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
-                  {documents.length === 1 || requestDocumentsApproved(documents) ? (
-                    <ApprovalChip artifact={artifact} size="compact" />
-                  ) : (
-                    <RequestAwaits documents={documents} />
-                  )}
-                </div>
-              ) : null}
-              <VersionView
-                artifactId={artifact.id}
-                // The pane names no asker over a stored version, so it passes no ask rows. Each
-                // block's answer is the server's read of its ask (`servedAsk`).
-                asks={[]}
-                changeBaseline={changeBaseline}
-                createdAt={
-                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                    ?.created_at
-                }
-                definePlace={documentPlace(artifact)}
-                highlight={undefined}
-                issueKey={artifact.issue_key}
-                keyScope="inbox"
-                owner={
-                  artifact.issue_key === null
-                    ? { project: artifact.project, slug: artifact.slug }
-                    : undefined
-                }
-                servedAsk={servedAsk}
-                version={latestVersion}
-              />
-            </>
+            <VersionView
+              artifactId={artifact.id}
+              // The pane names no asker over a stored version, so it passes no ask rows. Each
+              // block's answer is the server's read of its ask (`servedAsk`).
+              asks={[]}
+              changeBaseline={changeBaseline}
+              createdAt={
+                (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                  ?.created_at
+              }
+              definePlace={documentPlace(artifact)}
+              highlight={undefined}
+              issueKey={artifact.issue_key}
+              keyScope="inbox"
+              owner={
+                artifact.issue_key === null
+                  ? { project: artifact.project, slug: artifact.slug }
+                  : undefined
+              }
+              servedAsk={servedAsk}
+              version={latestVersion}
+            />
           )}
         </FloorHeld>
       </>
@@ -622,19 +643,18 @@ function DecisionBody({
  * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
 export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
-  const subject = row.kind === "ask" ? subjectOf(row.ask) : undefined;
-  // A decision's result is its early form, whose readiness only its document's owner knows, so
-  // the owner watches for it (`DocumentPane`'s `decision.open`).
+  // An approval's result waits on its documents' reads and a decision's on its early form, so
+  // each flow watches for its own (`ApprovalBody`, `DocumentPane`'s `decision.open`).
   useInboxOpenResult(
     openTiming,
-    row.kind === "ask" && subject?.kind !== "decision" ? row.ask : undefined,
+    row.kind === "ask" && subjectOf(row.ask).kind === "card" ? row.ask : undefined,
     rowId(row),
     "ask"
   );
   // One tree for every row, so the document's owner stays where it is as the reader moves from
   // a thread to a question of the same document. Only a thread's flow reads the open from this
-  // context: a question's open is timed above, and a decision's by its document's owner, from the
-  // `open` the flow passes it.
+  // context: a card's open is timed above, and an approval's and a decision's by their flows,
+  // from the `open` each is passed.
   return (
     <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
       <DocumentOwner>
@@ -652,7 +672,14 @@ function ReadingFlow({ onAnswered, openTiming, row, viewer }: ReadingPaneProps):
   const subject = subjectOf(ask);
   const flow = { ask, onAnswered, viewer };
   if (subject.kind === "approval") {
-    return <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />;
+    return (
+      <ApprovalBody
+        {...flow}
+        approval={subject.approval}
+        artifactId={subject.artifactId}
+        open={openTiming}
+      />
+    );
   }
   if (subject.kind === "decision") {
     return (

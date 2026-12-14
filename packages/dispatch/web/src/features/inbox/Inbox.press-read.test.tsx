@@ -1,26 +1,28 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, type QueryObserverOptions } from "@tanstack/react-query";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { api, createApiClient } from "../../api/client";
+import { ApiError, api, createApiClient } from "../../api/client";
 import { agentMessageReadOrder } from "../../api/queries";
-import type { Comment, Message, MyReplyRow } from "../../api/types";
+import type { Artifact, Comment, InboxRow, Message, MyReplyRow } from "../../api/types";
 import * as timings from "../../lib/browser-timings";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
+  inboxIssue,
   mockIssueReads,
   movableReadingPaneWidth,
   renderInbox,
@@ -28,6 +30,7 @@ import {
   selectedIds,
   shortRow,
 } from "./inbox-page-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 
 beforeAll(warmMarkdownRenderer);
 installInboxApiMocks();
@@ -459,6 +462,387 @@ test("repeated presses and a return to a still-out read keep only the original r
       false,
       root
     );
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+const approvalId = "pressed-approval";
+
+/** An approval request of the spec at version 4 and of its Verification document at version 2,
+ *  listed after two questions. */
+const approvalRows: readonly InboxRow[] = [
+  inboxIssue("ask-first", "CORE-1", "First question?"),
+  inboxIssue(approvalId, "CORE-3", "Approve spec.md (version 4) and verification.md (version 2)?", {
+    approval: {
+      artifact_id: "artifact-1",
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+        { artifact_id: "artifact-v", name: "verification.md", requested_version: 2, version: 2 },
+      ],
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    kind: "approval",
+  }),
+  inboxIssue("ask-other", "CORE-2", "Another question?"),
+];
+
+type RequestDocumentId = "artifact-1" | "artifact-v";
+
+/** A document of the request, awaiting review at `version`. */
+function awaitingDocument(id: RequestDocumentId, name: string, version: number): Artifact {
+  const slug = name.replace(".", "-");
+  return {
+    approval: { carries_version: null, latest_version: version, state: "awaiting" },
+    created_at: "2026-09-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id,
+    issue_key: "CORE-3",
+    kind: "doc",
+    name,
+    primary: id === "artifact-1",
+    project: "CORE",
+    ref_key: `CORE-3/${slug}`,
+    session_id: null,
+    slug,
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-09-10T00:00:00Z",
+        named: false,
+        number: version,
+        summary: null,
+      },
+    ],
+  };
+}
+
+const requestDocuments: Record<RequestDocumentId, Artifact> = {
+  "artifact-1": awaitingDocument("artifact-1", "spec.md", 4),
+  "artifact-v": awaitingDocument("artifact-v", "verification.md", 2),
+};
+
+/** Holds each document read until the row answers or refuses it, recording whether the request
+ *  was the selection when sent. Every version read is recorded and never answered. */
+function serveApproval(rows: readonly InboxRow[] = approvalRows) {
+  const held = new Map<
+    string,
+    { resolve: (artifact: Artifact) => void; reject: (error: Error) => void }
+  >();
+  const artifacts: { beforeCommit: boolean; id: string }[] = [];
+  const versions: string[] = [];
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([...rows]),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T02:00:00Z",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    mockAskReads(rows),
+    mockIssueReads(),
+    spyOn(api, "getArtifact").mockImplementation((id) => {
+      artifacts.push({ beforeCommit: !selectedIds().includes(approvalId), id });
+      const read = Promise.withResolvers<Artifact>();
+      held.set(id, read);
+      return read.promise;
+    }),
+    spyOn(api, "getArtifactVersion").mockImplementation((id, number) => {
+      versions.push(`${id}@${number}`);
+      return new Promise<never>(() => {});
+    }),
+  ];
+  restores.push(...mocks.map((mock) => () => mock.mockRestore()));
+  return {
+    artifacts,
+    versions,
+    answer: (id: RequestDocumentId) => act(async () => held.get(id)?.resolve(requestDocuments[id])),
+    refuse: (id: RequestDocumentId) =>
+      act(async () =>
+        held.get(id)?.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not yours." }))
+      ),
+  };
+}
+
+const sentAtTheOpen = [
+  { beforeCommit: true, id: "artifact-1" },
+  { beforeCommit: true, id: "artifact-v" },
+];
+
+function documentLines(pane: HTMLElement): string[] {
+  const list = within(pane).queryByRole("list", { name: "Documents of this request" });
+  return list === null
+    ? []
+    : within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent ?? "");
+}
+
+test("a pressed approval request reads its documents before the selection commits and draws its controls as they answer, before the settle", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const reads = serveApproval();
+  const { unmount, queryClient } = renderInbox("/?item=ask-first");
+  try {
+    await waitFor(() => expect(rowIds()).toContain(approvalId));
+    // A request merely listed, or under the pointer, is not opened.
+    await userEvent.setup().hover(shortRow(approvalId));
+    expect(reads.artifacts).toEqual([]);
+    jest.useFakeTimers();
+    try {
+      press(shortRow(approvalId));
+      expect(reads.artifacts).toEqual(sentAtTheOpen);
+      await reads.answer("artifact-1");
+      await reads.answer("artifact-v");
+      const pane = screen.getByTestId("inbox-pane");
+      await onRealTurns(
+        () => documentLines(pane).length === 2,
+        "the request's documents with their states"
+      );
+      expect(documentLines(pane)).toEqual([
+        "spec.md v4 · Awaiting approval",
+        "verification.md v2 · Awaiting approval",
+      ]);
+      expect(within(pane).getByRole("button", { name: "Approve" })).toBeVisible();
+      expect(within(pane).getByRole("button", { name: "Awaiting approval" })).toBeVisible();
+      expect(within(pane).getByRole("button", { name: "Request changes" })).toBeVisible();
+      // The clock has not moved: the column has not settled, so it has read no version.
+      expect(reads.versions).toEqual([]);
+      await tick(DOCUMENT_SETTLE_MS);
+      expect(reads.versions).toEqual(["artifact-1@4"]);
+    } finally {
+      realClock();
+    }
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+test("a pressed approval request's open completes only once each document's read has answered, at the paint of its question drawn with its controls", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const reads = serveApproval();
+  const visit = timedVisit();
+  const { unmount, queryClient } = renderInbox("/?item=ask-first", { main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(approvalId));
+    press(shortRow(approvalId));
+    await waitFor(() => expect(selectedIds()).toEqual([approvalId]));
+    const pane = screen.getByTestId("inbox-pane");
+    const paintQuestion = async () => {
+      const question = screen.getByTestId("pane-approval-question");
+      await waitFor(() =>
+        expect(
+          question.querySelector(`[elementtiming^="inbox-open:${approvalId}:"]`)
+        ).not.toBeNull()
+      );
+      const targets = [
+        ...question.querySelectorAll<HTMLElement>(`[elementtiming^="inbox-open:${approvalId}:"]`),
+      ];
+      screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+        new DOMRect(0, 0, 400, 600);
+      for (const element of [
+        ...targets,
+        ...question.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
+      ]) {
+        element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      }
+      const paintedAt = performance.now();
+      act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
+    };
+    await paintQuestion();
+    expect(visit.mark).not.toHaveBeenCalled();
+
+    await reads.answer("artifact-1");
+    await within(pane).findByRole("button", { name: "Request changes" });
+    await paintQuestion();
+    // The Verification document's state is still unknown.
+    expect(visit.mark).not.toHaveBeenCalled();
+
+    await reads.answer("artifact-v");
+    await waitFor(() =>
+      expect(documentLines(pane)).toContain("verification.md v2 · Awaiting approval")
+    );
+    await paintQuestion();
+    expect(visit.mark).toHaveBeenCalledTimes(1);
+    expect(visit.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ render_source: "element" })
+    );
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+test("an approval's final fact read keeps the question's exact selection and focus and requires its new paint", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const reads = serveApproval(
+    approvalRows.map((row) =>
+      row.id === approvalId
+        ? {
+            ...row,
+            question:
+              "Approve **spec.md** at version 4?\n\n[Open the requirements](https://example.com/requirements)\n\nThe verification document is ready for review.",
+          }
+        : row
+    )
+  );
+  const visit = timedVisit();
+  const { unmount, queryClient } = renderInbox("/?item=ask-first", { main: true });
+  const selection = document.getSelection();
+  try {
+    await waitFor(() => expect(rowIds()).toContain(approvalId));
+    jest.useFakeTimers();
+    try {
+      press(shortRow(approvalId));
+      await reads.answer("artifact-1");
+      await onRealTurns(
+        () =>
+          screen.queryByTestId("pane-approval-question")?.querySelector("strong") instanceof
+          HTMLElement,
+        "the approval's formatted question"
+      );
+      const question = screen.getByTestId("pane-approval-question");
+      const text = question.querySelector("strong")?.firstChild;
+      if (!(text instanceof Text)) throw new Error("The question has no document name.");
+      const link = within(question).getByRole("link", { name: "Open the requirements" });
+      const words = question.textContent;
+      const targets = () => [...question.querySelectorAll<HTMLElement>("[elementtiming]")];
+      await onRealTurns(() => targets().length > 0, "the question's initial paint target");
+      const before = targets();
+      const earlierPaints = before.map((target) => elementPaint(target, performance.now()));
+      act(() => {
+        link.focus();
+        selection?.setBaseAndExtent(text, 1, text, 5);
+      });
+      expect(selection?.toString()).toBe("pec.");
+
+      await reads.answer("artifact-v");
+      await onRealTurns(
+        () =>
+          documentLines(screen.getByTestId("inbox-pane"))[1]?.includes("Awaiting approval") ===
+          true,
+        "the final approval fact"
+      );
+      await onRealTurns(
+        () => targets().length > 0 && targets().every((target) => !before.includes(target)),
+        "the controls-complete question's fresh paint target"
+      );
+      act(() => visit.paint(earlierPaints));
+      expect(visit.mark).not.toHaveBeenCalled();
+      // A native render time must follow the commit, even on the held performance clock.
+      await tick(1);
+      screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+        new DOMRect(0, 0, 400, 600);
+      for (const element of [
+        ...targets(),
+        ...question.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
+      ]) {
+        element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      }
+      const paintedAt = performance.now();
+      act(() => visit.paint(targets().map((target) => elementPaint(target, paintedAt))));
+      expect(visit.mark).toHaveBeenCalledWith(
+        "dispatch.inbox.open",
+        expect.objectContaining({ render_source: "element" })
+      );
+      expect(text.isConnected).toBe(true);
+      expect(selection?.anchorNode).toBe(text);
+      expect(selection?.anchorOffset).toBe(1);
+      expect(selection?.focusNode).toBe(text);
+      expect(selection?.focusOffset).toBe(5);
+      expect(selection?.toString()).toBe("pec.");
+      expect(question.textContent).toBe(words);
+      expect(document.activeElement).toBe(link);
+    } finally {
+      realClock();
+    }
+  } finally {
+    selection?.removeAllRanges();
+    unmount();
+    queryClient.clear();
+  }
+});
+
+test("an approval request reached by j reads its documents at the key, and one passed reads no version", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const reads = serveApproval();
+  const { unmount, queryClient } = renderInbox("/?item=ask-other");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-first", "ask-other", approvalId]));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-other"]));
+    act(() => shortRow("ask-other").focus());
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: (ms) => jest.advanceTimersByTime(ms) });
+      await user.keyboard("j");
+      await onRealTurns(() => selectedIds()[0] === approvalId, "the approval request selected");
+      expect(reads.artifacts).toEqual(sentAtTheOpen);
+      await user.keyboard("k");
+      await onRealTurns(() => selectedIds()[0] === "ask-other", "the question before it selected");
+      await tick(DOCUMENT_SETTLE_MS * 2);
+      expect(reads.versions).toEqual([]);
+    } finally {
+      realClock();
+    }
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+test("a pressed approval request whose document read is refused falls back to its card, and reads it no second time once the selection settles", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const reads = serveApproval();
+  const visit = timedVisit();
+  const drawing = spyOn(timings, "drawInboxOpenResult");
+  restores.push(() => drawing.mockRestore());
+  const { unmount, queryClient } = renderInbox("/?item=ask-first", { main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(approvalId));
+    jest.useFakeTimers();
+    try {
+      press(shortRow(approvalId));
+      expect(reads.artifacts).toEqual(sentAtTheOpen);
+      await reads.answer("artifact-v");
+      await reads.refuse("artifact-1");
+      const pane = screen.getByTestId("inbox-pane");
+      await onRealTurns(
+        () => within(pane).queryByTestId(`ask-${approvalId}`) !== null,
+        "the request's card"
+      );
+      const card = within(pane).getByTestId(`ask-${approvalId}`);
+      await onRealTurns(
+        () => card.querySelector("[elementtiming]") !== null,
+        "the fallback card's painted question"
+      );
+      const targets = [...card.querySelectorAll<HTMLElement>("[elementtiming]")];
+      screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+        new DOMRect(0, 0, 400, 600);
+      for (const element of [
+        ...targets,
+        ...card.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
+      ]) {
+        element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      }
+      const paintedAt = performance.now();
+      act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
+      expect(visit.mark).not.toHaveBeenCalled();
+      expect(drawing).not.toHaveBeenCalled();
+      await tick(DOCUMENT_SETTLE_MS * 2);
+      expect(reads.artifacts.filter(({ id }) => id === "artifact-1")).toHaveLength(1);
+      expect(within(pane).getByTestId(`ask-${approvalId}`)).toBe(card);
+      expect(within(pane).queryByRole("button", { name: "Request changes" })).toBeNull();
+    } finally {
+      realClock();
+    }
   } finally {
     unmount();
     queryClient.clear();
