@@ -208,7 +208,7 @@ jobs:
           MARKER_RUN: ${{ github.run_id }}
           MARKER_ATTEMPT: ${{ github.run_attempt }}
           MARKER_CHECK_RUN: ${{ job.check_run_id }}
-          MARKER_ID: 'i8778-s4-20261214T024325-old'
+          MARKER_ID: 'i8778-s4-20261214T024325-new'
         run: |
           body="live-control-marker id=${MARKER_ID} pr=${MARKER_PR} run=${MARKER_RUN} attempt=${MARKER_ATTEMPT} head=${MARKER_HEAD} workflow=ci.yaml check_run=${MARKER_CHECK_RUN}"
           (( ${#body} < 2048 ))
