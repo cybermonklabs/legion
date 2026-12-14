@@ -273,6 +273,7 @@ go_test(
         "handoff_check_look_id_test.go",
         "handoff_check_named_test.go",
         "handoff_check_route_test.go",
+        "handoff_core_fields_test.go",
         "handoff_deployment_role_test.go",
         "handoff_entry_test.go",
         "handoff_head_repository_test.go",
