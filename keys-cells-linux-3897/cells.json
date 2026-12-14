@@ -1,0 +1,1474 @@
+{
+ "run_candidate": {
+  "id": "20261214T060149Z-8443166bacb0-0b32",
+  "head": "8443166bacb002abb3f6103cb5410c693c9e14f0",
+  "archive": "gs://theorem-build-io/out/legion/20261214T060149Z-8443166bacb0-0b32/artifacts.tar.gz",
+  "archive_sha256": "1403e183b9f9fb0222c4432161acd4e64fe47f8e419c83565eb0f4eb700555ee",
+  "report": "keys-out/l3830-keys/candidate/playwright-report.json",
+  "archive_generation": 1797232203819589
+ },
+ "run_old_rule": {
+  "id": "20261214T060149Z-8443166bacb0-f75f",
+  "head": "8443166bacb002abb3f6103cb5410c693c9e14f0",
+  "archive": "gs://theorem-build-io/out/legion/20261214T060149Z-8443166bacb0-f75f/artifacts.tar.gz",
+  "archive_sha256": "bed8a81ac9d0300562d49e639f4d8c062037751995ca7d671b34c1ab234e12d2",
+  "report": "keys-out/l3830-keys/old-rule/playwright-report.json",
+  "archive_generation": 1797232151234233
+ },
+ "trim": [
+  {
+   "title": "after-code textarea agent live composer: E-heading-quote: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: E-heading-quote: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: E-list-end: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: E-list-end: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: E-list-start: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: E-list-start: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: E-quote-earlier: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: E-quote-earlier: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: J-begin-top: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: J-begin-top: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: K-bullet-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: K-bullet-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: K-code-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: K-code-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-earlier-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-earlier-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-same-line-nested: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-same-line-nested: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-top-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea agent live composer: Q-code-top-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-heading-quote: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-heading-quote: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-list-end: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-list-end: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-list-start: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-list-start: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-quote-earlier: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: E-quote-earlier: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: J-begin-top: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: J-begin-top: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: K-bullet-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: K-bullet-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: K-code-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: K-code-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-earlier-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-earlier-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-same-line-nested: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-same-line-nested: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-top-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea ask answer: Q-code-top-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-heading-quote: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-heading-quote: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-list-end: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-list-end: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-list-start: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-list-start: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-quote-earlier: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: E-quote-earlier: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: J-begin-top: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: J-begin-top: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: K-bullet-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: K-bullet-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: K-code-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: K-code-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-earlier-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-earlier-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-same-line-nested: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-same-line-nested: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-top-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea decline note: Q-code-top-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-heading-quote: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-heading-quote: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-list-end: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-list-end: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-list-start: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-list-start: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-quote-earlier: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: E-quote-earlier: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: J-begin-top: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: J-begin-top: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: K-bullet-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: K-bullet-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: K-code-top-blank: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: K-code-top-blank: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-earlier-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-earlier-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-same-line-nested: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-same-line-nested: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-top-same-line: Shift+Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  },
+  {
+   "title": "after-code textarea message: Q-code-top-same-line: Tab",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: The actual save keeps the key's code/list ownership and words"
+   }
+  }
+ ],
+ "undo": [
+  {
+   "title": "after-code live priority description: E-code-after-empty-list: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-code-after-empty-list: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-code-after-heading-quote: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-code-after-heading-quote: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-code-after-list: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-code-after-list: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-heading-quote-code: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-heading-quote-code: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-heading-quote: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-heading-quote: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-list-end: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-list-start: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-list-start: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-quote-earlier: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: E-quote-earlier: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: J-begin-control: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: J-begin-in-item: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: J-begin-in-item: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: J-begin-top: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: J-begin-top: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-bullet-top-blank: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-bullet-top-blank: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-bullet-blank: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-bullet-blank: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-bullet: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-bullet: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-deeper: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-deeper: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-quote: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-quote: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-top-blank: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-code-top-blank: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-tab-code: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: K-tab-code: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-earlier-line: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-earlier-line: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-same-line-nested: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-same-line-nested: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-same-line: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-same-line: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-top-same-line: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: Q-code-top-same-line: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: T-empty-task-after-code: Backspace",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  },
+  {
+   "title": "after-code live priority description: T-empty-task-after-code: Enter",
+   "candidate": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   },
+   "old_rule": {
+    "status": "unexpected",
+    "first_error": "Error: One native Undo restores this list key alone"
+   }
+  }
+ ]
+}
