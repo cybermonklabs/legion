@@ -1387,6 +1387,8 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 }
 
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+	// c-quality's negative control (INFRA-7548): one unchecked error.
+	json.Unmarshal(nil, new(any))
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
