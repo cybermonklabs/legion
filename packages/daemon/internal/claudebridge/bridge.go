@@ -940,8 +940,8 @@ func answerAll(deliveries []delivery, err error) {
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
-// and not the turn says nothing — the turn runs on — so a turn of several steps is judged by its
-// newest own step (finishStep); another turn's result that ended a step was already reported as
+// and not the turn says nothing — the turn runs on — so a turn of several steps is answered once,
+// when it ends (finishStep); another turn's result that ended a step was already reported as
 // that turn's. A command's result ends neither, so it carries no prompt_result.
 func (b *bridge) result(res resultLine) {
 	if b.seeding {
@@ -1084,6 +1084,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 		// api_error_status, zero when it named none — a content filter's refusal names none
 		// (testdata/refusal-turn.jsonl:5). Retryable stays false: the daemon decides from
 		// the status alone (supervise's classifyProviderError).
+		//
 		// The prompt ran (an unrun one was refused busy above). A Stop that ends the turn on a
 		// held interrupted result answers it aborted whatever its own steps answered (aborted is
 		// read from the result that ended this step); otherwise its newest own step answers it.
