@@ -198,8 +198,12 @@ func (s workspaceSave) project(ctx context.Context) (savedProject, error) {
 	return savedProject{key: state.Settings.Project, token: token, namespace: kubernetes.Namespace, image: kubernetes.Image, paused: state.Paused}, nil
 }
 
-// refusal is why a run may not read the project's pods, or "": a project that runs, and one
-// whose pause still waits on the stop of a role, can change a working copy while it is read.
+// refusal is why a run may not read the project's pods, or "": a project that runs, and one whose
+// pause still waits on the stop of a role, each have agents the daemon knows are still working.
+// An open pause that waits on nothing is what the daemon can say; a process the runtime could not
+// stop, whose claim the daemon then suspended or failed (internal/store/pause.go's stop list
+// leaves those out), is in no list this reads, so the report is a reading of each disk at the
+// moment it was read and not a proof that nothing wrote afterwards.
 func (p savedProject) refusal() string {
 	switch {
 	case p.paused == nil:
@@ -233,16 +237,14 @@ type podSave struct {
 
 // copySave is what a run did with one working copy. name is the copy's directory, the issue's key
 // or the key and a task's part, lower-cased; part is that task part, "" for the issue's own copy;
-// dir is the directory as the pod sees it, and present whether the pod's listing found it; err is
-// a copy the run could not read.
+// dir is the directory as the pod sees it; err is a copy the run could not read.
 type copySave struct {
-	repo    ghrepo.Repository
-	name    string
-	part    string
-	dir     string
-	present bool
-	head    string
-	err     error
+	repo ghrepo.Repository
+	name string
+	part string
+	dir  string
+	head string
+	err  error
 	// commits is how many commits under head origin lacks; branch, where they went; pushed, how
 	// the push went there; withheld, why they were not pushed.
 	commits  int
@@ -285,12 +287,12 @@ func (r *saveRun) savePod(ctx context.Context, pod projectPod) podSave {
 		result.err = fmt.Errorf("its issue label %q is no issue key", pod.issue)
 		return result
 	}
-	var listing bytes.Buffer
-	if err := r.pods.exec(ctx, pod.name, nil, &listing, "sh", "-c", podListingScript, "sh", sandbox.TreeRoot); err != nil {
+	listing := &boundedBuffer{limit: listingLimit}
+	if err := r.pods.exec(ctx, pod.name, nil, listing, "sh", "-c", podListingScript, "sh", sandbox.TreeRoot); err != nil {
 		result.err = fmt.Errorf("list its clones and working copies: %w", err)
 		return result
 	}
-	disk, err := readPodDisk(&listing)
+	disk, err := readPodDisk(bytes.NewReader(listing.held.Bytes()))
 	if err != nil {
 		result.err = fmt.Errorf("read the listing of its disk: %w", err)
 		return result
@@ -383,10 +385,6 @@ func (r *saveRun) push(ctx context.Context, issue string, origin *originClone, c
 
 // readChanges lists the tracked files of c's directory that differ from its commit.
 func (r *saveRun) readChanges(ctx context.Context, pod projectPod, origin *originClone, clone *podClone, c *copySave) {
-	if !c.present {
-		c.gone = true
-		return
-	}
 	against := c.head
 	bookmark := legionclaim.TaskBranch(pod.issue, c.part)
 	if tip, ok := clone.refs["refs/heads/"+bookmark]; ok && tip != c.head && origin.holdsChildOf(ctx, tip, c.head) {
@@ -397,11 +395,7 @@ func (r *saveRun) readChanges(ctx context.Context, pod projectPod, origin *origi
 		c.changesErr = err
 		return
 	}
-	changes, gone, err := readPodChanges(ctx, r.pods, pod.name, c.dir, against, tree)
-	if gone {
-		err = fmt.Errorf("the listing of the disk found %s, and the comparison did not", c.dir)
-	}
-	c.changes, c.changesErr = changes, err
+	c.changes, c.gone, c.changesErr = readPodChanges(ctx, r.pods, pod.name, c.dir, against, tree)
 }
 
 // unsavedBranches is each local branch of clone whose commits origin lacks and none of held holds.
@@ -535,7 +529,9 @@ func (o *originClone) holdsChildOf(ctx context.Context, tip, commit string) bool
 // workflowsChanged is each file under .github/workflows/ that the commits under commit origin lacks
 // change.
 func (o *originClone) workflowsChanged(ctx context.Context, commit string) ([]string, error) {
-	out, err := o.git(ctx, slices.Concat([]string{"log", "--format=", "--name-only", commit, "--not"}, originRefs, []string{"--", ".github/workflows/"})...)
+	// --diff-merges=first-parent: without it a merge shows no diff, and a workflow a merge brought
+	// into the branch would pass this guard unseen.
+	out, err := o.git(ctx, slices.Concat([]string{"log", "--format=", "--name-only", "--diff-merges=first-parent", commit, "--not"}, originRefs, []string{"--", ".github/workflows/"})...)
 	if err != nil {
 		return nil, err
 	}
@@ -674,7 +670,9 @@ func printSaveReport(w io.Writer, project savedProject, date string, pods []podS
 		counted(changes, "uncommitted change", "uncommitted changes"), counted(changedCopies, "working copy", "working copies"),
 		counted(branches, "local branch", "local branches"), failed)
 	_, _ = io.WriteString(w, report.String())
-	if failed > 0 {
+	// A local branch whose commits origin lacks is work this run did not push, as a failed copy
+	// is, so both decide the status the docs promise.
+	if failed > 0 || branches > 0 {
 		return 1
 	}
 	return 0
@@ -731,4 +729,24 @@ func counted(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// listingLimit bounds the listing of one pod's disk (podListingScript): the files it holds are
+// refs, pointers and a packed-refs, and a project's pods are read eight at a time, so a disk whose
+// listing is larger than this is one no run reads into memory.
+const listingLimit = 256 << 20
+
+// boundedBuffer keeps what a pod wrote up to limit bytes and refuses the write that passes it, so
+// a file a role made large, or a listing with no end, stops that pod's read instead of this
+// process.
+type boundedBuffer struct {
+	limit int
+	held  bytes.Buffer
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if b.held.Len()+len(p) > b.limit {
+		return 0, fmt.Errorf("the listing passed the %d bytes one pod's disk may list", b.limit)
+	}
+	return b.held.Write(p)
 }

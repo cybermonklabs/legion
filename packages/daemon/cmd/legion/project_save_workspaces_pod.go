@@ -426,7 +426,7 @@ func (c *podClone) workingCopies(disk podDisk, issue string) (copies, refused []
 				err: fmt.Errorf("its record names %s, which is no working copy of %s, so the run did not read it", terminalText(record.gitdir), issue)})
 			continue
 		}
-		copied := copySave{repo: c.repo, name: filepath.Base(dir), part: part, head: head, err: err, dir: dir, present: disk.copies[dir]}
+		copied := copySave{repo: c.repo, name: filepath.Base(dir), part: part, head: head, err: err, dir: dir}
 		if err == nil && head == "" {
 			copied.err = errors.New("its HEAD names no commit yet, so the run read none of its files")
 		}

@@ -364,9 +364,11 @@ func TestProjectSaveWorkspacesPushesEachCopysUnpushedCommitsAndListsWhatItCannot
 	two.asMounted(t)
 	before := map[string]map[string]string{one.name: treeDigest(t, one.root), two.name: treeDigest(t, two.root)}
 
+	// Exit 1: WID-2's pod holds a local branch whose commits origin lacks and no saved copy holds,
+	// which the run reports and does not push.
 	code, stdout, stderr := f.run(f.daemon(true))
-	if code != 0 {
-		t.Fatalf("save-workspaces exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	if code != 1 {
+		t.Fatalf("save-workspaces exited %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 
 	want := strings.Join([]string{
