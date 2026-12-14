@@ -44,8 +44,9 @@ type ConsumerShape struct {
 	Name string
 	// Family is a family of durables a grant names by the start of their names: it answers, for a
 	// consumer's name, the one filter subject a member of that name has, and false for a name
-	// outside the family.
-	Family func(name string) (filter string, member bool)
+	// outside the family. A shape's JSON, the form a selection record takes, leaves it out: only the
+	// declared set builds a family.
+	Family func(name string) (filter string, member bool) `json:"-"`
 	// Ordered is a KV watcher's ordered consumer, which the server names: unnamed of its own, it
 	// acknowledges nothing, delivers to a reply inbox, filters within its bucket's subjects and is
 	// removed by the server once it is inactive.
