@@ -141,7 +141,7 @@ The hook forwards the app's original name and context unchanged, including its o
 Only measured completed-result marks count; an over-bound mark is a candidate failure.
 
 At the mark, only a missing decision action named `Skip to the answer` is exempt.
-In `ReadingPane.tsx` at both `b5d250267c3126086841c5cf2901874bfeb7a212` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+In `ReadingPane.tsx` at both `aa8dc2d493a6bf87db13eeed418ff02ef512e217` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
 `PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
 The source-named exemption is in `inbox-thread-parity-stages.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
@@ -295,7 +295,7 @@ SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for document readiness, failed document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
 Build and run in CI or a build Job, never in an issue pod.
-Run the same spec and fixture at frozen base `6191567dcf99097c0b4cbd8da3d85943b1794426` (`b5d250267c3126086841c5cf2901874bfeb7a212` plus only this harness and test-only hooks) and at the candidate.
+Run the same spec and fixture at the frozen base, `aa8dc2d493a6bf87db13eeed418ff02ef512e217` plus only this harness and test-only hooks, and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
 Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
 The base records only completed results, while the candidate records both open stages.
@@ -364,7 +364,7 @@ A checkout without that tag fetches it from the GitHub remote before the build: 
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit b5d250267c3126086841c5cf2901874bfeb7a212 --out /work/base-dispatch
+  --commit aa8dc2d493a6bf87db13eeed418ff02ef512e217 --out /work/base-dispatch
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \

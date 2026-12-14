@@ -11,7 +11,7 @@ import {
 } from "./inbox-thread-parity-stages";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export const FROZEN_THREAD_BASE = "b5d250267c3126086841c5cf2901874bfeb7a212";
+export const FROZEN_THREAD_BASE = "aa8dc2d493a6bf87db13eeed418ff02ef512e217";
 
 export function conversationNameSelector(session: string): string {
   return `[data-agent-name="${session}"] > a[href="/agents/${session}/live"]`;
