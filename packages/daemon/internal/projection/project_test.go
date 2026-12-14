@@ -1575,7 +1575,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 
 // An issue with no plan rows has no task whose wait it could serve, so it serves the wait of the
 // phase it stands in, on the newest open pull request of its set else its merge (issuePullRequest),
-// with its reviewer's row now (record.RoleRowNow), as before plans. The record holds such an issue in
+// with its reviewer's row now on its task (record.TaskRowNow), as before plans. The record holds such an issue in
 // reviewing only as a release before plans left it: every run of this release writes its plan rows
 // at its first step, as recordtest.SeedAt does, so the fixture is that release's record. LEGION-230
 // stands in reviewing, its reviewer's row approved the head of #42, its one pull request, and GitHub
@@ -1646,7 +1646,7 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 }
 
 // An issue at step is worked by the role of its running step, which no phase names
-// (record.TodaysRole answers none for step), so the served issue names that role (`stepRole`,
+// (record.Issue.RunWorkerAt reads it from that step), so the served issue names that role (`stepRole`,
 // record.Issue.ObservedStepRole) and carries that role's entry and the entry its claim was given, as an
 // issue at testing carries its tester's; a child at step carries that role's handshake too, as a
 // child at testing carries its tester's. An issue held from step names the role too, as it names

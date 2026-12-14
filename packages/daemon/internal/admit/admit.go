@@ -2028,7 +2028,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	// record stands. The record is not read again after the correction: everything the
 	// re-admission below reads of this copy is the issue's title, rank, parent, chain, sequence
 	// and phase, which the correction writes none of, and the record it writes back names no
-	// repository column at all (record.Store.PutIssue), so the correction stands whatever this
+	// repository column at all (record.Store.PutStanding), so the correction stands whatever this
 	// copy holds of the repository. applySummary corrects the repository the same way and reads
 	// the record again only after an engine transition, which writes the phase, the hold and the
 	// linger that its own copy would put back. The correction is written from what the outbox's
@@ -2249,7 +2249,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	// Every re-admission opens a new run of the tree the issue roots from here on: a root's own
 	// comes back through ClearTreeGeneration below, and a member that leaves its tree starts its
-	// own tree's run at its new generation (record.Postgres.PutIssue). The copy says so too. A next
+	// own tree's run at its new generation (record.Postgres.PutStanding). The copy says so too. A next
 	// change the issue was on is of the generation this leaves, and so is the merger's completion
 	// that change waited for, so both go with it: NextChange names a generation no merge of the new
 	// one can end, and MergerCompletionOwed, which carries no generation, would let the merger
@@ -2391,8 +2391,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			if carried == nil {
 				return fmt.Errorf("hold the carried start of %s: its new generation is not recorded", stored.Key)
 			}
-			role := record.TodaysRole(carried.Phase)
-			scope, err := a.engine.PromotedScope(ctx, tx, *carried, role)
+			scope, role, err := a.engine.TaskStepScope(ctx, tx, *carried, carriedWait.Owner.String())
 			if err != nil {
 				return err
 			}
@@ -5239,8 +5238,8 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // The outbox applies those fences when it runs a row, but a row waiting for a slot may never run,
 // and one that could never act would keep its issue in the waiting line for ever and take a slot from work
 // that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same task/run fence where a waiting start silences a backstop
-// (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no worker back.
+// record reads the same task/run fence where a waiting start silences a backstop
+// (record.Store.WaitsForItsSlot), since a row this repair will finish brings no worker back.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -5254,7 +5253,7 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // A row the fences keep is weighed once more, against the actual claim its payload starts
 // (record.OwedStart.Claim): a stop that outlived the row's own start ends the row too, since its
 // retry would otherwise start the stopped worker again when a slot came (stopOutlivedStart).
-// OwedStarts projects the shared task/run fence (pods.QueuedStartStandsSQL) and that claim from
+// OwedStarts projects the shared task/run fence (record.OwedStart.Stands) and that claim from
 // the same payload; one batched RoleClaims call reads those kept claims after the queued rows.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot

@@ -22,10 +22,10 @@ import (
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3. A plan of two tasks cannot be registered
-// in this release, so the rows are written through the record directly, and then the copy of where
-// they put key (standAsRows). It answers the issue as the store reads it, whose running steps are
-// the implementer's and the reviewer's: a stopped task's step is no running step.
+// reviewer's step 2, and c stopped at the tester's step 3. The rows are written through the record
+// directly, so each task stands where the case puts it without driving its moves, and then the
+// copy of where they put key (standAsRows). It answers the issue as the store reads it, whose
+// running steps are the implementer's and the reviewer's: a stopped task's step is no running step.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -88,7 +88,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // task of a plan.
 //
 // The fault it catches is a running step that no resume path reaches (its control: one path read
-// through the role of the issue's phase alone, record.TodaysRole, which gives the reviewer
+// through the role of the issue's phase alone, recordtest.LineRole, which gives the reviewer
 // nothing on that path).
 func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Parallel()
@@ -349,7 +349,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 // released.
 //
 // The fault it catches is a release that reads the role of the issue's phase alone (its control:
-// idlePhaseOpen on record.TodaysRole(view.Phase), which releases the pod and takes the reviewer's
+// idlePhaseOpen on recordtest.LineRole(view.Phase), which releases the pod and takes the reviewer's
 // claim under its due reminder).
 func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 	t.Parallel()
@@ -398,7 +398,7 @@ func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 }
 
 // The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and
-// in each hold the issue can take, name the role of the phase it stands in (record.TodaysRole) and, at
+// in each hold the issue can take, name the role of the phase it stands in (recordtest.LineRole) and, at
 // step, the role of the step the plan names. They name none at the architect's admitted and
 // accepting, none while the issue is held and none where no role works. Each row reads its running
 // steps from the rows the read of its plan rows gives (pods.RunningColumn: one row for its task

@@ -1269,7 +1269,15 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
         "LEGION-208": {
           phase: "implementing",
           completionPhase: "reviewing",
-          tasks: [{ agent: "reviewer", state: "running", phase: "reviewing", branch }],
+          tasks: [
+            {
+              agent: "reviewer",
+              claim: roleToken("omp", "LEGION-208", "reviewer"),
+              state: "running",
+              phase: "reviewing",
+              branch,
+            },
+          ],
         },
       },
     },

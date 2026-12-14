@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // taskPullRequest is an open pull request of task of issue on branch, numbered number.
@@ -126,9 +127,9 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 	records := NewStore()
 	issue, noPlan, noMerge := issueFixture(planIssue), issueFixture("LEGION-209"), issueFixture("LEGION-210")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, noPlan))
-		must(t, records.PutIssue(ctx, tx, noMerge))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, noPlan))
+		must(t, recordtest.WriteIssue(ctx, tx, records, noMerge))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{
@@ -669,7 +670,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 		{name: "the tree's clear after a re-admission", planned: true, want: b, clear: func(tx pgx.Tx, issue Issue) error {
 			readmitted := issue
 			readmitted.Generation++
-			if err := records.PutIssue(ctx, tx, readmitted); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, readmitted); err != nil {
 				return err
 			}
 			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
@@ -744,7 +745,7 @@ func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
 	var a TaskID
 	var ended StepRef
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
 		tasks[0].State, tasks[0].Place = TaskRunning, step1
 		putPlan(t, tx, v, tasks, steps)

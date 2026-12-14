@@ -232,11 +232,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	// The close spares the claims that still work the issue after it: the retro agents it keeps
 	// (keptRetroAgents), which are the agent of the retro the close starts or keeps and the agent of
-	// a retro after an earlier close that is still open, and the claim of the worker on the checking
-	// role's step of a merged child whose close opens a production check or records a wait for one
-	// (issueRoleWorker: the claim of the open run the checking role works, and its own claim, which
-	// the check's start runs under, where it works none, as before its check opens; the claim the
-	// check's close reaches; none for a key that names no claim). A spared retro agent holds the pod.
+	// a retro after an earlier close that is still open, and the claim the looks of a merged child's
+	// production check run on, where its close opens that check or records a wait for one
+	// (checkWorker of the check openCheck opens now: the claim of the run of the checking role on the
+	// task that merges, else that role's own claim, which the check's start runs under; none for a
+	// key that names no claim). A spared retro agent holds the pod.
 	// The checking role's claim holds it while the child's check of this generation of any of its
 	// merges is still to open or open, or while a check waits for its base to merge; checks that
 	// closed already, as ones that closed while the child waited in verifying, closed the checking
@@ -253,7 +253,12 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		if checking, err = issueRoleWorker(ctx, e.store, tx, issue, e.checkRole()); err != nil {
+		task, err := e.mergingTask(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
+		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
 			return err
 		}
 		if checking != "" {
@@ -947,12 +952,14 @@ func InWorkflow(issue record.Issue) bool {
 // (leaveState). Its one caller (leave) calls it once per close: a root that already lingers leaves
 // no second time. The suspension spares the agent of every retro of no phase open in the tree: a
 // retro after a close, or a retro beside the merge of a member in merging. It spares too the agent
-// of the retro the root's own close starts or keeps (plan.agent, where plan is of a retro). Each
-// keeps its turn, its session and its issue's pod, so no IssueSuspend is written for an issue with
-// a spared claim, and the retro's end writes it (finishRetroAfterClose). Of the claims it spares,
-// the root's own are told that the phase work of a turn they are in stops (tellKeptTurns, with by,
-// who moved the root), each as a retro's agent; a member's issue did not close, so its claims are
-// told nothing.
+// of the retro the root's own close starts or keeps (plan.agent, where plan is of a retro), and the
+// worker of each open production check of a member whose work does not run again. Each keeps its
+// turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a spared
+// claim. The retro's end writes it (finishRetroAfterClose), and so does the close of the issue's
+// last open check (checkClosed). Of the claims it spares, the root's own are told that the phase
+// work of a turn they are in stops (tellKeptTurns, with by, who moved the root): each retro's agent
+// as a retro's agent, and each checking worker as the checking worker; a member's issue did not
+// close, so its claims are told nothing.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
@@ -970,12 +977,31 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if plan.kind != retroCloseNone {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
+	rootRetros := slices.Clone(spared[root.Key])
 	root.LingerUntil = &until
 	// The root's leave writes it done, and ends its task where it stands (endTaskWithLeave).
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
 	for _, member := range members {
+		// A check that already outlives this close keeps its worker reachable too. Its idle
+		// release frees the otherwise-unused pod.
+		if !record.RunsAgain(member) {
+			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+			if err != nil {
+				return err
+			}
+			for _, check := range checks {
+				if ranAgain(member, check) {
+					continue
+				}
+				worker, err := checkWorker(ctx, e.store, tx, member, check)
+				if err != nil {
+					return err
+				}
+				spared[member.Key] = spareClaim(spared[member.Key], worker)
+			}
+		}
 		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
 		}
@@ -988,8 +1014,16 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
-	if err := e.tellKeptTurns(ctx, tx, root, status, by, spared[root.Key], plan.runningAgent(), ""); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
 		return err
+	}
+	for _, worker := range spared[root.Key] {
+		if slices.Contains(rootRetros, worker) {
+			continue
+		}
+		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, plan.runningAgent(), worker); err != nil {
+			return err
+		}
 	}
 	if err := e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, until); err != nil {
 		return err

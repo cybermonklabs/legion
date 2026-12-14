@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -85,7 +86,7 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	}
 
 	root.Generation = 2
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, root)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, root)) })
 	if got := runGenerationOf(t, st, runRoot); got != 1 {
 		t.Fatalf("the root's tree generation after its write at generation 2 = %d, want 1: only the clear of the whole tree raises it", got)
 	}
@@ -115,7 +116,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	})
 
 	member.Tree, member.Generation, member.HandedOverFrom = runMember, 3, runRoot
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, member)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, member)) })
 	if got := runGenerationOf(t, st, runMember); got != 3 {
 		t.Fatalf("the tree generation of %s as a root of its own at generation 3 = %d, want 3", runMember, got)
 	}
@@ -124,7 +125,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	}
 
 	member.Generation = 4
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, member)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, member)) })
 	if got := runGenerationOf(t, st, runMember); got != 3 {
 		t.Fatalf("the tree generation of %s after its write at generation 4 in its own tree = %d, want 3", runMember, got)
 	}
@@ -132,7 +133,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 
 // The generation a person's re-admission opened and the sequence of that move in the issue's
 // Dispatch event log (Issue.ReadmittedGeneration, ReadmittedSeq) are the issue's own columns,
-// written whole by PutIssue and read back, so the first phase's starts of that generation, which a
+// written whole by PutStanding and read back, so the first phase's starts of that generation, which a
 // later fact writes, name the re-admission (Issue.Readmitted). A next
 // change raises the generation and leaves the columns, which read as no re-admission of the run it
 // opens, and an issue no re-admission reopened reads none.
@@ -169,7 +170,7 @@ func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {
 	}
 
 	got.Generation = 3
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, *got)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, *got)) })
 	if changed := read(runRoot); changed.ReadmittedGeneration != 2 || changed.ReadmittedSeq != 17 || changed.Readmitted() != nil {
 		t.Fatalf("%s after its next change holds the re-admitted generation %d at sequence %d and reads %+v, want 2 at 17 kept and no re-admission of generation 3",
 			runRoot, changed.ReadmittedGeneration, changed.ReadmittedSeq, changed.Readmitted())

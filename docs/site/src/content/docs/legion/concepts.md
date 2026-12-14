@@ -877,9 +877,7 @@ itself ended, ending `cancelled` at or after the removal's time, and a check tha
 cancel ended: neither is a sign of an outside fault. The log of the job that decided each
 remaining check decides the cause. A failure of the change itself sends the issue back. A failure
 the base's newer code causes takes a merge of the base that adapts the change, since a merge whose
-tree is git's own merge of the head and the base's tip gives the tree that already failed. A check
-that fails on the base too is a wait, with nothing pushed and nothing taken out, and once the
-base's fix lands the same head enters the queue again. A cause that is not the entry's fault has
+tree is git's own merge of the head and the base's tip gives the tree that already failed. A cause that is not the entry's fault has
 one of four signs: `runner shutdown`, `lost communication`, `cancelled from outside` (a cancel
 before the job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
 re-run and enters the head the daemon's message names again, once for that removal. It records
@@ -915,7 +913,7 @@ other than `merge-window` that failed on the entry's own merge group, as a check
 status of that commit: the merger takes nothing out, reads the log of the job that decided each
 such check and acts by the cause, as above. A failure of the change itself sends the issue back,
 and one the base's newer code causes gets a merge of the base that adapts the change, the push of
-a new head taking the entry out in either case. A check that fails on the base too is a wait. For
+a new head taking the entry out in either case. For
 any other cause the merger takes nothing out, tells the architect once and watches on: where the
 queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a later passing group
 can still merge the entry, and a dequeue would lose that merge and make GitHub build every group
@@ -1012,7 +1010,9 @@ The next change is no deferral, because the issue stays open and Legion starts t
 
 **A next change's branch.**
 Before a next change's first task, the daemon moves the issue's branch to the head of the base its last pull request merged into, as the implement App.
-It reads the repository's node id over REST and moves the branch with GitHub's GraphQL mutation `updateRefs`, at `https://api.github.com/graphql`.
+It moves the branch only where it stands at the final head of that pull request, or at a commit that head holds, such as the head of another task that the task that merges joined.
+A branch that holds commits after the merge is left as it stands, and the owning architect is told by a `next-change-workspace` notice.
+For the move, the daemon reads the repository's node id over REST and moves the branch with GitHub's GraphQL mutation `updateRefs`, at `https://api.github.com/graphql`.
 Where GitHub refuses that call in a way a retry meets again, the `issue_branch` row ends rather than running again: the App's GraphQL access, a repository read that names no node id, and a coded 4xx are such refusals (`ghbranch.PermanentRefusal`).
 The row logs the ERROR line `outbox issue branch refused for good and dropped, and its architect is told once a generation`, with the write, the refusal's kind and GitHub's answer.
 It records the refusal in `branch_refusals`, and the owning architect is told by a `branch-refused` notice, once for each issue and generation.
@@ -1020,6 +1020,8 @@ It records the refusal in `branch_refusals`, and the owning architect is told by
 The change's roles then start on the branch as it stands, which is behind the base, so the change's first task must merge the base forward.
 A rate limit, a 5xx, a 401 or a GitHub that answers nothing is no such refusal: the row runs again on its backoff, and the roles wait for it.
 To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the implement App `Contents: Read and write` on the repository, which its write set already asks for.
+
+Each other task of a next change takes a branch name that no earlier generation of the issue gave, so its branch starts at the head of its base now, and not where an earlier generation left a branch of that name.
 
 Each role's start of a next change starts the working copy at the issue's branch with the final head the last pull request merged, which the start reads from the record, or from GitHub where the record names none.
 Where neither gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
@@ -1145,9 +1147,6 @@ not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull
 request, the merge commit, what it drove and what failed.
 A `fail` starts the next change of the issue ([the close](#the-close)) and goes to no controller.
-A defect with a clear fix that the look finds outside the issue goes to the controller, which files
-an issue.
-Only one that needs a decision is a Dispatch ask, so you decide whether it needs an issue.
 The record is those results and the pull request.
 Each look's report gives `check_opened_at`, the RFC 3339 opening time its task gives, with the stored microseconds unchanged, and `look_id`, the secret id of that look, which only its task gives.
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
@@ -1166,13 +1165,17 @@ Checks of different merges in the same run stay open together; the close waits f
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
-look ends and the checking role's claim is suspended. The pod goes once no role of the issue has
-had a turn for ten minutes, as [Phase workers](#phase-workers) says — and its disk with it, since
-an issue's disk belongs to its pod — while the conversation is kept in the session database. At
-the time the agent named, a pod comes back and the same session takes the
-next look. A time less than 60 seconds ahead becomes 60 seconds ahead, and a time at or after the
+look ends, and the checking session stays live and reachable between looks.
+Once every role is idle for the deployment's ordinary idle-release period, the daemon checks the
+workspace, stops its processes and frees the pod. Unpushed work or another active role keeps it.
+The conversation stays in the session database. A role-topic message, direct Envoy message or
+Dispatch-routed human comment or answer reaches the live session, or resumes that same session
+after release. No controller resume is needed, including for a done issue or a lingering tree.
+A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
+At the named time, the same session takes the next look. A time less than 60 seconds ahead becomes
+60 seconds ahead, and a time at or after the
 check's own bound starts no look of its own, because the look at that bound already stands.
-Nothing else wakes an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
+Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
 A look is bounded at two hours, and a look nobody reported — its two hours or a hold the
 operator or the controller put on the agent — starts the next look two hours later. An agent
@@ -1200,17 +1203,19 @@ are open and the oldest of them, with when its next look is due.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
 with it.
-Where a merged child closes while its production check is still to open or open, the pod and its
-disk go when each look of the check ends, the next look's wake makes them again, and the check's
-close takes them for good; a retro after the close holds the pod until it ends.
+Where a merged child closes while a production check remains open, its waiting checker stays
+messageable. Ordinary idle release frees its unused pod, and a message or scheduled look resumes
+its saved session. When the last check closes, the ordinary close takes the remaining resources.
+Independent operator/controller holds, a project pause, a new run, and failed or retired claims
+keep their existing rules. An open check makes no other role of a done issue wakeable.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
 database.
-Its Sandboxes are deleted at the root's close, except a member's whose retro after a close is
-still open, which goes when that retro ends; a production check's next look makes its issue's
-Sandbox again for that look.
+Its Sandboxes are deleted at the root's close unless an open production check or retro still uses
+that member's session. Ordinary idle release frees such a member's unused pod. A message or
+scheduled look resumes the saved checker without reopening the issue or tree.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a

@@ -134,7 +134,7 @@ func (rig *copyRig) enqueue(t *testing.T, issue string, payload record.OutboxPay
 func TestTheRemovalOfARemovedTasksWorkingCopyRemovesThatCopyAlone(t *testing.T) {
 	t.Parallel()
 	rig := newCopyRig(t, copyIssue, "a", "c")
-	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Generation: 1, Task: "b", Branch: "legion/LEGION-208.b"})
+	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	if err := rig.runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("remove the working copy of b: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 	later := copyIssue
 	later.Generation = 2
 	rig := newCopyRig(t, later, "a", "b")
-	row := rig.enqueue(t, later.Key, record.TaskCopyRemove{Generation: 1, Task: "b", Branch: "legion/LEGION-208.b"})
+	row := rig.enqueue(t, later.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	if err := rig.runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the late removal of b's working copy = %v, want it finished without acting", err)
 	}
@@ -170,7 +170,7 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 
 	pods := newCopyRig(t, copyIssue, "a")
 	pods.runtime.InPod = true
-	removal := pods.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Generation: 1, Task: "b", Branch: "legion/LEGION-208.b"})
+	removal := pods.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	if err := pods.runner.execute(context.Background(), removal); err != nil {
 		t.Fatalf("the removal of b's working copy under a runtime of pods = %v, want it finished without acting", err)
 	}
@@ -196,7 +196,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	older := rig.enqueue(t, copyIssue.Key, stop)
 	rig.enqueue(t, "LEGION-209", stop)
 	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "suspend", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
-	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Generation: 1, Task: "b", Branch: "legion/LEGION-208.b"})
+	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	rig.enqueue(t, copyIssue.Key, stop)
 	if err := rig.runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
 		t.Fatalf("the removal with an older step_stop of the issue queued = %v (removed %+v), want a wait and nothing removed", err, rig.removed)
@@ -267,7 +267,7 @@ func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testin
 		t.Fatalf("the launch held in the runtime is %s's, want LEGION-209's architect %s", held, other)
 	}
 
-	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Generation: 1, Task: "b", Branch: "legion/LEGION-208.b"})
+	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	if err := startLeftWithin(t, "the removal of b's working copy while LEGION-209's launch waits in the runtime", func() error {
 		return rig.runner.execute(context.Background(), row)
 	}); err != nil {

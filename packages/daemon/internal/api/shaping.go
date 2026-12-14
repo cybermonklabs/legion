@@ -301,6 +301,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	var took tookOff
 	switch id {
 	case AnswerOwed:
+		// The row of the step-run waits entry. The owed answer stands among the repository
+		// correction entry's identity answers, and this case, which shapeAnswer reads first, takes
+		// `wait` off a caller below the step-run waits entry.
 		owed, ok := body.(OwedResponse)
 		if !ok {
 			panic(fmt.Sprintf("api: the %s answer was written a %T", id, body))

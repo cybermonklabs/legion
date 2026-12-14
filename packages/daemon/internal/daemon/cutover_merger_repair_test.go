@@ -82,7 +82,7 @@ const cutoverStoredSeq = 5
 
 // cutoverWait bounds each wait of this test on the daemon's own work after its boot: a launch, a
 // registration, an outbox row's tries, an idle pass. The longest of those is an outbox row on its
-// backoff, up to the outbox's 64 seconds (record.RetryBackoff), so the bound stays above that. It
+// backoff, up to the outbox's 64 seconds (fault.Backoff), so the bound stays above that. It
 // is the bound a fault is reported at, so a slow machine is no failure, and a start that never
 // comes fails here rather than at the package's deadline. cutoverPoll is how often a wait asks:
 // most questions are a read of the daemon's claims over its API or of its database.

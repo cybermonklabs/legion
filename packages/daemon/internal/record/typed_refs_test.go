@@ -33,8 +33,8 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 	step1 := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	inTx(t, st, func(tx pgx.Tx) {
 		ctx := t.Context()
-		must(t, records.PutIssue(ctx, tx, issueFixture(planIssue)))
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-209")))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issueFixture(planIssue)))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issueFixture("LEGION-209")))
 		ids := make([]record.TaskID, len(targets))
 		want := make([]record.PlanTask, len(targets))
 		for i, at := range targets {
@@ -105,7 +105,7 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		ctx := t.Context()
 		issue := issueFixture(planIssue)
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		implementer := string(claim.RoleImplementer)
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
@@ -240,7 +240,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		ctx := t.Context()
 		issue := issueFixture(planIssue)
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		version, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		tasks[0].State = record.TaskRunning
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1,

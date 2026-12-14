@@ -102,7 +102,7 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 
 // movedWorkerIssue seeds LEGION-208 at the implementer's step 1, whose plan now names the role's
 // own agent, with an open run still naming its numbered agent. Entering the step ends that run
-// and opens the next under the role's own claim (record.StepRunClaim, issueRoleWorker).
+// and opens the next under the role's own claim (record.StepRunClaim, RoleWorker).
 func movedWorkerIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -144,14 +144,14 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 		if err != nil {
 			return err
 		}
-		before, err = issueRoleWorker(ctx, engine.store, tx, issue, claim.RoleImplementer)
+		before, err = roleWorkerIn(ctx, engine.store, tx, issue, claim.RoleImplementer)
 		if err != nil {
 			return err
 		}
 		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleImplementer, "implement", "", false, nil, taskPull{}); err != nil {
 			return err
 		}
-		after, err = issueRoleWorker(ctx, engine.store, tx, issue, claim.RoleImplementer)
+		after, err = roleWorkerIn(ctx, engine.store, tx, issue, claim.RoleImplementer)
 		return err
 	})
 	if before != numbered || after != own {
@@ -193,11 +193,11 @@ func TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun(t *testing.T) {
 		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleMerger, "merge", "", false, nil, taskPull{}); err != nil {
 			return err
 		}
-		current, err = issueRoleWorker(ctx, engine.store, tx, root, claim.RoleMerger)
+		current, err = roleWorkerIn(ctx, engine.store, tx, root, claim.RoleMerger)
 		if err != nil {
 			return err
 		}
-		last, err = issueRoleLastWorker(ctx, engine.store, tx, root, claim.RoleMerger)
+		last, err = engine.taskLastWorker(ctx, tx, root, "", claim.RoleMerger)
 		if err != nil {
 			return err
 		}

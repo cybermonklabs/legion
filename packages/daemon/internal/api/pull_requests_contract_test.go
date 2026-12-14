@@ -211,7 +211,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 		status string
 		// seeded is whether the issue stands on the plan and the run of its phase, as the seed of
 		// that phase writes them (recordtest.SeedAt); every other issue is written with no plan
-		// rows (record.Store.PutIssue).
+		// rows (recordtest.WriteIssue).
 		seeded bool
 		pulls  []record.PullRequest
 		want   servedPullRequests
@@ -271,7 +271,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 			if issue.seeded {
 				_, err = recordtest.SeedAt(ctx, tx, records, written, issue.phase)
 			} else {
-				err = records.PutIssue(ctx, tx, written)
+				err = recordtest.WriteIssue(ctx, tx, records, written)
 			}
 			if err != nil {
 				return err

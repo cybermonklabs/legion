@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // Only the merge task's pull request can supply a planned run's snapshot, even when a sibling's
@@ -52,7 +53,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 		{name: "ClearTreeGeneration after readmission", whole: true, write: func(tx pgx.Tx, issue Issue, _ PullRequest) error {
 			next := issue
 			next.Generation++
-			if err := records.PutIssue(ctx, tx, next); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, next); err != nil {
 				return err
 			}
 			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
@@ -60,7 +61,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 		{name: "ClearChangeGeneration after the next change", whole: true, write: func(tx pgx.Tx, issue Issue, _ PullRequest) error {
 			next := issue
 			next.Generation++
-			if err := records.PutIssue(ctx, tx, next); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, next); err != nil {
 				return err
 			}
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
@@ -99,7 +100,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 				issue := issueFixture(planIssue)
 				issue.Parent = nil
 				inTx(t, st, func(tx pgx.Tx) {
-					must(t, records.PutIssue(ctx, tx, issue))
+					must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 					if !tc.noPlan {
 						needs := []string{"a", "c"}
 						if tc.noMergeTask {
@@ -187,9 +188,9 @@ func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 	}
 	var requests []PullRequest
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		must(t, recordtest.WriteIssue(ctx, tx, records, root))
 		for i, child := range children {
-			must(t, records.PutIssue(ctx, tx, child))
+			must(t, recordtest.WriteIssue(ctx, tx, records, child))
 			putPlan(t, tx, PlanVersion{Issue: child.Key, Generation: child.Generation, Version: 1, ArtifactID: planAuthor,
 				Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
 				{Issue: child.Key, Generation: child.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
@@ -211,7 +212,7 @@ func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 		}
 		next := root
 		next.Generation++
-		must(t, records.PutIssue(ctx, tx, next))
+		must(t, recordtest.WriteIssue(ctx, tx, records, next))
 		must(t, records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation))
 	})
 	for i, child := range children {

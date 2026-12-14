@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -116,7 +117,7 @@ func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *te
 	issue := closedIssueFixture("ACME-1", 2)
 	sha := strings.Repeat("a", 40)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		for i, commit := range []string{sha, strings.Repeat("b", 40)} {
 			must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: issue.Key, Project: issue.Project,
 				Tree: issue.Tree, Repo: issue.Repo, Number: 11 + i, MergeSHA: commit, Generation: issue.Generation,
@@ -375,7 +376,7 @@ func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T)
 	issue.DefaultBranch = "main"
 	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3955, Branch: "legion/ACME-10",
 			Base: "legion/ACME-10-ci-base", HeadSHA: head, State: PullRequestOpen}))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3654, Branch: "legion/ACME-10",

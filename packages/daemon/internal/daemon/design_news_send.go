@@ -245,14 +245,16 @@ type newsTree struct {
 }
 
 // newsListened is one listener as the record stands at the send: its issue's record and tree, its
-// told row, for a holder which changes are news to it (reach), the items of it that stand, and, for
-// the tree root's architect, the members its summary names.
+// told row, for a holder listener the claim that holds its agent's step (holder, the zero holder
+// where reader holds none) and which changes are news to it (reach), the items of it that stand,
+// and, for the tree root's architect, the members its summary names.
 type newsListened struct {
 	listener *newsListener
 	issue    record.Issue
 	tree     *newsTree
 	told     record.DesignTold
 	reach    newsReach
+	holder   record.NewsHolder
 	items    []int
 	members  []memberDraft
 }
@@ -300,7 +302,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		heard := newsListened{listener: listener, issue: *issue, tree: tree,
 			told: record.ToldRow(tree.facts.Told, listener.issue, listener.audience, listener.agent)}
 		if listener.audience == record.AudienceHolder {
-			held, err := tree.claims.HoldsRecord(ctx, tx, records, *issue, tree.facts.Told, listener.agent, reader)
+			holder, held, err := tree.claims.HoldsRecord(ctx, tx, records, *issue, tree.facts.Told, listener.agent, reader)
 			if err != nil {
 				return newsAtSend{}, err
 			}
@@ -308,6 +310,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 				listened = append(listened, heard)
 				continue
 			}
+			heard.holder = holder
 			heard.reach = holderReach(tree.root.Key, tree.serves[issue.Key], tree.holderTasks(issue.Key, listener.agent))
 		}
 		for _, i := range listener.items {
@@ -341,12 +344,18 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 	keep := map[int]bool{}
 	var texts []string
 	for _, heard := range listened {
+		// The holder form names the phase of the step its agent works, which the holder read
+		// (record.NewsHolder.Phase), never the issue's phase, which names the least finished task of
+		// a plan of several; at accepting it answers with a move back, whose phases are read from
+		// the line of that step's task (moveBackOf).
+		standing := heard.issue.Phase
+		if heard.listener.audience == record.AudienceHolder {
+			standing = heard.holder.Phase
+		}
 		news := workflow.News{Audience: heard.listener.audience, Tree: heard.issue.Tree, Issue: heard.issue.Key,
-			Phase: heard.issue.Phase}
-		// The holder form of an issue in accepting answers with a move back, whose phases are read
-		// from the issue's task (moveBackOf).
-		if heard.listener.audience == record.AudienceHolder && heard.issue.Phase == phase.Accepting {
-			if news.Back, err = moveBackOf(ctx, tx, records, heard.issue); err != nil {
+			Phase: standing}
+		if heard.listener.audience == record.AudienceHolder && standing == phase.Accepting {
+			if news.Back, err = moveBackOf(ctx, tx, records, heard.issue, heard.holder.Task); err != nil {
 				return newsAtSend{}, err
 			}
 		}
@@ -601,8 +610,6 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, tree 
 			drafts = append(drafts, memberDraft{issue: member, memberTelling: memberTelling{state: untoldReason(reason)}})
 			continue
 		}
-		var back []phase.Phase
-		var backRead bool
 		for _, news := range owed.Members {
 			if news.Issue != member.Key {
 				continue
@@ -611,13 +618,9 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, tree 
 			draft := memberDraft{memberTelling: told[key], issue: member, owed: news.Items,
 				reach: holderReach(tree.root.Key, tree.serves[member.Key], news.Tasks)}
 			if draft.state == workflow.NewsYouAnswer {
-				if !backRead {
-					if back, err = moveBackOf(ctx, tx, records, member); err != nil {
-						return nil, err
-					}
-					backRead = true
+				if draft.back, err = moveBackOf(ctx, tx, records, member, draft.task); err != nil {
+					return nil, err
 				}
-				draft.back = back
 			}
 			drafts = append(drafts, draft)
 		}
@@ -625,16 +628,18 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, tree 
 	return drafts, nil
 }
 
-// moveBackOf is the phases a move back of issue, standing in accepting, reaches, read from the
-// line of its task (workflow.MoveBackTargets over workflow.LineOf), which the answer of its news
-// names. It is the one reader of them for both forms that name that answer, the holder form and
-// the root architect's line for a member it answers itself. A task whose line holds no step before
-// its acceptance (a task that needs other tasks and runs `acceptance:owner` first) has none, and
-// its answer is the sign-off alone. A line that holds no accepting, or steps before it of which a
-// move back reaches none, is an error, so no news goes out with an answer for a phase the issue is
-// not in or one that names no move back.
-func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]phase.Phase, error) {
-	line, err := workflow.LineOf(ctx, records, tx, issue)
+// moveBackOf is the phases a move back of task, a task of issue standing at its acceptance,
+// reaches, read from the line of that task (workflow.MoveBackTargets over workflow.LineOf), which
+// the answer of its news names: the task of the step the answer's holder holds
+// (record.NewsHolder.Task), never the task the issue's phase names, which of a plan of several is
+// the least finished. It is the one reader of them for both forms that name that answer, the holder
+// form and the root architect's line for a member it answers itself. A task whose line holds no
+// step before its acceptance (a task that needs other tasks and runs `acceptance:owner` first) has
+// none, and its answer is the sign-off alone. A line that holds no accepting, or steps before it of
+// which a move back reaches none, is an error, so no news goes out with an answer for a phase the
+// task is not in or one that names no move back.
+func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task string) ([]phase.Phase, error) {
+	line, err := workflow.LineOf(ctx, records, tx, issue, task)
 	if err != nil {
 		return nil, err
 	}
@@ -646,14 +651,16 @@ func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 }
 
 // memberTelling is how one member owed news is told (readMemberClaims): the state the summary
-// names, and, for a member in accepting that an architect other than the tree root's holds, the
-// key of the issue whose architect that is (architect), which the summary names as the one told.
-// Every other member has none.
+// names, and, for a member whose acceptance an architect other than the tree root's holds, the
+// key of the issue whose architect that is (architect), which the summary names as the one told;
+// the role of a phase worker that holds it; and the phase and the task of the step held
+// (record.NewsHolder), which the summary names and whose line a move back is read on.
 type memberTelling struct {
 	state     workflow.NewsState
 	architect string
 	role      claim.Role
 	phase     phase.Phase
+	task      string
 }
 
 // readMemberClaims is how each agent of a member owed news is told, by its told row, from the
@@ -679,11 +686,13 @@ func readMemberClaims(ctx context.Context, tx pgx.Tx, records record.Store, clai
 		case !held:
 			told[key] = memberTelling{state: workflow.NewsAtNextStart}
 		case holder.Token == rootArchitect.Token:
-			told[key] = memberTelling{state: workflow.NewsYouAnswer}
+			told[key] = memberTelling{state: workflow.NewsYouAnswer, phase: holder.Phase, task: holder.Task}
 		case holder.Role == claim.RoleArchitect:
-			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), architect: holder.Issue.Key}
+			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), architect: holder.Issue.Key, phase: holder.Phase,
+				task: holder.Task}
 		default:
-			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), role: holder.Role, phase: holder.Phase}
+			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), role: holder.Role, phase: holder.Phase,
+				task: holder.Task}
 		}
 	}
 	return told, nil

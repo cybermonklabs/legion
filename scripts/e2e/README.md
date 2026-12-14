@@ -71,6 +71,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [role-profile-kind.sh](docs/role-profile-kind.md)
 
+## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
+
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
@@ -100,6 +102,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [results-many-heads.sh](docs/results-many-heads.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 
@@ -342,6 +346,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 

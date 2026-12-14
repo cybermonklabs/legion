@@ -290,7 +290,7 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // Walk.endingRole), the step's own role.
 //
 // The fault it catches is a restart that starts no worker where the first step's phase names no
-// role (its control: startAtFirstStep reading the role of the phase alone, record.TodaysRole(first),
+// role (its control: startAtFirstStep reading the role of the phase alone, recordtest.LineRole(first),
 // which is none at step, so the restart starts nothing, the one start of the critic is the first
 // phase's, at entry 1 with no restart reason, and the test fails).
 func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {

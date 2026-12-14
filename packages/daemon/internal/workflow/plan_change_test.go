@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // planArtifact is the plan document every version of these tests is a version of.
@@ -303,7 +304,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		root.Generation = 2
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.store.PutIssue(ctx, tx, root) })
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, engine.store, root) })
 		id := planID(root.Key, 1, 1)
 		before := planStandingOf(t, pool, engine, root.Key, 1)
 

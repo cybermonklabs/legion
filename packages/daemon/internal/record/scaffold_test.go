@@ -96,14 +96,14 @@ func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Is
 }
 
 // written is got with the movement, the stored wait and the tree's run taken off, after holding it
-// to what PutIssue promises of that column and of the merge: moved_at is not null and no write of
-// the record names it (PutIssue's own carve-out, which keeps a stale copy from writing a movement
+// to what PutStanding promises of that column and of the merge: moved_at is not null and no write of
+// the record names it (PutStanding's own carve-out, which keeps a stale copy from writing a movement
 // away), so a row read back always carries the moment it was written, which no fixture can name;
-// and the merge snapshot is no write of PutIssue's either, so a row PutIssue wrote reads none.
+// and the merge snapshot is no write of PutStanding's either, so a row PutStanding wrote reads none.
 // close_wait is jsonb, so Postgres returns it with its keys reordered, not byte for byte as it was
 // written: it is compared on its own, decoded, where a test writes one. So written checks moved_at
 // and the merge here, once, and takes off only moved_at, close_wait and tree_generation: every
-// comparison of a test is of the fields PutIssue writes on every write.
+// comparison of a test is of the fields PutStanding writes on every write.
 func written(t *testing.T, got *Issue) *Issue {
 	t.Helper()
 	if got == nil {
@@ -118,7 +118,7 @@ func written(t *testing.T, got *Issue) *Issue {
 	// tree_generation is written at the insert, from the record or its generation, and by an update
 	// only where it moves the issue to another tree (TestAWholeTreeRerunRaisesTheTreeGeneration and
 	// TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn hold it), so it is left out of the
-	// comparisons of the fields PutIssue writes on every write.
+	// comparisons of the fields PutStanding writes on every write.
 	bare := *got
 	bare.MovedAt, bare.TreeGeneration = time.Time{}, 0
 	bare.CloseWait = nil

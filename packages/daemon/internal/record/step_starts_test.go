@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // runStart is the start of a run of place by agent at at, raising no entry, whose record names
@@ -344,7 +343,7 @@ func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
 }
 
 // The open run of a role is the one of an issue's open runs (OpenRuns) that the role works
-// (RunOfRole), by the role the run stores: the merger's merge, the issue's own architect's
+// (runOfRole), by the role the run stores: the merger's merge, the issue's own architect's
 // acceptance of the key owner, and the plan step's role elsewhere, which the run answers as its
 // Role. A role that works no open run names none. A request by role on an issue where the role
 // works two open runs, of two tasks, is refused naming both by the API's selector (workerToken's
@@ -360,7 +359,7 @@ func TestTheOpenRunOfARole(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenRuns: %v", err)
 		}
-		return RunOfRole(runs, "LEGION-1", role)
+		return runOfRole(runs, "LEGION-1", role)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -679,12 +678,12 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 						t.Fatalf("the open runs of LEGION-1 %s: %v", when, err)
 					}
 					for role, want := range map[claim.Role]bool{tc.role: true, claim.RoleReviewer: false} {
-						if got, ran := RunOfRole(runs, "LEGION-1", role); ran != want || ran && got.Ref != run.Ref {
+						if got, ran := runOfRole(runs, "LEGION-1", role); ran != want || ran && got.Ref != run.Ref {
 							t.Fatalf("the %s's open run %s = %+v, %t; want the %s's run: %t", role, when, got.Ref, ran, tc.role, want)
 						}
 					}
 					var role string
-					if err := tx.QueryRow(t.Context(), `select `+pods.StepRoleSQL("$1::text", "$2::bigint"), "LEGION-1", int64(1)).Scan(&role); err != nil ||
+					if err := tx.QueryRow(t.Context(), `select `+stepRoleSQL("$1::text", "$2::bigint"), "LEGION-1", int64(1)).Scan(&role); err != nil ||
 						role != string(tc.stepRole) {
 						t.Fatalf("the step role of LEGION-1 %s = %q, %v; want %q, of its open run of the %s", when, role, err, tc.stepRole, tc.role)
 					}
@@ -1229,7 +1228,7 @@ func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testin
 	ctx := t.Context()
 	inTx(t, st, func(tx pgx.Tx) {
 		issue := issueFixture(planIssue)
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		task := runTask(t, tx, issue.Key, issue.Generation, "a")
 		branch, err := records.AssignTaskBranch(ctx, tx, task)
 		must(t, err)

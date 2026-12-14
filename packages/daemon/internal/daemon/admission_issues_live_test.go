@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -186,7 +187,7 @@ func (r *admissionIssuesLive) seedTrees() {
 			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
 		}
-		if err := r.records.PutIssue(ctx, tx, root); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, root); err != nil {
 			return err
 		}
 		// The plan is what tells a root whose architect is still writing its design from one whose

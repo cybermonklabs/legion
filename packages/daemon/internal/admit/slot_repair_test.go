@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -245,7 +246,7 @@ func seedSlotRepairRow(t *testing.T, pool *pgxpool.Pool, row slotRepairRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, row.generation, row.lingers)
 	takeSlot(t, pool, row.key)
-	role := record.TodaysRole(row.stands)
+	role := recordtest.LineRole(row.stands)
 	token := putWorkerClaim(t, pool, row.root, row.key, role, row.generation, row.state, row.suspendedBy)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 	if row.given != 0 {
@@ -297,7 +298,7 @@ type owedRepairRow struct {
 func seedOwedRepairRow(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
-	role := record.TodaysRole(row.stands)
+	role := recordtest.LineRole(row.stands)
 	token := putWorkerClaim(t, pool, row.root, row.key, role, 1, row.state, row.suspendedBy)
 	if row.holdsTask {
 		putWorkerTask(t, pool, token, 1, row.stands, false)
@@ -436,7 +437,7 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 						row.key, got, row.why)
 				}
 				tasked := got
-				role := record.TodaysRole(row.stands)
+				role := recordtest.LineRole(row.stands)
 				if tasked[0].role != role || !tasked[0].needsSlot {
 					t.Fatalf("the start %s carries a task on after the pass = %+v, want the %s's, held for the issue's own slot: the repair starts the worker of the phase the issue stands in, and its task waits for the slot, as the start of a worker in a phase that keeps one does (record.SlotRule.PhaseKeepsSlot)",
 						row.key, tasked[0], role)
@@ -600,7 +601,7 @@ func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 
 	// The retry's own write, before any pass. It is of the entry the role's phases row already
 	// names, as restart is, and carries the task of the phase the worker is to work.
-	retry := record.SuperviseRequest{Op: "start", Tree: row.root, Role: record.TodaysRole(row.stands),
+	retry := record.SuperviseRequest{Op: "start", Tree: row.root, Role: recordtest.LineRole(row.stands),
 		Generation: 1, Phase: row.stands, Task: retriedTask, Entry: seededEntry}
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, retry, fixedNow); err != nil {

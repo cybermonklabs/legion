@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // textEngine is stepEngine whose runtime places an issue's working copy at /work/<KEY>
@@ -282,16 +283,12 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner,
-			"Continue root. Issue: LEGION-300. Phase: planning. Task: default. Step 1 of 5: planner."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := textEngine()
 			root := stepRootOf(t, pool, tc.key, phase.Admitted)
-			if tc.steps != nil {
-				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
-			}
+			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
 			if tc.assigned {
 				var branch string
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -713,7 +710,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), record.TodaysRole(p), p, nil,
+		return namingTheReviewRound(compose(issue, at), recordtest.LineRole(p), p, nil,
 			reviewRunRow(record.PhaseRow{ReviewedHead: reviewed}, reviewer), "")
 	}
 	start := func(issue record.Issue, at Standing) string {

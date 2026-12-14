@@ -50,7 +50,7 @@ func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 }
 
 // implementerCounts is the counts of returns key's implementer's phases row now holds (rowNowOf,
-// record.RoleRowNow: the row of the step whose run raised the implementer's highest entry).
+// record.RoleRowNowRun: the row of the step whose run raised the implementer's highest entry).
 func implementerCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
 	row := rowNowOf(t, pool, key, claim.RoleImplementer)

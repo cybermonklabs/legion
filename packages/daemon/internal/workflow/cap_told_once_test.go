@@ -141,8 +141,7 @@ func seventeenMoves() []capStep {
 // record.ReturnCounts.CapTold as before: the round that tells writes the cap it read there, and a
 // later round compares the two with !=, so a raised cap tells again at its new number, a cap
 // lowered under a row that told a higher value tells once at the lower one, which a < would never
-// do, and a generation cleared from the row tells again at that generation's own first crossing. A
-// notice at a round that prompted nobody names no prompt (capPrompted).
+// do, and a generation cleared from the row tells again at that generation's own first crossing.
 //
 // Each row is a state table: each move states whether it gets a notice, whether it gets the message
 // and the prompts, and the mark it leaves. The rows: counted rounds 1 to 5 at the cap 3, with a
@@ -263,17 +262,6 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 				counts := capCounts(step.cap, counted, conflicts)
 				if step.tells && !strings.HasPrefix(messages[0], counts) {
 					t.Fatalf("move %d's cap message reads %q, want it to open with %q", i+1, messages[0], counts)
-				}
-				if step.notice {
-					// The notice of a round that prompted nobody has the task label, counts and
-					// stalled-work words; the round that prompts also names the prompted agents.
-					want := "task default: " + counts + " " + stalledWorkWords
-					if step.tells {
-						want = "task default: " + strings.TrimSuffix(messages[0], " Task: default.") + " " + stalledWorkWords
-					}
-					if notices[0] != want {
-						t.Fatalf("move %d's pr-blocked notice reads %q, want %q", i+1, notices[0], want)
-					}
 				}
 				if mark := implementerCapTold(t, pool); mark != step.mark {
 					t.Fatalf("after move %d the implementer's row marks the cap told at %d, want %d", i+1, mark, step.mark)

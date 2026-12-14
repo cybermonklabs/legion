@@ -219,9 +219,11 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 }
 
 // A review step of a deployment role that is resumed, not started by a move, is told the commit its
-// step read too, as a resumed reviewer is (namingTheReviewRound reads the role's phases row): the
+// step read too, as a resumed reviewer is (namingReviewRun reads the role's phases row): the
 // ready of the critic's claim at step 2 of `implementer critic`, whose row holds X, sends a resume
 // task naming X; the same ready with the row holding none or a non-head spelling names no commit.
+// The critic's claim works the open run of its step, started as the daemon's start writes it
+// (startStep), with the type review, which namingReviewRun reads from the run.
 func TestAResumedReviewStepIsToldTheCommitItsStepRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -240,7 +242,17 @@ func TestAResumedReviewStepIsToldTheCommitItsStepRead(t *testing.T) {
 			seedStepsAt(t, pool, key, 1, 2, map[string]string{"critic": "review"}, "implementer", "critic")
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: "critic", StepTask: "a", StepPlace: 2, ReviewedHead: tc.head})
 			seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-			seedPhaseWorker(t, pool, key, "critic", "")
+			token := seedPhaseWorker(t, pool, key, "critic", "")
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				place, started := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, stepClock
+				_, err := records.StartRun(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.RunStart{Claim: token,
+					StartedAt: started, Entry: record.RunEntry{Entry: 1}, Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: StepID(key, 1, place, ref.Starts()), Task: "a", Step: 2, Kind: record.PlaceStep,
+							Role: "critic", Type: "review", Agent: string(token), Generation: 1, StartedAt: &started}
+					}})
+				return err
+			})
 			engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
 			bootBefore(t, pool, engine)
 

@@ -43,7 +43,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Generation: 1,
 			Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 		}
-		mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-208", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: now}
 		tasks := []record.PlanTask{
@@ -125,18 +125,20 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		{ID: "a", State: "done", Needs: none, Kind: "step", Phase: "done", Branch: "legion/LEGION-208", Position: 2,
 			Counts: api.TaskCountsView{Pass: 1}},
 		{ID: "b", State: "running", Needs: none, Kind: "step", Phase: "reviewing", Branch: branches["b"], Position: 2, Role: "reviewer", Agent: "reviewer-b",
+			Claim:       "legion-legion-legion-208-reviewer-b",
 			PullRequest: &api.PullRequestView{Repo: repo, Number: 42, Head: "hb", State: "open", MergeState: "blocked", ReviewDecision: "approved"},
 			MergeWait:   &api.MergeWaitView{WaitsOn: "hb", MergeState: "blocked"}, Counts: api.TaskCountsView{Pass: 3, Rounds: 2}},
 		{ID: "c", State: "waiting", Needs: []string{"a", "b"}},
 		{ID: "d", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["d"], Position: 1,
-			Role: "implementer", Agent: "implementer-d", Wait: "join"},
+			Role: "implementer", Agent: "implementer-d", Claim: "legion-legion-legion-208-implementer-d", Wait: "join"},
 		{ID: "h", State: "held", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
-			Role: "implementer", Agent: "implementer-h", HoldReason: "escalated"},
+			Role: "implementer", Agent: "implementer-h", Claim: "legion-legion-legion-208-implementer-h", HoldReason: "escalated"},
 		{ID: "m", State: "stopped", Needs: []string{"c", "d", "h", "x", "y"}, Kind: "step", Phase: "implementing", Branch: branches["m"], Position: 1,
-			Role: "implementer", Agent: "implementer-m", StoppedReason: "its owner stopped it", PullRequest: merge},
+			Role: "implementer", Agent: "implementer-m", Claim: "legion-legion-legion-208-implementer-m", StoppedReason: "its owner stopped it", PullRequest: merge},
 		{ID: "x", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
-			Role: "implementer", Agent: "k", Wait: "agent", WaitsFor: &api.AgentStepView{Agent: "k", Task: "y", Position: 1}},
-		{ID: "y", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k"},
+			Role: "implementer", Agent: "k", Claim: "legion-legion-legion-208-k", Wait: "agent", WaitsFor: &api.AgentStepView{Agent: "k", Task: "y", Position: 1}},
+		{ID: "y", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k",
+			Claim: "legion-legion-legion-208-k"},
 	}
 	view := state.Issues[key]
 	if !reflect.DeepEqual(view.Tasks, want) {
@@ -146,6 +148,80 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	}
 	if !reflect.DeepEqual(view.PullRequest, merge) || view.MergeWait != nil {
 		t.Fatalf("%s serves pull request %+v and merge wait %+v, want %+v and no wait", key, view.PullRequest, view.MergeWait, merge)
+	}
+}
+
+// Each task names the claim that works its current step (api.TaskView.Claim). Key q's agent,
+// builder, first works task d's implementer step, so its tester steps of tasks e, f and g are of
+// another role and start on the tester's own claim (record.PlaceAgents). e's run is open on that
+// claim; f is held with no run open, and names the claim its start takes; g's run is open on the
+// claim of builder's own name, as a release before started such a step, and names that claim.
+//
+// The fault it catches is the plan's name served as the claim (e and f would name builder's), the
+// claim a start takes read over an open run (g would name the tester's), or a claim read from open
+// runs alone (f would name none).
+func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-214"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+	token := func(agent claim.Agent) claim.Token {
+		token, err := claim.AgentToken("legion", key, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		issue := taskIssue(key, key, 1)
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-214", Source: record.PlanSourceOwner,
+			GivenBy: realToken(key, claim.RoleArchitect), GivenAt: now}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, id := range []string{"d", "e", "f", "g"} {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".",
+				State: record.TaskRunning, Place: stepAt(1)})
+			role, typ := "tester", plan.TypeTesting
+			if id == "d" {
+				role, typ = "implementer", plan.TypeImplementation
+			}
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: role, Type: typ, AgentKey: "q", Agent: "builder"})
+		}
+		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
+		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldEscalated))
+		for task, agent := range map[string]claim.Agent{"d": "builder", "e": "tester", "g": "builder"} {
+			startStepRun(t, tx, records, key, 1, task, 1, token(agent), 1, now)
+		}
+		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var state api.State
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		var err error
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	type names struct{ agent, claim string }
+	got := map[string]names{}
+	for _, task := range state.Issues[key].Tasks {
+		got[task.ID] = names{task.Agent, string(task.Claim)}
+	}
+	want := map[string]names{
+		"d": {"builder", "legion-legion-legion-214-builder"},
+		"e": {"builder", "legion-legion-legion-214-tester"},
+		"f": {"builder", "legion-legion-legion-214-tester"},
+		"g": {"builder", "legion-legion-legion-214-builder"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s's tasks name the agents and claims %v, want %v", key, got, want)
 	}
 }
 
@@ -280,7 +356,7 @@ func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 			now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 			if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 				issue := taskIssue(tc.key, tc.key, 1)
-				mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+				mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
 				putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
 					record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(2)})
 				seedRunOwnedAndRanked(t, tx, records, tc.key, "a", "h1", tc.runOwned, tc.ranked, now)
@@ -330,7 +406,7 @@ func TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait(t *testing.T) {
 	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		issue := taskIssue(key, key, 1)
-		mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
 			record.PlanTask{Task: "a", State: record.TaskDone, Place: stepAt(2)},
 			record.PlanTask{Task: "m", Needs: []string{"a"}, Merges: true, State: record.TaskRunning, Place: stepAt(2)})
@@ -452,9 +528,9 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	implementer := realToken(child, claim.RoleImplementer)
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		mustTaskWrite(t, records.PutIssue(ctx, tx, taskIssue(root, root, 1)))
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, taskIssue(root, root, 1)))
 		member := taskIssue(child, root, 1)
-		mustTaskWrite(t, records.PutIssue(ctx, tx, member))
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, member))
 		putTaskPlan(t, tx, records, member, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
 			record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepAt(1),
 				Counts: record.ReturnCounts{Pass: 4, Rounds: 3, BackwardMoves: map[string]int{"testing-implementing": 2}}},
@@ -505,7 +581,7 @@ func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 	implementer := realToken(key, claim.RoleImplementer)
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		issue := taskIssue(key, key, 1)
-		mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
 			record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(1),
 				Counts: record.ReturnCounts{Pass: 6, Rounds: 5, BackwardMoves: map[string]int{"testing-implementing": 3}}})
@@ -559,7 +635,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 	line := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		first := taskIssue(key, key, 1)
-		mustTaskWrite(t, records.PutIssue(ctx, tx, first))
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, first))
 		putTaskPlan(t, tx, records, first, now, line, record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(1)})
 		run := startStepRun(t, tx, records, key, 1, "a", 1, implementer, 2, now)
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer,
@@ -570,7 +646,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 			return err
 		}
 		second := taskIssue(key, key, 2)
-		mustTaskWrite(t, records.PutIssue(ctx, tx, second))
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, second))
 		putTaskPlan(t, tx, records, second, now.Add(time.Minute), line, record.PlanTask{Task: "a", Merges: true, State: record.TaskWaiting,
 			Counts: record.ReturnCounts{Pass: 7, Rounds: 6, BackwardMoves: map[string]int{"testing-implementing": 4}}})
 		_, err = recordtest.SeedAt(ctx, tx, records, second, phase.Admitted)

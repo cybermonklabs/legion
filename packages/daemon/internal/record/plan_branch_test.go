@@ -384,3 +384,47 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 		}
 	})
 }
+
+// A next change starts from the work an earlier generation merged, and GitHub keeps each branch that
+// generation gave at the head it stood at then, a head the merge left behind. So a task of a next
+// change takes no name an earlier generation of the issue gave, and its branch is made anew at its
+// base: b, whose slug's branch legion/LEGION-208.b went to b at generation 1, takes
+// legion/LEGION-208.b.2 at generation 2. The first task to start still takes the issue's own
+// branch, which the next change's issue_branch row moves to the head of its base. A generation that
+// is no next change, a re-admission's, gives the names as before, and b takes legion/LEGION-208.b
+// again.
+//
+// The fault it catches is the next change's task handed legion/LEGION-208.b, which stands where
+// generation 1 left it (its control: the same plan at a generation that is no next change).
+func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		nextChange uint64
+		b          string
+	}{
+		{name: "a next change", nextChange: 2, b: "legion/LEGION-208.b.2"},
+		{name: "a re-admission", b: "legion/LEGION-208.b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			inTx(t, st, func(tx pgx.Tx) {
+				issue := issueFixture(planIssue)
+				issue.Generation, issue.NextChange = 2, tc.nextChange
+				must(t, writeIssue(ctx, tx, NewStore(), issue))
+				putTasks(t, tx, planIssue, 1, 1, "a", "b")
+				assign(t, tx, planIssue, 1, "a")
+				if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {
+					t.Fatalf("premise: task b of generation 1 took %q, want legion/LEGION-208.b", b)
+				}
+				putTasks(t, tx, planIssue, 2, 1, "a", "b")
+				if a := assign(t, tx, planIssue, 2, "a"); a != "legion/LEGION-208" {
+					t.Fatalf("task a, the first task of generation 2 to start, took %q, want the issue's branch", a)
+				}
+				if b := assign(t, tx, planIssue, 2, "b"); b != tc.b {
+					t.Fatalf("task b of generation 2 took %q, want %s", b, tc.b)
+				}
+			})
+		})
+	}
+}

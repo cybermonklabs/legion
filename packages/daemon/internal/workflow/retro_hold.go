@@ -61,7 +61,7 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 	if texts.childRules {
 		reason += " " + endChildWords
 	}
-	return record.Notice{Kind: "retro-held", Role: record.TodaysRole(phase.Retro), Phase: phase.Retro, Reason: reason}
+	return record.Notice{Kind: "retro-held", Role: record.PlaceRole(record.PlaceRetro, record.PlanStep{}), Phase: phase.Retro, Reason: reason}
 }
 
 // tellRetroHeld tells the owner of parent, held before its retro on w, the walk of its run, what

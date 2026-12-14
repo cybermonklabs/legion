@@ -71,12 +71,14 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Implementing)
 			child := r.member(reconcileChild, reconcileRoot, phase.Accepting)
+			task := planwords.DefaultTask
 			if tc.steps != nil {
 				r.planSteps(reconcileChild, tc.position, tc.steps...)
+				task = "a"
 			}
 			if tc.want == nil {
 				r.inTx(func(tx pgx.Tx) error {
-					if back, err := moveBackOf(r.ctx, tx, r.records, child); err == nil {
+					if back, err := moveBackOf(r.ctx, tx, r.records, child, task); err == nil {
 						t.Errorf("the move back of %s in accepting on a task with no acceptance = %v, want an error", reconcileChild, back)
 					}
 					return nil
@@ -89,7 +91,7 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 
 			var drafts []memberDraft
 			r.inTx(func(tx pgx.Tx) error {
-				back, err := moveBackOf(r.ctx, tx, r.records, child)
+				back, err := moveBackOf(r.ctx, tx, r.records, child, task)
 				if err != nil {
 					return err
 				}

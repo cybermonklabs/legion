@@ -335,11 +335,11 @@ func (s *Postgres) DesignNewsWaiting(ctx context.Context, tx pgx.Tx, tree string
 // row until tx ends, so no lane claims it before this write commits. A row on the backoff of a
 // failed run keeps its backoff: that backoff rides out a moment's fault of Dispatch over the row's
 // bounded attempts (the daemon's designChangesAttempts), and the row carries this write's news at
-// its next attempt, at most RetryBackoffMost later. Its writers — the write of an approval of a
-// later version (workflow's recordApproval), a phase move that leaves its member owed news
-// (workflow's transition), a send that drops an item it carried (the daemon's designNews) and the
-// sweep — each take the lock every fact applies under, so no two of them can each find none and
-// both queue one.
+// its next attempt, at most fault.BackoffMost later. Its writers — the write of an approval of a
+// later version (workflow's rootDocument and approvalRead), a phase move that leaves its member
+// owed news (workflow's transition), a send that drops an item it carried (the daemon's
+// designNews) and the sweep — each take the lock every fact applies under, so no two of them can
+// each find none and both queue one.
 func QueueDesignNews(ctx context.Context, store Store, tx pgx.Tx, tree string, now time.Time) error {
 	waiting, err := store.DesignNewsWaiting(ctx, tx, tree, now)
 	if err != nil || waiting {

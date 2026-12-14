@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A child leaving the workflow ends only the child: the shipped daemon lingers the closed issue's
@@ -369,7 +370,7 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 			t.Fatalf("read the child after its done: %+v, %v", child, err)
 		}
 		child.Status, child.DispatchStatus, child.LastDispatchSeq = record.DoneStatus, record.DoneStatus, done.Seq
-		return store.PutIssue(t.Context(), tx, *child)
+		return recordtest.WriteIssue(t.Context(), tx, store, *child)
 	})
 	var childPhase phase.Phase
 	var childStatus string
