@@ -216,4 +216,4 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 // packages/daemon/go.mod and packages/envoy/infra/go.mod hold the same line for their builds with
 // no workspace, and Go refuses a workspace whose modules disagree on a replace, so moving the
 // fork's version changes all three. The hold ends when an upstream release carries these repairs.
-replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.55.1-0.20261213192051-de35b5ce5f84
+replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.55.1-0.20261214091242-a23cb3582b38

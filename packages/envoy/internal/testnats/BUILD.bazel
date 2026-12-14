@@ -13,6 +13,7 @@ go_library(
         "consumer_creates.go",
         "consumer_leader.go",
         "consumerstate.go",
+        "context_owners.go",
         "fill.go",
         "gate.go",
         "grant.go",

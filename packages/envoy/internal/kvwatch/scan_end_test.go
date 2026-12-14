@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -23,24 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// natsContextWaits counts the subscribing goroutine's children waiting on the watch context.
-func natsContextWaits(creator uint64) int {
-	n := 0
-	for _, trace := range startedIn(creator, "") {
-		if strings.Contains(trace, ".(*js).subscribe.func") && strings.Contains(trace, "/js.go:") {
-			n++
-		}
-	}
-	return n
-}
-
 // A watcher's subscription can end while its scan is under way and its idle wait armed: a watch
 // that replaces it stops it, the connection it reads through closes, or End stops it at shutdown.
 // Each is done here at the worst moment for nats.go's legacy watcher, with the cache holding the
 // scan's first record, so the 256-entry updates buffer is full and nats.go's delivery is parked on
 // it holding the watcher's lock. None may panic the process; the idle wait of that scan is
 // disarmed, and its callback, run late as an already-started time.AfterFunc callback can be, ends
-// nothing: no timed-out warm-up, no re-read; and the goroutine nats.go parks on the watch's context
+// nothing: no timed-out warm-up, no re-read; and the connection's ownership of the watch's context
 // is released once the watcher has been stopped or has ended.
 func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *testing.T) {
 	t.Parallel()
@@ -90,7 +78,7 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 				}
 			}
 			client, kv := clientBucket(t, uri)
-			ids := make(chan uint64, 1)
+			subscriptions := make(chan subscribedWatch, 1)
 			consume := make(chan uint64, 1)
 			holdCtx := testwait.Context(t)
 
@@ -109,27 +97,27 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 			timers := &pending{}
 			now := newClock()
 			logger, logged := jsonLogger(t)
-			w := kvwatch.New("test cache", scripted(kv, subscribing(ids)).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
+			w := kvwatch.New("test cache", scripted(kv, subscribing(subscriptions)).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
 				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
 				kvwatch.WithLogger(logger))
 			t.Cleanup(w.Stop)
 			t.Cleanup(release)
 			w.Start()
-			creator := testwait.Receive(t, "the subscribing goroutine id", ids)
+			subscription := testwait.Receive(t, "the watch to subscribe", subscriptions)
 			consumeID := testwait.Receive(t, "the scan's first record", consume)
 			idle := timers.lastIdle(t)
 			eventually(t, "nats.go's delivery to park on the full updates buffer", func() bool {
-				_, blocked := deliveryBlocked(creator, "")
+				_, blocked := deliveryBlocked(subscription)
 				return blocked
 			})
-			if natsContextWaits(creator) == 0 {
-				t.Fatal("no goroutine of nats.go's waits on the running watch's context: the release checked below would prove nothing")
+			if testnats.SubscriptionContextOwners(t, client.Connection(), subscription.tag) == 0 {
+				t.Fatal("nats.go holds no context owner for the running watch: the release checked below would prove nothing")
 			}
 
 			test.end(t, w, client, uri, release)
 
-			testwait.Until(t, "nats.go's goroutine on the ended watch's context to be released", func() (int, bool) {
-				n := natsContextWaits(creator)
+			testwait.Until(t, "nats.go's ownership of the ended watch's context to be released", func() (int, bool) {
+				n := testnats.SubscriptionContextOwners(t, client.Connection(), subscription.tag)
 				return n, n == 0
 			})
 			if test.stopped != "" {
@@ -148,6 +136,9 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 			now.advance(2 * kvwatch.ScanIdleTimeout)
 			idle.fire()
 			returned(t, "the ended watcher to finish consuming", consumeID)
+			if !errors.Is(subscription.ctx.Err(), context.Canceled) {
+				t.Fatalf("the ended watch's context error = %v, want %v", subscription.ctx.Err(), context.Canceled)
+			}
 			if timedOut := matching(logged(), "WARN", "test cache cache warm-up"); len(timedOut) != 0 {
 				t.Fatalf("the late idle callback timed the ended scan out: %v", timedOut)
 			}
@@ -208,6 +199,9 @@ func TestAScanReturnsWhileItsWatcherStopIsHeld(t *testing.T) {
 				err  error
 			}
 			read := make(chan answer, 1)
+			// Connection-life observers outlive any single scan; claim them during setup so the
+			// zero-children assertion below inspects only scan-owned goroutines.
+			_ = bus.CurrentLife(kv.Conn())
 			go func() {
 				scan, err := kvwatch.ScanExistingKeysOn(run, handle, jetstream.AllKeys, "visit held-stop keys",
 					kvwatch.ScanIdleTimeout, fake, logger, visits.visit)

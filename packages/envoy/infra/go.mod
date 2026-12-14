@@ -232,4 +232,4 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 // nats.go from the cybermonklabs fork, equal to packages/envoy/go.mod's line, which says why: the
 // root go.work refuses conflicting replacements, and this line holds it for this module's builds
 // with no workspace.
-replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.55.1-0.20261213192051-de35b5ce5f84
+replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.55.1-0.20261214091242-a23cb3582b38

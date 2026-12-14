@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -17,16 +19,30 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// statusListeners is how many status listeners nc holds (Conn.StatusChanged). nats.go reports the
-// number nowhere, so it is read from the connection's own map (Conn.statListeners, nats.go
-// v1.55.0), and only after the goroutine that last wrote it has handed over through a channel.
+// nats.go exposes no listener count. The registry's own lock keeps this observation
+// ordered with registration and release, including writes made during connection close.
 func statusListeners(t *testing.T, nc *nats.Conn) int {
 	t.Helper()
-	listeners := reflect.ValueOf(nc).Elem().FieldByName("statListeners")
-	require.True(t, listeners.IsValid(), "nats.Conn holds no statListeners: read nats.go's status listeners again")
+	require.NotNil(t, nc)
+	conn := reflect.ValueOf(nc).Elem()
+	mutex := conn.FieldByName("statusMu")
+	require.True(t, mutex.IsValid(), "nats.Conn holds no statusMu")
+	require.Equal(t, reflect.TypeFor[sync.Mutex](), mutex.Type(), "nats.Conn.statusMu changed shape")
+	lock := (*sync.Mutex)(unsafe.Pointer(mutex.UnsafeAddr()))
+	lock.Lock()
+	defer lock.Unlock()
+
+	listeners := conn.FieldByName("statListeners")
+	require.True(t, listeners.IsValid(), "nats.Conn holds no statListeners")
+	require.Equal(t, reflect.Map, listeners.Kind(), "nats.Conn.statListeners is not a map")
+	require.Equal(t, reflect.TypeFor[nats.Status](), listeners.Type().Key(), "nats.Conn.statListeners has a different key")
+	require.Equal(t, reflect.Struct, listeners.Type().Elem().Kind(), "nats.Conn.statListeners holds no status listener sets")
+	channels, ok := listeners.Type().Elem().FieldByName("channels")
+	require.True(t, ok, "nats.Conn's status listener set holds no channels")
+	require.Equal(t, reflect.TypeFor[map[chan nats.Status]struct{}](), channels.Type, "nats.Conn's status channels changed shape")
 	count := 0
 	for iter := listeners.MapRange(); iter.Next(); {
-		count += iter.Value().Len()
+		count += iter.Value().FieldByIndex(channels.Index).Len()
 	}
 	return count
 }

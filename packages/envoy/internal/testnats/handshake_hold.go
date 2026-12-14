@@ -607,6 +607,69 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
 }
 
+// HoldJetStreamUnsubscribe keeps a joinable JetStream unsubscribe pending even when local
+// detachment needs no connection lock.
+func HoldJetStreamUnsubscribe(t testing.TB, sub *natsgo.Subscription) (release func()) {
+	t.Helper()
+	if sub == nil {
+		t.Fatal("testnats: cannot hold an unsubscribe before its subscription exists")
+	}
+	if !sub.IsValid() {
+		t.Fatal("testnats: cannot hold an unsubscribe on a subscription that is no longer valid")
+	}
+	if sub.Type() != natsgo.AsyncSubscription {
+		t.Fatalf("testnats: HoldJetStreamUnsubscribe needs an async JetStream subscription, got type %v", sub.Type())
+	}
+	mu := subscriptionLock(t, sub, "mu")
+	jsi := reflect.ValueOf(sub).Elem().FieldByName("jsi")
+	if !jsi.IsValid() || jsi.Kind() != reflect.Pointer {
+		t.Fatal("testnats: nats.go's Subscription holds no jsi pointer")
+	}
+	mu.Lock()
+	hasJSI := !jsi.IsNil()
+	mu.Unlock()
+	if !hasJSI {
+		t.Fatal("testnats: HoldJetStreamUnsubscribe needs a JetStream subscription")
+	}
+	return holdSubscriptionLock(t, sub, "unsubscribeMu")
+}
+
+// HoldSubscriptionLock holds the state lock because a core unsubscribe has no JetStream
+// completion mutex to wait on.
+func HoldSubscriptionLock(t testing.TB, sub *natsgo.Subscription) (release func()) {
+	t.Helper()
+	if sub == nil {
+		t.Fatal("testnats: cannot hold an unsubscribe before its subscription exists")
+	}
+	if !sub.IsValid() {
+		t.Fatal("testnats: cannot hold an unsubscribe on a subscription that is no longer valid")
+	}
+	return holdSubscriptionLock(t, sub, "mu")
+}
+
+func subscriptionLock(t testing.TB, sub *natsgo.Subscription, name string) *sync.Mutex {
+	t.Helper()
+	field := reflect.ValueOf(sub).Elem().FieldByName(name)
+	if !field.IsValid() || field.Type() != reflect.TypeFor[sync.Mutex]() {
+		t.Fatalf("testnats: nats.go's Subscription holds no %s sync.Mutex", name)
+	}
+	return (*sync.Mutex)(unsafe.Pointer(field.UnsafeAddr()))
+}
+
+func holdSubscriptionLock(t testing.TB, sub *natsgo.Subscription, name string) (release func()) {
+	t.Helper()
+	lock := subscriptionLock(t, sub, name)
+	testwait.Until(t, "nats.go to let its subscription's "+name+" go, so the fixture can hold its unsubscribe", func() (string, bool) {
+		if !lock.TryLock() {
+			return "held by nats.go", false
+		}
+		return "taken by the fixture", true
+	})
+	release = sync.OnceFunc(lock.Unlock)
+	t.Cleanup(release)
+	return release
+}
+
 // Answers runs each call at once, each on a goroutine of its own, and returns their answers in
 // order. Each answer is waited for through testwait, so a call that never answers fails the test
 // naming what and its place.

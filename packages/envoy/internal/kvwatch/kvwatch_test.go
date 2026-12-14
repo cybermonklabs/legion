@@ -314,13 +314,18 @@ func startedIn(creator uint64, fn string) []string {
 	})
 }
 
-// deliveryBlocked reports whether a delivery goroutine is parked on the watch's full updates
-// buffer. It returns the traces created by fn in creator, or by any function if fn is empty.
-func deliveryBlocked(creator uint64, fn string) ([]string, bool) {
-	traces := startedIn(creator, fn)
+// The full updates channel belongs to this watch; the blocked callback must also
+// belong to its subscribing goroutine, not merely share a private creator's name.
+func deliveryBlocked(watch subscribedWatch) ([]string, bool) {
+	traces := startedIn(watch.creator, "")
+	if cap(watch.updates) == 0 || len(watch.updates) != cap(watch.updates) {
+		return traces, false
+	}
 	for _, trace := range traces {
 		header, _, _ := strings.Cut(trace, "\n")
-		if strings.Contains(header, "[chan send") && strings.Contains(trace, "jetstream.(*kvs).WatchFiltered.func") {
+		if strings.Contains(header, "[chan send") &&
+			strings.Contains(trace, "jetstream.(*kvs).WatchFiltered.func") &&
+			strings.Contains(trace, ".(*Conn).waitForMsgs(") {
 			return traces, true
 		}
 	}
@@ -348,11 +353,23 @@ func reader(step watchStep, reading chan<- uint64) watchStep {
 	}
 }
 
-// subscribing records the goroutine that calls WatchAll, before it subscribes.
-func subscribing(ids chan<- uint64) watchStep {
+type subscribedWatch struct {
+	creator uint64
+	ctx     context.Context
+	tag     testnats.SubscriptionContextTag
+	updates <-chan jetstream.KeyValueEntry
+}
+
+func subscribing(watches chan<- subscribedWatch) watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		ids <- goroutinetest.ID()
-		return kv.WatchAll(ctx)
+		creator := goroutinetest.ID()
+		tagged, tag := testnats.TagSubscriptionContext(ctx)
+		watcher, err := kv.WatchAll(tagged)
+		if err != nil {
+			return nil, err
+		}
+		watches <- subscribedWatch{creator: creator, ctx: ctx, tag: tag, updates: watcher.Updates()}
+		return watcher, nil
 	}
 }
 

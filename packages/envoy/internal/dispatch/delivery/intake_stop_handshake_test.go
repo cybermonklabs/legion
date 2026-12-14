@@ -362,7 +362,7 @@ func (r *stopRow) reconnect(t *testing.T) {
 //   - an unsubscribe while a write holds the lock: the stop drained on a moving link and its drain
 //     did not end. The row ends the stop's context only once the drain wait's connection read is
 //     parked on nats.go's lock (awaitDrainReadParked), then moves the call clock past that read's wait
-//     and past the unsubscribe's only once the unsubscribe waits for the lock
+//     and past the unsubscribe's only once the unsubscribe waits for its own completion lock
 //     (passCallWaitOnceParked); the drain's deadline (drainWait) is an hour on the durable's clock,
 //     further than the row moves it, so it ends nothing;
 //   - a hand-back while a write holds the lock: the connected read before the first hand-back the
@@ -374,7 +374,7 @@ func (r *stopRow) reconnect(t *testing.T) {
 //     first waits, return while it is held. The row waits for the drain's connection read to park
 //     on nats.go's lock (awaitDrainReadParked), moving the durable's clock to its next read if needed,
 //     then moves the call clock past that read's wait for NATS and past the unsubscribe's once the
-//     unsubscribe waits for the lock (passCallWaitOnceParked); the drain's deadline (drainWait), an
+//     unsubscribe waits for its own completion lock (passCallWaitOnceParked); the drain's deadline (drainWait), an
 //     hour on, is never reached, so it ends nothing;
 //   - a given-up handler woken as the give-up is armed: as the second, with one stop, whose
 //     give-up runs at once under its ended context; the stop waits, once its give-up is armed
@@ -395,7 +395,7 @@ func (r *stopRow) reconnect(t *testing.T) {
 //     (bus.Client.ResendRefusedCore). Once
 //     the handler returns, the stop's wait for its drain reads the connection within callNATS, where
 //     the read waits for the client's lock, and the stop returns once the row moves the call clock
-//     past that read's wait and then, once the unsubscribe waits for nats.go's lock
+//     past that read's wait and then, once the unsubscribe waits for its own completion lock
 //     (passCallWaitOnceParked), the unsubscribe's, while the write still holds nats.go's lock.
 //     The row reads the goroutines it watches by their own ids (goroutineTrace, parkedCall), so no
 //     other test's goroutine reads as one of them.
@@ -546,13 +546,21 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		stopped, stopping := row.startTracedStop(t, ctx)
+		t.Cleanup(func() {
+			release()
+			joinStopCalls(t, stopped, stopping)
+		})
 		awaitDrainWait(t, row)
 		row.hold.HoldWriteLock(t, row.conn)
 		row.awaitDrainReadParked(t, stopping)
+		testnats.HoldJetStreamUnsubscribe(t, row.sub)
 		cancel()
 		passCallWait(t, row.callClock, callWait(t), "the drain wait's read of the connection")
 		passCallWaitOnceParked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", drainUnsubscribe...)
 		answersWhileWriteHeld(t, row.conn, "StopDelivering", returned(stopped))
+		if !row.sub.IsValid() {
+			t.Fatal("the subscription detached before StopDelivering returned: its unsubscribe was not held")
+		}
 	})
 
 	t.Run("a hand-back while a write holds the lock", func(t *testing.T) {
@@ -593,6 +601,14 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		row, release := startBufferedDrainRow(t)
 		defer release()
 		stopped, stopping := row.startTracedStop(t, context.Background())
+		var secondStopped <-chan struct{}
+		t.Cleanup(func() {
+			release()
+			joinStopCalls(t, stopped, stopping)
+			if secondStopped != nil {
+				testwait.Receive(t, "the concurrent stop to return after its holds were released", secondStopped)
+			}
+		})
 		awaitDrainWait(t, row)
 		delivery := row.delivery()
 		delivery.mu.Lock()
@@ -604,11 +620,15 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		row.hold.HoldWriteLock(t, row.conn)
 		// The second StopDelivering begins while the first still waits for its drain, which only the
 		// row's moves below let go on, and waits for the first on the stop's once.
-		second := row.stopUnder(context.Background())
+		secondStopped = row.startStop(context.Background())
 		row.awaitDrainReadParked(t, stopping)
+		testnats.HoldJetStreamUnsubscribe(t, row.sub)
 		passCallWait(t, row.callClock, callWait(t), "the drain wait's read of the connection")
 		passCallWaitOnceParked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", drainUnsubscribe...)
-		answersWhileWriteHeld(t, row.conn, "StopDelivering", returned(stopped), second)
+		answersWhileWriteHeld(t, row.conn, "StopDelivering", returned(stopped), returned(secondStopped))
+		if !row.sub.IsValid() {
+			t.Fatal("the subscription detached before StopDelivering returned: its unsubscribe was not held")
+		}
 	})
 
 	t.Run("a given-up handler woken as the give-up is armed", func(t *testing.T) {
@@ -743,6 +763,13 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		// disconnect's report, and waits for nats.go's lock at the reconnect's, which comes once a
 		// write holds that lock, so the drain goes on.
 		stopped, stopping := row.startTracedStop(t, context.Background())
+		t.Cleanup(func() {
+			finishHandler()
+			releaseKey()
+			letDisconnectGoOn()
+			letReconnectGoOn()
+			joinStopCalls(t, stopped, stopping)
+		})
 		delivery := row.delivery()
 		waitFor(t, func() bool {
 			delivery.mu.Lock()
@@ -800,6 +827,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		// which arms its wait on the call clock. A read that took the client's lock outside callNATS
 		// (bus.Client.ConnectionChanged) would park the stop's own goroutine on it, with no bound,
 		// until the write is let go.
+		testnats.HoldJetStreamUnsubscribe(t, row.sub)
 		finishHandler()
 		readAt := row.callClock.Now().Add(callWait(t))
 		testwait.Until(t, "the stop's wait for its drain to read the connection within callNATS, its wait armed on the clock of the intake's calls", func() (string, bool) {
@@ -819,6 +847,9 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		passCallWaitOnceParked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", drainUnsubscribe...)
 		testwait.Returns(t, "the stop to return once the call clock passed its drain wait's read and unsubscribe", func() { <-stopped })
 		testnats.RequireLockHeld(t, row.conn)
+		if !row.sub.IsValid() {
+			t.Fatal("the subscription detached before StopDelivering returned: its unsubscribe was not held")
+		}
 	})
 }
 
@@ -1034,6 +1065,23 @@ func goroutineTrace(id uint64) string {
 		}
 	}
 	return ""
+}
+
+// A bounded stop leaves its NATS calls running, so its return alone cannot join the work the
+// row held. Cleanup releases the holds first, then waits for that stop's own calls too.
+func joinStopCalls(t *testing.T, stopped <-chan struct{}, stopping uint64) {
+	t.Helper()
+	testwait.Receive(t, "the stop to return after its holds were released", stopped)
+	createdBy := fmt.Sprintf("\ncreated by github.com/sjawhar/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", stopping)
+	testwait.Until(t, "every NATS call started by the stop to return after its holds were released", func() ([]string, bool) {
+		var running []string
+		for _, trace := range goroutinetest.Traces() {
+			if strings.Contains(trace, createdBy) {
+				running = append(running, trace)
+			}
+		}
+		return running, len(running) == 0
+	})
 }
 
 // parkedOnALock reports whether trace, a goroutine's (goroutineTrace), is parked waiting for a

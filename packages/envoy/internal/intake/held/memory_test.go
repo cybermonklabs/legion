@@ -171,17 +171,66 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			t.Fatalf("materialized delta scaled by %d, want %d (2 * RefreshReadsPerRoute * delta)", got, want)
 		}
 	})
-	t.Run("the timer's layout charges the client maps a scan's reads grow", func(t *testing.T) {
-		terms := map[string]uint64{}
-		for _, term := range DeriveIndexMemory(nil, [2]int{}, true).Terms {
+	t.Run("the timer's layout reserves active and rebase client-map backing outside retained terms", func(t *testing.T) {
+		layout := DeriveIndexMemory(nil, [2]int{}, true)
+		terms, reserves := map[string]uint64{}, map[string]uint64{}
+		var termSum, reserveSum uint64
+		for _, term := range layout.Terms {
 			terms[term.Name] = term.Bytes
+			termSum += term.Bytes
 		}
-		for name, want := range map[string]uint64{
-			"client response map retained at bounded refresh/page/control concurrency": responseMapBytes(2*RefreshReadsPerRoute + 4),
-			"client subscription map retained at bounded refresh concurrency":          subscriptionMapBytes(2*RefreshReadsPerRoute + 4),
+		for _, term := range layout.Reserves {
+			reserves[term.Name] = term.Bytes
+			reserveSum += term.Bytes
+		}
+		if got := layout.Retained(); got != termSum {
+			t.Errorf("Retained() = %d B, want sum of Terms %d B", got, termSum)
+		}
+		if got := layout.UpperBound(); got != termSum+reserveSum {
+			t.Errorf("UpperBound() = %d B, want Retained (%d) + Reserves (%d) = %d B", got, termSum, reserveSum, termSum+reserveSum)
+		}
+		if got, want := IndexMemoryUpperBound(0), layout.UpperBound(); got != want {
+			t.Errorf("IndexMemoryUpperBound(0) = %d B, want UpperBound() %d B", got, want)
+		}
+		if bytes, ok := terms["extra key lookup, snapshots, dead state and journals"]; !ok || bytes != 0 {
+			t.Errorf("omission control term present=%t bytes=%d, want present with 0 B", ok, bytes)
+		}
+		const concurrency = 2*RefreshReadsPerRoute + 4
+		respName := "client response map active and rebase backing at bounded refresh/page/control concurrency"
+		subName := "client subscription map active and rebase backing at bounded refresh concurrency"
+		for _, term := range layout.Terms {
+			if strings.HasPrefix(term.Name, "client response map") || strings.HasPrefix(term.Name, "client subscription map") {
+				t.Errorf("client map term %q (%d B) must be a reserve, not a retained term", term.Name, term.Bytes)
+			}
+		}
+		for _, row := range []struct {
+			name       string
+			groupBytes uint64
+			want       uint64
+			want64     uint64
+		}{
+			{name: respName, groupBytes: uint64(unsafe.Sizeof(respMapGroupLayout{})), want: responseMapBytes(concurrency), want64: 5424},
+			{name: subName, groupBytes: uint64(unsafe.Sizeof(subscriptionMapGroupLayout{})), want: subscriptionMapBytes(concurrency), want64: 3632},
 		} {
-			if got := terms[name]; got != want || got == 0 {
-				t.Errorf("%s = %d B, want %d B", name, got, want)
+			got := reserves[row.name]
+			if got != row.want || got == 0 {
+				t.Errorf("reserve %q = %d B, want %d B", row.name, got, row.want)
+			}
+			if _, inTerms := terms[row.name]; inTerms {
+				t.Errorf("reserve %q also appeared in Terms", row.name)
+			}
+			// Active single-table ceiling (2*groups) plus simultaneous rebase fresh map (groups).
+			groups := uint64(1)
+			for groups*7 < concurrency {
+				groups *= 2
+			}
+			single := swissMapTableBytes(2*groups, row.groupBytes)
+			fresh := swissMapTableBytes(groups, row.groupBytes)
+			if got != single+fresh || got <= single {
+				t.Errorf("reserve %q = %d B, want single (%d B) + rebase fresh (%d B) = %d B", row.name, got, single, fresh, single+fresh)
+			}
+			if unsafe.Sizeof(uintptr(0)) == 8 && got != row.want64 {
+				t.Errorf("64-bit reserve %q = %d B, want hand-derived %d B", row.name, got, row.want64)
 			}
 		}
 	})

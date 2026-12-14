@@ -23,9 +23,10 @@ type MemoryTerm struct {
 	Bytes uint64
 }
 
-// Calibration measures a running timer without an admission function or due
-// records, so attempt-only allocations are reserves rather than retained terms.
-// Every one-sided bound includes those reserves.
+// Calibration measures a running timer without an admission function, due
+// records or in-flight requests, so attempt-only and active-concurrency
+// allocations are reserves rather than retained terms. Every one-sided bound
+// includes those reserves.
 type IndexMemoryLayout struct {
 	Terms    []MemoryTerm
 	Reserves []MemoryTerm
@@ -341,19 +342,24 @@ func DeriveIndexMemory(capacities *IndexCapacities, heaps [2]int, includeTimer b
 		l.Terms = append(l.Terms,
 			MemoryTerm{Name: "configured route pools, channel buffers, closures, contexts and timers (fixed upper bound)", Bytes: pools},
 			MemoryTerm{Name: "live configured pool/root/lease select waiters", Bytes: live * waiter},
-			MemoryTerm{Name: "runtime per-P sudog caches (128 entries per actual P)", Bytes: uint64(runtime.GOMAXPROCS(0)) * 128 * waiter},
-			MemoryTerm{Name: "client response map retained at bounded refresh/page/control concurrency", Bytes: responseMapBytes(2*RefreshReadsPerRoute + 4)},
-			MemoryTerm{Name: "client subscription map retained at bounded refresh concurrency", Bytes: subscriptionMapBytes(2*RefreshReadsPerRoute + 4)})
+			MemoryTerm{Name: "runtime per-P sudog caches (128 entries per actual P)", Bytes: uint64(runtime.GOMAXPROCS(0)) * 128 * waiter})
 		// With an admission function, each route registers at most eight
 		// claims, each with a Ticket, ready channel and release method; each
 		// held gate keeps a bounded waiter heap, and the dispatcher also waits
-		// on readiness. Incoming gates remain a processor-stage term.
+		// on readiness. Incoming gates remain a processor-stage term. The client
+		// response and subscription registries are reserves because the pinned
+		// nats.go fork releases empty maps and rebases after churn, leaving no
+		// historical growth above the warmed calibration baseline once requests
+		// join and flush, while active concurrency owns both backing maps
+		// during registryRebase.
 		l.Reserves = []MemoryTerm{
 			{Name: "worker attempt contexts and timers", Bytes: attempts * contextBytes},
 			{Name: "registered admission tickets, ready channels, release methods, waiter heaps and held gates", Bytes: 2 * (ConcurrentTriesPerRoute*(allocationRound(uint64(unsafe.Sizeof(admission.Ticket{})), true)+header+method) +
 				allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(uintptr(0))), true) +
 				allocationRound(uint64(unsafe.Sizeof(admission.Gate{})), true))},
 			{Name: "dispatcher admission-readiness select waiters", Bytes: 2 * waiter},
+			{Name: "client response map active and rebase backing at bounded refresh/page/control concurrency", Bytes: responseMapBytes(2*RefreshReadsPerRoute + 4)},
+			{Name: "client subscription map active and rebase backing at bounded refresh concurrency", Bytes: subscriptionMapBytes(2*RefreshReadsPerRoute + 4)},
 		}
 	}
 	return l
@@ -525,44 +531,46 @@ func refreshRouteTermsAt(reads, encoded, materialized uint64) []MemoryTerm {
 	}
 }
 
-// responseMapBytes charges nats.Conn's respMap (map[string]chan *nats.Msg,
-// nats.go@v1.55.0 initNewResp), which lives as long as the connection. Each
-// request adds one entry; its reply, timeout or cancellation deletes it
-// (respHandler, newRequest, requestWithContext), but a request whose publish
-// fails keeps its entry until the connection closes or is forced to reconnect
-// (createNewRequestAndSend).
+// responseMapBytes charges nats.Conn's respMap (map[string]chan *nats.Msg)
+// under the pinned nats.go fork's registryInsert/registryRemove/registryRebase
+// lifecycle (request_ownership.go). Each request inserts in
+// createNewRequestAndSendContext and removes on reply (respHandler), failed
+// publish, timeout or cancellation (cancelResponse); when empty,
+// registryRebase sets respMap to nil.
 func responseMapBytes(reads uint64) uint64 {
-	return retainedMapBytes(reads, uint64(unsafe.Sizeof(respMapGroupLayout{})))
+	return registryMapBytes(reads, uint64(unsafe.Sizeof(respMapGroupLayout{})))
 }
 
-// subscriptionMapBytes charges nats.Conn's subs (map[int64]*nats.Subscription,
-// nats.go@v1.55.0 subscribeLocked and removeSub), which lives as long as the
-// connection: each confirmed request a refresh read sends subscribes an inbox
-// of its own and unsubscribes it once its wait ends.
+// subscriptionMapBytes charges nats.Conn's subs (map[int64]*nats.Subscription)
+// under the pinned nats.go fork's registryInsert/registryRemove/registryRebase
+// lifecycle (subscribeLockedContext, detachSubscription, removeSub). Each
+// confirmed refresh read subscribes an inbox and detaches it once its wait
+// ends; after churn, registryRebase shrinks subs back to live entries (only
+// the warmed connection's respMux at rest in calibration).
 func subscriptionMapBytes(subscriptions uint64) uint64 {
-	return retainedMapBytes(subscriptions, uint64(unsafe.Sizeof(subscriptionMapGroupLayout{})))
+	return registryMapBytes(subscriptions, uint64(unsafe.Sizeof(subscriptionMapGroupLayout{})))
 }
 
-// retainedMapBytes is the most a connection's map that has held entries at once
-// retains, in groups of groupBytes. On Go 1.27 (internal/runtime/maps), a map
-// that has held nine entries and has at most 1024 slots is its header, one
-// table, a one-entry directory and one group array that newGroups allocates
-// whole, each rounded as its own allocation. Growth replaces the table and its
-// array, and nothing shrinks them. groups holds entries at the 7/8 load; twice
-// that is charged because deletes from full groups leave tombstones. A table
-// doubles once its growthLeft is spent and pruneTombstones cannot clear a
-// tenth of its slots, which depends on the tombstones that live keys' probe
-// paths cross. So twice is an allowance, not a ceiling the runtime source
-// proves over a long insert/delete history.
-func retainedMapBytes(entries, groupBytes uint64) uint64 {
+// registryMapBytes is the peak live backing of a single-table Go 1.27 SwissMap
+// (at most 1024 slots, entries <= 448) under registryRebase, in groups of
+// groupBytes. Maintaining inserts-len <= len caps used+tombstones at
+// 2*entries-1 < 7*(2*groups), so one map never grows past 2*groups groups
+// (internal/runtime/maps/table.go). Rebuilding in registryRebase temporarily
+// owns both the outgoing map (at most 2*groups) and fresh := make(map, len)
+// (at most groups), which strictly dominates Go runtime table.grow overlap.
+func registryMapBytes(entries, groupBytes uint64) uint64 {
 	groups := uint64(1)
 	for groups*7 < entries {
 		groups *= 2
 	}
+	return swissMapTableBytes(2*groups, groupBytes) + swissMapTableBytes(groups, groupBytes)
+}
+
+func swissMapTableBytes(groups, groupBytes uint64) uint64 {
 	return allocationRound(uint64(unsafe.Sizeof(swissMapHeaderLayout{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(swissTableLayout{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(uintptr(0))), true) +
-		allocationRound(2*groups*groupBytes, true)
+		allocationRound(groups*groupBytes, true)
 }
 
 // StoredKeyPageMemoryBound is the conservative heap allowance for one

@@ -212,12 +212,13 @@ func (c *observeDoneCtx) Done() <-chan struct{} {
 
 // natsGoModule, natsGoVersion and natsFirstHeartbeatCheck name the nats.go dependency version and
 // when nats.go first checks an ordered consumer's idle heartbeats after its create: two 5 s
-// heartbeat intervals (nats.go v1.55.0 js.go, orderedHeartbeatsInterval and hbcThresh). A check
+// heartbeat intervals (github.com/cybermonklabs/nats.go v1.55.1-0.20261214091242-a23cb3582b38
+// js.go, orderedHeartbeatsInterval and hbcThresh). A check
 // that heard nothing makes the consumer again from the record after the last one delivered, which
 // is the stream's first sequence for a read that delivered none.
 const (
 	natsGoModule            = "github.com/nats-io/nats.go"
-	natsGoVersion           = "v1.55.0"
+	natsGoVersion           = "github.com/cybermonklabs/nats.go v1.55.1-0.20261214091242-a23cb3582b38"
 	natsFirstHeartbeatCheck = 10 * time.Second
 )
 

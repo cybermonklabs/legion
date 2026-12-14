@@ -11,23 +11,17 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// endsUnderItsRead is a caller's context, with no deadline, that ends while the leader read it
-// bounds waits for that end, in the order in which the read's error wins: the read's own wait,
-// woken by the end, has put its error in bus.BoundedOn's answer channel before the caller's wait
-// sees the end. The caller's goroutine alone calls Done; the read waits on end itself. Done, which
-// bus.BoundedOn calls before the call starts and the wait's select calls each time it is entered,
-// first waits until every other goroutine of the test's bubble is durably blocked or has exited
-// (synctest.Wait). Once the read waits (reading), that call ends the context, before it returns the
-// channel the select waits on, and waits again until the read has returned its error and its
-// goroutine has put it in the answer channel. The select then finds the answer and the end both
-// ready, and either of its cases answers the read's error (bus.boundedBeside reads a ready answer
-// when ctx ends). forced reports that the read had returned by then.
+// Both the caller's end and the read's answer must be ready before boundedBeside selects,
+// otherwise this row cannot test which error wins. Context propagation also calls Done,
+// but only the constructing goroutine may advance this ordering with synctest.Wait.
 type endsUnderItsRead struct {
 	context.Context
 
+	owner    uint64
 	end      chan struct{}
 	ended    atomic.Bool
 	reading  atomic.Bool
@@ -36,11 +30,11 @@ type endsUnderItsRead struct {
 }
 
 func newEndsUnderItsRead() *endsUnderItsRead {
-	return &endsUnderItsRead{Context: context.Background(), end: make(chan struct{})}
+	return &endsUnderItsRead{Context: context.Background(), owner: goroutinetest.ID(), end: make(chan struct{})}
 }
 
 func (c *endsUnderItsRead) Done() <-chan struct{} {
-	if c.ended.Load() {
+	if goroutinetest.ID() != c.owner || c.ended.Load() {
 		return c.end
 	}
 	synctest.Wait()

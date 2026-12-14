@@ -57,19 +57,19 @@ func TestASubscriptionEndingMidScanNeverPanics(t *testing.T) {
 					<-released
 				})
 			}}
-			creator, consuming := make(chan uint64, 1), make(chan uint64, 1)
+			subscriptions, consuming := make(chan subscribedWatch, 1), make(chan uint64, 1)
 			timers := &pending{}
 			logger, logged := jsonLogger(t)
-			w := kvwatch.New("test cache", scripted(kv, reader(subscribing(creator), consuming)).handle(), into,
+			w := kvwatch.New("test cache", scripted(kv, reader(subscribing(subscriptions), consuming)).handle(), into,
 				kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithLogger(logger))
 			t.Cleanup(w.Stop)
 			t.Cleanup(release)
 			w.Start()
-			createdBy := testwait.Receive(t, "the watch to subscribe", creator)
+			subscription := testwait.Receive(t, "the watch to subscribe", subscriptions)
 			consumeID := testwait.Receive(t, "the watch to start consuming", consuming)
 			testwait.Receive(t, "the scan's first record to reach the cache", held)
 			testwait.Until(t, "this subscription's delivery to park on its full updates buffer", func() ([]string, bool) {
-				return deliveryBlocked(createdBy, "github.com/nats-io/nats%2ego.(*Conn).subscribeLocked")
+				return deliveryBlocked(subscription)
 			})
 			bustest.Close(t, client)
 

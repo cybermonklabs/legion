@@ -182,8 +182,8 @@ func natscredGoroutines() natscredDump {
 // parked reports whether a goroutine in state waits on an event no running code is about to
 // bring: a select, a channel's receive or send, a sleep, a condition or a wait group, whatever
 // timer it waits with. A goroutine waiting on a lock (sync.Mutex, sync.RWMutex, semacquire) is not
-// parked, since the lock's holder lets it go: a correct keeper takes its connection's lock on its
-// way out (RemoveStatusListener), which nats.go's own goroutines also take. Neither is one running,
+// parked, since the lock's holder lets it go: a correct keeper takes the connection's status
+// registry lock on its way out (RemoveStatusListener). Neither is one running,
 // runnable, preempted, in a system call or in IO wait, which the kernel ends.
 func parked(state string) bool {
 	switch state {
