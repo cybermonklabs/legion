@@ -285,17 +285,20 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 
 // A parked wake runs at the turn its claim's view names, however far the clock moved between the
 // decision's read of it and the arm of the timer of the turn its place waits for (Clock.At). Here
-// the pacer's arm moves the clock a second, as the test goroutine of internal/daemon's
+// that arm moves the clock a second, as the test goroutine of internal/daemon's
 // TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst moved the wave clock inside
 // another goroutine's park, which failed it with "timed out waiting for the launch of … at its
-// turn" (awaitLaunchAtItsTurn).
+// turn" (awaitLaunchAtItsTurn). The arm of the place's bound (boundPlace) moves nothing.
 func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) {
 	const moved = time.Second
-	var h *harness
+	var (
+		h    *harness
+		turn time.Time
+	)
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
 		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
-			if at.After(clock.Now()) {
+			if at.Equal(turn) {
 				h.clock.Advance(moved)
 			}
 			clock.At(at, f)
@@ -303,16 +306,17 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	})
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	start := h.clock.Now()
+	turn = start.Add(wakeInterval + wakePart)
 
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 
 	held := second.View().WakeWaiting
-	if want := start.Add(wakeInterval + wakePart); held == nil || !held.At.Equal(want) {
-		t.Fatalf("the waiting claim names wake %+v, want its turn at %s, one interval and a part after the first", held, want)
+	if held == nil || !held.At.Equal(turn) {
+		t.Fatalf("the waiting claim names wake %+v, want its turn at %s, one interval and a part after the first", held, turn)
 	}
 	if now := h.clock.Now(); !now.Equal(start.Add(moved)) {
-		t.Fatalf("the clock reads %s after the park, want %s: the pacer's arm moved it %s", now, start.Add(moved), moved)
+		t.Fatalf("the clock reads %s after the park, want %s: the arm of the turn's timer moved it %s", now, start.Add(moved), moved)
 	}
 	h.clock.Advance(held.At.Sub(h.clock.Now()) - time.Nanosecond)
 	second.Wait()

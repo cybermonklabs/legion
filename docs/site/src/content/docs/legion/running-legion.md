@@ -1267,8 +1267,7 @@ What each part is for:
   logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
-  priority gives no wake a preference.
+  out in one turn, so the queues change the order of a wave and never its rate.
 
   When the controller or operator stops a waiting launch, its machine keeps the queue
   and join sequence. It keeps the original join time and turn. A retry or fresh session
@@ -1287,10 +1286,12 @@ What each part is for:
   interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
   and `turnsWaited` count from the original join.
 
-  Each queue is ordered by the rank admission reads of the wake's issue: the priority Dispatch
-  resolves it to, P0 first and none after P3, then its board rank, or the board rank alone under
-  `board_rank_alone`. Wakes of one rank keep their join order. The share between the queues reads
-  no rank.
+  Each queue is ordered by the priority band of the wake's issue, the priority Dispatch
+  resolves for it, P0 first and none after P3, or one band under `board_rank_alone`, then by the
+  issue's own board rank. Dispatch ranks only issues that wait for a slot, so a running issue takes
+  no band it would inherit from an issue it blocks, and no delivery rank. Wakes of one rank keep
+  their join order. The share between the queues reads no rank, so the first queue keeps the bound
+  above whatever ranks wait in the second.
 
   A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the
   rate, and the daemon logs `supervise: an owed start waited past its bound in the wake pacing; it

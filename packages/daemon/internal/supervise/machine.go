@@ -1419,18 +1419,22 @@ type Deps struct {
 	// and read as no phase worker, so the start waits in the order of claim.Roles. nil is a daemon
 	// with no workflow, where no role is the phase worker.
 	PhaseRole func(ctx context.Context, issue string) (claim.Role, error)
-	// OwesWork says whether c owes work: its step is open and wants this agent, or it holds a task
-	// its agent has not confirmed (internal/daemon's workflowRuntime.owesWork, from the issue's
-	// record, which this package cannot read). It is asked once a process ended through no fault
-	// of its own with its pod (displaced, endedFromOutside), after the take-back of the task its
-	// turn was in, bounded by Timeouts.RPC: a claim that owes work is relaunched, and one that owes
-	// nothing is let go with its session kept (relaunchIfOwed). An error is no answer, and the claim
-	// is relaunched. nil is a daemon with no workflow, whose every claim owes work.
+	// OwesWork says whether c owes work: it is the project controller's, its step is open and wants
+	// this agent, a wait it declared there included, it is the architect of an issue in the workflow
+	// whose tree runs, or it holds a task its agent has not confirmed (internal/daemon's
+	// workflowRuntime.owesWork, from the issue's record, which this package cannot read). It is
+	// asked once a process ended through no fault of its own with its pod (displaced,
+	// endedFromOutside), after the take-back of the task its turn was in, and at the boot's replay
+	// of an end from outside the pod (relaunchRecordedDeath), bounded by Timeouts.RPC: a claim that
+	// owes work is relaunched, and one that owes nothing is let go with its session kept
+	// (letGoOwingNothing). An error is no answer, and the claim is relaunched. nil is a daemon with
+	// no workflow, whose every claim owes work.
 	OwesWork func(ctx context.Context, c Claim) (bool, error)
-	// IssueRank is the rank admission reads of issue (wakepace.Rank, internal/daemon's
-	// workflowRuntime.issueRank), which orders a paced launch's place in its queue: read at each
-	// join (placeFor), bounded by Timeouts.RPC. An error is logged and the place is unranked, after
-	// every ranked place. nil ranks no place, so the pacing keeps the order of its joins.
+	// IssueRank is the rank of issue, its priority band and then its board rank
+	// (wakepace.Rank, internal/daemon's workflowRuntime.issueRank), which orders a paced launch's
+	// place in its queue: read at each join (placeFor), bounded by Timeouts.RPC. An error is logged
+	// and the place is unranked, after every ranked place. nil ranks no place, so the pacing keeps
+	// the order of its joins.
 	IssueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
 	// Secrets is the secrets broker's enrollment routes for the runtime's pods. nil
 	// deploys with no broker: no identity is kept, and nothing is enrolled or revoked.
@@ -5969,7 +5973,9 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // an end is relaunched as that end relaunched it, through launch itself (launchAfter), which
 // charges no launch failure and waits no backoff, passing endFromOutside as the let-go's cause;
 // no death raised it, so its wake is not marked as a death's relaunch (relaunchDeath,
-// wake.deathRelaunch).
+// wake.deathRelaunch). As that end's report does, it first asks whether the claim owes work, and
+// lets a claim that owes nothing go (letGoOwingNothing), whose step may have closed while no daemon
+// ran.
 // The let-go records nothing over the decided end (recordEnd), so what the next process is told
 // is the record the decision left of this launch, which an end from outside the pod always
 // leaves (markFromOutside): this end's own, a displacement's that markFromOutside typed, or an
@@ -6020,10 +6026,14 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 			"launchWaiting", m.launchMet(), "heldSuspension", m.held != nil)
 		return nil
 	}
-	relaunching()
 	if outside {
+		if let, err := m.letGoOwingNothing(ctx); let {
+			return err
+		}
+		relaunching()
 		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
 	}
+	relaunching()
 	return m.relaunchDeath(func() error {
 		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)
 	})

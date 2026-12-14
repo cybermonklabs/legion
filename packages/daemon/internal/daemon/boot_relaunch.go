@@ -87,9 +87,11 @@ func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
 // were the rest of that queue: each still standing over its dead process (recordedDeath) is placed
 // in the queue its claim's class names (supervise.WakeQueue, dispatch://INFRA-5682 R2), a charged
 // death in the first, ahead of the restart's backlog, and an end from outside the pod, which
-// charges no death, in the second, among that backlog in the order its work was owed. Its relaunch
-// is posted with its place as the death's replay (supervise.RecordedDeath.Place). The boot passes
-// them to its first pass alone; none is ever refused, so none is retried.
+// charges no death, in the second, among that backlog in the rank of its issue and, within one
+// rank, in the order its work was owed. Its relaunch is posted with its place as the death's replay
+// (supervise.RecordedDeath.Place); the replay of an end from outside the pod lets go a claim that
+// owes no work (supervise's letGoOwingNothing). The boot passes them to its first pass alone; none
+// is ever refused, so none is retried.
 func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.Token]*wakepace.Place, deaths ...claim.Token) map[claim.Token]*wakepace.Place {
 	launches := make([]*bootRelaunch, 0, len(waiting)+len(deaths))
 	for token, place := range waiting {
@@ -224,8 +226,8 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 // in the wake pacing's queue its claim's class names (supervise.WakeQueue): the first queue for a
 // recorded charged death (dispatch://INFRA-5682 R2), for a claim whose message mark stands (R1)
 // and for a merger whose mark of the owner's sign-off stands, the second for every other, a
-// recorded end from outside the pod among them. Each queue is handed out in the rank admission
-// reads of its claims' issues (supervise.Deps.IssueRank, wakepace.Rank) and, within one rank, in
+// recorded end from outside the pod among them. Each queue is handed out in the rank of its claims'
+// issues (supervise.Deps.IssueRank, wakepace.Rank) and, within one rank, in
 // the order their work was owed (owedSince, compareOwed): the claim of the highest rank owed
 // longest takes the earliest place, and every place joined is joined at its claim's rank. The
 // first queue is placed before the second, and every place is joined (wakepace.Pacer.Join) in the
@@ -319,7 +321,7 @@ func (s *supervision) placeRelaunches(ctx context.Context, launches []*bootRelau
 	}
 }
 
-// issueRank is the rank admission reads of issue (supervise.Deps.IssueRank), read under the RPC
+// issueRank is the rank of issue (supervise.Deps.IssueRank), read under the RPC
 // timeout, for a place the pass joins or hands out. A read that fails is logged and answers the
 // zero Rank, which waits after every ranked place, as the machine's own read answers it.
 func (s *supervision) issueRank(ctx context.Context, issue string) wakepace.Rank {
