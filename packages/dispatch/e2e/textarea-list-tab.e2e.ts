@@ -773,8 +773,9 @@ test("S11: Answer stores an answer that is an indented list as written, its item
 });
 
 // SLOW(>=2s): Seeds the writing world, edits a comment in the spec's margin, and reads its body
-// and its blocks back.
-test("S12: Save stores indented code put before a comment's words as written, and the words keep their block id", async ({
+// and its blocks back. The edit also changes the words, so their block keeps its id only through
+// the id Save carries: a save that carries none has the server match each block by its text.
+test("S12: Save stores indented code put before a comment's words as written, and the words keep their block id through an edit of them", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -790,14 +791,17 @@ test("S12: Save stores indented code put before a comment's words as written, an
   await expect(field).toHaveValue(words);
   await field.press("Control+Home");
   await pasteAtCaret(field, `${CODE}\n`);
-  const edited = `${CODE}\n${words}`;
+  await field.press("Control+End");
+  await page.keyboard.type(" Then more.");
+  const changed = `${words} Then more.`;
+  const edited = `${CODE}\n${changed}`;
   await expect(field).toHaveValue(edited);
   const saved = answerTo(page, "PUT", commentBodyPath(world.anchored));
   await save.click();
   expect((await saved).ok()).toBe(true);
   expect((await getComment(world.anchored, TREES)).comment.body).toBe(edited);
   await expect
-    .poll(async () => (await blocks()).find((block) => block.text === words)?.id, {
+    .poll(async () => (await blocks()).find((block) => block.text === changed)?.id, {
       message: "the id of the block that holds the comment's words",
     })
     .toBe(kept?.id);
