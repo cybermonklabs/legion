@@ -16,7 +16,10 @@ func elRouteRecordID(kind, size, i int) string {
 	return fmt.Sprintf("%08x-%04x-4000-8000-%012x", size, kind, i)
 }
 
-func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID, messageID, projectDocID string, n, repeats int) error {
+// routeWrites measures each write of production's busiest hour on doc's issue. text is the
+// generated document an upload, a project document and a file round trip send whole, and
+// childSpec the longest of it a new issue's JSON body carries.
+func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, childSpec, commentID, messageID, projectDocID string, n, repeats int) error {
 	issuePath := "/api/v1/issues/" + doc.Issue
 	actor := sessionActor(elRouteSession)
 	daemon := sessionActor("legion-daemon:" + r.project)
@@ -117,7 +120,7 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID
 			return map[string]any{"pinned": i%2 == 0}
 		})},
 		{"POST /api/v1/issues", "generated spec", post(http.MethodPost, "/api/v1/issues", "", func(i int) any {
-			return map[string]any{"project": r.project, "title": fmt.Sprintf("Engine limits %s child %d", doc.Name, i), "spec": text, "force": true, "actor": actor}
+			return map[string]any{"project": r.project, "title": fmt.Sprintf("Engine limits %s child %d", doc.Name, i), "spec": childSpec, "force": true, "actor": actor}
 		})},
 		{"POST /api/v1/me/inbox/dismiss", "through now", post(http.MethodPost, "/api/v1/me/inbox/dismiss", "person-0", func(int) any {
 			return map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano)}
@@ -190,8 +193,9 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID
 			return map[string]any{"actor": actor, "attempt": 1, "body": elCommentBody(doc.Issue, i)}
 		})},
 	}
+	cut := map[string]int{"POST /api/v1/issues": len(childSpec)}
 	for _, route := range routes {
-		r.routeCost(ctx, doc, route, n, repeats)
+		r.routeCost(ctx, elRouteDoc(doc, route.route, cut), route, n, repeats)
 	}
 	return nil
 }

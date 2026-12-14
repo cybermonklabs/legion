@@ -9,6 +9,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -195,6 +196,9 @@ type liveWrite struct {
 	lostVerdict bool
 	done        chan struct{}
 	finished    bool
+	// gateTrace is the writer slot's holding as an execution trace records it, taken with the
+	// slot (openLiveWrite) and released with it (finishLiveWrite).
+	gateTrace mdengine.GateHold
 }
 
 // forkReadMark is what a warm fork read found of the room it copied (forkPoint): the room instance
@@ -326,6 +330,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 		}
 		if state.liveWriter == nil {
 			state.liveWriter = write
+			write.gateTrace = mdengine.TakeGate(mdengine.WriterGate, artifactID)
 			state.roomGeneration = s.nextRoomGeneration()
 			// A writer takes up a room a late departure's settlement loaded: the room stays once
 			// that settlement has ended (retireSettlementRoom). A load of that room that has not
@@ -1130,6 +1135,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.readTree = nil
 	state := write.state
 	state.mu.Lock()
+	write.gateTrace.Release()
 	state.liveWriter = nil
 	if state.settleDeferred {
 		state.settleDeferred = false

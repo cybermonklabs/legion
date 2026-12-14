@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"runtime/trace"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,7 @@ func (e *Engine) installLocked(schema []byte) error {
 // Read reads markdown into a ProseMirror document. A strict read the reader refuses answers a
 // *Refusal.
 func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, syntax bool) (ReadResult, error) {
+	defer trace.StartRegion(ctx, callRead).End()
 	// Each offset counts the bytes of the text the engine reads, which JSON can carry only as
 	// UTF-8.
 	if !utf8.ValidString(markdown) {
@@ -198,6 +200,7 @@ func (e *Engine) WriteWithCodeFence(ctx context.Context, doc json.RawMessage, wi
 }
 
 func (e *Engine) write(ctx context.Context, r writeRequest) (WriteResult, error) {
+	defer trace.StartRegion(ctx, callWrite).End()
 	request, err := r.marshal()
 	if err != nil {
 		return WriteResult{}, err
@@ -221,6 +224,7 @@ func (e *Engine) write(ctx context.Context, r writeRequest) (WriteResult, error)
 // value quoted and escaped by the serializer's directive handler, with no attribute added or left
 // out.
 func (e *Engine) WriteAttributes(ctx context.Context, name string, attributes []WrittenAttribute) (string, error) {
+	defer trace.StartRegion(ctx, callWriteAttributes).End()
 	request, err := encodeRequest(writeAttributesRequest{Op: "writeAttributes", Name: name, Attributes: attributes})
 	if err != nil {
 		return "", err
@@ -240,6 +244,7 @@ func (e *Engine) WriteAttributes(ctx context.Context, name string, attributes []
 }
 
 func (e *Engine) WithoutHTMLComments(ctx context.Context, value string) (HTMLCommentResult, error) {
+	defer trace.StartRegion(ctx, callWithoutHTMLComments).End()
 	if !utf8.ValidString(value) {
 		return HTMLCommentResult{}, errors.New("mdengine: the HTML value is not valid UTF-8")
 	}
@@ -265,6 +270,7 @@ func (e *Engine) WithoutHTMLComments(ctx context.Context, value string) (HTMLCom
 }
 
 func (e *Engine) TableCodePipes(ctx context.Context, doc json.RawMessage) ([]TableCodePipeFact, error) {
+	defer trace.StartRegion(ctx, callTableCodePipes).End()
 	r := writeRequest{Op: "tableCodePipes", Doc: doc}
 	request, err := r.marshal()
 	if err != nil {
