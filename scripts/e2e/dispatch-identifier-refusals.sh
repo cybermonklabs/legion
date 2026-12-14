@@ -20,7 +20,9 @@
 #     [ISSUER_BIN=<dev-oidc-issuer>] \
 #     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
-#     [IDENTIFIER_REFUSALS_SHARD=<proof shard; needs IDENTIFIER_REFUSALS_EVIDENCE_DIR>] \
+#     [IDENTIFIER_REFUSALS_SHARD=<proof shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> \
+#       RECOVERY_IMAGE=<repository>@sha256:<64 hex> RECOVERY_INDEX_DIGEST=sha256:<64 hex> \
+#       EXPECTED_TESTED_MAIN=<40-hex, complete mode>] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
 #     [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
 #     [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
@@ -38,11 +40,15 @@
 #   - IDENTIFIER_REFUSALS_SHARD=<shard>: in any mode above, the proof run of one shard of the fixed
 #     list identifier_shards (TestIdentifierRefusalsLive runs only the units the shard holds and
 #     writes its record to the evidence directory). One process cannot run every case inside a build
-#     Job's limit, so the proof is every shard at one head and input set, then the union.
+#     Job's limit, so the proof is every shard at one head, tested main and input set, then the
+#     union. A shard needs the evidence directory and the recovery image R (RECOVERY_IMAGE and
+#     RECOVERY_INDEX_DIGEST, which the manifest records), and in complete mode EXPECTED_TESTED_MAIN.
+#   - EXPECTED_TESTED_MAIN=<40-hex>: complete mode only; fails before any build unless the tested
+#     main (BASE_COMMIT, or the first parent of a --pr-base merge) is that commit.
 #   - IDENTIFIER_REFUSALS_UNION=<dir>: builds nothing; TestIdentifierRefusalsShardUnion checks the
 #     shard records under <dir> (and inside each *.tar.gz there): one passed record per shard, one
-#     head, tested main and input set, and every unit inventory/every-entry-ran requires run in
-#     exactly one shard.
+#     head, tested main and input set, every manifest field equal but what each Job stamps itself,
+#     and every unit inventory/every-entry-ran requires run in exactly one shard.
 #
 # IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference and every
 # case's compared/not-compared status there (evidence only; verdicts and B-to-H are unchanged) and
@@ -113,6 +119,9 @@ difference_inventory=${IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY:-}
 unset IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY
 shard=${IDENTIFIER_REFUSALS_SHARD:-}
 union_dir=${IDENTIFIER_REFUSALS_UNION:-}
+recovery_image=${RECOVERY_IMAGE:-}
+recovery_index_digest=${RECOVERY_INDEX_DIGEST:-}
+expected_tested_main=${EXPECTED_TESTED_MAIN:-}
 rt_second_root=${RT_SECOND_ROOT:-}
 
 mapfile -t inherited < <(compgen -e)
@@ -305,13 +314,29 @@ if [ -z "$go_test_timeout" ]; then
 fi
 check_go_test_timeout "$go_test_timeout"
 
+if [ -n "$recovery_image" ] && ! [[ $recovery_image =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$ ]]; then
+  fail "RECOVERY_IMAGE '$recovery_image' must be <repository>@sha256:<64 hex>"
+fi
+if [ -n "$recovery_index_digest" ] && ! [[ $recovery_index_digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  fail "RECOVERY_INDEX_DIGEST '$recovery_index_digest' must be sha256:<64 hex>"
+fi
+if [ -n "$expected_tested_main" ]; then
+  [ "$mode" = "complete" ] || fail "EXPECTED_TESTED_MAIN names a tested main, and only complete mode has one (mode=$mode)"
+  is_full_sha "$expected_tested_main" || fail "EXPECTED_TESTED_MAIN '$expected_tested_main' is not a 40-char commit SHA"
+fi
+
 if [ -n "$shard" ]; then
   [ -z "$dev_selector" ] ||
     fail "IDENTIFIER_REFUSALS_SHARD and IDENTIFIER_REFUSALS_GO_TEST_RUN cannot be set together: a shard is a proof run, and the selector makes a run no proof"
   is_shard "$shard" || fail "IDENTIFIER_REFUSALS_SHARD '$shard' is not a shard; the shards are: ${identifier_shards[*]}"
   [ -n "$evidence_dir" ] ||
     fail "IDENTIFIER_REFUSALS_SHARD needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the union reads the shard's record from there"
-  note "proof shard $shard of ${#identifier_shards[@]} (${identifier_shards[*]}): the proof is every shard at this head and these inputs, then IDENTIFIER_REFUSALS_UNION"
+  if [ -z "$recovery_image" ] || [ -z "$recovery_index_digest" ]; then
+    fail "IDENTIFIER_REFUSALS_SHARD needs RECOVERY_IMAGE and RECOVERY_INDEX_DIGEST: every shard of one proof names the same recovery image R"
+  fi
+  [ "$mode" != "complete" ] || [ -n "$expected_tested_main" ] ||
+    fail "IDENTIFIER_REFUSALS_SHARD needs EXPECTED_TESTED_MAIN in complete mode: every shard of one proof tests the same main, chosen before the first starts"
+  note "proof shard $shard of ${#identifier_shards[@]} (${identifier_shards[*]}): the proof is every shard at this head, tested main and these inputs, then IDENTIFIER_REFUSALS_UNION"
 fi
 
 if [ -n "$dev_selector" ]; then
@@ -412,6 +437,9 @@ if [ "$mode" = "complete" ]; then
     incorporated_main=$base_commit
   fi
   is_full_sha "$base_commit" || fail "BASE_COMMIT '$base_commit' is not a 40-char commit SHA"
+  if [ -n "$expected_tested_main" ] && [ "$base_commit" != "$expected_tested_main" ]; then
+    fail "the tested main is $base_commit, not EXPECTED_TESTED_MAIN $expected_tested_main: main moved after the proof chose its main, or BASE_COMMIT names another"
+  fi
 fi
 
 if [ "$mode" = "production" ]; then
@@ -431,7 +459,7 @@ if [ -n "$incorporated_main" ] && [ "$(git -C "$root" rev-parse -q --verify "HEA
 fi
 checkout_tree=$(git -C "$root" rev-parse "HEAD^{tree}") || fail "cannot read the tree of $root's HEAD"
 
-note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off}"
+note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} expected_tested_main=${expected_tested_main:-none} recovery_image=${recovery_image:-none} recovery_index_digest=${recovery_index_digest:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off}"
 pass
 
 begin build
@@ -440,16 +468,20 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-identifier-refusals.XXXXXXXX")
 mkdir -p "$work/bin" "$work/trees" "$work/tmp"
 note "work directory $work"
 
-# resolve_tree ROLE COMMIT DEST sets resolved_tree and resolved_archive_sha.
+# resolve_tree ROLE COMMIT DEST sets resolved_tree, resolved_archive_sha and resolved_tree_id, the
+# git tree of COMMIT: the source identity that every Job resolving COMMIT shares.
 resolved_tree=""
 resolved_archive_sha=""
+resolved_tree_id=""
 resolve_tree() {
   local role=$1 commit=$2 dest=$3
   resolved_tree=""
   resolved_archive_sha=""
+  resolved_tree_id=""
   if [ "$commit" = "$checkout_head" ]; then
     resolved_tree=$root
     resolved_archive_sha="checkout:$commit"
+    resolved_tree_id=$checkout_tree
     return 0
   fi
   if [ -n "$rt_second_root" ] && [ -d "$rt_second_root/.git" ]; then
@@ -458,6 +490,7 @@ resolve_tree() {
     if [ "$second_head" = "$commit" ]; then
       resolved_tree=$rt_second_root
       resolved_archive_sha="rt-second-root:$commit"
+      resolved_tree_id=$(git -C "$rt_second_root" rev-parse "HEAD^{tree}") || fail "cannot read the tree of $role ($commit)"
       return 0
     fi
   fi
@@ -470,6 +503,7 @@ resolve_tree() {
     tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
     rm -f "$archive"
     resolved_tree=$dest
+    resolved_tree_id=$(git -C "$root" rev-parse "$commit^{tree}") || fail "cannot read the tree of $role ($commit)"
     return 0
   fi
   local remote_url=""
@@ -487,6 +521,7 @@ resolve_tree() {
     local archive="$work/trees/$role-$commit.tar"
     git -C "$fetch_repo" archive --format=tar FETCH_HEAD -o "$archive" || fail "git archive failed for $role ($commit)"
     resolved_archive_sha="fetched:$(file_sha256 "$archive")"
+    resolved_tree_id=$(git -C "$fetch_repo" rev-parse "FETCH_HEAD^{tree}") || fail "cannot read the tree of $role ($commit)"
     tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
     rm -f "$archive" "$fetch_repo" 2>/dev/null || true
     rm -rf "$fetch_repo"
@@ -501,6 +536,7 @@ resolve_tree() {
     tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
     rm -f "$archive"
     resolved_tree=$dest
+    resolved_tree_id=$(git -C "$root" rev-parse "$commit^{tree}") || fail "cannot read the tree of $role ($commit)"
     return 0
   fi
   fail "cannot locate commit $commit for role $role (not HEAD, not RT_SECOND_ROOT, not in local git history or remote)"
@@ -614,6 +650,8 @@ else
 fi
 
 w_archive_sha="" b_archive_sha="" h_archive_sha=""
+w_tree_id="" b_tree_id="" h_tree_id="" prestage_tree_id="" prod_w_seed_tree_id=""
+historical_base_seed_tree_id="" historical_warning_seed_tree_id=""
 w_tree="" b_tree="" h_tree=""
 w_apihost_src_sha="" b_apihost_src_sha="" h_apihost_src_sha=""
 w_apihost_rev="" b_apihost_rev="" h_apihost_rev=""
@@ -628,6 +666,7 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   resolve_tree "head" "$dispatch_commit" "$work/trees/head"
   h_tree=$resolved_tree
   h_archive_sha=$resolved_archive_sha
+  h_tree_id=$resolved_tree_id
   if [ -z "$dispatch_bin" ]; then
     dispatch_bin="$work/bin/envoy-dispatch-head"
     build_dispatch_bin "$h_tree" "$dispatch_commit" "$dispatch_bin"
@@ -660,6 +699,7 @@ if [ "$mode" = "complete" ]; then
   if [ "$base_commit" = "$dispatch_commit" ] && [ -z "$base_bin" ] && [ -z "$base_listener_bin" ] && [ -z "$base_apihost_bin" ]; then
     b_tree=$h_tree
     b_archive_sha=$h_archive_sha
+    b_tree_id=$h_tree_id
     base_bin="$work/bin/envoy-dispatch-base"
     base_listener_bin="$work/bin/envoy-listener-base"
     base_apihost_bin="$work/bin/apihost-harness-base"
@@ -673,6 +713,7 @@ if [ "$mode" = "complete" ]; then
     resolve_tree "base" "$base_commit" "$work/trees/base"
     b_tree=$resolved_tree
     b_archive_sha=$resolved_archive_sha
+    b_tree_id=$resolved_tree_id
     if [ -z "$base_bin" ]; then
       base_bin="$work/bin/envoy-dispatch-base"
       build_dispatch_bin "$b_tree" "$base_commit" "$base_bin"
@@ -706,6 +747,7 @@ if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ]; then
   resolve_tree "warning" "$warning_commit" "$work/trees/warning"
   w_tree=$resolved_tree
   w_archive_sha=$resolved_archive_sha
+  w_tree_id=$resolved_tree_id
   if [ -z "$warning_bin" ]; then
     warning_bin="$work/bin/envoy-dispatch-warning"
     build_dispatch_bin "$w_tree" "$warning_commit" "$warning_bin"
@@ -738,6 +780,7 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   resolve_tree "prestage-seed" "$prestage_seed_commit" "$work/trees/prestage-seed"
   prestage_tree=$resolved_tree
   prestage_archive_sha=$resolved_archive_sha
+  prestage_tree_id=$resolved_tree_id
   prestage_src_sha=$(go_package_source_sha256 "$prestage_tree" "./cmd/dispatch") ||
     fail "hashing ./cmd/dispatch source at $prestage_seed_commit failed"
   if [ -z "$prestage_seed_bin" ]; then
@@ -753,6 +796,7 @@ if [ "$mode" = "production" ]; then
   resolve_tree "warning-seed" "$warning_commit" "$work/trees/warning-seed"
   prod_w_seed_commit=$warning_commit
   prod_w_seed_archive_sha=$resolved_archive_sha
+  prod_w_seed_tree_id=$resolved_tree_id
   if [ -z "$warning_apihost_bin" ]; then
     warning_apihost_bin="$work/bin/apihost-seeder-warning"
     prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 1
@@ -769,6 +813,7 @@ if [ "$mode" = "production" ]; then
   resolve_tree "historical-base-seed" "$historical_base_seed_commit" "$work/trees/historical-base-seed"
   historical_base_seed_tree=$resolved_tree
   historical_base_seed_archive_sha=$resolved_archive_sha
+  historical_base_seed_tree_id=$resolved_tree_id
   if [ -z "$historical_base_seed_bin" ]; then
     historical_base_seed_bin="$work/bin/envoy-dispatch-historical-base-seed"
     build_dispatch_bin "$historical_base_seed_tree" "$historical_base_seed_commit" "$historical_base_seed_bin"
@@ -790,6 +835,7 @@ if [ "$mode" = "production" ]; then
   resolve_tree "historical-warning-seed" "$historical_warning_seed_commit" "$work/trees/historical-warning-seed"
   historical_warning_seed_tree=$resolved_tree
   historical_warning_seed_archive_sha=$resolved_archive_sha
+  historical_warning_seed_tree_id=$resolved_tree_id
   if [ -z "$historical_warning_seed_bin" ]; then
     historical_warning_seed_bin="$work/bin/envoy-dispatch-historical-warning-seed"
     build_dispatch_bin "$historical_warning_seed_tree" "$historical_warning_seed_commit" "$historical_warning_seed_bin"
@@ -811,12 +857,14 @@ elif [ "$mode" = "complete" ]; then
   historical_base_seed_commit=$base_commit
   historical_base_seed_tree=$b_tree
   historical_base_seed_archive_sha=$b_archive_sha
+  historical_base_seed_tree_id=$b_tree_id
   historical_base_seed_bin=$base_bin
   historical_base_seed_listener_bin=$base_listener_bin
   historical_base_seed_cli=$base_cli
   historical_warning_seed_commit=$warning_commit
   historical_warning_seed_tree=$w_tree
   historical_warning_seed_archive_sha=$w_archive_sha
+  historical_warning_seed_tree_id=$w_tree_id
   historical_warning_seed_bin=$warning_bin
   historical_warning_seed_listener_bin=$warning_listener_bin
   historical_warning_seed_cli=$warning_cli
@@ -851,15 +899,15 @@ build_seconds=$((SECONDS - build_start))
 manifest="$work/manifest.json"
 python3 - "$manifest" \
   "$mode" "$compat_list_version" "$checkout_head" "$incorporated_main" "$dev_selector" "$base_equals_head_dev_mode" \
-  "$shard" "$head_commit" "$checkout_tree" \
-  "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" "$warning_apihost_bin" "$w_apihost_src_sha" "$w_apihost_rev" \
-  "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" "$base_apihost_bin" "$b_apihost_src_sha" "$b_apihost_rev" \
-  "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
-  "$prestage_seed_commit" "$prestage_archive_sha" "$prestage_seed_bin" "$prestage_src_sha" "$prestage_rev" \
-  "$prod_w_seed_commit" "$prod_w_seed_archive_sha" "$prod_w_seed_apihost_bin" "$prod_w_seed_src_sha" "$prod_w_seed_rev" \
-  "$historical_base_seed_commit" "$historical_base_seed_archive_sha" "$historical_base_seed_bin" "$historical_base_seed_src_sha" "$historical_base_seed_rev" \
+  "$shard" "$head_commit" "$checkout_tree" "$work" "$expected_tested_main" "$recovery_image" "$recovery_index_digest" \
+  "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" "$w_tree_id" "$warning_apihost_bin" "$w_apihost_src_sha" "$w_apihost_rev" \
+  "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" "$b_tree_id" "$base_apihost_bin" "$b_apihost_src_sha" "$b_apihost_rev" \
+  "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$h_tree_id" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
+  "$prestage_seed_commit" "$prestage_archive_sha" "$prestage_tree_id" "$prestage_seed_bin" "$prestage_src_sha" "$prestage_rev" \
+  "$prod_w_seed_commit" "$prod_w_seed_archive_sha" "$prod_w_seed_tree_id" "$prod_w_seed_apihost_bin" "$prod_w_seed_src_sha" "$prod_w_seed_rev" \
+  "$historical_base_seed_commit" "$historical_base_seed_archive_sha" "$historical_base_seed_tree_id" "$historical_base_seed_bin" "$historical_base_seed_src_sha" "$historical_base_seed_rev" \
   "$historical_base_seed_listener_bin" "$historical_base_seed_listener_src_sha" "$historical_base_seed_listener_rev" "$historical_base_seed_cli" \
-  "$historical_warning_seed_commit" "$historical_warning_seed_archive_sha" "$historical_warning_seed_bin" "$historical_warning_seed_src_sha" "$historical_warning_seed_rev" \
+  "$historical_warning_seed_commit" "$historical_warning_seed_archive_sha" "$historical_warning_seed_tree_id" "$historical_warning_seed_bin" "$historical_warning_seed_src_sha" "$historical_warning_seed_rev" \
   "$historical_warning_seed_listener_bin" "$historical_warning_seed_listener_src_sha" "$historical_warning_seed_listener_rev" "$historical_warning_seed_cli" \
   "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" <<'PY'
 import hashlib, json, os, sys
@@ -874,24 +922,25 @@ def sha(path):
     return h.hexdigest()
 
 (out, mode, compat, head, inc_main, dev_sel, base_eq_head,
- shard, head_commit, checkout_tree,
- w_c, w_d, w_l, w_cli, w_arch, w_ah, w_ah_src, w_ah_rev,
- b_c, b_d, b_l, b_cli, b_arch, b_ah, b_ah_src, b_ah_rev,
- h_c, h_d, h_l, h_cli, h_arch, h_ah, h_ah_src, h_ah_rev,
- pre_c, pre_arch, pre_bin, pre_src, pre_rev,
- pw_c, pw_arch, pw_bin, pw_src, pw_rev,
- hb_c, hb_arch, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli,
- hw_c, hw_arch, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli,
+ shard, head_commit, checkout_tree, work_dir, expected_main, recovery_image, recovery_index,
+ w_c, w_d, w_l, w_cli, w_arch, w_tree, w_ah, w_ah_src, w_ah_rev,
+ b_c, b_d, b_l, b_cli, b_arch, b_tree, b_ah, b_ah_src, b_ah_rev,
+ h_c, h_d, h_l, h_cli, h_arch, h_tree, h_ah, h_ah_src, h_ah_rev,
+ pre_c, pre_arch, pre_tree, pre_bin, pre_src, pre_rev,
+ pw_c, pw_arch, pw_tree, pw_bin, pw_src, pw_rev,
+ hb_c, hb_arch, hb_tree, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli,
+ hw_c, hw_arch, hw_tree, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli,
  ah_harness_src, issuer, build_s, go_timeout, diff_inventory) = sys.argv[1:]
 
 harness_sha = sha(ah_harness_src)
 
-def role_obj(commit, dbin, lbin, cli, arch, ah_bin, ah_src_sha, ah_rev):
+def role_obj(commit, dbin, lbin, cli, arch, tree, ah_bin, ah_src_sha, ah_rev):
     if not commit or not dbin:
         return None
     return {
         "commit": commit,
         "archive_source": arch,
+        "source_tree": tree,
         "dispatch_bin": dbin,
         "dispatch_sha256": sha(dbin),
         "listener_bin": lbin,
@@ -915,6 +964,7 @@ def prestage_seeder_obj():
         "label": f"pre-first-stage seeding build (normal cmd/dispatch at {pre_c}; isolated fixture DB writer only, not W/B/H/P, not serving proof)",
         "commit": pre_c,
         "archive_source": pre_arch,
+        "source_tree": pre_tree,
         "source_sha256": pre_src,
         "harness_bytes_sha256": None,
         "executable_path": pre_bin,
@@ -929,6 +979,7 @@ def prod_warning_seeder_obj():
         "label": f"warning-stage fixture seeder only (api-host harness against {pw_c}; isolated fixture DB writer only in production mode, not a compared role, not cmd/dispatch, not serving proof)",
         "commit": pw_c,
         "archive_source": pw_arch,
+        "source_tree": pw_tree,
         "source_sha256": pw_src,
         "harness_bytes_sha256": harness_sha,
         "executable_path": pw_bin,
@@ -936,13 +987,14 @@ def prod_warning_seeder_obj():
         "go_version_m_revision": pw_rev,
     }
 
-def native_seeder_obj(name, commit, arch, dbin, src, rev, listener, listener_src, listener_rev, cli):
+def native_seeder_obj(name, commit, arch, tree, dbin, src, rev, listener, listener_src, listener_rev, cli):
     if not dbin:
         return None
     return {
         "label": f"historical {name} native seeding build (normal cmd/dispatch at {commit}; isolated fixture DB writer only, not a compared role, not serving proof)",
         "commit": commit,
         "archive_source": arch,
+        "source_tree": tree,
         "package": "./cmd/dispatch",
         "source_sha256": src,
         "harness_bytes_sha256": None,
@@ -952,6 +1004,7 @@ def native_seeder_obj(name, commit, arch, dbin, src, rev, listener, listener_src
         "native_listener": {
             "commit": commit,
             "archive_source": arch,
+            "source_tree": tree,
             "package": "./cmd/listener",
             "source_sha256": listener_src,
             "executable_path": listener,
@@ -974,22 +1027,28 @@ doc = {
     "head_commit": head_commit,
     "checkout_tree": checkout_tree,
     "incorporated_main": inc_main,
+    "expected_tested_main": expected_main or None,
     "shard": shard or None,
+    "work_dir": work_dir,
     "build_seconds": int(build_s),
     "go_test_timeout": go_timeout,
     "difference_inventory": diff_inventory or None,
+    "recovery": {
+        "image": recovery_image or None,
+        "index_digest": recovery_index or None,
+    },
     "apihost_harness_bytes_sha256": harness_sha,
     "issuer_sha256": sha(issuer),
     "roles": {
-        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_ah, w_ah_src, w_ah_rev),
-        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_ah, b_ah_src, b_ah_rev),
-        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_ah, h_ah_src, h_ah_rev),
+        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_tree, w_ah, w_ah_src, w_ah_rev),
+        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_tree, b_ah, b_ah_src, b_ah_rev),
+        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_tree, h_ah, h_ah_src, h_ah_rev),
     },
     "seeding_builds": {
         "pre_first_stage_dispatch": prestage_seeder_obj(),
         "warning_apihost_seeder": prod_warning_seeder_obj(),
-        "historical_base_dispatch": native_seeder_obj("base", hb_c, hb_arch, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli),
-        "historical_warning_dispatch": native_seeder_obj("warning", hw_c, hw_arch, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli),
+        "historical_base_dispatch": native_seeder_obj("base", hb_c, hb_arch, hb_tree, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli),
+        "historical_warning_dispatch": native_seeder_obj("warning", hw_c, hw_arch, hw_tree, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli),
     },
 }
 with open(out, "w", encoding="utf-8") as f:
