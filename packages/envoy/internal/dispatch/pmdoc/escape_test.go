@@ -503,16 +503,77 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	}
 	for alt, want := range map[string]string{
 		"a]b":                       "![a\\]b](https://x.test/i.png) after\n",
-		"a*b":                       "![a\\*b](https://x.test/i.png) after\n",
+		"a*b":                       "![a*b](https://x.test/i.png) after\n",
 		"Screenshot 2024-01-01.png": "![Screenshot 2024-01-01.png](https://x.test/i.png) after\n",
 		"~b~~":                      "![\\~b\\~\\~](https://x.test/i.png) after\n",
-		"**a*_":                     "![\\*\\*a\\*\\_](https://x.test/i.png) after\n",
-		"*a**_":                     "![\\*a\\*\\*\\_](https://x.test/i.png) after\n",
-		"_**a*":                     "![\\_\\*\\*a\\*](https://x.test/i.png) after\n",
-		"_*a**":                     "![\\_\\*a\\*\\*](https://x.test/i.png) after\n",
+		"**a*_":                     "![**a*_](https://x.test/i.png) after\n",
+		"*a**_":                     "![*a**_](https://x.test/i.png) after\n",
+		"_**a*":                     "![_**a*](https://x.test/i.png) after\n",
+		"_*a**":                     "![_*a**](https://x.test/i.png) after\n",
 	} {
 		if got := mustRender(t, image(alt)); got != want {
-			t.Fatalf("Render(alt %q) = %q, want %q", alt, got, want)
+			t.Fatalf("Render(alt %q) = %q, want the bytes an earlier writer stored, %q", alt, got, want)
+		}
+	}
+}
+
+// Every deployed client compares a stored text with the server's round trip byte for byte, and
+// each refused these labels once the server escaped them: the server writes them as it wrote them
+// before the one engine, and they read back as the tree.
+func TestRenderKeepsTheImageAltLabelsDeployedClientsStored(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		alt, src string
+		after    []*Node
+		want     string
+	}{
+		{"<b>", "https://x.test/i.png", []*Node{{Type: "text", Text: " after"}}, "![<b>](https://x.test/i.png) after\n"},
+		{"x<y>&z_1.png", "https://example.com/shot.png", nil, "![x<y>&z_1.png](https://example.com/shot.png)\n"},
+	} {
+		t.Run(row.alt, func(t *testing.T) {
+			image := &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(row.src), Alt: Some(row.alt), Title: Null[string]()}}}
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: append([]*Node{image}, row.after...)}}}
+			got := mustRender(t, doc)
+			if got != row.want {
+				t.Fatalf("Render(alt %q) = %q, want %q", row.alt, got, row.want)
+			}
+			back, err := Parse(got)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v", got, err)
+			}
+			first := back.Children[0].Children[0]
+			if alt := attrsOf[ImageAttrs](first.Attrs.Core).Alt.Value(); first.Type != "image" || alt != row.alt {
+				t.Fatalf("Parse(%q) = %s with alt %q, want an image with alt %q", got, first.Type, alt, row.alt)
+			}
+		})
+	}
+}
+
+// An alt holding the start of an HTML tag reads back alone, but the text after the image can
+// complete the tag across the image's `](u)`: the alt keeps its escape there, and an image after
+// the completed tag, which reads back plain on its own, keeps its plain alt.
+func TestRenderKeepsImageAltTextWithLaterHTMLClose(t *testing.T) {
+	t.Parallel()
+	image := func(src, alt string) *Node {
+		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
+	}
+	for _, row := range []struct {
+		children []*Node
+		want     string
+	}{
+		{[]*Node{image("u", `<span a="`), {Type: "text", Text: `"> after`}}, "![\\<span a=\"](u)\"> after\n"},
+		{[]*Node{image("v", `<span a="`), {Type: "text", Text: `"> and `}, image("u", "x<y>&z_1.png")}, "![\\<span a=\"](v)\"> and ![x<y>&z_1.png](u)\n"},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.children}}}
+		if got := mustRender(t, doc); got != row.want {
+			t.Fatalf("Render() = %q, want %q", got, row.want)
+		}
+		back, err := Parse(row.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mustRender(t, back); got != row.want {
+			t.Fatalf("Render(Parse(%q)) = %q", row.want, got)
 		}
 	}
 }
@@ -1000,6 +1061,10 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		"Write to [a@b.test](mailto:a@b.test).\n":                                                                                "Write to <a@b.test>.\n",
 	}
 	for _, markdown := range []string{
+		"Ask [@session:abc](dispatch://agent/abc) about \\e.\n",
+		"[section:alpha](target)\n",
+		"[**section:alpha**](target)\n",
+		"[section:alpha](h2:abc)\n",
 		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n",
 		"See [**RFC** [7231]](https://x.test) for details.\n",
 		"As shown [[1]](https://a.test)[[2]](https://b.test).\n",

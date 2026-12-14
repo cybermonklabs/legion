@@ -24,6 +24,9 @@ export class EarlyElementStop extends Error {
 }
 
 type GuardContext = TokenizeContext & { _elementGuardFrom?: number };
+/** The kinds of run a closer can close: a closing run matches only an open run of its own kind. */
+type RunKind = "*" | "_" | "~" | "~~";
+const RUN_KINDS = ["*", "_", "~", "~~"] as const;
 interface InlineCount {
   pending: number;
   nested: number;
@@ -32,6 +35,31 @@ interface InlineCount {
   openMarks: number;
   openLabels: number;
   pureMarker: string;
+  /** The runs of each kind opened in the textblock, never lowered: a closer of a kind with none
+   *  open closes nothing, so it nests nothing. */
+  openRuns: Record<RunKind, number>;
+  /** What of each kind can open and can close, never lowered: characters of an attention run,
+   *  one for a run of tildes. A mark takes some of an opening run and some of a closing run of
+   *  its own kind, so a kind makes no more marks than the lesser of the two. */
+  opening: Record<RunKind, number>;
+  closing: Record<RunKind, number>;
+  /** The label openers read, each at most one link or image. */
+  labels: number;
+  /** The last run read, which the text read again past a stop can end with: there the end of the
+   *  text follows it, which can let it close where the character after it did not. */
+  lastRunKind: RunKind | undefined;
+  lastRunSize: number;
+}
+
+/** The most marks, links and images that nest in the textblock `count` holds, whatever closes
+ *  what: each needs an opener and a closer of its own kind. */
+function marksPossible(count: InlineCount): number {
+  let marks = count.labels;
+  for (const kind of RUN_KINDS) {
+    const boundary = count.lastRunKind === kind ? count.lastRunSize : 0;
+    marks += Math.min(count.opening[kind], count.closing[kind] + boundary);
+  }
+  return marks;
 }
 
 interface OpenTable {
@@ -85,6 +113,12 @@ export function weighing<T>(
   let inlines = 0;
   let directives = 0;
   let inlineNestingPossible = false;
+  // The most marks, links and images any textblock read so far can nest (`marksPossible`); a code
+  // span or an address inside them adds one. Both it and `inlineNestingPossible` must allow nesting
+  // past the bound before a stop reads its text again: the second counts every opened run toward
+  // the depth, even one that no closer of its kind follows, as the runs of two tildes in
+  // `~a [~~a …a~ …` are.
+  let marksBound = 0;
   let parser: ParseContext | undefined;
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
@@ -107,7 +141,7 @@ export function weighing<T>(
       phase,
       parser === undefined ? undefined : blockNestingRefusal(parser),
       directives > 0,
-      phase === "inline" && inlineNestingPossible,
+      phase === "inline" && inlineNestingPossible && marksBound + 1 > INLINE_NESTING_BOUND,
       reReadWhole,
       linesPast
     );
@@ -204,10 +238,17 @@ export function weighing<T>(
         openMarks: 0,
         openLabels: 0,
         pureMarker: "",
+        openRuns: { "*": 0, _: 0, "~": 0, "~~": 0 },
+        opening: { "*": 0, _: 0, "~": 0, "~~": 0 },
+        closing: { "*": 0, _: 0, "~": 0, "~~": 0 },
+        labels: 0,
+        lastRunKind: undefined,
+        lastRunSize: 0,
       };
       inlineCounts.set(context, state);
     }
     let { pending, nested, previousDataEnd, openMarks, openLabels, pureMarker } = state;
+    const { openRuns, opening, closing } = state;
     // A trailing line ending at a streaming cut needs later events to know whether it is last.
     let end = events.length;
     if (streaming && end >= 2 && events[end - 1]?.[1].type === "lineEnding") end -= 2;
@@ -237,38 +278,59 @@ export function weighing<T>(
       } else if (token.type === "labelLink" || token.type === "labelImage") {
         openLabels += 1;
         pureMarker = "";
+        state.labels += 1;
+        marksBound = Math.max(marksBound, marksPossible(state));
       } else if (token.type === "labelEnd") {
         if (labelResolved && openLabels + openMarks > INLINE_NESTING_BOUND) {
           inlineNestingPossible = true;
         }
       } else if (token.type === "attentionSequence" && (token._open || token._close)) {
         const length = token.end.offset - token.start.offset;
+        const marker = context.sliceSerialize(token)[0] as "*" | "_";
+        const closesARun = token._close === true && openRuns[marker] > 0;
+        if (token._open) opening[marker] += length;
+        if (token._close) closing[marker] += length;
+        state.lastRunKind = marker;
+        state.lastRunSize = length;
+        marksBound = Math.max(marksBound, marksPossible(state));
         if (length === 1 && openLabels === 0) {
-          const marker = context.sliceSerialize(token);
           if (token._close && openMarks > 0 && pureMarker === marker) {
             if (openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
             openMarks -= 1;
             if (openMarks === 0) pureMarker = "";
           } else if (token._open) {
-            if (token._close && openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
+            if (closesARun && openMarks > INLINE_NESTING_BOUND) inlineNestingPossible = true;
             pureMarker = openMarks === 0 || pureMarker === marker ? marker : "";
             openMarks += 1;
-          } else if (openMarks > INLINE_NESTING_BOUND) {
+            openRuns[marker] += 1;
+          } else if (closesARun && openMarks > INLINE_NESTING_BOUND) {
             inlineNestingPossible = true;
           }
         } else {
           pureMarker = "";
-          if (token._close && openMarks + openLabels > INLINE_NESTING_BOUND) {
+          if (closesARun && openMarks + openLabels > INLINE_NESTING_BOUND) {
             inlineNestingPossible = true;
           }
-          if (token._open) openMarks += length;
+          if (token._open) {
+            openMarks += length;
+            openRuns[marker] += 1;
+          }
         }
       } else if (token.type === "strikethroughSequenceTemporary") {
+        const run = token.end.offset - token.start.offset === 1 ? "~" : "~~";
         pureMarker = "";
-        if (token._close && openMarks + openLabels > INLINE_NESTING_BOUND) {
+        if (token._open) opening[run] += 1;
+        if (token._close) closing[run] += 1;
+        state.lastRunKind = run;
+        state.lastRunSize = 1;
+        marksBound = Math.max(marksBound, marksPossible(state));
+        if (token._close && openRuns[run] > 0 && openMarks + openLabels > INLINE_NESTING_BOUND) {
           inlineNestingPossible = true;
         }
-        if (token._open) openMarks += 1;
+        if (token._open) {
+          openMarks += 1;
+          openRuns[run] += 1;
+        }
       }
       const at = token.start.offset;
       state.lastAt = at;

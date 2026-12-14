@@ -5,6 +5,8 @@
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createProofEditor } from "@legion/proof-editor";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -18,6 +20,7 @@ import {
   decodeUpdate,
   editUpdate,
   entityNames,
+  readBlockSchema,
 } from "./engine.ts";
 
 const usage = "usage: bun gen.ts [--check | --questions <file>]";
@@ -556,6 +559,32 @@ try {
 
 const { schema } = await createMarkdownReader();
 const names = await entityNames();
+// ProseMirror's view needs the global window; corpus display serialization above does not.
+Object.assign(globalThis, { window: domWindow });
+const proofRoot = domDocument.body.appendChild(domDocument.createElement("div"));
+const proof = await createProofEditor(proofRoot as unknown as HTMLElement, {
+  blockSchema: readBlockSchema(),
+  heatMapMode: "hidden",
+  onMarkClick: () => {},
+  onMarkHover: () => {},
+  user: { color: "#0369a1", name: "alice" },
+  ydoc: new Y.Doc(),
+});
+function writeWithProofEditor(input: string) {
+  try {
+    proof.setDocumentJSON(JSON.parse(input));
+    return proof.getMarkdown();
+  } catch (error) {
+    return { err: String(error) };
+  }
+}
+function writeWithHeadlessProof(input: string) {
+  try {
+    return engine.serializeMarkdown(documentFromJSON(engine.schema, JSON.parse(input)));
+  } catch (error) {
+    return { err: String(error) };
+  }
+}
 const answerers = {
   decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
   edit: {
@@ -563,6 +592,8 @@ const answerers = {
     run: (input: string) => Buffer.from(editUpdate(schema, input)).toString("base64"),
   },
   "entity-names": { inputs: new Set([""]), run: () => names },
+  serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
+  "serialize-headless": { inputs: new Set<string>(), run: writeWithHeadlessProof },
 };
 for (const { kind, input } of questions) {
   if (
@@ -614,4 +645,5 @@ if (check) {
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);
 }
+await proof.destroy();
 await domWindow.happyDOM.close();

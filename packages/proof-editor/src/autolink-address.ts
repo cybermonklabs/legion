@@ -17,6 +17,44 @@ type Link = Parameters<typeof defaultHandlers.link>[0];
 type Text = Parameters<typeof defaultHandlers.text>[0];
 type ReadSyntax = (source: string) => Parameters<typeof defaultHandlers.root>[0];
 
+export type WriterCaller = "browser" | "server";
+
+const linkUnsafe = new WeakMap<State["unsafe"], State["unsafe"]>();
+
+function serverLinkSafe(state: State, safe: State["safe"]): State["safe"] {
+  return (value, config) => {
+    if (
+      state.stack.includes("image") ||
+      (!state.stack.includes("label") &&
+        !state.stack.includes("destinationLiteral") &&
+        !state.stack.includes("destinationRaw"))
+    ) {
+      return safe.call(state, value, config);
+    }
+    const unsafe = state.unsafe;
+    let kept = linkUnsafe.get(unsafe);
+    if (kept === undefined) {
+      // The container-only grammar reads no inline directive in a link's label or destination.
+      kept = unsafe.filter(
+        (pattern) =>
+          !(
+            pattern.character === ":" &&
+            pattern.before === "[^:]" &&
+            pattern.after === "[A-Za-z]" &&
+            pattern.inConstruct?.includes("phrasing")
+          )
+      );
+      linkUnsafe.set(unsafe, kept);
+    }
+    state.unsafe = kept;
+    try {
+      return safe.call(state, value, config);
+    } finally {
+      state.unsafe = unsafe;
+    }
+  };
+}
+
 /** CommonMark's email autolink and URI autolink forms: micromark's `autolink` construct reads
  *  nothing else between `<` and `>` as a link. */
 const EMAIL_AUTOLINK =
@@ -116,7 +154,7 @@ function bracketingPipes(node: Link, state: State, write: () => string): string 
   }
 }
 
-export function autolinkHandlers(readSyntax: ReadSyntax) {
+export function autolinkHandlers(readSyntax: ReadSyntax, caller: () => WriterCaller) {
   const linkHandler = (
     node: Link,
     parent: Parent | undefined,
@@ -125,6 +163,8 @@ export function autolinkHandlers(readSyntax: ReadSyntax) {
   ): string => {
     const handlers = state.handlers;
     const ownText = handlers.text;
+    const safe = state.safe;
+    if (caller() === "server") state.safe = serverLinkSafe(state, safe);
     handlers.text = (
       text: Text,
       textParent: Parent | undefined,
@@ -141,6 +181,7 @@ export function autolinkHandlers(readSyntax: ReadSyntax) {
       return bracketingPipes(node, state, () => defaultHandlers.link(node, parent, state, info));
     } finally {
       handlers.text = ownText;
+      state.safe = safe;
     }
   };
   linkHandler.peek = (node: Link, parent: Parent | undefined, state: State): string => {

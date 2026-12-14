@@ -34,8 +34,8 @@ export function underTheLimits<T>(cap: number | undefined, input: unknown, write
   }
 }
 
-/** Runs `write`, one textblock written alone as a root paragraph to read which spelling of it
- *  reads back, under the trial's own ceiling (`writingCeiling`). */
+/** Runs `write`, textblocks written alone as paragraphs of one root to read which spelling of
+ *  them reads back, under the trial's own ceiling (`writingCeiling`). */
 export function standaloneTrial<T>(write: () => T): T {
   const outer = inTrial;
   inTrial = true;
@@ -70,7 +70,9 @@ export const TRIAL_UNITS_PER_INPUT_UNIT = 9;
  *   repeats that mark and its attributes too. Images and footnote references have the same
  *   string-attribute bound and less fixed syntax; a hard break needs two units.
  * - one line ending after the paragraph.
- * So a trial writes at most nine units for each unit of the JSON, and one more.
+ * So a trial writes at most nine units for each unit of the JSON, and one more. A trial of several
+ * textblocks (./image-alt.ts) writes each so and a blank line, two units, between two of them,
+ * which the JSON's at least one unit between their nodes covers at this factor.
  * "standalone trials stay within their bound" (../tests/writing-ceiling.test.ts) measures the
  * shapes that come nearest.
  * A trial that passes this bound throws, and the write refuses rather than move to a later

@@ -472,6 +472,8 @@ check "with the job ids of each one's min and max" "$(is "$(pick spread "job=$le
 min4=$(pick spread "job=$leg4" min_job)
 check "leg 4's min job-run is listed with its wall, which is completed_at − started_at of its job id in the fixture" "$(is "$(pick job-runs "id=$min4" job conclusion wall_s)" "$leg4"$'\tsuccess\t'"$(fixture_wall "$min4")")"
 check "every job-run listed: the 10 counted jobs of each of the six runs" "$(is "$(pick job-runs "conclusion=success" id | wc -l):$(pick job-runs "conclusion=failure" id | wc -l)" 54:6)"
+check "the six runs ran the five-leg matrix: legs 6 to 8 have no row, absent or otherwise" \
+  "$(is "$(for leg in 6 7 8; do pick spread "job=envoy-go / envoy-go (leg $leg)" n; pick job-runs "job=envoy-go / envoy-go (leg $leg)" id; done)" "")"
 spread_ids=$(pick job-runs "conclusion=success" id && pick job-runs "conclusion=failure" id)
 
 echo "case S5: the skip counter has no spread, and spread exits 1 naming only that job"
@@ -481,6 +483,34 @@ check "it read pages 1 to 4 of each run's jobs, 30 to a page, once each, and no 
 check "it exits 1" "$(is "$status" 1)"
 check "it names only the skip counter, not the former aggregator" \
   "$(is "$err" "go_cpu_record.py spread: fewer than five successful job-runs, too few for a spread to compare a change against: $skips (0)")"
+
+echo "case S6: the eight-leg matrix: legs 6 to 8 count in a run that holds one of them"
+# Each of the six runs gains legs 6 to 8, each a copy of the run's leg 4 under the id leg 4's
+# times ten plus the leg less five; the last run gains no leg 7, so its leg 7 is absent.
+mkdir -p "$work/split"
+fixture "$work/split"
+for run in "${six[@]}"; do
+  legs='[6, 7, 8]'
+  [[ $run == "${six[5]}" ]] && legs='[6, 8]'
+  pages=("$fixtures/jobs-$run"-p*.json)
+  added=$(jq -c -s --arg leg4 "$leg4" --argjson legs "$legs" \
+    '[.[].jobs[] | select(.name == $leg4)][0] as $job | [$legs[] | $job + {name: "envoy-go / envoy-go (leg \(.))", id: ($job.id * 10 + . - 5)}]' "${pages[@]}")
+  for page in "${pages[@]}"; do
+    jq -c --argjson n "$(jq length <<< "$added")" '.total_count += $n' "$page" > "$work/split/${page##*/}"
+  done
+  last="$work/split/${pages[-1]##*/}"
+  jq -c --argjson added "$added" '.jobs += $added' "$last" > "$last.new" && mv "$last.new" "$last"
+done
+read_with "$work/split" spread --runs "${six[@]}"
+check "legs 6 and 8: leg 4's six walls, 302, 328 and 348 s, 14.0 %, under their own ids" \
+  "$(is "$(pick spread "job=envoy-go / envoy-go (leg 6)" n min_s median_s max_s spread min_job max_job)|$(pick spread "job=envoy-go / envoy-go (leg 8)" n min_job)" \
+    $'6\t302\t328\t348\t14.0 %\t1406476784391\t1406469997771|6\t1406476784393')"
+check "leg 7: five job-runs, 302, 328 and 348 s, and the last run's absent one not counted" \
+  "$(is "$(pick spread "job=envoy-go / envoy-go (leg 7)" n min_s median_s max_s not_counted)" $'5\t302\t328\t348\tabsent 1')"
+check "every job-run listed: the 13 counted jobs of five runs and 12 of the last" \
+  "$(is "$(pick job-runs "conclusion=success" id | wc -l):$(pick job-runs "conclusion=failure" id | wc -l):$(pick job-runs "conclusion=absent" job)" "71:6:envoy-go / envoy-go (leg 7)")"
+check "it still exits 1 naming the skip counter alone" \
+  "$(is "$status:$err" "1:go_cpu_record.py spread: fewer than five successful job-runs, too few for a spread to compare a change against: $skips (0)")"
 
 read_run factors --runs "${six[@]}" --root "$module"
 factors_status=$status

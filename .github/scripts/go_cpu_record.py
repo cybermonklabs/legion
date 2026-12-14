@@ -22,9 +22,11 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
-`spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
+`spread` and `factors` count the twelve `envoy-go` jobs (legs 1-8, alone, race-impossible, skip
 counter and natslive) and `envoy-go-checks / envoy-go-checks-share`, using COUNTED_JOBS' current
-names and the historical names in HISTORICAL_JOB_NAMES. A job-run counts when its conclusion is
+names and the historical names in HISTORICAL_JOB_NAMES. A run that holds none of legs 6-8 ran the
+five-leg matrix from before pmdoc's tests took legs 5-7 (SPLIT_LEGS), so those three legs are not
+among its jobs, absent or otherwise. A job-run counts when its conclusion is
 `success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
 which leaves out the time it queued.
@@ -39,7 +41,8 @@ spread is that of one commit); and a run whose run_attempt is not 1 (the reader 
 jobs, and a re-run is a run of its own).
 `factors` refuses the same, because its bar is the median spread of the same runs.
 
-`spread` prints, for each counted job in COUNTED_JOBS' order, n (its successful job-runs), their
+`spread` prints, for each counted job in COUNTED_JOBS' order that a run of the set holds in its
+matrix, n (its successful job-runs), their
 min, median and max wall in seconds, the spread (max − min) ÷ median as a percentage with one
 decimal, the job ids of the min and the max (the first in the order of --runs where several
 job-runs tie), and the conclusions of its other job-runs; a job with no successful job-run has no
@@ -123,7 +126,7 @@ postgres_package_wall rising while postgres_package_cpu does not. A Go job-run w
 no row has each ratio UNKNOWN and is listed under `artifacts not read` with the reason.
 `envoy-go-checks` keeps no CPU artifact, so its ratios are UNKNOWN and it is not listed.
 
-`cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-5, alone, race-impossible, skip
+`cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-8, alone, race-impossible, skip
 counter and natslive). It downloads each one's
 artifact by its name, `gh run download <run> -R cybermonklabs/legion -n go-test-events-<job id>
 -D <dir>`, into a temporary directory it removes, and parses no artifact list: a download gh
@@ -144,7 +147,7 @@ once every job is printed, for a job with no artifact or with no row in its arti
 a log that gives no job line, or a total that does not agree; 0 otherwise.
 A complete all-reused Bazel invocation may have no new rows: the pre-execution ledger and full
 BEP graph must account for every target and Go result, and it is reported as reused, not executed.
-A Go job the run does not hold is listed as absent.
+A Go job the run does not hold is listed as absent; legs 6-8 only in a run of the eight-leg matrix.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
 its package and contains its start (a Bazel target's file, which holds no `Time` stamps, holds instead the
@@ -207,7 +210,8 @@ A failed-jobs rerun also lists copies of jobs that already passed under new ids.
 end match, the smallest id owns the log and artifact. The selected job's id and attempt are
 reported together.
 
-`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched as
+`roundtrips` reads the envoy-go jobs of GO_JOBS that its runs' matrix holds. Each Postgres
+package's CPU row is matched as
 `cpu --by-invocation` matches it: first to a top-level events file by package and start time,
 then to the skip counter's control step if no events match. The row gives its CPU window, package
 wall, CPU seconds, service and whether another package used that service for at least a tenth of
@@ -335,6 +339,9 @@ COUNTED_JOBS = (
     "envoy-go / envoy-go (leg 3)",
     "envoy-go / envoy-go (leg 4)",
     "envoy-go / envoy-go (leg 5)",
+    "envoy-go / envoy-go (leg 6)",
+    "envoy-go / envoy-go (leg 7)",
+    "envoy-go / envoy-go (leg 8)",
     "envoy-go / envoy-go (alone share)",
     "envoy-go / envoy-go (race-impossible share)",
     "envoy-go / envoy-go (skip counter share)",
@@ -342,9 +349,12 @@ COUNTED_JOBS = (
     "envoy-go-checks / envoy-go-checks-share",
 )
 # The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
-GO_JOBS = COUNTED_JOBS[:9]
+GO_JOBS = COUNTED_JOBS[:12]
+# The legs the matrix gained when pmdoc's tests took legs 5-7 and the rest moved to leg 8: a run
+# that holds none of them ran the five-leg matrix, where leg 5 was the rest.
+SPLIT_LEGS = frozenset(GO_JOBS[5:8])
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
-ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
+ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[8:]
 # Compare historical runs under the current role names without changing their recorded jobs.
 HISTORICAL_JOB_NAMES = {
     "envoy-go / envoy-go (alone)": ALONE_JOB,
@@ -622,12 +632,16 @@ def read_set(run_ids: list[int]) -> tuple[list[dict], str]:
 def job_runs(
     runs: list[dict], *, names: tuple[str, ...] = COUNTED_JOBS, first_attempt: bool = False,
 ) -> list[dict]:
-    """One entry for each requested job of each run, in run order then job order."""
+    """One entry for each requested job of each run, in run order then job order. A run of the
+    five-leg matrix has no entry for SPLIT_LEGS."""
     entries = []
-    wanted = set(names)
+    wanted = set(names) | SPLIT_LEGS
     for run in runs:
         by_name = jobs_by_name(run["id"], first_attempt=first_attempt, names=wanted)
+        split = not SPLIT_LEGS.isdisjoint(by_name)
         for name in names:
+            if name in SPLIT_LEGS and not split:
+                continue
             job = by_name.get(name)
             if job is None:
                 absent = {"run": run, "name": name, "id": None, "conclusion": "absent", "wall": None, "job": None}
@@ -701,6 +715,8 @@ def spread_command(args: argparse.Namespace) -> int:
     thin = []
     for name in COUNTED_JOBS:
         mine = [e for e in entries if e["name"] == name]
+        if not mine:
+            continue
         others = Counter(e["conclusion"] for e in mine if e["conclusion"] != "success")
         not_counted = ", ".join(f"{conclusion} {count}" for conclusion, count in others.items()) or "-"
         stats = spread_of(mine)

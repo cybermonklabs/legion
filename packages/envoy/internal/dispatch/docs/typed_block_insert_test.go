@@ -1387,22 +1387,24 @@ func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 		name   string
 		anchor func(*testing.T, *pmdoc.Node) string
 		before bool
-		// edits are the stretches of the fixture's rendering the move rewrites, old to new, in turn.
+		// edits are the stretches of the fixture's rendering the move rewrites, old to new, in turn,
+		// with {a}, {x} and {c} the markers that rendering writes the items of the top-level list,
+		// of the list nested in it and of the callout's list with.
 		edits [][2]string
 	}{
 		{
 			name: "after a nested item's text, by a quote of it", anchor: anchorAs("xray"),
-			edits: [][2]string{{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - xray\n  - bravo\n  - yankee\n"}},
+			edits: [][2]string{{"{a} alpha\n  {x} xray\n  {x} yankee\n{a} bravo\n", "{a} alpha\n  {x} xray\n  {x} bravo\n  {x} yankee\n"}},
 		},
 		{
 			name: "before a nested item's text, by its block", anchor: anchorOnBlock("xray"), before: true,
-			edits: [][2]string{{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - bravo\n  - xray\n  - yankee\n"}},
+			edits: [][2]string{{"{a} alpha\n  {x} xray\n  {x} yankee\n{a} bravo\n", "{a} alpha\n  {x} bravo\n  {x} xray\n  {x} yankee\n"}},
 		},
 		{
 			name: "after the text of an item of a callout's list", anchor: anchorOnBlock("one"),
 			edits: [][2]string{
-				{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - xray\n  - yankee\n"},
-				{"- one\n- two\n", "- one\n- bravo\n- two\n"},
+				{"{a} alpha\n  {x} xray\n  {x} yankee\n{a} bravo\n", "{a} alpha\n  {x} xray\n  {x} yankee\n"},
+				{"{c} one\n{c} two\n", "{c} one\n{c} bravo\n{c} two\n"},
 			},
 		},
 	} {
@@ -1415,11 +1417,13 @@ func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			spell := strings.NewReplacer("{a}", itemMarker(t, want, "alpha"), "{x}", itemMarker(t, want, "xray"), "{c}", itemMarker(t, want, "one")).Replace
 			for _, edit := range test.edits {
-				if !strings.Contains(want, edit[0]) {
-					t.Fatalf("the fixture renders %q, which holds no %q", want, edit[0])
+				old := spell(edit[0])
+				if !strings.Contains(want, old) {
+					t.Fatalf("the fixture renders %q, which holds no %q", want, old)
 				}
-				want = strings.Replace(want, edit[0], edit[1], 1)
+				want = strings.Replace(want, old, spell(edit[1]), 1)
 			}
 			op := model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "bravo"), After: test.anchor(t, tree)}
 			if test.before {
@@ -1434,6 +1438,16 @@ func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 			}
 		})
 	}
+}
+
+// itemMarker is the marker rendering writes the list item whose text is text with.
+func itemMarker(t *testing.T, rendering, text string) string {
+	t.Helper()
+	match := regexp.MustCompile(`(?m)^ *([-*+]) ` + regexp.QuoteMeta(text) + `$`).FindStringSubmatch(rendering)
+	if match == nil {
+		t.Fatalf("%q writes no list item %q", rendering, text)
+	}
+	return match[1]
 }
 
 // A delete of a typed block keeps a block an earlier move of the same edit landed inside it, as it

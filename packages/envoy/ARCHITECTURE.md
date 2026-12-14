@@ -68,6 +68,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
+- An engine answer is shared only inside one request (`internal/dispatch/docs`).
+  The Markdown round-trip checks keep the shared engine answers only until their parse, read-back, render and size check finish.
+  An edit carries its strict read-back into the same transaction's reference index only when the indexed Markdown is byte-identical.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - `internal/dispatch/text` reads Markdown syntax and references through `internal/dispatch/mdengine`, the editor's engine run in V8.

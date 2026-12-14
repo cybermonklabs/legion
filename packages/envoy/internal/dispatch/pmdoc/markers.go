@@ -20,8 +20,7 @@ const (
 
 // BlockMarker is one block marker. Level carries a heading's level; Number carries an ordered
 // item's own number, the one the serializer writes before its text; Other reports a list item
-// written with its list kind's other marker (`-`, `)`), as a list beside a list of its kind is
-// (writtenListMarkers).
+// written with its list kind's other marker (`*`, `)`), as a list beside a list of its kind is.
 type BlockMarker struct {
 	Kind   MarkerKind
 	Level  int
@@ -29,7 +28,7 @@ type BlockMarker struct {
 	Other  bool
 }
 
-// Markdown is the marker as the editor's serializer writes it: `*` for a bullet item and `-` for
+// Markdown is the marker as the editor's serializer writes it: `-` for a bullet item and `*` for
 // one with the other marker, `N.` for an ordered item and `N)` for one with the other marker.
 func (m BlockMarker) Markdown() string {
 	switch m.Kind {
@@ -42,9 +41,9 @@ func (m BlockMarker) Markdown() string {
 		return strconv.Itoa(m.Number) + ". "
 	case MarkerBullet:
 		if m.Other {
-			return "- "
+			return "* "
 		}
-		return "* "
+		return "- "
 	default:
 		return ""
 	}
@@ -166,11 +165,7 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 	return BlockMarker{}
 }
 
-// writtenListMarkers reports, for each of a container's blocks, whether it is a list the editor's
-// serializer writes with its kind's other marker (mdast-util-to-markdown's list handler): a list
-// whose marker the list right before it used, which every block that is no list resets, so a run
-// of lists of one kind alternates; and a bullet list with an item opening with a rule, whose `*`
-// would read as part of the rule.
+// Lists of one kind alternate markers so the reader does not join them.
 func writtenListMarkers(blocks []*Node) []bool {
 	other := make([]bool, len(blocks))
 	for index, block := range blocks {
@@ -179,11 +174,6 @@ func writtenListMarkers(blocks []*Node) []bool {
 		}
 		if previous := index - 1; previous >= 0 && blocks[previous].Type == block.Type {
 			other[index] = !other[previous]
-		}
-		if block.Type == "bullet_list" && slices.ContainsFunc(block.Children, func(item *Node) bool {
-			return len(item.Children) > 0 && item.Children[0].Type == "hr"
-		}) {
-			other[index] = true
 		}
 	}
 	return other
