@@ -384,7 +384,9 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 		return record.EventMark{Seq: seq, At: created}
 	}
 	// The captured issue events carry external_links: [], so each names the links, and they are
-	// none (DispatchIssue.LinksKnown).
+	// none (DispatchIssue.LinksKnown). An issue fact carries its event's created_at
+	// (DispatchIssue.At), which times a reopen from done.
+	createdAt := func(at string) time.Time { return mark(0, at).At }
 	cases := []struct {
 		name    string
 		subject string
@@ -395,22 +397,23 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "Dispatch issue created",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.created",
 			file:    "dispatch/issue-created.json",
-			want: DispatchIssue{Key: "CAPTURE-4", Seq: 1, Type: "issue.created", Status: "triage", Title: "Captured approval issue", Rank: "UUUU", Labels: []string{},
-				PersonActor: "smoke", LinksKnown: true},
+			want: DispatchIssue{Key: "CAPTURE-4", Seq: 1, At: createdAt("2026-09-23T00:46:14.704977Z"), Type: "issue.created", Status: "triage",
+				Title: "Captured approval issue", Rank: "UUUU", Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue updated",
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			file:    "dispatch/issue-updated.json",
-			want: DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion",
-				Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
+			want: DispatchIssue{Key: "CAPTURE-3", Seq: 2, At: createdAt("2026-09-23T00:45:37.517455Z"), Type: "issue.updated", Status: "todo",
+				Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue closed",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.closed",
 			file:    "dispatch/issue-closed.json",
-			want: DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion",
-				Labels: []string{}, PersonActor: "smoke", LinksKnown: true, StatusChanged: true},
+			want: DispatchIssue{Key: "CAPTURE-4", Seq: 6, At: createdAt("2026-09-23T00:46:30.649108Z"), Type: "issue.closed", Status: "done",
+				Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}, PersonActor: "smoke", LinksKnown: true,
+				StatusChanged: true},
 		},
 		{
 			name:    "Dispatch artifact version",
@@ -510,7 +513,8 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "Dispatch issue updated in its resolved priority alone (captured payload)",
 			subject: "notifications.dispatch.issue.CAPTURE-12.issue.updated",
 			file:    "dispatch/issue-updated-resolved-only.json",
-			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, Type: "issue.updated", Status: "todo", Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
+			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, At: createdAt("2026-11-27T19:11:37.151461Z"), Type: "issue.updated", Status: "todo",
+				Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
 				Resolved: record.Resolved{Priority: record.P0, From: "OTHER-5", Known: true}, ResolvedOnly: true, Labels: []string{}, ResolvedRepo: "sjawhar/legion",
 				Blockers: []string{}, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
 		},
@@ -854,8 +858,8 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 	if err != nil {
 		t.Fatalf("decode of an event without resolved_repo = %v, want it decoded", err)
 	}
-	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
-		PersonActor: "smoke", LinksKnown: true}
+	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, At: time.Date(2026, time.September, 23, 0, 45, 37, 517455000, time.UTC), Type: "issue.updated",
+		Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{}, PersonActor: "smoke", LinksKnown: true}
 	if !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("fact = %#v, want %#v", decoded.Fact, want)
 	}
