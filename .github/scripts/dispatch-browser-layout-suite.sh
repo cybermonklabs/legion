@@ -13,8 +13,8 @@
 # and the row lists beside it and the title of the sampler's readings. <parts> is how many legs
 # the layout job runs: the `--shard` denominator. The layout job's matrix and
 # `packages/dispatch/BUILD.bazel#_LAYOUT_PARTS` both write it and must agree, and this argument is
-# how it reaches Playwright. Both are arguments that the targets `e2e_layout_part_<n>` in
-# packages/dispatch/BUILD.bazel pass, rather than keys of the step's `env:`, for the reason
+# how it reaches Playwright. Both are arguments that the layout targets beside
+# `packages/dispatch/BUILD.bazel#_LAYOUT_PARTS` pass, rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives. Why these rows have a job of their own: .github/ci-notes/dispatch-browser.md#layout-legs.
 #
@@ -62,8 +62,8 @@ export DISPATCH_E2E_LEG_NAME="layout-$part"
 # A run of it alone starts no stack (`onlyStub`, e2e/global-setup.ts), only the static server
 # over web/dist that the config starts for a stubbed run.
 projects="--project=stub-layout"
-# `--workers=1` because the project caps its rows at one worker (`workers: 1` in
-# e2e/playwright.config.ts) and a second would only wait. `./e2e/shard-reporter.ts` makes
+# `--workers=1` because the project caps its rows at one worker
+# (`packages/dispatch/e2e/playwright.config.ts#workers: 1`) and a second would only wait. `./e2e/shard-reporter.ts` makes
 # `--shard=$part/$parts` this leg's share of the rows' measured time (e2e/shard-weights.json)
 # rather than of their count, and `./e2e/failure-reporter.ts` records how the rows ended: a
 # `--reporter` on the command line replaces the config's list, as dispatch-browser-shard-suite.sh

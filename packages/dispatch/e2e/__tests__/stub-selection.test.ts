@@ -51,9 +51,9 @@ describe("which runs are the stubbed layer alone", () => {
     ).toBe(true);
     // The full lane's layout job's line (.github/scripts/dispatch-browser-layout-suite.sh): that
     // job downloads no server binaries to start a stack with.
-    expect(
-      selectionOf(["--project=stub-layout", "--shard=2/3", "--workers=1"]).onlyStub
-    ).toBe(true);
+    expect(selectionOf(["--project=stub-layout", "--shard=2/3", "--workers=1"]).onlyStub).toBe(
+      true
+    );
     expect(selectionOf(["--project=stub", "--project=chromium"]).onlyStub).toBe(false);
     expect(selectionOf([]).onlyStub).toBe(false);
   });
