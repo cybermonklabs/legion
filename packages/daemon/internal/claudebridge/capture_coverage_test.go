@@ -105,7 +105,7 @@ func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed
 	if binary == "" {
 		t.Skip("set " + coverageClaudeEnv + " to a Claude Code binary to run the coverage run (testdata/README.md, \"The coverage test\")")
 	}
-	version, err := claudeVersionOf(context.Background(), binary, os.Environ(), time.Minute)
+	version, err := claudeVersionOf(context.Background(), wallClock{}, binary, os.Environ(), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

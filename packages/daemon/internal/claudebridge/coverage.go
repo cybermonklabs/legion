@@ -5,13 +5,13 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -71,7 +71,7 @@ const claudeVersionTimeout = 5 * time.Second
 // its --version prints (claudeVersionOf), "" where that fails, and a listed setting
 // (uncoveredSetting). Each that keeps recovery closed is logged; neither fails or holds the launch.
 func (b *bridge) captureCoverage(ctx context.Context) (version, setting string) {
-	version, err := claudeVersionOf(ctx, b.cfg.Argv[0], b.cfg.Env, claudeVersionTimeout)
+	version, err := claudeVersionOf(ctx, b.cfg.clock(), b.cfg.Argv[0], b.cfg.Env, claudeVersionTimeout)
 	if err != nil {
 		b.log.Printf("no restart replays a hand-over to this Claude Code: its version is unknown: %v", err)
 	} else if why := uncoveredVersion(version); why != "" {
@@ -84,12 +84,21 @@ func (b *bridge) captureCoverage(ctx context.Context) (version, setting string) 
 }
 
 // claudeVersionOf runs `argv0 --version` with PATH and HOME of env alone, and answers the version
-// it prints first, waiting timeout at most. Claude Code 2.1.310 and 2.1.311 answer a lone
+// it prints first, waiting timeout at most on clock. Claude Code 2.1.310 and 2.1.311 answer a lone
 // --version before they read any setting or file; the session's other variables, its credential
 // among them, have no place in a command that runs no session.
-func claudeVersionOf(ctx context.Context, argv0 string, env []string, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func claudeVersionOf(ctx context.Context, clock Clock, argv0 string, env []string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var timedOut atomic.Bool
+	go func() {
+		select {
+		case <-clock.After(timeout):
+			timedOut.Store(true)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	cmd := exec.CommandContext(ctx, argv0, "--version")
 	cmd.Env = []string{}
 	for _, name := range []string{"PATH", "HOME"} {
@@ -101,7 +110,7 @@ func claudeVersionOf(ctx context.Context, argv0 string, env []string, timeout ti
 	// timeout.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err != nil && timedOut.Load() {
 		return "", fmt.Errorf("%s --version did not answer within %s", argv0, timeout)
 	}
 	if err != nil {

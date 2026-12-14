@@ -80,7 +80,7 @@ func TestClaudeCodesVersionIsTheFirstWordItPrintsForVersion(t *testing.T) {
 		{name: "only the path and home", body: "env > " + shellprefix.Literal(recorded) + "\necho '2.1.310 (Claude Code)'\n", want: "2.1.310"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := claudeVersionOf(context.Background(), writeProgram(t, "claude", row.body), env, 10*time.Second)
+			got, err := claudeVersionOf(context.Background(), wallClock{}, writeProgram(t, "claude", row.body), env, 10*time.Second)
 			switch {
 			case row.fails == "" && (err != nil || got != row.want):
 				t.Fatalf("claudeVersionOf = %q, %v; want %q", got, err, row.want)
@@ -103,13 +103,13 @@ func TestClaudeCodesVersionIsTheFirstWordItPrintsForVersion(t *testing.T) {
 	}
 	t.Run("a probe that does not answer", func(t *testing.T) {
 		started := time.Now()
-		_, err := claudeVersionOf(context.Background(), writeProgram(t, "claude", "sleep 30\n"), env, 200*time.Millisecond)
+		_, err := claudeVersionOf(context.Background(), wallClock{}, writeProgram(t, "claude", "sleep 30\n"), env, 200*time.Millisecond)
 		if took := time.Since(started); err == nil || !strings.Contains(err.Error(), "did not answer within") || took > 3*time.Second {
 			t.Fatalf("claudeVersionOf = %v after %s; want it to give up within its bound and the wait for the pipe", err, took)
 		}
 	})
 	t.Run("no such program", func(t *testing.T) {
-		if _, err := claudeVersionOf(context.Background(), filepath.Join(t.TempDir(), "absent"), env, time.Second); err == nil {
+		if _, err := claudeVersionOf(context.Background(), wallClock{}, filepath.Join(t.TempDir(), "absent"), env, time.Second); err == nil {
 			t.Fatal("a missing program answered a version")
 		}
 	})
