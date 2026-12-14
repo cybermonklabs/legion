@@ -580,7 +580,7 @@ let outcome: Record<string, unknown>;
 try {
   const result = await client.projectArtifact(
     call.project,
-    { name: call.name, content: call.content },
+    { name: call.name, content: call.content, actor: call.actor },
     call.key
   );
   outcome = { kind: "returned", result: Buffer.from(JSON.stringify(result)).toString("base64") };
@@ -606,13 +606,14 @@ type famClientSDK struct {
 
 // famClientSDKCall is one projectArtifact call; the driver reads it from FAM_CLIENT_SDK_CALL.
 type famClientSDKCall struct {
-	URL     string `json:"url"`
-	Token   string `json:"token"`
-	Run     string `json:"run"`
-	Project string `json:"project"`
-	Name    string `json:"name"`
-	Content string `json:"content"`
-	Key     string `json:"key"`
+	URL     string            `json:"url"`
+	Token   string            `json:"token"`
+	Run     string            `json:"run"`
+	Project string            `json:"project"`
+	Name    string            `json:"name"`
+	Content string            `json:"content"`
+	Actor   map[string]string `json:"actor"`
+	Key     string            `json:"key"`
 }
 
 type famClientSDKAnswer struct {

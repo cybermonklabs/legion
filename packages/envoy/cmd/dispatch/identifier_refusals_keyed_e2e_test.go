@@ -45,7 +45,6 @@ type famKeyedWarningSeed struct {
 	Path        string
 	Body        string
 	Headers     http.Header
-	Credential  identifierCredentialKind
 	Key         string
 	Login       string
 	SideTokens  []identifierSideTokenPair
@@ -74,7 +73,6 @@ type famKeyedRecoverySeed struct {
 	Path        string
 	Body        string
 	Headers     http.Header
-	Credential  identifierCredentialKind
 	Key         string
 	Login       string
 	WantStatus  int
@@ -240,13 +238,19 @@ func famKeyedSendObserved(t *testing.T, stack *identifierRoleStack, method, path
 	return ans, obs, parsed.AllLines
 }
 
-func famKeyedReplayHeaders(t *testing.T, stack *identifierRoleStack, kind identifierCredentialKind, method, path string, stored http.Header, key string) http.Header {
+// famKeyedReplayHeaders signs a stored DPoP proof again for the same token, since a proof is
+// single-use and dated: a repeat that carried the stored one would be refused before its key is read.
+func famKeyedReplayHeaders(t *testing.T, stack *identifierRoleStack, method, path string, stored http.Header, key string) http.Header {
 	t.Helper()
 	h := famKeyedCloneHeaders(stored)
-	if kind == credBrokerPerson {
-		fresh := stack.credentialHeaders(t, credBrokerPerson, method, path)
-		h.Set("Authorization", fresh.Get("Authorization"))
-		h.Set("DPoP", fresh.Get("DPoP"))
+	if h.Get("DPoP") != "" {
+		token, ok := strings.CutPrefix(h.Get("Authorization"), "DPoP ")
+		if !ok {
+			t.Fatalf("stored headers carry a DPoP proof but no DPoP Authorization")
+		}
+		signed := stack.Rig.agentCaller.Signed(t, method, idRefCanonicalOrigin+path, token)
+		h.Set("Authorization", signed.Header.Get("Authorization"))
+		h.Set("DPoP", signed.Header.Get("DPoP"))
 	}
 	if key != "" {
 		h.Set(contracts.IdempotencyKeyHeader, key)
@@ -516,7 +520,6 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 				Path:        req.Path,
 				Body:        req.Body,
 				Headers:     fullHeaders,
-				Credential:  req.Credential,
 				Key:         key,
 				SideTokens:  req.SideTokens,
 				ExtraTables: req.ExtraTables,
@@ -812,7 +815,6 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Path:        "/api/v1/broadcasts",
 			Body:        bcBody,
 			Headers:     bcHeaders,
-			Credential:  credPersonalPerson,
 			Key:         bcKey,
 			Login:       bcLogin,
 			WantStatus:  http.StatusBadRequest,
@@ -848,7 +850,6 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Path:        upPath,
 			Body:        upBody,
 			Headers:     upHeaders,
-			Credential:  credPersonalPerson,
 			Key:         upKey,
 			Login:       upLogin,
 			WantStatus:  http.StatusBadRequest,
@@ -885,7 +886,6 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Path:        scPath,
 			Body:        scBody,
 			Headers:     scHeaders,
-			Credential:  credSharedAgent,
 			Key:         scKey,
 			Login:       scLogin,
 			WantStatus:  http.StatusBadRequest,
@@ -1004,7 +1004,6 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Path:        abPath,
 			Body:        abBody,
 			Headers:     abHeaders,
-			Credential:  credSharedAgent,
 			Key:         abKey,
 			Login:       abLogin,
 			WantStatus:  http.StatusBadRequest,
@@ -1135,7 +1134,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 							t.Fatalf("W-seeded key row changed during migration")
 						}
 						beforeSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
-						replayHeaders := famKeyedReplayHeaders(t, upgraded, seed.Credential, seed.Method, seed.Path, seed.Headers, seed.Key)
+						replayHeaders := famKeyedReplayHeaders(t, upgraded, seed.Method, seed.Path, seed.Headers, seed.Key)
 						ans, logLines := famKeyedSendRaw(t, upgraded, seed.Method, seed.Path, replayHeaders, seed.Body, h.nextUserAgent("keyed-wfin-"+entry.ID))
 						afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
 						afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
@@ -1181,7 +1180,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					login := famKeyedKeyLogin(t, head.Pool, key)
 					beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
 					beforeSnap := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
-					replayHeaders := famKeyedReplayHeaders(t, head, req.Credential, req.Method, req.Path, fullHeaders, key)
+					replayHeaders := famKeyedReplayHeaders(t, head, req.Method, req.Path, fullHeaders, key)
 					ans, logLines := famKeyedSendRaw(t, head, req.Method, req.Path, replayHeaders, req.Body, h.nextUserAgent("keyed-bfin-"+entry.ID))
 					afterSnap := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
 					afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
@@ -1326,7 +1325,7 @@ func famKeyedRunOldPathConflict(t *testing.T, h *identifierRefusalsHarness, upgr
 	beforeSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, []string{"ask_followers"})
 
 	cleanPath := "/api/v2/asks/" + seed.AskID + "/followers/fam-keyed-clean-follower"
-	headers := famKeyedReplayHeaders(t, upgraded, credPersonalPerson, http.MethodPut, cleanPath, seed.Headers, seed.Key)
+	headers := famKeyedReplayHeaders(t, upgraded, http.MethodPut, cleanPath, seed.Headers, seed.Key)
 	ans, logLines := famKeyedSendRaw(t, upgraded, http.MethodPut, cleanPath, headers, `{}`, h.nextUserAgent("keyed-oldpath"))
 
 	afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, []string{"ask_followers"})
@@ -1375,7 +1374,7 @@ func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgrad
 				t.Fatalf("recovery seed %s changed across upgrade", seed.Name)
 			}
 			beforeSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
-			headers := famKeyedReplayHeaders(t, upgraded, seed.Credential, seed.Method, seed.Path, seed.Headers, seed.Key)
+			headers := famKeyedReplayHeaders(t, upgraded, seed.Method, seed.Path, seed.Headers, seed.Key)
 			ans, logLines := famKeyedSendRaw(t, upgraded, seed.Method, seed.Path, headers, seed.Body, h.nextUserAgent("keyed-rec-"+seed.Name))
 			afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
 			afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
@@ -1933,6 +1932,7 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 		Project: proj,
 		Name:    left + "\r" + right + ".md",
 		Content: "Clean content the SDK uploads under a going run.\n",
+		Actor:   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		Key:     fmt.Sprintf("fam-keyed-sdk-refused-run-%d", h.caseCounter.Add(1)),
 	}
 	send := func(stack *identifierRoleStack) (famClientSDKRun, famClientAttemptRecord) {
