@@ -38,10 +38,11 @@
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "stopped", "verifying" or "done"; StoppedReason; and Pass, the count of its
 //     returns. A LineStep is the phase it runs as, its Role, the Claim its start runs under, and
-//     Implements, whether its type is implementation. Steps stand first on a line; the retro and
-//     the merge, where a line holds them, stand after its last step. A place whose phase is neither
-//     retro nor merging is a step place. An issue with no plan rows is one task, ID "", whose line is
-//     the default steps.
+//     Implements, whether its plan step's recorded type is implementation, the type a return reads
+//     (Walk.returnTarget reads the plan's steps, not a run's). Steps stand first on a line; the
+//     retro and the merge, where a line holds them, stand after its last step. A place whose phase is
+//     neither retro nor merging is a step place. An issue with no plan rows is one task, ID "", whose
+//     line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
 //     task back (MovedBack), and whether the entry's task was written on it (Given).
@@ -68,8 +69,11 @@
 //     "written", "key_reused", "failed"); Record and Version, the record written; Session, the
 //     claim's session it was written under; GitHubUnread, the route could not read GitHub's pull
 //     request of an implementer's completion; Rating and Reason, the plan's rating (0 none);
-//     MustRate, whether the caller's plugin must rate.
+//     MustRate, whether the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim
+//     of the issue (claim.NewToken).
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
+//   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
+//     opened; Point names its Kind, Subject and Episode.
 //   - Restart (NewRestart): the runner started again.
 //
 // # Effects
@@ -87,7 +91,9 @@
 //     carries no Report.
 //   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
 //     "task-stopped" or "late-report" why, naming the Task and Place.
-//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why.
+//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why; or of
+//     Kind "phase-finished" that a move ended the step at Place of Task: the step's Role, the Phase
+//     the task left, and the step's Summary and Verdict (the engine's move notice).
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
@@ -110,9 +116,20 @@
 // Effect no owed task holds changes nothing. Restart changes nothing and emits nothing: no field
 // lives only in memory, and the runner carries the effects it committed.
 //
+// WorkPoint changes nothing and emits nothing, whatever obligation it names. A step's wait ends only
+// at its outcome (closed as delivered or advanced) or by a moot, never at its work point. Sending
+// the owed task again is the delivery core's, under the one delivery id of the task's entry, so a
+// second owe here would hand delivery the same task twice. A wait no longer open, and a stop's
+// notice, leave nothing for this core to do. The composed step applies this step first and then
+// tells the owner of a wait still open.
+//
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
-// not, so the same report is judged again. T is the task r.Task names.
+// not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
+// on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
+// that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
+// running task whose step is r.Role's; else the first stopped task whose step is r.Role's, and else,
+// where OwnClaim, the first task whose line holds the merge. Otherwise r's scope is no task.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
 // waits for attestation, held while stopped, verifying, or done. stoodAt(T) is the phase of its
@@ -129,11 +146,13 @@
 //  3. r.Serving or r.Generation is not s.Generation: refuse 409 HANDOFF_STALE_GENERATION, naming
 //     Serving where it differs and Generation otherwise; spent.
 //  4. r.Role is the architect: refuse 409 ACCEPTANCE_IS_SIGN_OFF; spent.
-//  5. No task has ID r.Task: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan); spent.
+//  5. r's scope is no task of the state: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan);
+//     spent.
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
-//  7. The step's worker is entry's claim, or where no run is, the claim of the step at
-//     rolePlace(T, role), or none at place 0. A worker that is not r.Claim, both named: refuse 409
-//     HANDOFF_NOT_THE_STEPS_WORKER; unspent.
+//  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
+//     claim of the step at rolePlace(T, role), or none at place 0. A worker that is not r.Claim, both
+//     named: refuse 409 HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one
+//     row of no step for each role, so the engine holds none of its claims to a worker.
 //  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
 //     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
@@ -177,16 +196,21 @@
 //     any other phase moves nothing.
 //
 // To move on: past the last place T is done; otherwise T stands at the next place, which is entered.
+// Either way, notice (phase-finished) tells Owner that T's step it left finished: its role, the phase
+// T stood in, and row's Summary and Verdict.
 // To return: to place ReturnTo, else to the first step place before T's whose step Implements; T
-// stands there, Pass rises by one, and the place is entered moved back. With no such place T is
-// stopped and StoppedReason says why; every task still owed for T is mooted as task stopped; stop
-// (task-stopped, T's place) tells Owner; and the stop's notice is opened.
+// stands there, Pass rises by one, the place is entered moved back, and notice (phase-finished)
+// tells Owner as a move on does. With no such place T is stopped and StoppedReason says why; every
+// task still owed for T is mooted as task stopped; stop (task-stopped, T's place) tells Owner; the
+// stop's notice is opened; and no phase-finished notice is sent.
 // To enter a place: its role's entry rises to one above the highest that role holds on any run of the
 // issue; a run of the place's role and claim at that entry, given, is kept; that role's row there
 // loses its completion (Commit, Verdict, Summary, Record, Version, Report, Session, Completed,
 // FailedTasks, Decision, DecisionHead, Rating, Reason); every task still owed for that place and role
 // is mooted as entry superseded; and owe_task owes the step's task, carrying the report row now
-// holds, with its open, and Owed keeps it.
+// holds, with its open, and Owed keeps it. An accepting place is the owner's acceptance: its entry
+// keeps a run of its role and claim with no entry, not given, and owes no task; the phase-finished
+// notice of the move hands the architect the acceptance.
 //
 // # Words
 //

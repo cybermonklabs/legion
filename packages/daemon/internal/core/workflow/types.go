@@ -151,6 +151,7 @@ type EventKind string
 const (
 	EventReport    EventKind = "report"
 	EventDelivered EventKind = "delivered"
+	EventWorkPoint EventKind = "work_point"
 	EventRestart   EventKind = "restart"
 )
 
@@ -159,6 +160,14 @@ type Event struct {
 	At     core.Time
 	Report Report
 	Effect core.EffectID
+	Point  WorkPoint
+}
+
+// WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
+type WorkPoint struct {
+	Kind    string
+	Subject string
+	Episode int64
 }
 
 // Write is the outcome of the runner's write of a report's handoff record.
@@ -193,6 +202,9 @@ type Report struct {
 	Rating       int64
 	Reason       string
 	MustRate     bool
+	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
+	// report that names no task reads.
+	OwnClaim bool
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -201,6 +213,10 @@ func NewReport(at core.Time, r Report) Event {
 
 func NewDelivered(at core.Time, effect core.EffectID) Event {
 	return Event{Kind: EventDelivered, At: at, Effect: effect}
+}
+
+func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
+	return Event{Kind: EventWorkPoint, At: at, Point: WorkPoint{Kind: kind, Subject: subject, Episode: episode}}
 }
 
 func NewRestart(at core.Time) Event {
@@ -258,18 +274,25 @@ type Handoff struct {
 
 // Notice kinds.
 const (
+	NoticePhaseFinished      = "phase-finished"
 	NoticeTaskStopped        = "task-stopped"
 	NoticeLateReport         = "late-report"
 	NoticePullRequestAtOther = "pull-request-at-another-head"
 	NoticeReviewStuck        = "review-stuck"
 )
 
+// Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
+// the Phase it left, and that step's Summary and Verdict, as the engine's move notice does.
 type Notice struct {
-	To    string
-	Kind  string
-	Task  string
-	Place int64
-	Why   string
+	To      string
+	Kind    string
+	Task    string
+	Place   int64
+	Why     string
+	Role    string
+	Phase   Phase
+	Summary string
+	Verdict string
 }
 
 type Refusal struct {

@@ -81,7 +81,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if r.Role == Architect {
 		return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
 	}
-	ti, found := taskIndex(s.Tasks, r.Task)
+	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
 	}
@@ -97,7 +97,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if step, ok := stepAt(t, place); ok && !ran {
 		worker = step.Claim
 	}
-	if worker != "" && r.Claim != "" && r.Claim != worker {
+	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
 	if r.Entry != 0 && entry.Entry != 0 && r.Entry != entry.Entry {
@@ -187,31 +187,34 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+	ending, _ := stepAt(t, t.At)
+	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
+		Summary: row.Summary, Verdict: row.Verdict}
 	pr := s.PullRequest
 	switch stands {
 	case Planning, Retro:
-		st.moveOn(ti, carried)
+		st.moveOn(ti, carried, ended)
 	case Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestAtOther, Task: t.ID, Place: t.At,
 				Why: pullRequestAtOtherWords(t.ID, s.Issue, r.Commit, pr.Head)}})
 		case pr.State == PullRequestOpen || pr.State == PullRequestMerged:
-			st.moveOn(ti, carried)
+			st.moveOn(ti, carried, ended)
 		}
 	case Testing, StepPhase:
 		switch r.Verdict {
 		case VerdictPass:
-			st.moveOn(ti, carried)
+			st.moveOn(ti, carried, ended)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried)
+			st.returnWork(ti, r.ReturnTo, carried, ended)
 		}
 	case Reviewing:
 		switch {
 		case row.Decision == DecisionChangesRequested:
-			st.returnWork(ti, 0, carried)
+			st.returnWork(ti, 0, carried, ended)
 		case row.Decision == DecisionApproved && row.DecisionHead == pr.Head:
-			st.moveOn(ti, carried)
+			st.moveOn(ti, carried, ended)
 		default:
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 				Why: reviewStuckWords(t.ID, s.Issue, row.Decision, row.DecisionHead, pr.Head)}})
@@ -221,22 +224,24 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
-// last place.
-func (st *stepping) moveOn(ti int, carried Handoff) {
+// last place, and tells the owner the step it left finished (ended).
+func (st *stepping) moveOn(ti int, carried Handoff, ended Notice) {
 	t := st.s.Tasks[ti]
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = TaskDone
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		return
+	} else {
+		t.At++
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.enter(t, false, carried)
 	}
-	t.At++
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, false, carried)
+	st.emit(Effect{Kind: EffectNotice, Notice: ended})
 }
 
 // returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
-// first step before it that implements; with neither, the task stops and its owner is told.
-func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
+// first step before it that implements, and tells the owner the step it left finished (ended); with
+// neither, the task stops and its owner is told that instead.
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended Notice) {
 	t := st.s.Tasks[ti]
 	target := returnTo
 	if target == 0 {
@@ -256,13 +261,19 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.enter(t, true, carried)
+	st.emit(Effect{Kind: EffectNotice, Notice: ended})
 }
 
 // enter starts t's step at the place it stands at: a new entry of its role, given, its row's last
 // completion cleared, an older entry's task still owed there withdrawn, and its task owed with the
-// report it follows.
+// report it follows. The owner's acceptance raises no entry and is owed no task: its run is kept,
+// and the phase-finished notice of the move hands the architect the acceptance.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
 	step := t.Line[t.At-1]
+	if step.Phase == Accepting {
+		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim})
+		return
+	}
 	entry := highestEntry(st.s.Runs, step.Role) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
@@ -542,6 +553,50 @@ func owes(owed []Owed, claim string, run Run) bool {
 		}
 	}
 	return false
+}
+
+// scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
+// its one task; else the task r names; for one that names none, the task of its claim's run of the
+// highest entry; with no claim, the first running task whose step is its role's; with a claim, the
+// first stopped task whose step is its role's, else, for the role's own claim, the task that merges.
+// "" where none is, which no task of a plan holds.
+func scopeTask(s State, r Report) string {
+	if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
+		return ""
+	}
+	if r.Task != "" {
+		return r.Task
+	}
+	if r.Claim == "" {
+		for _, t := range s.Tasks {
+			if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Role == r.Role {
+				return t.ID
+			}
+		}
+		return ""
+	}
+	var latest *Run
+	for i, run := range s.Runs {
+		if run.Claim == r.Claim && (latest == nil || run.Entry > latest.Entry) {
+			latest = &s.Runs[i]
+		}
+	}
+	if latest != nil {
+		return latest.Task
+	}
+	for _, t := range s.Tasks {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped && step.Role == r.Role {
+			return t.ID
+		}
+	}
+	if r.OwnClaim {
+		for _, t := range s.Tasks {
+			if slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging }) {
+				return t.ID
+			}
+		}
+	}
+	return ""
 }
 
 func taskIndex(tasks []Task, id string) (int, bool) {
