@@ -64,21 +64,22 @@ Each item below names an input and its default, then what it means.
 ## What it builds
 
 The run fetches each commit from `origin` into the repository it runs from (`git fetch origin <commit>`) and checks it out in a worktree of its own under `TMPDIR`, so the checkout's own files are never touched.
-At the Dispatch commit it builds what CI's jobs build, with their commands:
+At the Dispatch commit it builds what CI's browser jobs run:
 
 - `bun install --frozen-lockfile --ignore-scripts` at the root, as CI's browser jobs install
 
 - the contracts, `bun run build:dispatch` in `packages/contracts`
 
-- the dashboard, `bun run build:web` in `packages/dispatch`, as the `dashboard` job builds it, into the `web/dist` the harness serves
+- the dashboard, `bun run build:web` in `packages/dispatch`, the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
 
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`:
-  `dispatch`, `listener`, `dev-oidc-issuer` and `natsd` with `go build`, and `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`.
-  Where the commit holds `.github/scripts/dispatch-browser-verified-github-binaries.sh`, the script that builds them for the verified GitHub rows' CI job, the run builds them with it, and so builds `fixturebuckets` too where that script does; where it does not, with that script's two lines, which build no `fixturebuckets`: such a commit's harness provisions no bus.
+  `dispatch`, `dev-oidc-issuer` and `natsd` with cgo off, as `//packages/envoy:dispatch_e2e_binaries` builds them, by the `CGO_ENABLED=0 go build -ldflags='-s -w'` line of the ordinary profile's binaries below; and `listener`, `fixturebuckets` and `dispatch-iap-e2e`, the test-only signed-IAP server, from the commit's `.github/scripts/dispatch-browser-verified-github-binaries.sh`, the script that builds them for the verified GitHub rows' CI job.
+  The run gives that script `DISPATCH_E2E_LISTENER_BIN`, `DISPATCH_E2E_IAP_SERVER_BIN` and `DISPATCH_E2E_BROKER_BIN_DIR`, every variable one of its versions reads; a version that builds `dispatch`, `dev-oidc-issuer` and `natsd` with cgo on runs before the run's own build of those three, which replaces them.
+  `fixturebuckets` comes only from a version of the script that builds it; where the commit holds no such script, the run builds `listener` with `go build` and `dispatch-iap-e2e` with `go test -c ./cmd/dispatch`, and no `fixturebuckets`: such a commit's harness provisions no bus.
 
-- the ordinary profile's binaries, the `binaries` job's two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, where the `shard` job places them and the only directory `e2e/run-broker.sh` serves its broker from
+- the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
 
-- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, as the `binaries` job reads it, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
+- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `.github/scripts/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
 At the listener commit it builds `packages/envoy/cmd/listener` with `go build`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, so the listener the snippet cache's rows run against is the one production serves even where the two commits differ.
 Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the stack's bus, since no listener creates a key-value bucket it copies, the `fixturebuckets` it runs goes beside that listener.

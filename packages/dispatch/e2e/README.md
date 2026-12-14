@@ -53,6 +53,8 @@ publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
+`e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
+Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -396,8 +398,8 @@ DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443
 ```
 
 It builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.
-`bun run e2e:multiprocess:run` is that last part alone, over a dashboard that is already built, which CI runs after building `web/dist` (`dispatch-two-builds`) or downloading the `dashboard` job's artifact (`dispatch-browser.yaml`'s multiprocess job).
-The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving `web/dist`, Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
+`bun run e2e:multiprocess:run` is that last part alone, over a dashboard that is already built, which CI's Bazel browser targets run over `//packages/dispatch:web_dist`, the dist they name in `DISPATCH_E2E_WEB_DIST`.
+The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`DISPATCH_E2E_WEB_DIST`, else `web/dist`), Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
@@ -550,20 +552,23 @@ The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, bu
 A pair started on the stack's database shares its signing key too, so one row can hold a link made under the OIDC issuer and read it under IAP's.
 An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
 
-Build every binary and the web assets first, on a remote build machine or in CI rather than a shared workstation, and hand their paths in.
-List each spec's rows with `--list` before running it, so a row a selection drops is seen rather than missing; then run the same command without `--list`.
-CACHE's run, for example (ACCOUNT's names `DISPATCH_E2E_IAP_SERVER_BIN` as well):
+Bazel builds the web app and the Go programs the profile runs beside the listener: `//packages/dispatch:web_dist`, and `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd.
+`//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports `DISPATCH_E2E_WEB_DIST`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_ISSUER_BIN`, `DISPATCH_E2E_BROKER_BIN_DIR` (for natsd) and `DISPATCH_E2E_PG_CONNECTIONS` from the target's runfiles.
+It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
+What Bazel does not build, the listener with its `fixturebuckets` and the IAP server, `.github/scripts/dispatch-browser-verified-github-binaries.sh` builds from packages/envoy at the paths `DISPATCH_E2E_LISTENER_BIN` and `DISPATCH_E2E_IAP_SERVER_BIN` name, and the target takes both through `--test_env`.
+Run it on a remote build machine or in CI rather than a shared workstation, from the repository's root, once the checkout holds its install (`bazel run //bazel/tools:publish_bun_checkout`), its contracts (`bun run build:dispatch` in packages/contracts) and Playwright's Chromium:
 
 ```bash
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 \
-  DISPATCH_E2E_LISTENER_BIN=<build>/envoy-listener DISPATCH_E2E_ISSUER_BIN=<build>/e2e-bin/dev-oidc-issuer \
-  DISPATCH_E2E_BROKER_BIN_DIR=<build>/e2e-bin DISPATCH_E2E_SERVER_BIN=<build>/envoy-dispatch \
-  DISPATCH_E2E_SERVER_WEB_DIST=<build>/web DISPATCH_E2E_PG_BIN=<postgres-bin> \
-  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
-  e2e/github-snippet-cache.multiprocess.e2e.ts --list
+export DISPATCH_E2E_LISTENER_BIN=<build>/listener DISPATCH_E2E_IAP_SERVER_BIN=<build>/dispatch-iap-e2e
+(cd packages/envoy && ../../.github/scripts/dispatch-browser-verified-github-binaries.sh)
+bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> \
+  --test_env=DISPATCH_E2E_LISTENER_BIN --test_env=DISPATCH_E2E_IAP_SERVER_BIN \
+  //packages/dispatch:e2e_verified_github
 ```
 
-CI runs the three specs in `.github/workflows/dispatch-browser.yaml`'s verified-github job on the full lane (`//packages/dispatch:e2e_verified_github`): UI and ACCOUNT in one run of this profile, then CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, each binary built by the job before either run.
+`<build>` is an absolute directory, since the target runs from packages/dispatch.
+`--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI's job does.
+CI runs the target in `.github/workflows/dispatch-browser.yaml`'s verified-github job on the full lane, after steps that make those same inputs.
 The sign-in spec stays in the multiprocess job, whose command names it alone.
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
@@ -589,12 +594,12 @@ The schema is `dispatch-browser-consumption/v1`:
 | `invocation` | Worker-invocation UUID, PID, working directory, the base directory for envoy-relative inputs, and an allowlisted `environment` object preserving original variable names and values, including `null` for unset values. |
 | `test` | Playwright `id`, `file`, `title_path`, `project`, `retry`, `repeat_each_index`, `worker_index`, `parallel_index` and `output_directory`. |
 | `page` | Browser-page UUID, named `side`, proxy `origin`, and the requested `page_process`, `asset_process` and `api_process`. Actual document and entry answerers are recorded separately below. |
-| `artifact` | Original and resolved web-dist directory, absolute index and entry paths, and `source_binding`, what ties that dist to a build (`sourceBindingOf`): `native-test-spawn-declared-input-digests` for this tree's `web/dist`, a declared input of the test spawn whose file digests Bazel records; `build-dispatch-build-directory-commit-file` for a `build-dispatch-build.sh` directory, known only by the `COMMIT` beside its `web/`, a label that claims no build spawn and no receipt; and `none` for any other dist. |
+| `artifact` | Original and resolved web-dist directory, absolute index and entry paths, and `source_binding`, what ties that dist to a build (`sourceBindingOf`): `native-test-spawn-declared-input-digests` for this tree's dist, in a Bazel browser target `//packages/dispatch:web_dist`, a build output and a declared input of the test spawn whose file digests Bazel records; `build-dispatch-build-directory-commit-file` for a `build-dispatch-build.sh` directory, known only by the `COMMIT` beside its `web/`, a label that claims no build spawn and no receipt; and `none` for any other dist. |
 | `document`, `entry` | Response `url`, `status`, `body_bytes`, raw `sha256`, `component_sha256`, `expected_component_sha256`, receipt-relative `receipt_component_path`, proxy `attribution` (`id`, `origin`, `process`) and the matching `proxy_request`. The document also retains `body_base64` and `named_entry`. These document-only fields are `null` on the entry. |
 | `document.runtime_insertion` | `null`, or the exact RUM insertion's `format`, byte `offset` and `bytes_base64`, as described below. The entry's insertion is always `null`. |
 | `valid`, `problems` | Whether every required measurement passed, and each refusal. A failed or absent response remains visible in an invalid record; a missing response object is `null`. |
 
-The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_FIRST_ROLLOUT_BUILD`, `FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
+The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_FIRST_ROLLOUT_BUILD`, `FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
 It also keeps the available Bazel test target/run/attempt/shard/output identifiers and GitHub run/attempt/job/SHA.
 It never copies the stack manifest, which contains database credentials.
 Directory and component paths are join keys for the native expectation, not permission for a downstream reader to open them.
@@ -636,8 +641,9 @@ A downstream proof must require the expected row/side coverage from a freshly ex
 
 These records identify consumed component bytes, not a source commit or equivalence to a fresh build.
 For a build-directory side, the native consumer must still match the original test-spawn input names/directories to the captured build spawn and its receipt, preserve the existing build/cache source-identity evidence, and check each component hash.
-This tree's `web/dist` has no build spawn: the job's dashboard step builds it before Bazel, and the browser target declares it as input (`e2e_inputs` in `packages/dispatch/BUILD.bazel`).
-For that side, the native consumer compares each component hash with the digest of the same file among that test spawn's declared inputs, and takes the expected commit from the `GITHUB_SHA` Bazel records in the same spawn's environment.
+This tree's dist is `//packages/dispatch:web_dist` in a Bazel browser target, a build output the target declares as input, so one execution log holds both the build spawn that wrote it and the test spawn that read it.
+For that side, the native consumer compares each component hash with the digest of the same file among that test spawn's declared inputs, and follows that file to the build spawn that wrote it, whose inputs are the sources it was built from.
+No browser target inherits `GITHUB_SHA`, so no expected commit comes from the test spawn's environment.
 A side whose binding is `none` fills no required side.
 A role label, `GITHUB_SHA`, a sibling `COMMIT` file or equal hashes alone supplies no such source binding.
 This measurement adds no cache rule, restore change or fresh-compilation requirement.
@@ -701,7 +707,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ```
 
 Build the contracts once with `bun run build:contracts` and install Chromium before this command; it builds no web bundle.
-Give the harness a prebuilt `web/dist`, or set `DISPATCH_E2E_SERVER_WEB_DIST` to an absolute path to the web build to prove.
+Give the harness a prebuilt `web/dist`, or set `DISPATCH_E2E_WEB_DIST` to the web build to prove, an absolute path or one from `packages/envoy`, which the server and the specs then both read.
 Run this same test unchanged against the pre-change build and the head build.
 Its selectors use the existing PR identity, not the new reason, so the pre-change failure must be the missing explanation after fixture, navigation and pin assertions have passed.
 Use the PostgreSQL 18 provider above with `DATABASE_URL` unset, or replace that provider with an isolated loopback `DATABASE_URL`; the harness empties its database.
@@ -987,9 +993,11 @@ Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no 
 Native browser commands outside Bazel print their output in the GitHub job log.
 The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
 
-The Bazel browser targets with an early timing preload inherit five CI identity fields through `env_inherit` in `packages/dispatch/BUILD.bazel`.
-The fields are `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
-They come from the real Bazel client environment.
+The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
+No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
+Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
+Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
+A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
@@ -1873,7 +1881,7 @@ that finds a row running twice in one configuration lists `e2e/playwright.config
 environment is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`
 (e2e/__tests__/row-configurations.test.ts), so a project declared only when a variable is set
 would be invisible to it.
-Its origin is its own, a static file server over `web/dist` rather than a Dispatch server
+Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
 Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds

@@ -31,20 +31,18 @@ set -euo pipefail
 #
 # DISPATCH_E2E_BROKER_BIN_DIR names a directory holding broker, dev-oidc-issuer and requestseed
 # that the caller built, which this run execs instead of building them from this checkout (the
-# build below; run-server.sh's DISPATCH_E2E_SERVER_BIN is the precedent). Unset, this script
-# builds them, which is what a developer's machine and an issue pod do. Its one caller is CI:
-# the shard jobs of .github/workflows/dispatch-browser.yaml run in a container with no Go
-# toolchain, and that file's binaries job builds the three for them. The alone jobs run in such a
-# container too, but their projects select no row of e2e/broker-approval.e2e.ts, so they start no
-# run of this script (e2e/harness-real-broker.ts).
+# build below; run-server.sh's DISPATCH_E2E_SERVER_BIN is the precedent). A Bazel browser target
+# sets it to //packages/envoy:dispatch_e2e_binaries in its runfiles
+# (.github/scripts/dispatch-browser-built-inputs.sh): the shard legs run in a container with no Go
+# toolchain. Unset, this script builds the three into packages/envoy/out/dispatch-e2e-broker,
+# which is what a developer's machine and an issue pod do. The alone legs run in such a container
+# too, but their projects select no row of e2e/broker-approval.e2e.ts, so they start no run of
+# this script (e2e/harness-real-broker.ts).
 #
-# It serves one directory only, packages/envoy/out/dispatch-e2e-broker under this checkout, and
-# the check below refuses every other one: e2e/real-broker.ts runs requestseed out of that path
-# alone, resolved against its own module and from no variable, so a run handed any other
-# directory would exec the two binaries this script runs from it and then fail the first row
-# that seeds a request, on a path nobody named. Saying that in this header was not enough - a
-# trap written down is still a trap - so the value is refused here, at the start of the run,
-# where the name that is wrong is still in hand.
+# e2e/real-broker.ts runs requestseed itself, out of the directory this script runs the other two
+# from (its requestseedPath), so the check below asks a handed-over directory for all three at the
+# start of the run, where the name that is wrong is still in hand, rather than leaving a missing
+# requestseed to fail the first row that seeds a request.
 #
 # DATABASE_URL is the Dispatch suite's own database, which e2e/seed.ts truncates; the broker never
 # touches it, and runs instead in a database of its own on the same server, <that database>_broker,
@@ -63,46 +61,26 @@ e2e_dir="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../../envoy/scripts/lib/pg-url.sh
 . "$e2e_dir/../../envoy/scripts/lib/pg-url.sh"
 
-# The one directory this script serves: the build below writes the three binaries into it, a
-# handed-over DISPATCH_E2E_BROKER_BIN_DIR must name it, and the memory secrets file is written in
-# it. It is resolved to an absolute path here because the check of that variable runs before the
-# `cd` to packages/envoy below, and one name for the directory is all the script needs.
+# The directory this script writes in: the build below writes the three binaries into it, and the
+# memory secrets file is written in it. It is resolved to an absolute path here, before the `cd`
+# to packages/envoy below, so one name for the directory is all the script needs.
 work="$(cd "$e2e_dir/../../envoy" && pwd)/out/dispatch-e2e-broker"
 
-# The three binaries the broker's harness needs; the header above says what
-# DISPATCH_E2E_BROKER_BIN_DIR holds and who sets it. The check below reads the handed-over value
-# above the `cd` to packages/envoy, so a relative value resolves against the directory this
-# script is working in when it starts, which under the harness is packages/dispatch -
-# e2e/harness-start.ts starts every listener there - and not the directory a caller exported it
-# from. A relative value written anywhere else therefore names somewhere this script does not
-# serve, and the check below refuses it by the name it was handed rather than letting it stand
-# for whatever it happens to resolve to.
-# This script execs exactly one of broker and dev-oidc-issuer per invocation and never runs
-# requestseed: e2e/real-broker.ts runs that one itself, out of
-# packages/envoy/out/dispatch-e2e-broker, the fixed path the build below writes to and the one
-# the shard and alone jobs download the binaries into. That is why the check below asks a
-# handed-over directory for requestseed too, and why it refuses a directory that is not that
-# one.
-# Unset, the build below is this checkout's, as it always was: a developer's machine and an
-# issue pod set this no more than they set DISPATCH_E2E_SERVER_BIN. The build is skipped only
-# when the caller hands the directory over, never on a comparison of what is newer than what: a
-# test like that has to be right about every input go list names, and when it is wrong it serves
-# a stale broker and the suite tests the wrong build.
+# The directory the binaries are exec'd from: the one DISPATCH_E2E_BROKER_BIN_DIR names, else
+# `$work`. A relative value is made absolute against the directory this script starts in, before
+# the `cd` to packages/envoy below: under the harness that is packages/dispatch, where
+# e2e/harness-start.ts starts every listener and where the Playwright worker that runs
+# e2e/real-broker.ts runs, which takes the value against its own directory.
+# The build is skipped only when the caller hands the directory over, never on a comparison of
+# what is newer than what: a test like that has to be right about every input go list names, and
+# when it is wrong it serves a stale broker and the suite tests the wrong build.
 prebuilt_bin="${DISPATCH_E2E_BROKER_BIN_DIR:-}"
+bin_dir=$work
 if [ -n "$prebuilt_bin" ]; then
-  # The handed-over value against `$work`, which is resolved the way e2e/real-broker.ts resolves
-  # that directory: against this script's own place in the checkout, never against the caller's
-  # directory. Both sides go through `cd <dir> && pwd -P`, so a trailing slash, a `..` and a
-  # symlinked checkout compare as the one path they name, and a value naming anywhere else is
-  # refused here rather than in the first row that seeds a request, minutes later and nowhere
-  # near its cause.
-  handed=$(cd "$prebuilt_bin" 2>/dev/null && pwd -P) || handed=""
-  if [ -z "$handed" ] || [ "$handed" != "$(cd "$work" 2>/dev/null && pwd -P)" ]; then
-    echo "run-broker.sh: DISPATCH_E2E_BROKER_BIN_DIR=$DISPATCH_E2E_BROKER_BIN_DIR is not packages/envoy/out/dispatch-e2e-broker of this checkout, the one directory it serves: e2e/real-broker.ts runs requestseed out of that path alone, so a row that seeds a request would fail there whatever this script exec'd from somewhere else" >&2
-    exit 2
-  fi
+  bin_dir=$prebuilt_bin
+  [[ "$bin_dir" == /* ]] || bin_dir="$PWD/$bin_dir"
   for binary in broker dev-oidc-issuer requestseed; do
-    if [ ! -x "$work/$binary" ]; then
+    if [ ! -x "$bin_dir/$binary" ]; then
       echo "run-broker.sh: DISPATCH_E2E_BROKER_BIN_DIR=$DISPATCH_E2E_BROKER_BIN_DIR holds no executable $binary" >&2
       exit 2
     fi
@@ -178,7 +156,7 @@ if [ "$mode" = issuer ]; then
   # whose one callback is the approval page's on loopback, taken at whatever port the broker row
   # binds. An authorization with nobody queued signs alice in, so every sign-in that reaches the
   # issuer ends with a person; her hd claim is signin_domain, the domain the broker requires.
-  exec "$work/dev-oidc-issuer" \
+  exec "$bin_dir/dev-oidc-issuer" \
     --code-flow "$signin_client=$signin_secret_file=http://127.0.0.1/signin/callback" \
     --sign-in-as "alice@$signin_domain"
 fi
@@ -282,6 +260,6 @@ exec_broker() {
     XDG_CACHE_HOME=/nonexistent \
     XDG_CONFIG_HOME=/nonexistent \
     XDG_DATA_HOME=/nonexistent
-  exec "$work/broker"
+  exec "$bin_dir/broker"
 }
 exec_broker

@@ -2234,9 +2234,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "dispatch-github-verified.sh's step (:379-411) runs each step as bash -c 'unexported \"$@\"' _ \"$@\" under timeout (:388); unexported (:532-539) stops exporting the driver's dgv_ variables and functions, then runs its remaining arguments (:538). Every caller of step, directly or through need (:464-470) and spec (:875-878), names a function of the driver (fetch_commits, add_tree, toolchain, dashboard, verified_binaries, listener_build, static_binaries, read_connections, postgres_start, file_store_start, chromium_launch, go_tests, pw_list, pw_run), bun with literal words, or env RUNNER_TEMP=<the run's store directory> sh <a script of the checkout> (:904-905); the driver uses no credential, and no secret-named setting is among those words. The reader does not bind the command that step forwards through $@.",
+        why: "dispatch-github-verified.sh's step (:387-419) runs each step as bash -c 'unexported \"$@\"' _ \"$@\" under timeout (:396); unexported (:540-547) stops exporting the driver's dgv_ variables and functions, then runs its remaining arguments (:546). Every caller of step, directly or through need (:472-478) and spec (:921-924), names a function of the driver (fetch_commits, add_tree, toolchain, dashboard, verified_binaries, listener_build, static_binaries, read_connections, postgres_start, file_store_start, chromium_launch, go_tests, pw_list, pw_run), bun with literal words, or env RUNNER_TEMP=<the run's store directory> sh <a script of the checkout> (:950-951); the driver uses no credential, and no secret-named setting is among those words. The reader does not bind the command that step forwards through $@.",
         refused: [
-          ...[388, 538].map(
+          ...[396, 546].map(
             (line) =>
               "scripts/e2e/dispatch-github-verified.sh:" +
               line +
