@@ -118,6 +118,21 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			t.Fatal("a read's timestamp that differs from its stored source bound")
 		}
 	})
+	t.Run("log-time-in-the-observed-window", func(t *testing.T) {
+		makeLog := func(role string, at time.Time) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Minute)}
+			r4PreparedObserveLog(obs, "dispatch", []string{`{"time":"` + at.Format(time.RFC3339Nano) + `","level":"INFO","msg":"wrote"}`})
+			return obs
+		}
+		inside := leftTime.Add(time.Second)
+		if result := compare(makeLog("B", inside), makeLog("H", inside.Add(time.Second))); !result.Equal {
+			t.Fatalf("log times inside the observed window did not bind: %v", result.Differences)
+		}
+		if result := compare(makeLog("B", inside), makeLog("H", leftTime.Add(-time.Second))); result.Equal {
+			t.Fatal("a log time before the observed window bound")
+		}
+	})
 }
 
 type r4PreparedSource struct {
@@ -708,8 +723,15 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 	if cfg.LogRunScopedAttrs == nil {
 		cfg.LogRunScopedAttrs = map[string]func(string, string) error{}
 	}
+	if cfg.LogTimestampAttrs == nil {
+		cfg.LogTimestampAttrs = map[string]identifierTimestampBinding{}
+	}
 	for stream, entries := range left.Logs {
 		others := right.Logs[stream]
+		// No stored column holds a log line's time, so it binds to the window the case observed.
+		if _, declared := cfg.LogTimestampAttrs[stream+".time"]; !declared {
+			cfg.LogTimestampAttrs[stream+".time"] = identifierTimestampBinding{}
+		}
 		bound := map[string]int{}
 		for index := range min(len(entries), len(others)) {
 			for attr, value := range entries[index].Attrs {
