@@ -143,14 +143,16 @@ type RankUnread struct {
 // HiddenRankTTL limits how long a decision can stand if the daemon cannot see all its inputs.
 const HiddenRankTTL = 60 * time.Second
 
-// The reasons the daemon itself gives a line for having no current decision (RankUnread.Reason,
+// The reasons the daemon itself gives a line for a fresh read being due (RankUnread.Reason,
 // LineFacts.RankReason). A refusal of Dispatch's carries words of its own.
 const (
-	// RankReasonBoot is the unread state the boot writes: no decision read before it stands.
+	// RankReasonBoot is the unread state the boot writes: the decision read before it is due a
+	// fresh read, and orders the line and starts the issues it ranks until then.
 	RankReasonBoot = "The daemon started and has read no decision since."
 	// RankReasonExpired is a decision with hidden inputs at or past its deadline (RankDecision.Expired).
 	RankReasonExpired = "The delivery rank decision expired because it depends on hidden inputs."
-	// RankReasonLineChanged is a stored decision that does not cover the line it is applied to.
+	// RankReasonLineChanged is a stored decision that does not rank every entry of the line it is
+	// applied to (RankLine).
 	RankReasonLineChanged = "The line changed since Dispatch read its delivery rank decision."
 	// RankReasonNoDecision is a line judged with neither a decision nor an unread state stored.
 	RankReasonNoDecision = "No delivery rank decision has been read since the daemon started."
@@ -184,7 +186,8 @@ func (s *Postgres) PutRankState(ctx context.Context, tx pgx.Tx, project string, 
 	return nil
 }
 
-// AdmissionRank reports the stored decision and why it cannot be used, if it cannot.
+// AdmissionRank reports the stored decision and, where a fresh read is due, why: the decision still
+// orders the line and starts the issues it ranks until then (LineFacts.RankRanked).
 type AdmissionRank struct {
 	Setting RankSetting `json:"setting,omitempty"`
 	Order   []string    `json:"order"`

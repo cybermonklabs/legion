@@ -2068,8 +2068,9 @@ const MergeWaitField = "mergeWait"
 // and the length of that list at this read, beside the waiting line's own fields for a program
 // that acts on the line rather than reading Reason: which part the issue waits in and why
 // (record.LinePart and record.LineKind), whether it already holds an admission slot, and
-// when its work came back or its own board rank and tree key if it has not started. When the
-// decision is current, PartPlace and PartLength count within the same band and part.
+// when its work came back or its own board rank and tree key if it has not started. For a member
+// the last decision ranks, current or not, PartPlace and PartLength count within the same band
+// and part.
 // The view says where the issue stands. `admission.blocked` names what holds it.
 //
 // Every field beside Place and Length is omitempty, for two readers at once: a member carries
@@ -2095,11 +2096,12 @@ type WaitingLineView struct {
 	OwnRank   string     `json:"ownRank,omitempty"`
 	RootKey   string     `json:"rootKey,omitempty"`
 	// Priority is the decision band's priority, P0 through P3 or null for the band with none.
-	// It is absent under board rank alone and while there is no current decision.
+	// It is absent under board rank alone and for a member no decision ranks.
 	Priority *PriorityView `json:"priority,omitempty"`
 	// Reason is the rendered sentence of this member's wait, the one answer a person reads: what
 	// put it in the line and when, where it stands in its own part, and what that place means
-	// for the slot it waits for. With no current decision it says why nothing starts from the line.
+	// for the slot it waits for. A member the last decision does not rank is told it waits for
+	// the next decision, and where no decision ranks the line, why nothing starts from it.
 	Reason string `json:"reason,omitempty"`
 
 	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.

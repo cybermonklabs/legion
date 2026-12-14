@@ -174,8 +174,9 @@ type rankInput struct {
 	blockers               []string
 }
 
-// bootRankInput is the boot's input, which names no issue and no project: no decision read before
-// the boot stands after it (record.RankReasonBoot).
+// bootRankInput is the boot's input, which names no issue and no project: every decision read
+// before the boot is due a fresh read after it (record.RankReasonBoot), and orders the line and
+// starts the issues it ranks until that read.
 var bootRankInput = rankInput{}
 
 func (i rankInput) isBoot() bool { return i.issue == "" && i.project == "" }

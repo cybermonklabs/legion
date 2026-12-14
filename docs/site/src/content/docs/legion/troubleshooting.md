@@ -502,7 +502,9 @@ issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
 `waitingLine.priority` gives the decision's band only under priority first.
-If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
+If the last decision does not rank the root, such as when it was answered after that decision's read, the root waits behind the issues the decision ranks until the daemon reads the next decision,
+and the root's `reason` says that Dispatch's last delivery rank decision does not rank it, so it waits behind the issues that decision ranks.
+If no decision ranks the line, the daemon lists the waiting issues but starts none of them from the line, this resume included,
 and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
 Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
 and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.

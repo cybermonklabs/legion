@@ -2102,13 +2102,15 @@ Closing the terminal leaves the project without one, and the daemon logs
   A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
 
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
-  If the daemon cannot use the decision, that line gives the reason instead.
+  While a fresh read is due, the line adds `; unread:` and the reason, such as a rank input that changed since the read or the restart of the daemon.
   The `waiting line` block lists `admission.waiting`.
   Dispatch decides its bands: priority bands under priority first, or one band under board rank alone.
   Within each band, returned work stands before new starts, oldest first.
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
-  The daemon starts no issue from the line without a current decision.
+  The daemon starts the issues of the line in the order of the last decision it read, current or not, and reads Dispatch again where a fresh read is due.
+  An issue that the last decision does not rank waits behind the issues it ranks until the next decision, and its reason says so: an issue new to the line, or one that moved from one part to the other.
+  The daemon starts no issue from a line that no decision ranks, such as before its first read of Dispatch.
   The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
   There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
   Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.

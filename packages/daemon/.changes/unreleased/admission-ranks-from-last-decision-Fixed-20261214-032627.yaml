@@ -3,6 +3,9 @@ body: |-
   Admission keeps starting work while a fresh delivery-rank read is due. The last decision Dispatch
   answered orders every issue it ranks; only an issue it does not rank waits for the next read.
   A start, a slot given back, or a rank change no longer empties the line until Dispatch answers.
+  While that read is due, each waiting issue's `waitingLine` still gives its place from the last
+  decision, an issue it does not rank says it waits for the next decision, and `legion state`'s
+  `rank:` line keeps the decision's setting and read time and adds `; unread:` and the reason.
 time: 2026-12-14T03:26:27Z
 custom:
   Issue: INFRA-3570
