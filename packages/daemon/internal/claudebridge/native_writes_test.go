@@ -1135,9 +1135,9 @@ func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 // A person's Send with a native UUID that waits for the first read of the transcript to load the
 // snapshot waits no longer than unreadBound from its arrival, a first read that never ends
 // included: at its bound it is refused transcript_unread, with a reason that says the bridge never
-// wrote it, and the next delivery, one that needs no snapshot since it carries no UUID, reaches
-// Claude Code and is taken while that read is still held. A next delivery with a UUID would wait
-// for the same read, as long.
+// wrote it. A later Send whose line carries no UUID waits for the same read, since the bridge gives
+// it a UUID of its own before it decides it (an earlier process may have written it), and is
+// refused so at its own bound. Claude Code reads neither.
 func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -1149,11 +1149,13 @@ func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	clock.raise(unreadBound)
 	inbox.neverWritten("queued")
 	inbox.person("later", "dispatch-later", "say the later delivery")
-	r.stepEnds()
-	inbox.deliveryAnswer("later", "", "")
+	r.logged("Envoy delivery later waits for the read of the native transcript")
+	inbox.noAnswer()
+	clock.raise(2 * unreadBound)
+	inbox.neverWritten("later")
 	r.quiet()
-	if strings.Contains(r.recorded(), "say never reconciled") {
-		t.Fatalf("Claude Code read the delivery refused before the first read ended:\n%s", r.recorded())
+	if recorded := r.recorded(); strings.Contains(recorded, "say never reconciled") || strings.Contains(recorded, "say the later delivery") {
+		t.Fatalf("Claude Code read a delivery refused before the first read ended:\n%s", recorded)
 	}
 }
 
