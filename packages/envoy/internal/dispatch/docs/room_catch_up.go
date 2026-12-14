@@ -10,6 +10,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -38,7 +39,11 @@ type documentHead struct {
 // before ygo's persistence observer hands the update on (onLoadDocument), exactly as a published
 // live write's is (liveWriteOrigin). Being non-zero sized keeps each origin distinct, since ygo
 // compares origins by interface equality.
-type remoteUpdateOrigin struct{ slot *suppressSlot }
+type remoteUpdateOrigin struct {
+	slot *suppressSlot
+	// repair is whether the room stored a list item repair the batch's commit held.
+	repair repairWait
+}
 
 // catchUpOutcome is what one catch-up of a room found (catchUpRoom).
 type catchUpOutcome int
@@ -248,7 +253,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		s.failRoom(room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
+	applied, repair, open, err := s.applyRemoteBatch(room, live, batch, guarded)
 	if !open {
 		return catchUpGone, nil
 	}
@@ -269,6 +274,12 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if applied == nil {
 		return catchUpApplied, nil
 	}
+	// The batch's repair reaches the room's pages only once the room has stored it, unless the
+	// caller's own transaction holds the document's advisory lock, as a settlement's does: that
+	// transaction stores it when it flushes the room, and a wait here would wait on that lock.
+	if _, locked := q.(pgx.Tx); !locked && !repair.stored() {
+		return 0, fmt.Errorf("%w: the room could not store the list item repair a catch-up made", ErrServiceUnavailable)
+	}
 	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		// The room holds what its browsers did not receive; failing it closes them, and they sync
@@ -283,14 +294,15 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 // applyRemoteBatch applies batch to live under a suppression slot of its own, holding the room
 // open (holdOpen) so no close retires its persistence worker under the commit. It returns what the
 // room recorded for the batch's transaction - nil when the batch changed nothing, whose slot it
-// cancels, since a slot left queued holds the worker at the room's next update - and whether the
+// cancels, since a slot left queued holds the worker at the room's next update - where the batch's
+// writer learns whether the room stored a repair its commit held (repairWait), and whether the
 // room still held live; a room that does not writes nothing.
 // The guarded part is restored after the batch commits, under the same open hold. Its landing is
 // a commit of its own, outside the batch's suppression slot, so this room stores and relays it.
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, repair *repairWait, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	defer release()
 	slot := s.prepareSuppressedPersistence(room)
@@ -308,7 +320,7 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded [
 	if err == nil && len(guarded) > 0 {
 		err = live.ApplyGuardedUpdateV1(guarded)
 	}
-	return applied, true, err
+	return applied, &origin.repair, true, err
 }
 
 // historyReplacedUnderLock reads, under the document's advisory lock, whether room's stored history

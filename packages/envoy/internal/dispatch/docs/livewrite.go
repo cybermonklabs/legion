@@ -229,6 +229,8 @@ type liveWriteOrigin struct {
 	// shadow is the write's shadow on the publish of its last update, nil on the others
 	// (reachShadow).
 	shadow *roomShadow
+	// repair is whether the room stored a list item repair the publish's commit held.
+	repair repairWait
 }
 
 // publishedRendering is one operation's rendering of the fork it left, kept for the room's commit
@@ -1096,6 +1098,10 @@ func (s *Service) publishLiveUpdate(room string, update []byte, version persiste
 	if err != nil {
 		s.cancelSuppressedPersistence(room, slot)
 		return fmt.Errorf("merge committed live document write: %w", err)
+	}
+	// A repair the room could not store failed the room, and is relayed to no page.
+	if !origin.repair.stored() {
+		return fmt.Errorf("%w: the room could not store the list item repair the write's apply made", ErrServiceUnavailable)
 	}
 	if err := s.srv.BroadcastUpdate(ctx, room, applied); err != nil {
 		// A room the publish's Apply left, and a close retired before this broadcast, has no peer

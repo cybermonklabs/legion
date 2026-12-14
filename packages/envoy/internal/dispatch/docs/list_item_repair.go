@@ -290,19 +290,41 @@ func repairStructs(repairs []listItemRepair) map[crdt.ClientID][]crdt.ClockRange
 	return ranges
 }
 
+// repairWait is where the writer of a stored commit - a catch-up, a published write - learns
+// whether the room stored the repair that rode in its commit (queueRepairOfStoredCommit), set by
+// the commit's drain before the writer's apply returns.
+type repairWait struct {
+	result atomic.Pointer[chan bool]
+}
+
+// stored waits for the room's store of the repair the commit held, and reports whether the room
+// stored it: true for a commit that held none.
+func (w *repairWait) stored() bool {
+	result := w.result.Load()
+	if result == nil {
+		return true
+	}
+	return <-*result
+}
+
 // queueRepairOfStoredCommit queues the repairs of a commit whose own update is stored already - a
 // catch-up's batch, a published write - as an update of the room instance's own: the repair's
 // structs, cut from the commit, at the commit's position, stored by the room's persistence as a
-// page's update is, with the records in the same transaction. ygo hands the room's persistence
-// the commit alone, whose class is stored, so the room's persistence is handed the repair here, on
-// a goroutine of its own: a catch-up can run under a settlement that holds the document's advisory
-// lock, which the append waits for, and that settlement stores the repair itself when it flushes
-// the room. An append that fails fails the room, which reloads from the store, as for any of its
-// updates.
-func (s *Service) queueRepairOfStoredCommit(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, repairs []listItemRepair) {
+// page's update is, with the records in the same transaction, and answers on wait whether it was
+// stored. ygo hands the room's persistence the commit alone, whose class is stored, so the room's
+// persistence is handed the repair here, on a goroutine of its own: a catch-up can run under a
+// settlement that holds the document's advisory lock, which the append waits for, and that
+// settlement stores the repair itself when it flushes the room. The writer relays the commit only
+// once the repair is stored (catchUpRoom, publishLiveUpdate), unless a settlement's transaction
+// stores it; an append that fails fails the room, as for any of its updates, and the room reloads
+// from the store having relayed nothing of the repair.
+func (s *Service) queueRepairOfStoredCommit(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, repairs []listItemRepair, wait *repairWait) {
+	result := make(chan bool, 1)
+	wait.result.Store(&result)
 	_, cut, err := crdt.CutUpdateV1(logged.Update, repairStructs(repairs))
 	if err != nil {
 		s.failRoom(room, fmt.Errorf("cut a list item repair from the commit it rode in: %w", err))
+		result <- false
 		return
 	}
 	class := documentUpdateClass{
@@ -318,11 +340,16 @@ func (s *Service) queueRepairOfStoredCommit(room string, instance *roomInstance,
 	queued := s.queueUpdateClass(room, cut, class, false)
 	instance.listUnstored(queued)
 	if !s.admit(&s.repairStores) {
+		result <- false
 		return
 	}
 	go func() {
 		defer s.repairStores.Done()
+		// The writer waits for this append before it relays, so the append lingers for nothing.
+		asked := s.askRoomAppends(room)
+		defer asked()
 		adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
-		_, _ = adapter.StoreUpdateStored(context.Background(), room, queued.update)
+		stored, _ := adapter.StoreUpdateStored(context.Background(), room, queued.update)
+		result <- stored
 	}()
 }

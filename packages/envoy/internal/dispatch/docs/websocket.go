@@ -1275,9 +1275,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if published && origin.shadow != nil {
 		s.reachShadow(room, origin.shadow, &instance.cursor, seq)
 	}
-	// The stored commit's repair is the room's own to store (queueRepairOfStoredCommit).
-	if (published || remote) && len(repairs) > 0 {
-		s.queueRepairOfStoredCommit(room, instance, logged, seq, repairs)
+	// The stored commit's repair is the room's own to store, and its writer waits for that store
+	// before it relays the commit (queueRepairOfStoredCommit).
+	if published && len(repairs) > 0 {
+		s.queueRepairOfStoredCommit(room, instance, logged, seq, repairs, &origin.repair)
+	} else if catchUp, ok := logged.Origin.(*remoteUpdateOrigin); ok && len(repairs) > 0 {
+		s.queueRepairOfStoredCommit(room, instance, logged, seq, repairs, &catchUp.repair)
 	}
 	return true, contentChanged, !remote
 }
