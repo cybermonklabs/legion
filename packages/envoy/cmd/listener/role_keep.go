@@ -1008,8 +1008,9 @@ func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(cont
 // pass's (runTakeoverPass), each runKeptRoleDrain, and the sweep's (sweepKeptRoleLanes).
 //
 // err is the handover's error (keptRoleDrainError). Where the listener's shutdown ended the
-// handover, a lane's failure that its NATS connection caused (unanswered) and that left no copy
-// unconfirmed is no fault: nothing of it was lost, and the lane is left to the next listener's
+// handover, a lane's failure that its NATS connection caused (unanswered), that left no copy
+// unconfirmed and that the grant did not refuse (bus.ErrPublishDenied, which a reconnect error
+// can join) is no fault: nothing of it was lost, and the lane is left to the next listener's
 // claim and to the sweep, the hand-over a deploy relies on. So each such failure is logged once at
 // WARN, and the others at ERROR, in one line that says whether a walk it reports left a copy
 // unconfirmed, whether the handover's window ended it, and whether it holds a failure of the
@@ -1090,9 +1091,11 @@ type roleKeepDrainResult struct {
 	// window, from which the sweep reads for a copy that wakes the role (raiseKeptRoleWake).
 	waiting uint64
 	// unconfirmed is a copy this walk forwarded, or sent the dead letter of, and could not confirm
-	// (roleKeepLaneCursor.confirm), which the next walk forwards or sends again, so this walk's
-	// failure stands until a later walk sets the lane's result, and is reported at ERROR however
-	// the handover ended (keptLaneHandover.pass, reportKeptRoleDrain).
+	// (roleKeepLaneCursor.confirm), or whose failed forward it released still named as one that may
+	// have reached the holder (roleKeepLaneCursor.release's forwardUnconfirmed). The next walk
+	// forwards or sends it again, so this walk's failure stands until a later walk sets the lane's
+	// result, and is reported at ERROR however the handover ended (keptLaneHandover.pass,
+	// reportKeptRoleDrain).
 	unconfirmed bool
 }
 
@@ -1446,8 +1449,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			if duplicate || claim.forwardUnconfirmed() || mayHaveStored(forwarded) {
 				unconfirmed = stored.Sequence
 			}
-			result.unconfirmed = unconfirmed != 0
 			lane.release(ctx, kept, unconfirmed)
+			result.unconfirmed = unconfirmed != 0
 			result.end = roleKeepDrainFailed
 			return result, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded)
 		}

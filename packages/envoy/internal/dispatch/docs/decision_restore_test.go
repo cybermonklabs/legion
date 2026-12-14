@@ -1198,7 +1198,7 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	if _, err := issue.database.Pool.Exec(ctx, `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
 		t.Fatalf("leave a fleet of one build: %v", err)
 	}
-	typeOver(t, alice, "Spec", retitled)
+	typeOverRecorded(t, issue.service, issue.spec, alice, "Spec", retitled)
 	waitFor(t, roomWait(t), "the spec's room to take alice's keystroke", func() bool {
 		return strings.Contains(residentRoomMarkdown(t, issue.service, issue.spec), retitled)
 	})

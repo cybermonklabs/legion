@@ -10,9 +10,11 @@ body: |-
   `discovery`, which say whether a walk it reports left a copy unconfirmed, whether the
   handover's window ended it, and whether it holds a failure of the discovery of the role's
   keep-time lanes. The same classification applies when shutdown meets an active read or
-  walk; cancellation itself remains quiet.
-  A forward whose outcome is unknown stays marked unconfirmed. Grant refusals remain at ERROR,
-  including one accompanied by a connection failure.
+  walk; a failure the shutdown made itself, its cancellation or a publish it left unconfirmed,
+  remains quiet. A walk that the shutdown ends after its failed forward leaves the copy named
+  forward-unconfirmed in the lane's cursor (its forward may have reached the holder, or it took
+  over such a forward's claim) is now logged at ERROR with `unconfirmed` true, where the shutdown
+  used to keep it quiet.
 time: 2026-12-12T19:45:00Z
 custom:
     Issue: kept-role-drain-report

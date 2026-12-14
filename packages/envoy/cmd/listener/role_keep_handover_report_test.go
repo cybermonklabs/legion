@@ -1,9 +1,13 @@
+// What a kept role's handover reports at its end (reportKeptRoleDrain), beside the handover rows of
+// role_keep_handover_test.go, whose helpers it reuses.
+
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -21,12 +25,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// keptRoleDrainFailedLine is the one line a handover that failed writes at ERROR
+// (reportKeptRoleDrain).
 const keptRoleDrainFailedLine = "listener kept role drain failed"
 
 // keptRoleShutdownLine is the line below ERROR a handover writes for a failure its NATS connection
 // caused that still stood when the listener's shutdown ended the handover.
 const keptRoleShutdownLine = "listener kept role drain stopped at the listener's shutdown on a failure of its NATS connection"
 
+// laneReadLine names the failure of a pass's read of the role's kept lane (keptLaneHandover.retry),
+// and walkLine the failure of a walk of that lane.
 const (
 	laneReadLine = "listener kept role message could not read the role's kept lane"
 	walkLine     = "listener kept role drain could not walk the role's kept lane"
@@ -40,7 +48,15 @@ func connectionFailure(message string) bool {
 	return strings.Contains(message, bus.ErrReconnecting.Error()) || strings.Contains(message, bus.ErrRequestLostWithConnection.Error())
 }
 
+// reconnectingForward is a forward the bus refused because the connection was reconnecting, with
+// the error the bus answers one with (bus.Reconnecting).
 func reconnectingForward(int) error { return bus.Reconnecting(natsgo.ErrConnectionReconnecting) }
+
+// disconnectedPublish is the error the bus gives a publish to subject that NATS disconnected during
+// (bus's confirmedAcross).
+func disconnectedPublish(subject string) error {
+	return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", bus.ErrPublishUnconfirmed, subject)
+}
 
 // pausedForward is a forward stand-in whose first forward is made and then held: it says so on made
 // and returns once the row lets it go, so the row can take the connection down before the walk
@@ -97,6 +113,7 @@ func (c *releaseSignalClock) WithTimeout(ctx context.Context, d time.Duration) (
 	}
 }
 
+// mendRelay has relay take connections again after cut, so the client's reconnect completes.
 func mendRelay(relay *listenerRelay) { relay.severed.Store(false) }
 
 // reportRig is one listener whose connection to its server runs through a relay
@@ -111,9 +128,11 @@ type reportRig struct {
 	clk     *clocktest.Fake
 	cfg     listenerDeliveryHandlerConfig
 	role    string
-	kept    keptRoleCopy
+	// kept is the copy the rig keeps on role's lane for the holder that claims the role.
+	kept keptRoleCopy
 	// forwards carries the dedupe key of each forward the stand-in made.
 	forwards chan string
+	// attempts counts the forwards the walks tried, the failed ones included.
 	attempts atomic.Int32
 }
 
@@ -180,6 +199,8 @@ var handoverStarts = []handoverStart{
 	}},
 }
 
+// startAsync starts run for the rig's role as the listener starts a handover in a goroutine of its
+// own (startHandover), and returns the channel that closes once run has returned.
 func (r *reportRig) startAsync(run func(context.Context, listenerDeliveryHandlerConfig, string)) <-chan struct{} {
 	ended := make(chan struct{})
 	startHandover(r.cfg, r.role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
@@ -195,6 +216,7 @@ func (r *reportRig) holdLaneRead() {
 	r.relay.arm(`"last_by_subj":"`+bus.KeptRoleSubject(r.role)+`"`, 1)
 }
 
+// awaitHeldLaneRead returns once the relay holds the read holdLaneRead named.
 func (r *reportRig) awaitHeldLaneRead(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the relay to hold the handover's read of role "+r.role+"'s kept lane", r.relay.swallowed)
@@ -240,20 +262,38 @@ func (r *reportRig) pausedBeforeItEnded(t *testing.T, ended <-chan struct{}) boo
 // walk that forwarded it does.
 func (r *reportRig) moveCursorPastTheCopy(t *testing.T) {
 	t.Helper()
+	r.writeCursor(t, func(bus.KeptRoleCursor) bus.KeptRoleCursor { return bus.KeptRoleCursor{Kept: r.kept.sequence} })
+}
+
+// leaveForwardClaim writes the role's drain cursor as a walk leaves it whose forward of the rig's
+// copy failed while the stream may hold that forward (roleKeepLaneCursor.release): the next walk
+// takes the copy over as one whose forward may have reached the holder.
+func (r *reportRig) leaveForwardClaim(t *testing.T) {
+	t.Helper()
+	r.writeCursor(t, func(c bus.KeptRoleCursor) bus.KeptRoleCursor {
+		return bus.KeptRoleCursor{Kept: c.Kept, ForwardUnconfirmed: r.kept.sequence}
+	})
+}
+
+// writeCursor replaces the role's drain cursor with what next makes of the one the stream holds.
+func (r *reportRig) writeCursor(t *testing.T, next func(bus.KeptRoleCursor) bus.KeptRoleCursor) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	stored, err := r.harness.client.ReadKeptRoleCursor(ctx, r.role)
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", r.role, err)
 	}
-	body, err := json.Marshal(bus.KeptRoleCursor{Kept: r.kept.sequence})
+	cursor := next(stored.Cursor)
+	body, err := json.Marshal(cursor)
 	if err != nil {
 		t.Fatalf("encode role %s's drain cursor: %v", r.role, err)
 	}
 	if _, err := r.harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(r.role), body, stored.Sequence); err != nil {
-		t.Fatalf("move role %s's drain cursor past the copy at %d: %v", r.role, r.kept.sequence, err)
+		t.Fatalf("write role %s's drain cursor %+v: %v", r.role, cursor, err)
 	}
 }
 
+// requireForwarded requires the one forward of the rig's copy, made before the handover returned.
 func (r *reportRig) requireForwarded(t *testing.T) {
 	t.Helper()
 	want := roleForwardDedupePrefix + r.kept.item.DedupeKey
@@ -267,6 +307,7 @@ func (r *reportRig) requireForwarded(t *testing.T) {
 	}
 }
 
+// requireNoErrorLine fails the row, naming the line, where the listener logged one at ERROR.
 func (r *reportRig) requireNoErrorLine(t *testing.T, what string) {
 	t.Helper()
 	if line := firstErrorLine(r.harness.logs.String()); line != "" {
@@ -274,6 +315,8 @@ func (r *reportRig) requireNoErrorLine(t *testing.T, what string) {
 	}
 }
 
+// requireShutdownLine requires the one line keptRoleShutdownLine for the rig's role, at WARN,
+// naming what failed and an error its connection caused.
 func (r *reportRig) requireShutdownLine(t *testing.T, failed string) {
 	t.Helper()
 	logs := r.harness.logs.String()
@@ -287,12 +330,16 @@ func (r *reportRig) requireShutdownLine(t *testing.T, failed string) {
 	}
 }
 
+// reportedError is what a row requires of the one line keptRoleDrainFailedLine: its attributes,
+// and whether its error is one the connection caused, or else a text it carries.
 type reportedError struct {
 	unconfirmed, windowEnded, discovery bool
 	connection                          bool
 	carries                             string
 }
 
+// requireErrorLine requires the one line keptRoleDrainFailedLine for the rig's role, at ERROR, as
+// want says.
 func (r *reportRig) requireErrorLine(t *testing.T, want reportedError) {
 	t.Helper()
 	logs := r.harness.logs.String()
@@ -333,8 +380,9 @@ func TestAHandoverReadsALaneReadItsConnectionLostAgainAndLogsNoError(t *testing.
 	rig.requireNoErrorLine(t, "the handover that read its lane again after a read its connection lost")
 }
 
-// Another listener can finish the lane during our retry pause, so an answering read of
-// the empty lane leaves no failed walk to report.
+// A walk whose forward failed because the connection was reconnecting is waited out, and the pass
+// after the pause reads the lane first. Another listener's walk can have forwarded the copy in that
+// pause, and the pass then ends the handover with nothing left to do.
 func TestAHandoverThatFindsTheLaneEmptyAfterAFailedWalkLogsNoError(t *testing.T) {
 	t.Parallel()
 	rig := newReportRig(t, "kept-report-recovered-walk", reconnectingForward)
@@ -350,8 +398,11 @@ func TestAHandoverThatFindsTheLaneEmptyAfterAFailedWalkLogsNoError(t *testing.T)
 	rig.requireNoErrorLine(t, "the handover whose walk failed and whose next pass found nothing left")
 }
 
-// Shutdown hands retained lanes to the next listener's claim and sweep. A read lost with its
-// connection has lost no copy, so each handover start reports it below ERROR.
+// A read of a claimed role's kept lane whose connection lost it is waited out, and the failure
+// carried out of the handover. The listener's shutdown ends its handovers, and for one ended in
+// that pause nothing was lost: the lane is left to the next listener's claim and to the sweep, the
+// hand-over a deploy relies on. It is written once below ERROR, naming the read, from every start
+// that hands lanes over.
 func TestAHandoverTheShutdownEndsAfterALostLaneReadLogsNoError(t *testing.T) {
 	t.Parallel()
 	for _, start := range handoverStarts {
@@ -395,44 +446,71 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 	t.Parallel()
 	for _, start := range handoverStarts {
 		for _, row := range []struct {
-			name        string
-			err         error
-			connection  bool
-			cancelled   bool
-			unconfirmed bool
+			name       string
+			err        error
+			connection bool
+			// quiet is a failure the shutdown made itself (shutdownOwnFailure), and claimWriteHeld a
+			// walk whose claim write the relay holds until the shutdown cancels it, which no forward
+			// stand-in can do: the real forward takes no context.
+			quiet, claimWriteHeld bool
+			// unconfirmed is a walk that leaves the copy forward-unconfirmed: its own forward's send
+			// went unanswered (bus.ErrUnacknowledged), so the stream may hold it, or it took over
+			// a forward claim (forwardClaimed) and its forward failed.
+			unconfirmed    bool
+			forwardClaimed bool
 		}{
 			{name: "grant_refused", err: bus.ErrPublishDenied},
-			{name: "grant_refused_with_reconnect", err: errors.Join(bus.ErrPublishDenied, bus.ErrReconnecting)},
 			{name: "other_failure", err: errors.New("forward service refused this message")},
 			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
 			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
-			{name: "forward_outcome_unknown", err: errors.Join(bus.ErrUnacknowledged, bus.ErrReconnecting), connection: true, unconfirmed: true},
-			{name: "cancelled", err: context.Canceled, cancelled: true},
+			{name: "cancelled", claimWriteHeld: true, quiet: true},
+			{name: "publish_unconfirmed", err: disconnectedPublish("envoy.agent.ses_kept-report-active-walk"), quiet: true},
+			{name: "publish_unconfirmed_while_reconnecting", err: errors.Join(bus.ErrReconnecting, disconnectedPublish("envoy.agent.ses_kept-report-active-walk")), connection: true},
 			{name: "reconnecting_with_cancellation", err: errors.Join(bus.ErrReconnecting, context.Canceled), connection: true},
 			{name: "grant_refused_with_cancellation", err: errors.Join(bus.ErrPublishDenied, context.Canceled)},
+			{name: "grant_refused_with_reconnect", err: errors.Join(bus.ErrPublishDenied, bus.ErrReconnecting)},
+			{name: "lost_after_it_may_have_stored", err: errors.Join(bus.ErrUnacknowledged, bus.ErrRequestLostWithConnection), unconfirmed: true},
+			{name: "taken_over_forward_claim", err: bus.ErrReconnecting, unconfirmed: true, forwardClaimed: true},
 		} {
 			t.Run(start.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
 				held := newPausedForward(t)
-				rig := newReportRig(t, "kept-report-active-walk", func(attempt int) error {
+				forward := func(attempt int) error {
 					held.forward(attempt)
 					return row.err
-				})
+				}
+				if row.claimWriteHeld {
+					forward = nil
+				}
+				rig := newReportRig(t, "kept-report-active-walk", forward)
+				if row.forwardClaimed {
+					rig.leaveForwardClaim(t)
+				}
+				if row.claimWriteHeld {
+					rig.relay.arm("PUB "+bus.KeptRoleCursorSubject(rig.role)+" ", 1)
+				}
 				ended, shutdown := start.run(t, rig)
-				testwait.Receive(t, "the handover's forward to start before shutdown", held.made)
-				shutdown()
-				held.letGo()
+				if row.claimWriteHeld {
+					testwait.Receive(t, "the relay to hold the walk's claim write", rig.relay.swallowed)
+					shutdown()
+				} else {
+					testwait.Receive(t, "the handover's forward to start before shutdown", held.made)
+					shutdown()
+					held.letGo()
+				}
 				testwait.Receive(t, "the handover to report the active walk and return", ended)
 
 				switch {
-				case row.connection && !row.unconfirmed:
+				case row.unconfirmed:
+					rig.requireErrorLine(t, reportedError{unconfirmed: true, connection: true})
+				case row.connection:
 					rig.requireNoErrorLine(t, "the independent connection failure of the active walk at shutdown")
 					rig.requireShutdownLine(t, walkLine)
 				default:
-					if row.cancelled {
-						rig.requireNoErrorLine(t, "the active walk cancelled by shutdown")
+					if row.quiet {
+						rig.requireNoErrorLine(t, "the active walk the shutdown ended on its own failure")
 					} else {
-						rig.requireErrorLine(t, reportedError{carries: row.err.Error(), unconfirmed: row.unconfirmed})
+						rig.requireErrorLine(t, reportedError{carries: row.err.Error()})
 					}
 					if lines := linesIn(rig.harness.logs.String(), keptRoleShutdownLine, map[string]any{"role": rig.role}); len(lines) != 0 {
 						t.Fatalf("the walk logged %d shutdown connection warnings, want none:\n%s", len(lines), rig.harness.logs.String())
@@ -502,12 +580,21 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 			name       string
 			err        error
 			connection bool
-			cancelled  bool
+			// quiet is a failure the shutdown made itself (shutdownOwnFailure).
+			quiet bool
 		}{
 			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
 			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
+			// A read the shutdown cancels while it waits for the reconnect returns both errors
+			// (bus.reconnectWaitEnded), so the cancellation alone does not quiet it.
+			{name: "reconnect_wait_cancelled", err: fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.Canceled), connection: true},
+			{name: "request_lost_with_cancellation", err: errors.Join(bus.ErrRequestLostWithConnection, context.Canceled), connection: true},
+			// A stored request whose publish NATS disconnected during returns that error alone once
+			// its context has ended, with no cancellation in it (bus.Client.requestConfirmed).
+			{name: "publish_unconfirmed", err: disconnectedPublish("$JS.API.STREAM.MSG.GET." + bus.Stream), quiet: true},
+			{name: "publish_unconfirmed_while_reconnecting", err: errors.Join(bus.ErrReconnecting, disconnectedPublish("$JS.API.STREAM.MSG.GET."+bus.Stream)), connection: true},
 			{name: "other_failure", err: errors.New("the kept lane read returned an invalid answer")},
-			{name: "cancelled", err: context.Canceled, cancelled: true},
+			{name: "cancelled", err: context.Canceled, quiet: true},
 		} {
 			t.Run(boundary+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -527,6 +614,7 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 				if duringClaimRead {
 					testwait.Receive(t, "retry's detached claim read to reach the relay before shutdown", rig.relay.swallowed)
 					shutdown()
+					rig.clk.AwaitArmedAt(t, "the bound of retry's detached claim read", rig.clk.Now().Add(listenerClaimReadTimeout))
 					rig.clk.Advance(listenerClaimReadTimeout)
 				}
 				if again := testwait.Receive(t, "retry to return after shutdown without scheduling another pass", retried); again {
@@ -545,8 +633,8 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 					rig.requireNoErrorLine(t, "the independent connection failure retained by retry at shutdown")
 					rig.requireShutdownLine(t, laneReadLine)
 				default:
-					if row.cancelled {
-						rig.requireNoErrorLine(t, "the read cancelled by shutdown")
+					if row.quiet {
+						rig.requireNoErrorLine(t, "the read the shutdown ended on its own failure")
 					} else {
 						rig.requireErrorLine(t, reportedError{carries: row.err.Error()})
 					}
@@ -587,7 +675,7 @@ func TestAHandoverReportsAWalkThatLeftACopyUnconfirmedThoughTheLaneAnswers(t *te
 	rig.requireErrorLine(t, reportedError{unconfirmed: true, connection: true})
 }
 
-// What still stands at a handover's end is reported at ERROR as before, with what the line says of
+// What still stands at a handover's end is reported at ERROR, with what the line says of
 // it: a read that failed otherwise at the listener's shutdown, a walk that left a copy unconfirmed
 // at the shutdown, a read the reconnect failed when the handover's window, not the shutdown, ended
 // it, and a discovery of the keep-time lanes that the reconnect ended, whose error does not say
