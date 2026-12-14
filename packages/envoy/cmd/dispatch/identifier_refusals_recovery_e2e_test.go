@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -438,7 +439,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		if _, err := recoveryV1SuccessorLink(http.MethodPost, "/api/v1/issues/RCV-1/unknown"); err == nil {
 			t.Fatal("a path no route of the exercise serves named a successor")
 		}
-		for _, name := range []string{"wrong-link", "generic-link", "missing-link", "missing-deprecation", "missing-content-type", "wrong-key", "replay-marker", "preference-applied", "private-header", "wrong-status"} {
+		for _, name := range []string{"wrong-link", "generic-link", "missing-link", "missing-deprecation", "missing-content-type", "missing-nosniff", "wrong-date", "wrong-length", "wrong-key", "replay-marker", "preference-applied", "private-header", "wrong-status"} {
 			t.Run(name, func(t *testing.T) {
 				for _, c := range targets {
 					c.answer.header = c.answer.header.Clone()
@@ -461,6 +462,12 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						c.answer.header.Set("Preference-Applied", wbRecipientPreference)
 					case "private-header":
 						c.answer.header.Set(idRefRecoveryStoredHeaderPrefix+"write recipients", "{}")
+					case "missing-nosniff":
+						c.answer.header.Del("X-Content-Type-Options")
+					case "wrong-date":
+						c.answer.header.Set("Date", at.Add(-time.Hour).Format(http.TimeFormat))
+					case "wrong-length":
+						c.answer.header.Set("Content-Length", strconv.Itoa(len(c.answer.body)+1))
 					case "wrong-status":
 						c.answer.status = http.StatusAccepted
 					}
@@ -612,7 +619,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				if res, err := recoveryCheckAnswerHeaders(c.c, c.answer, nil, win); err != nil || !res.Equal {
 					t.Fatalf("a valid answer was rejected: err=%v differences=%v", err, res.Differences)
 				}
-				for _, corruption := range []string{"deprecation", "fallback-link", "missing-link", "vary-prefer", "vary-lines", "preference-applied", "key-echo", "replay-marker", "content-type", "status"} {
+				for _, corruption := range []string{"deprecation", "fallback-link", "missing-link", "vary-prefer", "vary-lines", "preference-applied", "key-echo", "replay-marker", "content-type", "nosniff", "date", "content-length", "status"} {
 					bad := c.answer
 					bad.header = c.answer.header.Clone()
 					switch corruption {
@@ -642,6 +649,12 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						toggle(bad.header, contracts.IdempotencyReplayedHeader, "?1")
 					case "content-type":
 						toggle(bad.header, "Content-Type", "application/json")
+					case "nosniff":
+						bad.header.Del("X-Content-Type-Options")
+					case "date":
+						bad.header.Set("Date", at.Add(-time.Hour).Format(http.TimeFormat))
+					case "content-length":
+						bad.header.Set("Content-Length", strconv.Itoa(len(bad.body)+1))
 					case "status":
 						bad.status = http.StatusAccepted
 					}
@@ -671,27 +684,41 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		cases := []struct {
 			name   string
 			stored recoveryStoredKey
+			prefer string
 			first  httpAnswer
 		}{
 			{"object", recoveryStoredKey{Status: new(http.StatusCreated), Method: http.MethodPost, Path: "/api/v1/issues", Response: body,
-				PublicHeaders: v1Headers(idRefRecoveryV1FallbackLink, "Accept-Encoding", "Dispatch-Trees")},
+				PublicHeaders: v1Headers(idRefRecoveryV1FallbackLink, "Accept-Encoding", "Dispatch-Trees")}, idRefRecoveryPreferRecip,
 				httpAnswer{status: http.StatusCreated, body: body, header: v1Headers(`</api/v2/issues>; rel="successor-version"`, oneLine)}},
 			{"204-envelope", recoveryStoredKey{Status: new(http.StatusNoContent), Method: http.MethodDelete, Path: askPath, Recipients: json.RawMessage(metadata),
-				PublicHeaders: http.Header{"Idempotency-Key": {"control-key"}, "Link": {idRefRecoveryServiceDescLink}, "Vary": {prefer}, "X-Content-Type-Options": {"nosniff"}}},
+				PublicHeaders: http.Header{"Idempotency-Key": {"control-key"}, "Link": {idRefRecoveryServiceDescLink}, "Vary": {prefer}, "X-Content-Type-Options": {"nosniff"}}}, idRefRecoveryPreferRecip,
 				httpAnswer{status: http.StatusOK, body: []byte(`{"value":null,"write_recipients":` + metadata + "}\n"), header: http.Header{"Content-Type": {"application/json"},
 					"Idempotency-Key": {"control-key"}, "Link": {idRefRecoveryServiceDescLink}, "Preference-Applied": {wbRecipientPreference}, "Vary": {prefer}, "X-Content-Type-Options": {"nosniff"}}}},
 			{"array-envelope", recoveryStoredKey{Status: new(http.StatusOK), Method: http.MethodPost, Path: syncPath, Response: []byte("[{\"repo\":\"acme/control\"}]\n"),
-				Recipients: json.RawMessage(metadata), PublicHeaders: v1Headers(idRefRecoveryV1FallbackLink, prefer)},
+				Recipients: json.RawMessage(metadata), PublicHeaders: v1Headers(idRefRecoveryV1FallbackLink, prefer)}, idRefRecoveryPreferRecip,
 				httpAnswer{status: http.StatusOK, body: []byte(`{"value":[{"repo":"acme/control"}],"write_recipients":` + metadata + "}\n"), header: v1Headers(syncLink, prefer)}},
+			{"204-without-prefer", recoveryStoredKey{Status: new(http.StatusNoContent), Method: http.MethodDelete, Path: askPath, Recipients: json.RawMessage(metadata),
+				PublicHeaders: http.Header{"Idempotency-Key": {"control-key"}, "Link": {idRefRecoveryServiceDescLink}, "Vary": {"Accept-Encoding", "Dispatch-Trees"}, "X-Content-Type-Options": {"nosniff"}}}, idRefRecoveryPreferNone,
+				httpAnswer{status: http.StatusNoContent, header: http.Header{"Idempotency-Key": {"control-key"}, "Link": {idRefRecoveryServiceDescLink}, "Vary": {prefer}, "X-Content-Type-Options": {"nosniff"}}}},
+			{"array-without-prefer", recoveryStoredKey{Status: new(http.StatusOK), Method: http.MethodPost, Path: syncPath, Response: []byte("[{\"repo\":\"acme/control\"}]\n"),
+				Recipients: json.RawMessage(metadata), PublicHeaders: v1Headers(idRefRecoveryV1FallbackLink, "Accept-Encoding", "Dispatch-Trees")}, idRefRecoveryPreferNone,
+				httpAnswer{status: http.StatusOK, body: []byte("[{\"repo\":\"acme/control\"}]\n"), header: v1Headers(syncLink, prefer)}},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
-				if err := recoveryCheckStoredAnswer(c.stored, "control-key", idRefRecoveryPreferRecip, c.first); err != nil {
+				if err := recoveryCheckStoredAnswer(c.stored, "control-key", c.prefer, c.first); err != nil {
 					t.Fatalf("a stored row holding its first answer was rejected: %v", err)
 				}
-				for _, corruption := range []string{"status", "response", "recipients", "header-value", "vary-member", "successor-link"} {
-					bad := c.stored
+				corruptions := []string{"status", "response", "header-value", "vary-member", "successor-link", "first-vary-prefer"}
+				// A bare first answer shows no audience; the live exercise judges a bare row's stored
+				// audience against the database instead.
+				if recoveryWantsEnvelope(c.prefer) {
+					corruptions = append(corruptions, "recipients")
+				}
+				for _, corruption := range corruptions {
+					bad, first := c.stored, c.first
 					bad.PublicHeaders = c.stored.PublicHeaders.Clone()
+					first.header = c.first.header.Clone()
 					switch corruption {
 					case "status":
 						bad.Status = new(http.StatusAccepted)
@@ -705,12 +732,37 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						bad.PublicHeaders.Add("Vary", "Origin")
 					case "successor-link":
 						bad.PublicHeaders.Set("Link", `</api/v2/issues/RCV-9>; rel="successor-version"`)
+					case "first-vary-prefer":
+						if members := recoveryVaryMembers(first.header.Values("Vary")); slices.Contains(members, "Prefer") {
+							first.header.Set("Vary", strings.Join(slices.DeleteFunc(members, func(member string) bool { return member == "Prefer" }), ", "))
+						} else {
+							first.header.Set("Vary", strings.Join(append(members, "Prefer"), ", "))
+						}
 					}
-					if err := recoveryCheckStoredAnswer(bad, "control-key", idRefRecoveryPreferRecip, c.first); err == nil {
+					if err := recoveryCheckStoredAnswer(bad, "control-key", c.prefer, first); err == nil {
 						t.Errorf("a stored row with a %s corruption was accepted", corruption)
 					}
 				}
 			})
+		}
+	})
+	t.Run("written-event-types", func(t *testing.T) {
+		for _, kind := range recoveryCountedEventTypes {
+			if err := recoveryCheckWrittenTypes([]string{kind}, []string{kind}); err != nil {
+				t.Fatalf("a write of one %s event was rejected: %v", kind, err)
+			}
+		}
+		for name, c := range map[string]struct{ got, want []string }{
+			"other-type":       {[]string{"comment.edited"}, []string{"comment.created"}},
+			"extra-event":      {[]string{"comment.created", "comment.edited"}, []string{"comment.created"}},
+			"missing-event":    {nil, []string{"issue.created"}},
+			"order":            {[]string{"comment.edited", "comment.created"}, []string{"comment.created", "comment.edited"}},
+			"undeclared":       {nil, nil},
+			"type-not-counted": {[]string{"comment.resolved"}, []string{"comment.resolved"}},
+		} {
+			if err := recoveryCheckWrittenTypes(c.got, c.want); err == nil {
+				t.Errorf("a write with a %s corruption was accepted", name)
+			}
 		}
 	})
 	t.Run("answer-body-format", func(t *testing.T) {
@@ -1591,30 +1643,87 @@ func recoveryVaryMembers(lines []string) []string {
 	return members
 }
 
-// recoveryRecipientSources names, in the order recoveryRecipientSourceCounts counts them, each
-// source that can name an item in a write's write_recipients. The write-destination selector
-// (internal/dispatch/outbox/publisher.go selectEventDestinations, which
-// outbox.SelectWriteDestinations runs for a write's answer) reads the issue's route, its session
-// claimant, the session credits of its primary document, a comment's reply thread, anchor or
-// document, an ask's followers, and the session or party an event's type or payload names. The
+// recoveryCountedEventTypes are the event types for which recoveryRecipientSources holds every
+// source that can name a write_recipients item, so a judged write may append only these. The
+// selector arms and API reads keyed on any other type count nothing here: the root comment's author
+// for comment.resolved and comment.reopened (publisher.go addAuthorRoutes), the delivery attempts
+// of comment.delivery and the Inbox rows of comment.answered (write_recipients.go
+// addRecordedWriteRecipients), and the message, ask, follower and claim arms.
+var recoveryCountedEventTypes = []string{"issue.created", "artifact.created", "comment.created", "comment.edited"}
+
+// recoveryCheckWrittenTypes requires a judged write to name the types of the events it appends,
+// each one of recoveryCountedEventTypes, and to have appended events of exactly those types in order.
+func recoveryCheckWrittenTypes(got, want []string) error {
+	if len(want) == 0 {
+		return errors.New("a judged write names no event types")
+	}
+	for _, kind := range want {
+		if !slices.Contains(recoveryCountedEventTypes, kind) {
+			return fmt.Errorf("event type %s reaches recipient sources the oracle does not count", kind)
+		}
+	}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("the write appended events of types %v, want %v", got, want)
+	}
+	return nil
+}
+
+// recoveryRecipientSources names, in the order recoveryCountRecipientSources counts them, each
+// source that can name an item in the write_recipients of an event of recoveryCountedEventTypes.
+// The write-destination selector (internal/dispatch/outbox/publisher.go selectEventDestinations,
+// which outbox.SelectWriteDestinations runs for a write's answer) reads the issue's route, its
+// session claimant, the session credits of its primary document, a comment's reply thread, anchor
+// or document, an ask's followers, and the session or party an event's type or payload names. The
 // API's own reads (internal/dispatch/api/write_recipients.go addRecordedWriteRecipients) add a
 // comment's delivery attempts and the Inbox rows of its thread in user_threads. Owner-topic
 // subscribers come from the listener, which recoveryExpectedRecipients reads as unknown.
 var recoveryRecipientSources = []string{"route", "session claimant", "primary document session credit",
 	"comment reply, anchor or document", "ask, party or session event", "comment delivery attempt", "thread Inbox row"}
 
-// recoveryRecipientSourceCounts counts each of recoveryRecipientSources over the events after head.
-// Each count reads more widely than its source, ignoring notify, the actor and the selector's
-// order, so a zero rules the source out.
-func recoveryRecipientSourceCounts(t *testing.T, pool *pgxpool.Pool, head int64) map[string]int64 {
+// recoveryQueryer lets recoveryCountRecipientSources read inside a transaction that
+// recoveryCheckSourceCountsSeeEachSource rolls back.
+type recoveryQueryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func recoveryWrittenEvents(t *testing.T, pool *pgxpool.Pool, head int64) ([]int64, []string) {
 	t.Helper()
 	recoveryRetainCurrentState(t, pool, "recipient-sources")
+	rows, err := pool.Query(context.Background(), `SELECT id, type FROM events WHERE id > $1 ORDER BY id`, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var (
+		ids   []int64
+		types []string
+	)
+	for rows.Next() {
+		var (
+			id   int64
+			kind string
+		)
+		if err := rows.Scan(&id, &kind); err != nil {
+			t.Fatal(err)
+		}
+		ids, types = append(ids, id), append(types, kind)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids, types
+}
+
+// recoveryCountRecipientSources counts each of recoveryRecipientSources over events. Each count
+// reads more widely than its source, ignoring notify, the actor and the selector's order, so a
+// zero rules the source out.
+func recoveryCountRecipientSources(ctx context.Context, q recoveryQueryer, events []int64) (map[string]int64, error) {
 	counts := make([]int64, len(recoveryRecipientSources))
 	targets := make([]any, len(counts))
 	for i := range counts {
 		targets[i] = &counts[i]
 	}
-	if err := pool.QueryRow(context.Background(), `
+	if err := q.QueryRow(ctx, `
 		WITH written AS (
 			SELECT e.type, e.payload, e.actor, e.artifact_id, e.issue_key,
 			       coalesce(i.route, ai.route, '') AS route, coalesce(i.claimed_by->>'kind', '') AS claimant
@@ -1622,7 +1731,7 @@ func recoveryRecipientSourceCounts(t *testing.T, pool *pgxpool.Pool, head int64)
 			LEFT JOIN issues i ON i.key = e.issue_key
 			LEFT JOIN artifacts ar ON ar.id = e.artifact_id
 			LEFT JOIN issues ai ON ai.key = ar.issue_key
-			WHERE e.id > $1
+			WHERE e.id = any($1::bigint[])
 		)
 		SELECT
 			(SELECT count(*) FROM written WHERE route <> ''),
@@ -1644,14 +1753,80 @@ func recoveryRecipientSourceCounts(t *testing.T, pool *pgxpool.Pool, head int64)
 			(SELECT count(*) FROM written w JOIN user_threads u ON u.thread_id::text = w.payload->>'id'
 			 WHERE w.type = 'comment.created' AND u.replied_at IS NOT NULL
 			   AND u.login IS DISTINCT FROM CASE WHEN w.actor->>'kind' = 'user' THEN lower(btrim(w.actor->>'id')) END)
-	`, head).Scan(targets...); err != nil {
-		t.Fatalf("count the recipient sources of the events after %d: %v", head, err)
+	`, events).Scan(targets...); err != nil {
+		return nil, err
 	}
 	out := make(map[string]int64, len(counts))
 	for i, source := range recoveryRecipientSources {
 		out[source] = counts[i]
 	}
-	return out
+	return out, nil
+}
+
+// recoveryCheckSourceCountsSeeEachSource plants one row of each recipient source against the event
+// of commentID, a judged person's comment on issueKey of project, each in a transaction it rolls
+// back, and requires recoveryCountRecipientSources to count that source once and no other: a count
+// whose join matched nothing would otherwise pass as a zero.
+func recoveryCheckSourceCountsSeeEachSource(t *testing.T, pool *pgxpool.Pool, project, issueKey, commentID string) {
+	t.Helper()
+	ctx := context.Background()
+	var event int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM events WHERE type = 'comment.created' AND payload->>'id' = $1`, commentID).Scan(&event); err != nil {
+		t.Fatalf("read the event of the judged comment: %v", err)
+	}
+	plants := []struct {
+		source, statement string
+		args              []any
+	}{
+		{"route", `UPDATE issues SET route = 'role:control-reviewer' WHERE key = $1`, []any{issueKey}},
+		{"session claimant", `UPDATE issues SET claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() WHERE key = $1`,
+			[]any{issueKey, idRefRecoverySession}},
+		{"primary document session credit", `
+			INSERT INTO artifact_versions (artifact_id, number, markdown, authors)
+			SELECT a.id, (SELECT max(v.number) + 1 FROM artifact_versions v WHERE v.artifact_id = a.id), '# Control',
+			       jsonb_build_array(jsonb_build_object('kind', 'session', 'id', $2::text))
+			FROM artifacts a WHERE a.issue_key = $1 AND a.is_primary`, []any{issueKey, idRefRecoverySession}},
+		{"comment reply, anchor or document", `UPDATE events SET payload = payload || jsonb_build_object('reply_to', $2::text) WHERE id = $1`,
+			[]any{event, "0195d1a0-3242-7000-8000-0000000000c9"}},
+		{"ask, party or session event", `UPDATE events SET payload = payload || jsonb_build_object('session_id', $2::text) WHERE id = $1`,
+			[]any{event, idRefRecoverySession}},
+		{"comment delivery attempt", `INSERT INTO comment_deliveries (comment_id, target, attempt, delivery, state) VALUES ($1::uuid, $2, 1, 'steer', 'sent')`,
+			[]any{commentID, "session:" + idRefRecoverySession}},
+		{"thread Inbox row", `
+			INSERT INTO user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at)
+			VALUES ('control@example.test', $1::uuid, 'comment', $2, $3, now() - interval '1 hour', now())`, []any{commentID, project, issueKey}},
+	}
+	if len(plants) != len(recoveryRecipientSources) {
+		t.Fatalf("%d plants for %d recipient sources", len(plants), len(recoveryRecipientSources))
+	}
+	if counts, err := recoveryCountRecipientSources(ctx, pool, []int64{event}); err != nil {
+		t.Fatal(err)
+	} else if err := recoveryCheckNoRecipientSources(counts); err != nil {
+		t.Fatalf("the judged comment's event before any plant: %v", err)
+	}
+	for _, plant := range plants {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var counts map[string]int64
+		_, err = tx.Exec(ctx, plant.statement, plant.args...)
+		if err == nil {
+			counts, err = recoveryCountRecipientSources(ctx, tx, []int64{event})
+		}
+		if rollbackErr := tx.Rollback(ctx); err != nil || rollbackErr != nil {
+			t.Fatalf("plant a %s: err=%v rollback=%v", plant.source, err, rollbackErr)
+		}
+		for _, source := range recoveryRecipientSources {
+			want := int64(0)
+			if source == plant.source {
+				want = 1
+			}
+			if counts[source] != want {
+				t.Errorf("with a planted %s, the %s count is %d, want %d", plant.source, source, counts[source], want)
+			}
+		}
+	}
 }
 
 // recoveryCheckNoRecipientSources accepts counts only where it counts each of
@@ -1675,8 +1850,8 @@ func recoveryCheckNoRecipientSources(counts map[string]int64) error {
 }
 
 // recoveryFirstWrite is a keyed write whose first answer the exercise judges: its writer, its
-// request, the event head read before it ran (for a writer that names its audience) and its answer
-// as recoverySend observed it.
+// request, for a writer that names its audience the event head read before it ran and the types of
+// the events it appends, and its answer as recoverySend observed it.
 type recoveryFirstWrite struct {
 	Label        string
 	Writer       string
@@ -1685,6 +1860,7 @@ type recoveryFirstWrite struct {
 	Key          string
 	Status       int
 	EventsBefore int64
+	Events       []string
 	Answer       httpAnswer
 	TE           []string
 	Window       identifierTimeWindow
@@ -1700,7 +1876,15 @@ func recoveryAssertFirstAnswer(t *testing.T, pool *pgxpool.Pool, write recoveryF
 	}
 	var recipients *expectedWriteRecipients
 	if write.Writer != "W" {
-		if err := recoveryCheckNoRecipientSources(recoveryRecipientSourceCounts(t, pool, write.EventsBefore)); err != nil {
+		events, types := recoveryWrittenEvents(t, pool, write.EventsBefore)
+		if err := recoveryCheckWrittenTypes(types, write.Events); err != nil {
+			t.Errorf("%s events: %v", write.Label, err)
+		}
+		counts, err := recoveryCountRecipientSources(context.Background(), pool, events)
+		if err != nil {
+			t.Fatalf("count the recipient sources of %s: %v", write.Label, err)
+		}
+		if err := recoveryCheckNoRecipientSources(counts); err != nil {
 			t.Errorf("%s first answer audience: %v", write.Label, err)
 		}
 		audience := recoveryExpectedRecipients(t, pool, write.EventsBefore, "")
@@ -3064,6 +3248,8 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		wKeyDigestsAfter map[string]string
 		identityAfterW   map[string]string
 		allKeysAfterH    map[string]string
+		hJudgedIssue     string
+		hJudgedComment   string
 		abandonedKeys    = map[string]bool{}
 	)
 
@@ -3309,7 +3495,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ans, te, win, issueKey := recoveryCreateIssue(t, client, hProc.url(""), in, idRefRecoveryProject, title, "", []string{"clean-" + pref}, key, pref, "rec-h-obj-"+pref)
 			recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
 				Label: "h-object-" + pref, Writer: "H", Method: http.MethodPost, Path: "/api/v1/issues", Key: key,
-				Status: http.StatusCreated, EventsBefore: eventsBefore, Answer: ans, TE: te, Window: win,
+				Status: http.StatusCreated, EventsBefore: eventsBefore, Events: []string{"issue.created"}, Answer: ans, TE: te, Window: win,
 			}, recoveryIssueAnswerWant(t, pool, "H", idRefRecoveryProject, title))
 			if hBaseIssue == "" {
 				hBaseIssue = issueKey
@@ -3432,7 +3618,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		}
 		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
 			Label: "h-recovery-upload", Writer: "H", Method: http.MethodPost, Path: hUpPath, Key: hUpKey,
-			Status: http.StatusCreated, EventsBefore: hUpEvents, Answer: hUpAns, TE: hUpTE, Window: hUpWin,
+			Status: http.StatusCreated, EventsBefore: hUpEvents, Events: []string{"artifact.created"}, Answer: hUpAns, TE: hUpTE, Window: hUpWin,
 		}, recoveryUploadAnswerWant(t, pool, "H", hBaseIssue, hUpName))
 		hUpLogin := famKeyedKeyLogin(t, pool, hUpKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "h-recovery-upload", hUpLogin, hUpKey)
@@ -3458,8 +3644,9 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hCmtAns, hCmtTE, hCmtWin, hCmtID := recoveryCreateComment(t, client, hProc.url(""), in, hBaseIssue, hCmtText, hCmtKey, idRefRecoveryPreferNone, "rec-h-cmt")
 		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
 			Label: "h-recovery-comment", Writer: "H", Method: http.MethodPost, Path: "/api/v1/issues/" + hBaseIssue + "/comments", Key: hCmtKey,
-			Status: http.StatusCreated, EventsBefore: hCmtEvents, Answer: hCmtAns, TE: hCmtTE, Window: hCmtWin,
+			Status: http.StatusCreated, EventsBefore: hCmtEvents, Events: []string{"comment.created"}, Answer: hCmtAns, TE: hCmtTE, Window: hCmtWin,
 		}, recoveryCommentAnswerWant(t, pool, hBaseIssue, hCmtText, true))
+		hJudgedIssue, hJudgedComment = hBaseIssue, hCmtID
 		hCmtLogin := famKeyedKeyLogin(t, pool, hCmtKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "h-recovery-comment", hCmtLogin, hCmtKey)
 		hSeeds = append(hSeeds, recoverySeededKey{
@@ -3491,7 +3678,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		}
 		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
 			Label: "h-reread-comment", Writer: "H", Method: http.MethodPatch, Path: hEditPath, Key: hEditKey,
-			Status: http.StatusOK, EventsBefore: hEditEvents, Answer: hEditAns, TE: hEditTE, Window: hEditWin,
+			Status: http.StatusOK, EventsBefore: hEditEvents, Events: []string{"comment.edited"}, Answer: hEditAns, TE: hEditTE, Window: hEditWin,
 		}, recoveryCommentAnswerWant(t, pool, hBaseIssue, hEditText, false))
 		hLaterAns, _, _ := recoverySend(t, client, hProc.url(""), http.MethodPatch, hEditPath,
 			recoveryJSON(t, map[string]any{"body": "H comment after later edit."}),
@@ -3617,6 +3804,12 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		return
 	}
 
+	// No Dispatch process serves the database between H's stop and the recovery target's start, so
+	// the rows this plants, and rolls back, meet no other writer.
+	t.Run("recipient-source-counts-see-each-source", func(t *testing.T) {
+		recoveryCheckSourceCountsSeeEachSource(t, pool, idRefRecoveryProject, hJudgedIssue, hJudgedComment)
+	})
+
 	recording.target(in.targetLabel(), "recovery")
 	versionsRC, versionsOut, health, starts := recoveryStartSidecarAndCheckVersions(t, dbURL, in, client)
 	report.VersionsExitCode = versionsRC
@@ -3653,7 +3846,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		}
 		recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
 			Label: "r-fresh-object", Writer: in.targetLabel(), Method: http.MethodPost, Path: "/api/v1/issues", Key: freshObjKey,
-			Status: http.StatusCreated, EventsBefore: freshEvents, Answer: freshObjAns, TE: freshObjTE, Window: freshObjWin,
+			Status: http.StatusCreated, EventsBefore: freshEvents, Events: []string{"issue.created"}, Answer: freshObjAns, TE: freshObjTE, Window: freshObjWin,
 		}, recoveryIssueAnswerWant(t, pool, in.targetLabel(), idRefRecoveryProject, idRefRecoveryRFreshTitle))
 		freshObjLogin := famKeyedKeyLogin(t, pool, freshObjKey)
 		freshObjStored := recoveryReadStoredKey(t, pool, freshObjLogin, freshObjKey)
@@ -3855,7 +4048,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 			recoveryAssertFirstAnswer(t, pool, recoveryFirstWrite{
 				Label: "r-fresh-lone-cr", Writer: in.targetLabel(), Method: http.MethodPost, Path: "/api/v1/issues", Key: warnKey,
-				Status: http.StatusCreated, EventsBefore: warnEvents, Answer: ans, TE: te, Window: win,
+				Status: http.StatusCreated, EventsBefore: warnEvents, Events: []string{"issue.created"}, Answer: ans, TE: te, Window: win,
 			}, recoveryIssueAnswerWant(t, pool, in.targetLabel(), idRefRecoveryProject, idRefRecoveryRLoneCRTitle))
 			var storedLabels []string
 			if err := pool.QueryRow(context.Background(), `SELECT labels FROM issues WHERE key = $1`, createdKey).Scan(&storedLabels); err != nil {
