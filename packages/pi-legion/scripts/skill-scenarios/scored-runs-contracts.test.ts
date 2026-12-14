@@ -164,13 +164,16 @@ const WORLD_REQUEST = {
       phase: null,
     },
   ],
-  gate: {
-    issue: "DEMO-1",
-    step: "spec",
-    version: 2,
-    approved: true,
-    artifactId: "spec-demo-1",
-  },
+  gates: [
+    {
+      step: "spec",
+      gated: true,
+      version: 2,
+      approved: 2,
+      artifact: "spec-demo-1",
+      open: true,
+    },
+  ],
   subject: "DEMO-2",
   plan: PLAN,
   earlier: [
@@ -329,26 +332,27 @@ test("a world request with a plan and no task id does not parse", () => {
   ).toEqual([]);
 });
 
-test("a world request whose gate has no artifactId does not parse", () => {
-  const gate = WORLD_REQUEST.gate as Record<string, unknown>;
+test("a world request keeps registered and unregistered gate entries and refuses an empty artifact", () => {
+  const gate = WORLD_REQUEST.gates[0];
   expect(
     parsing({
-      "a gate with its artifactId": [WorldRequest, WORLD_REQUEST],
-      "no gate": [WorldRequest, { ...WORLD_REQUEST, gate: null }],
+      "a registered gate": [WorldRequest, WORLD_REQUEST],
+      "no gates": [WorldRequest, { ...WORLD_REQUEST, gates: [] }],
+      "an unregistered gate": [
+        WorldRequest,
+        {
+          ...WORLD_REQUEST,
+          gates: [{ step: "spec", gated: true, unregistered: true, open: false }],
+        },
+      ],
     })
-  ).toEqual(["a gate with its artifactId", "no gate"]);
+  ).toEqual(["a registered gate", "no gates", "an unregistered gate"]);
   expect(
-    parsing({
-      "a gate with no artifactId": [
-        WorldRequest,
-        { ...WORLD_REQUEST, gate: without(gate, "artifactId") },
-      ],
-      "a gate with an empty artifactId": [
-        WorldRequest,
-        { ...WORLD_REQUEST, gate: { ...gate, artifactId: "" } },
-      ],
-    })
-  ).toEqual([]);
+    WorldRequest.safeParse({
+      ...WORLD_REQUEST,
+      gates: [{ ...gate, artifact: "" }],
+    }).success
+  ).toBe(false);
 });
 
 test("parseManifest reads each of the seven verbs, and refuses another verb, naming its line", () => {
@@ -1652,10 +1656,11 @@ test("feature records are strict and required in saved owner cases and scored ro
   expect(OwnerCasesRun.safeParse({ ...record, sets }).success).toBe(false);
   expect(RunRow.safeParse({ ...OWNER_CASES_ROW, sets }).success).toBe(false);
   const features = RUN_FEATURES_FIXTURE.features;
-  // A head whose prompts name attestation: its own step roles, and the one of them that attests.
+  // A head that holds attestation: its own step roles, and the one of them that attests.
   const attested = {
     ...features.attestation,
     present: true,
+    rule: "planted plan-check: 409 implementer alone, naming attestation",
     sentences: ["Attest it."],
     stepRoles: ["planner", "implementer", "tester", "reviewer", "acceptance"],
     steps: ["tester"],
@@ -1672,11 +1677,13 @@ test("feature records are strict and required in saved owner cases and scored ro
     { ...features, roles: without(features.roles, "launchable") },
     { ...features, subOwners: without(features.subOwners, "composer") },
     { ...features, attestation: without(features.attestation, "sentences") },
-    // A record saved before attestation's step roles and steps; step roles or steps that do not
-    // follow its presence; and steps that the record's own step roles do not hold, or the
-    // implementer, which no step after it is.
+    // A record saved before attestation's step roles and steps, or one with no answer of the
+    // attestation capability probe (rule), which read attestation from a prompt's sentence; step
+    // roles or steps that do not follow its presence; and steps that the record's own step roles do
+    // not hold, or the implementer, which no step after it is.
     { ...features, attestation: without(features.attestation, "stepRoles") },
     { ...features, attestation: without(features.attestation, "steps") },
+    { ...features, attestation: without(attested, "rule") },
     { ...features, attestation: { ...features.attestation, steps: [] } },
     { ...features, attestation: { ...attested, stepRoles: null } },
     { ...features, attestation: { ...attested, steps: null } },
