@@ -16,6 +16,7 @@ import {
   censusReport,
   changedReaders,
   failureClass,
+  holdsWriterShape,
   liveClass,
   type PmNode,
   type Reading,
@@ -526,5 +527,32 @@ describe("a census run", () => {
     expect(await child.exited).toBe(143);
     expect(existsSync(join(stopped, "texts.jsonl"))).toBe(false);
     expect(existsSync(rows)).toBe(false);
+  });
+});
+
+describe("a live tree the change's writer writes otherwise", () => {
+  const item = (spread: boolean, ...content: PmNode[]): PmNode => ({
+    type: "list_item",
+    attrs: { spread },
+    content,
+  });
+  const list = (...items: PmNode[]): PmNode => ({ type: "bullet_list", content: items });
+  const paragraph = (text?: string): PmNode =>
+    text === undefined
+      ? { type: "paragraph" }
+      : { type: "paragraph", content: [{ type: "text", text }] };
+  const doc = (...content: PmNode[]): PmNode => ({ type: "doc", content });
+
+  test("is a spread item holding, before its last block, a list ending in an empty item", () => {
+    const shape = item(true, paragraph(), list(item(false, paragraph())), paragraph("text"));
+    expect(holdsWriterShape(doc(list(shape)))).toBe(true);
+    expect(holdsWriterShape(doc({ type: "blockquote", content: [list(shape)] }))).toBe(true);
+  });
+
+  test("is not a tight item, a list that is the item's last block, or one ending in words", () => {
+    const tight = item(false, paragraph(), list(item(false, paragraph())), paragraph("text"));
+    const last = item(true, paragraph("a"), list(item(false, paragraph())));
+    const words = item(true, paragraph(), list(item(false, paragraph("w"))), paragraph("text"));
+    for (const node of [tight, last, words]) expect(holdsWriterShape(doc(list(node)))).toBe(false);
   });
 });
