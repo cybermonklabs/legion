@@ -217,15 +217,36 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 	return github, pull, nil
 }
 
+// firstMessageKeepBound is three hours and five minutes: the longest Envoy keeps a role message for
+// a holder that has not come (bus.KeptRoleWindowMax in packages/envoy, the most a sender's keep_for
+// can ask), which Dispatch's keeps of one event reach too (roleholder.MaxRoleKeeps keeps of
+// roleholder.KeptRoleWindow), and five minutes more for the half-minute reads of the expiry notices
+// between Dispatch's keeps. Envoy's packages are a module the daemon does not import, so the value
+// is written again here, as pods.RetroWakeWindow writes the hour. It is the bound INFRA-8837 set on
+// a first message's wait (dispatch://INFRA-8837/comment/2ff81cad-ef53-4fe5-b2a9-c8807245236b), and
+// the bound of a reviewer launch's wait for a new assignment of a pull request GitHub answers at
+// another head than the one assigned (readReviewBase): one bound for the reviewer's waits, so no
+// second number drifts from it.
+const firstMessageKeepBound = 3*time.Hour + 5*time.Minute
+
 // readReviewBase is the base tip a reviewer's launch reads its diff from (runtime.SpawnSpec's
 // ReviewBase), taken from the same GET /pulls/{number} answer as the head, which must be the head
 // the record holds (pr.HeadSHA). A record whose head is no full commit ID, an answer for another
 // pull request, an answer that names no full base commit ID, and an answer GitHub would give again
-// are refusals the launch fails on. Two things are waits instead (supervise.ErrLaunchWaits), for
-// which the launch is tried again, charged nothing: GitHub's trouble (githubTrouble), and an answer
-// that names another head than the record's, since GitHub or the record has not caught up with a
-// push yet.
-func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest) (string, error) {
+// are refusals the launch fails on. GitHub's trouble (githubTrouble) is a wait instead
+// (supervise.ErrLaunchWaits), for which the launch is tried again, charged nothing. An answer that
+// names another head than the record's is a wait for the issue's own pull request, since GitHub or
+// the record has not caught up with a push yet and intake records the push. For a pull request an
+// architect assigned (assigned), which nothing but the architect's next assignment updates, it is a
+// wait for that assignment, which each try reads again, while the launch is younger than
+// firstMessageKeepBound from raised, when it was raised (supervise.Claim.OwedStartSince); past it,
+// or where the claim records no raise, it is a refusal the launch budget charges. Either names the
+// head GitHub answers and the architect's fix, an assignment of that head (assign_review), which
+// the architect's notice of the claim's failure carries; the refusal ends with
+// reviewround.MovedHeadFix, and the route that records the assignment retries a reviewer whose
+// failure carries that clause and no other failed reviewer (api's reviewAssign), so the fix needs
+// no other step.
+func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest, assigned bool, raised time.Time) (string, error) {
 	if !reviewround.IsHead(pr.HeadSHA) {
 		return "", fmt.Errorf("pull request #%d records no full head commit ID, %q", pr.Number, pr.HeadSHA)
 	}
@@ -239,7 +260,16 @@ func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequ
 	if pull.Number != pr.Number {
 		return "", fmt.Errorf("GitHub answered pull request #%d for pull request #%d", pull.Number, pr.Number)
 	}
-	if pull.Head.SHA != pr.HeadSHA {
+	switch {
+	case pull.Head.SHA != pr.HeadSHA && assigned:
+		moved := fmt.Sprintf("GitHub answers %s#%d at head %q, not at %s, the head its architect assigned this reviewer", pr.Repo, pr.Number, pull.Head.SHA, pr.HeadSHA)
+		if ends := raised.Add(firstMessageKeepBound); !raised.IsZero() && w.clockNow().Before(ends) {
+			return "", fmt.Errorf("%s; the launch waits until %s for its architect to assign the head GitHub answers (assign_review): %w",
+				moved, ends.UTC().Format(time.RFC3339), supervise.ErrLaunchWaits)
+		}
+		return "", fmt.Errorf("%s, and no new assignment came within %s of the launch, so the reviewer does not launch: %s",
+			moved, firstMessageKeepBound, reviewround.MovedHeadFix)
+	case pull.Head.SHA != pr.HeadSHA:
 		return "", fmt.Errorf("GitHub answers pull request #%d at head %q, and the record holds %s: %w", pr.Number, pull.Head.SHA, pr.HeadSHA, supervise.ErrLaunchWaits)
 	}
 	if !reviewround.IsHead(pull.Base.SHA) {
