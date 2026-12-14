@@ -1,0 +1,78 @@
+--- a/packages/envoy/cmd/dispatch/twobuild_writer_transition_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_writer_transition_test.go
+@@ -1978,36 +1978,54 @@
+ 				continue
+ 			}
+ 			paragraph := writerTransitionParagraph("Written before the delete.")
+-			edit := func(changes ...func(tree *pmdoc.Node) error) error {
++			diagStart := time.Now()
++			diag := func(event string) {
++				number, _, verr := run.latestVersion(doc.id)
++				run.t.Logf("DIAG restore input=%s copy=%s other=%s build=%s +%dms owed=%v version=%d verr=%v %s", input.Name, doc.copy, run.buildName(other), run.buildName(build),
++					time.Since(diagStart).Milliseconds(), settlementOwed(run.t, run.builds.database, doc.id), number, verr, event)
++			}
++			diag("start")
++			edit := func(label string, changes ...func(tree *pmdoc.Node) error) error {
+ 				editor, err := run.dial(other, doc.id, run.pages[other], nil)
+ 				if err != nil {
+ 					return err
+ 				}
+-				defer editor.Close()
++				diag(label + " dialed")
++				defer func() { editor.Close(); diag(label + " closed") }()
+ 				for _, change := range changes {
+ 					if err := writerTransitionEdit(editor, change); err != nil {
+ 						return err
+ 					}
+ 				}
++				diag(label + " edited")
+ 				_, err = writerTransitionRoom(editor)
++				diag(fmt.Sprintf("%s room-read err=%v", label, err))
+ 				return err
+ 			}
+-			owed := func() bool {
++			owed := func(label string) bool {
+ 				deadline := time.Now().Add(writerTransitionSettleDelay)
++				last := settlementOwed(run.t, run.builds.database, doc.id)
++				diag(label + " poll-start")
+ 				for !settlementOwed(run.t, run.builds.database, doc.id) && time.Now().Before(deadline) {
+ 					time.Sleep(20 * time.Millisecond)
++					if now := settlementOwed(run.t, run.builds.database, doc.id); now != last {
++						last = now
++						diag(label + " poll-change")
++					}
+ 				}
+-				return settlementOwed(run.t, run.builds.database, doc.id)
++				result := settlementOwed(run.t, run.builds.database, doc.id)
++				diag(fmt.Sprintf("%s poll-end owed=%v", label, result))
++				return result
+ 			}
+ 			appendParagraph := func(tree *pmdoc.Node) error {
+ 				tree.Children = append(tree.Children, writerTransitionClone(paragraph))
+ 				return nil
+ 			}
+-			if err := edit(appendParagraph); err != nil {
++			if err := edit("first", appendParagraph); err != nil {
+ 				run.add(doc, "once", other, "room", "not observed: "+err.Error(), "")
+ 				continue
+ 			}
+-			if !owed() {
++			if !owed("first") {
+ 				// A settlement timer that either process armed at an earlier write of this document
+ 				// can run between this edit's mark and the first read above, and its settlement
+ 				// clears that mark too. Every such timer has run by now, so the room is
+@@ -2017,12 +2035,12 @@
+ 					tree.Children = tree.Children[:len(tree.Children)-1]
+ 					return nil
+ 				}
+-				if err := edit(removeParagraph, appendParagraph); err != nil {
++				if err := edit("second", removeParagraph, appendParagraph); err != nil {
+ 					run.add(doc, "once", other, "room", "not observed: "+err.Error(), "")
+ 					continue
+ 				}
+ 			}
+-			if !owed() {
++			if !owed("final") {
+ 				run.add(doc, "once", other, "settlement", "the room edit was never stored as owing a settlement, so the delete does not cross one", "")
+ 				continue
+ 			}

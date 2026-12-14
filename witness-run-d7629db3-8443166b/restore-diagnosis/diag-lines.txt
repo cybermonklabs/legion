@@ -1,0 +1,346 @@
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first poll-start
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-change
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-start
+input=top copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +10018ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +10020ms owed=false version=3 verr=<nil> second dialed
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +10020ms owed=false version=3 verr=<nil> second edited
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +10022ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +10022ms owed=false version=3 verr=<nil> second closed
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +10022ms owed=false version=3 verr=<nil> final poll-start
+input=top copy=through-current other=previous build (bd820770ac44) build=current build +20030ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first poll-start
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-change
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-start
+input=ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10020ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> second dialed
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> second edited
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10025ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10026ms owed=false version=3 verr=<nil> second closed
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10026ms owed=false version=3 verr=<nil> final poll-start
+input=ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +20030ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first dialed
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first edited
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false version=2 verr=<nil> first closed
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false version=2 verr=<nil> first poll-start
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> first poll-change
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true version=2 verr=<nil> final poll-start
+input=typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first poll-start
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +66ms owed=true version=2 verr=<nil> first poll-change
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +67ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +67ms owed=true version=2 verr=<nil> final poll-start
+input=typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +67ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first poll-start
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-change
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-start
+input=top-ordered-inner-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +2ms owed=false version=2 verr=<nil> first dialed
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10006ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10009ms owed=false version=3 verr=<nil> second dialed
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10009ms owed=false version=3 verr=<nil> second edited
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10011ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10011ms owed=false version=3 verr=<nil> second closed
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10011ms owed=false version=3 verr=<nil> final poll-start
+input=top-ordered-inner-nocode copy=through-current other=previous build (bd820770ac44) build=current build +20031ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first closed
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first poll-start
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10016ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10018ms owed=false version=3 verr=<nil> second dialed
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10018ms owed=false version=3 verr=<nil> second edited
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10020ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10021ms owed=false version=3 verr=<nil> second closed
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +10021ms owed=false version=3 verr=<nil> final poll-start
+input=footnote-nocode copy=through-earlier other=current build build=previous build (bd820770ac44) +20024ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first dialed
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first edited
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false version=2 verr=<nil> first closed
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false version=2 verr=<nil> first poll-start
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10014ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10017ms owed=false version=3 verr=<nil> second dialed
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10017ms owed=false version=3 verr=<nil> second edited
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> second closed
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> final poll-start
+input=footnote-nocode copy=through-current other=previous build (bd820770ac44) build=current build +20038ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first edited
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first poll-start
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-change
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-start
+input=written-with-blank copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +10011ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +10013ms owed=false version=3 verr=<nil> second dialed
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +10013ms owed=false version=3 verr=<nil> second edited
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +10015ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +10015ms owed=false version=3 verr=<nil> second closed
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +10016ms owed=false version=3 verr=<nil> final poll-start
+input=written-with-blank copy=through-current other=previous build (bd820770ac44) build=current build +20035ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +2ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +10022ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +10024ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +10025ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +10026ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +10027ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +10027ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-top copy=through-earlier other=current build build=previous build (bd820770ac44) +20043ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +6ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +68ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +68ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +68ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-top copy=through-current other=previous build (bd820770ac44) build=current build +68ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +66ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +87ms owed=false version=3 verr=<nil> final poll-change
+input=blank-nofence-top-ordered-inner copy=through-earlier other=current build build=previous build (bd820770ac44) +10071ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +10018ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +10021ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +10021ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-top-ordered-inner copy=through-current other=previous build (bd820770ac44) build=current build +20029ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +7ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +8ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +9ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +9ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +9ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +10019ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +10021ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +10021ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +10023ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +10023ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +10023ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +20037ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +10025ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +10026ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +10028ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +10028ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +10028ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-quote copy=through-current other=previous build (bd820770ac44) build=current build +20033ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-bullet-item copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +10015ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +10017ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +10018ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-bullet-item copy=through-current other=previous build (bd820770ac44) build=current build +20039ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +66ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +66ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +66ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-ordered-item copy=through-earlier other=current build build=previous build (bd820770ac44) +66ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +5ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10021ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10021ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +10023ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-ordered-item copy=through-current other=previous build (bd820770ac44) build=current build +20044ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +6ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-ordered-item-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +69ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +10015ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +10017ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +10017ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +10019ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-ordered-item-quote copy=through-current other=previous build (bd820770ac44) build=current build +20039ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-footnote copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +10008ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +10010ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +10010ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +10012ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +10012ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +10012ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-footnote copy=through-current other=previous build (bd820770ac44) build=current build +20019ms owed=false version=3 verr=<nil> final poll-end owed=false
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-typed copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +66ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +66ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +66ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-typed copy=through-current other=previous build (bd820770ac44) build=current build +66ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +5ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +67ms owed=true version=2 verr=<nil> first poll-change
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> first poll-end owed=true
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-start
+input=blank-nofence-typed-in-quote copy=through-earlier other=current build build=previous build (bd820770ac44) +68ms owed=true version=2 verr=<nil> final poll-end owed=true
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +0ms owed=false version=2 verr=<nil> start
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first dialed
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +3ms owed=false version=2 verr=<nil> first edited
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first room-read err=<nil>
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first closed
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +4ms owed=false version=2 verr=<nil> first poll-start
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10025ms owed=false version=3 verr=<nil> first poll-end owed=false
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10027ms owed=false version=3 verr=<nil> second dialed
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10028ms owed=false version=3 verr=<nil> second edited
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10029ms owed=false version=3 verr=<nil> second room-read err=<nil>
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10029ms owed=false version=3 verr=<nil> second closed
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +10030ms owed=false version=3 verr=<nil> final poll-start
+input=blank-nofence-typed-in-quote copy=through-current other=previous build (bd820770ac44) build=current build +20030ms owed=false version=3 verr=<nil> final poll-end owed=false
