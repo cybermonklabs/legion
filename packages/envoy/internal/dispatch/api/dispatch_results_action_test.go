@@ -73,10 +73,11 @@ type resultsActionSuite struct {
 // prints one notice of the run the token names, after the token's mask; the secret
 // DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from ci.yaml's job that calls
 // its file, and no other secret but the remote cache's does; each step of the action in those
-// files runs unless the run was cancelled, never fails its job, has its own timeout-minutes, and
-// is the step just before its job's ci-ok report step, or its job's last; and each check of the
-// repository's .dispatch/spec whose runner is go names a job that carries that step and passes its
-// Go tests no -v or -test.v, in its run: lines or its Bazel configurations.
+// files runs unless the run was cancelled, never fails its job, has a timeout-minutes of its own
+// that covers the writes of the job's checks, and is the step just before its job's ci-ok report
+// step, or its job's last; and each check of the repository's .dispatch/spec that a program runs,
+// whose runner is go or models, names a job that carries that step and passes its Go tests no -v
+// or -test.v, in its run: lines or its Bazel configurations.
 func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(resultsActionPath)

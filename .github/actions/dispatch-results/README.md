@@ -153,6 +153,7 @@ The step's `timeout-minutes` is its worst normal path for a job that one check n
 
 That is 4.95 minutes, so the step takes 5.
 Each further check that names the job adds 105 s, so the step of a job that two checks name takes 7.
+`TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) holds each step to at least 5 minutes, and the step of a job that checks name to the minutes those checks take, counting each check that a program runs, whose runner is `go` or `models`.
 A job that no check names stops in the first step, within its first minute.
 A step that reaches its bound ends as failed, and `continue-on-error` keeps its job going.
 Each calling job's `timeout-minutes` holds its slowest whole run in runs 48768618271, 48751106000, 48100652686, 48093092750, 48090141828, 48025534996, 49077581312, 49229496302, 48952209070, 49283526911 and 49256431579, and 5 minutes more; text-checks has the least room, 572 s of its 900 s at most.
@@ -166,5 +167,5 @@ Under `-v`, the test binary runs with `-test.v=true`, and Go's own converter tur
 So no reporter can tell that pass from a real one.
 The doc of `packages/envoy/internal/dispatch/specgraph/gotest.go#ReadGoTestJSON` says the same, as the reader's stated limit.
 A Bazel run is the same: rules_go's wrapper gives the test binary `-test.v=test2json` and then the configuration's test arguments, so a `--test_arg=-test.v` wins.
-`TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) refuses a check whose job has no step of this action, whose `run:` lines pass go test a `-v` or a `-test.v`, or one of whose Bazel configurations in `.github/ci/configurations.json` passes `-test.v` as a test argument.
+`TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) refuses a check that a program runs, whose runner is `go` or `models`, whose job has no step of this action, whose `run:` lines pass go test a `-v` or a `-test.v`, or one of whose Bazel configurations in `.github/ci/configurations.json` passes `-test.v` as a test argument.
 It does not read a flag that a script or `xargs` adds to a go test.
