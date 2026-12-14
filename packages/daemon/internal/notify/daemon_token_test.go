@@ -13,17 +13,16 @@ import (
 	"time"
 )
 
-// The clean stop presents the token of the daemon's own platform identity from the file
-// `envoy_daemon_token_file` names (StopsAs), read again at each stop, so a second stop after the
-// file changes presents the new token, as a projected token rotates; a publish on the same client
-// still presents `envoy_token_file`'s bearer. With no file named, the stop presents that bearer
-// too. A file that is missing or blank sends no stop at all: the failure names the key, and
-// the stop never falls back to the bearer the listener refuses for a session of a closing or
-// private project.
-//
-// The negative control has DeleteSession present p.token: the first stop's bearer is the Envoy
-// bearer and the test fails.
 func TestTheCleanStopPresentsTheDaemonsOwnToken(t *testing.T) {
+	for _, mode := range []string{"shared", "broker"} {
+		t.Run(mode, func(t *testing.T) {
+			testCleanStopDaemonToken(t, mode)
+		})
+	}
+}
+
+func testCleanStopDaemonToken(t *testing.T, mode string) {
+	t.Helper()
 	var mu sync.Mutex
 	var heard []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +32,6 @@ func TestTheCleanStopPresentsTheDaemonsOwnToken(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	// take is what the listener heard since the last take.
 	take := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -53,7 +51,17 @@ func TestTheCleanStopPresentsTheDaemonsOwnToken(t *testing.T) {
 			t.Fatalf("write the daemon's token: %v", err)
 		}
 	}
-	publisher := New(server.URL, "envoy-bearer").StopsAs(file)
+	base := "Bearer envoy-bearer"
+	newPublisher := func() *HTTPPublisher {
+		return New(server.URL, "envoy-bearer")
+	}
+	if mode == "broker" {
+		base = "DPoP daemon-broker"
+		newPublisher = func() *HTTPPublisher {
+			return NewWithTransport(server.URL, presentingTransport{authorization: base})
+		}
+	}
+	publisher := newPublisher().StopsAs(file)
 
 	for _, token := range []string{"daemon-token-1", "daemon-token-2"} {
 		write(t, token+"\n")
@@ -68,14 +76,14 @@ func TestTheCleanStopPresentsTheDaemonsOwnToken(t *testing.T) {
 	if _, err := publisher.Publish(context.Background(), "notifications.team.daemon-token", "a notice", map[string]string{}, "daemon-token-publish"); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
-	if got, want := take(), []string{"POST /v1/messages/publish Bearer envoy-bearer"}; !slices.Equal(got, want) {
+	if got, want := take(), []string{"POST /v1/messages/publish " + base}; !slices.Equal(got, want) {
 		t.Fatalf("the publish sent %q, want %q", got, want)
 	}
 
-	if err := stop(t, New(server.URL, "envoy-bearer").StopsAs("")); err != nil {
+	if err := stop(t, newPublisher().StopsAs("")); err != nil {
 		t.Fatalf("DeleteSession with no daemon token file: %v", err)
 	}
-	if got, want := take(), []string{"DELETE /v1/sessions/ses_implementer Bearer envoy-bearer"}; !slices.Equal(got, want) {
+	if got, want := take(), []string{"DELETE /v1/sessions/ses_implementer " + base}; !slices.Equal(got, want) {
 		t.Fatalf("the stop with no daemon token file sent %q, want %q", got, want)
 	}
 
@@ -90,7 +98,7 @@ func TestTheCleanStopPresentsTheDaemonsOwnToken(t *testing.T) {
 			if tc.write != nil {
 				tc.write(t)
 			}
-			err := stop(t, New(server.URL, "envoy-bearer").StopsAs(tc.file))
+			err := stop(t, newPublisher().StopsAs(tc.file))
 			if err == nil || !strings.Contains(err.Error(), "envoy_daemon_token_file") {
 				t.Fatalf("DeleteSession with %s = %v, want a failure naming envoy_daemon_token_file", tc.name, err)
 			}

@@ -193,11 +193,17 @@ const (
 	PublishCall Call = iota
 	RoleReadCall
 	RegistrationReadCall
+	DeleteCall
 )
 
-// Credential selects a bearer without making a listener request. A failure sends nothing.
-// Publish calls it before encoding the message, so an unread state can hold an outbox row cheaply.
-type Credential func(Call) (string, error)
+// A selected platform bearer must bypass a base transport that replaces Authorization.
+type Authentication struct {
+	Bearer           string
+	UseBaseTransport bool
+}
+
+// Publish selects authentication before encoding, so an unread state holds an outbox row cheaply.
+type Credential func(Call) (Authentication, error)
 
 // ErrPublishHeld means the daemon still owns the unpublished message. It is not a listener's
 // no-holder answer and never authorizes completing an outbox row as undelivered.
@@ -205,18 +211,25 @@ var ErrPublishHeld = errors.New("listener publication held")
 
 // HTTPPublisher calls the Envoy listener's publish route.
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	// stopTokenFile is the rotating platform token used by DeleteSession in every state.
-	stopTokenFile string
-	client        *http.Client
-	credential    Credential
+	baseURL        string
+	token          string
+	stopTokenFile  string
+	client         *http.Client
+	platformClient *http.Client
+	credential     Credential
 }
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
 // (`envoy_token_file`), sent on every publish; "" sends none, for a listener that requires none.
 func New(baseURL, token string) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
+	return &HTTPPublisher{
+		baseURL: strings.TrimRight(baseURL, "/"), token: token,
+		client: &http.Client{Timeout: requestTimeout},
+		platformClient: &http.Client{
+			Timeout:       requestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
 
 func (p *HTTPPublisher) AuthenticatesWith(credential Credential) *HTTPPublisher {
@@ -224,16 +237,23 @@ func (p *HTTPPublisher) AuthenticatesWith(credential Credential) *HTTPPublisher 
 	return p
 }
 
-func (p *HTTPPublisher) bearer(call Call) (string, error) {
+func (p *HTTPPublisher) authentication(call Call) (Authentication, error) {
 	if p.credential != nil {
 		return p.credential(call)
 	}
-	return p.token, nil
+	return Authentication{Bearer: p.token, UseBaseTransport: true}, nil
+}
+
+func (p *HTTPPublisher) clientFor(authentication Authentication) *http.Client {
+	if authentication.UseBaseTransport {
+		return p.client
+	}
+	return p.platformClient
 }
 
 // State and projected credentials can change between the outbox preflight and the request.
 func (p *HTTPPublisher) PublicationHold() error {
-	if _, err := p.bearer(PublishCall); err != nil {
+	if _, err := p.authentication(PublishCall); err != nil {
 		return fmt.Errorf("%w: %w", ErrPublishHeld, err)
 	}
 	return nil
@@ -241,14 +261,13 @@ func (p *HTTPPublisher) PublicationHold() error {
 
 // Redirects must not receive the daemon's token or a proof for the listener's URL.
 func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
-		Timeout: requestTimeout, Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	p := New(baseURL, "")
+	p.client.Transport = transport
+	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return p
 }
 
-// The platform token rotates independently of the bearer selected for reads.
-// A broker transport owns every request's Authorization and uses no stop-token file.
+// The platform token rotates independently and must bypass the base authentication transport.
 func (p *HTTPPublisher) StopsAs(file string) *HTTPPublisher {
 	p.stopTokenFile = file
 	return p
@@ -310,7 +329,7 @@ type published struct {
 // packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
 // owner's own turn never heard would then read as told (the outbox's ownerStepTold).
 func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
-	token, err := p.bearer(PublishCall)
+	authentication, err := p.authentication(PublishCall)
 	if err != nil {
 		return published{}, fmt.Errorf("%w: %w", ErrPublishHeld, err)
 	}
@@ -335,10 +354,10 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
 	request.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
+	if authentication.Bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+authentication.Bearer)
 	}
-	response, err := p.client.Do(request)
+	response, err := p.clientFor(authentication).Do(request)
 	if err != nil {
 		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
@@ -485,7 +504,7 @@ const answerBodyLimit = 1 << 20
 // the listener said, as a refused delete is, and the caller then sends nothing (sessionStop.send
 // in packages/daemon/internal/daemon/daemon.go says why).
 func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session string) (SessionRegistration, error) {
-	token, err := p.bearer(RegistrationReadCall)
+	authentication, err := p.authentication(RegistrationReadCall)
 	if err != nil {
 		return SessionRegistration{}, err
 	}
@@ -494,10 +513,10 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 	if err != nil {
 		return SessionRegistration{}, fmt.Errorf("build the registration read for %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
+	if authentication.Bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+authentication.Bearer)
 	}
-	response, err := p.client.Do(request)
+	response, err := p.clientFor(authentication).Do(request)
 	if err != nil {
 		return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
@@ -545,7 +564,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // a claim write: the race any read of the bucket has, and a forget made on such an answer is no
 // worse than one made a moment earlier.
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
-	token, err := p.bearer(RoleReadCall)
+	authentication, err := p.authentication(RoleReadCall)
 	if err != nil {
 		return "", "", err
 	}
@@ -554,10 +573,10 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	if err != nil {
 		return "", "", fmt.Errorf("build the role lookup for %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
+	if authentication.Bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+authentication.Bearer)
 	}
-	response, err := p.client.Do(request)
+	response, err := p.clientFor(authentication).Do(request)
 	if err != nil {
 		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
@@ -701,11 +720,10 @@ type DeleteConditions struct {
 // registry that holds no record for the session answers 404: it is already gone, which is the
 // outcome asked for, so that is no failure.
 //
-// The two conditions it carries, and why neither alone would do, are on DeleteConditions. It
-// presents the daemon's own token where StopsAs named its file (stopToken), and p's bearer
-// otherwise; a token file that cannot be read sends no stop.
+// The two conditions it carries, and why neither alone would do, are on DeleteConditions.
+// A configured platform file owns the delete independently of publication's state gate.
 func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, conditions DeleteConditions) (SessionDeleted, error) {
-	token, err := p.stopToken()
+	authentication, err := p.stopAuthentication()
 	if err != nil {
 		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, err)
 	}
@@ -718,10 +736,10 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	if err != nil {
 		return SessionDeleted{}, fmt.Errorf("build the session delete for %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
+	if authentication.Bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+authentication.Bearer)
 	}
-	response, err := p.client.Do(request)
+	response, err := p.clientFor(authentication).Do(request)
 	if err != nil {
 		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
@@ -749,17 +767,12 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	return SessionDeleted{}, fmt.Errorf("delete session %s: listener returned %s: %s", session, response.Status, excerpt(body, cut))
 }
 
-// stopToken is the bearer DeleteSession presents: the token in stopTokenFile, read at this call,
-// where StopsAs named one, and p's own bearer otherwise. The file is read as the daemon reads every
-// secret's pointer (config.ReadSecretPointer, which this package sits below): its contents
-// trimmed, and a file that is missing, unreadable or blank a failure naming the key, never a
-// fallback to p's bearer, which the listener refuses for a session of a closing or private
-// project. The token never appears in an error.
-func (p *HTTPPublisher) stopToken() (string, error) {
+func (p *HTTPPublisher) stopAuthentication() (Authentication, error) {
 	if p.stopTokenFile == "" {
-		return p.token, nil
+		return p.authentication(DeleteCall)
 	}
-	return ReadDaemonToken(p.stopTokenFile)
+	token, err := ReadDaemonToken(p.stopTokenFile)
+	return Authentication{Bearer: token}, err
 }
 
 // ReadDaemonToken reads the rotating platform credential at this call. Unlike StopsAs's legacy

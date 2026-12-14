@@ -426,24 +426,32 @@ func TestTheControllerSelectsItsListenerCredentialAtEachProbe(t *testing.T) {
 		_, _ = io.WriteString(w, holder("ses_ctl", probeNow))
 	}))
 	defer server.Close()
-	token := "first-platform"
+	authentication := notify.Authentication{Bearer: "first-platform"}
 	var failure error
 	prober := NewProber(ProberOptions{
-		EnvoyURL: server.URL, EnvoyToken: "shared", Project: "demo",
+		EnvoyURL: server.URL, EnvoyToken: "shared", Transport: presenting("DPoP broker"), Project: "demo",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Credential: func(call notify.Call) (string, error) {
+		Credential: func(call notify.Call) (notify.Authentication, error) {
 			if call != notify.RoleReadCall {
 				t.Errorf("liveness selected credential for call %d, want role read", call)
 			}
-			return token, failure
+			return authentication, failure
 		},
 	})
-	for _, fresh := range []string{"first-platform", "rotated-platform"} {
-		token = fresh
+	for _, selected := range []struct {
+		authentication notify.Authentication
+		want           string
+	}{
+		{notify.Authentication{UseBaseTransport: true}, "DPoP broker"},
+		{notify.Authentication{Bearer: "first-platform"}, "Bearer first-platform"},
+		{notify.Authentication{Bearer: "rotated-platform"}, "Bearer rotated-platform"},
+		{notify.Authentication{UseBaseTransport: true}, "DPoP broker"},
+	} {
+		authentication = selected.authentication
 		if got := prober.Probe(t.Context(), "ses_ctl"); got != Live {
 			t.Fatalf("probe after rotation = %s", got)
 		}
-		if got := testwait.Receive(t, "the probe's captured credential", heard); got != "Bearer "+fresh {
+		if got := testwait.Receive(t, "the probe's captured credential", heard); got != selected.want {
 			t.Fatal("the probe retained a previous credential")
 		}
 	}

@@ -6,24 +6,6 @@ import (
 	"testing"
 )
 
-// `envoy_daemon_token_file` holds the daemon's platform identity for clean-stop deletes and
-// closing or private listener calls. Like `envoy_token_file`, a relative path is resolved against
-// the configuration file's directory, an absolute path is kept, and a blank value is refused at
-// load naming the key.
-//
-// No pod receives it. The loader refuses it naming a file whose contents a launch carries, spelt
-// alike or not: `envoy_token_file` (every launch's ENVOY_TOKEN), `nats_nkey_seed_file` (every
-// launch's NATS_NKEY_SEED, the providers Secret's key of that name under kubernetes), the
-// private-name rule file, `dispatch_token_file` and `dispatch_token_transition_file`, and, under
-// tmux, a provider key's file, which every pane's Oh My Pi receives in its environment; each
-// refusal names the keys and never the path. Under kubernetes a provider key is a key of the
-// providers Secret and names no file at all, the daemon's included. The controller's own file,
-// which `legion controller start` hands its Oh My Pi, refuses the key as one it never reads.
-//
-// Under runtime kubernetes with agent_secrets' exchange_audience and no `envoy_token_file`, the
-// daemon presents its own broker token on every call to the Envoy listener, its clean stop
-// included (ListenerPresentsBrokerToken), so it would never read the file, and the loader refuses
-// the key there; beside `envoy_token_file` and the same exchange_audience it is taken.
 func TestTheDaemonsEnvoyTokenFileReachesNoPod(t *testing.T) {
 	const sharedFile = "/var/run/legion/ENVOY_TOKEN"
 	const ownFile = "/var/run/secrets/legion/envoy-daemon/token"
@@ -42,7 +24,7 @@ func TestTheDaemonsEnvoyTokenFileReachesNoPod(t *testing.T) {
 		{name: "an absolute path beside envoy_token_file, under kubernetes", body: kubernetesFile + "envoy_daemon_token_file: " + ownFile + "\n", want: ownFile},
 		{name: "an absolute path beside envoy_token_file and exchange_audience", body: kubernetesFile + exchangeAudienceBlock + "envoy_daemon_token_file: " + ownFile + "\n", want: ownFile},
 		{name: "beside exchange_audience with no envoy_token_file", body: kubernetesWith("envoy_token_file: "+sharedFile+"\n", "") + exchangeAudienceBlock + "envoy_daemon_token_file: " + ownFile + "\n",
-			refused: "envoy_daemon_token_file is set beside runtime.kubernetes.agent_secrets.exchange_audience with no envoy_token_file, under which the daemon presents its own broker token on every call to the Envoy listener, its clean stop of a role's session included, and never reads that file: leave envoy_daemon_token_file out, or set envoy_token_file"},
+			want: ownFile},
 		{name: "blank", body: minimalFile + "envoy_daemon_token_file: \" \"\n", refused: "envoy_daemon_token_file must not be empty"},
 		{name: "envoy_token_file's file", body: kubernetesFile + "envoy_daemon_token_file: " + sharedFile + "\n",
 			refused: refusal("envoy_token_file", "every launch carries as ENVOY_TOKEN")},

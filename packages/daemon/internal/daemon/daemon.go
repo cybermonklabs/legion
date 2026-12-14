@@ -601,13 +601,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	// The credentials the daemon's own calls present: to Dispatch, the bearer dispatch_token_file
-	// names, or under dispatch_token_broker the daemon's own pod identity traded at the secrets
-	// broker; to the Envoy listener, the bearer envoy_token_file names, or where it names none
-	// under runtime: kubernetes that same broker token. The first trade, Dispatch's reading of it
-	// and the listener's (listenerCredentialOf) wait out a broker, a Dispatch or a listener that
-	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
-	settled, err := settleCredentials(ctx, cfg, plan.dispatchToken, plan.secrets["ENVOY_TOKEN"], o.release, getenv, log)
+	// The privacy poller can already have an answer, so readiness uses the same per-call
+	// selector as later listener reads rather than assuming the broker is still appropriate.
+	settled, err := settleCredentials(ctx, cfg, plan.dispatchToken, plan.secrets["ENVOY_TOKEN"], o.release, plan.envoyCredential(cfg, log), getenv, log)
 	if err != nil {
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it settled its credentials", "project", cfg.Project)
@@ -1426,7 +1422,7 @@ type credentials struct {
 // loop, whichever of the two needs it. The renewal starts only once every check here has passed,
 // so a boot that refuses leaves none running. These reads and the first trade are boot's alone,
 // never `legion config check`'s (readBoot).
-func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
+func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, listenerAuth notify.Credential, getenv func(string) string, log *slog.Logger) (credentials, error) {
 	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
 	if err != nil {
 		return credentials{}, err
@@ -1435,7 +1431,7 @@ func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, en
 	if err != nil {
 		return credentials{}, err
 	}
-	listener, err := listenerCredentialOf(ctx, cfg, envoyToken, brokerClient, log)
+	listener, err := listenerCredentialOf(ctx, cfg, envoyToken, listenerAuth, brokerClient, log)
 	if err != nil {
 		return credentials{}, err
 	}
@@ -1578,7 +1574,7 @@ const listenerCredentialLine = "legion daemon's Envoy listener credential"
 type listenerCredential struct {
 	// bearer is the token envoy_token_file holds, sent as `Authorization: Bearer`; "" sends none.
 	bearer string
-	// transport, when set, presents the daemon's own broker token on each request in its place.
+	// The public base transport may replace Authorization, so platform calls bypass it.
 	transport  http.RoundTripper
 	credential notify.Credential
 }
@@ -1593,9 +1589,9 @@ type listenerCredential struct {
 // public or the daemon's own, and its notices are not counted by the sender limit
 // (packages/envoy/cmd/listener's daemonCaller and sessionDeleteRefusal).
 //
-// Under the broker the boot reads the project's controller role at the listener with that token
-// first, at the boot gate's pacing (readinessRetry), and waits out a listener that does not
-// answer, or answers 429, 502, 503 or 504 (listenerUnanswered), as it waits out Dispatch's whoami.
+// Under the broker the boot reads the project's controller role using the current state selector,
+// at the boot gate's pacing (readinessRetry), and waits out a listener that does not answer, or
+// answers 429, 502, 503 or 504 (listenerUnanswered), as it waits out Dispatch's whoami.
 // The boot goes on only on an answer the listener gives behind its credential check: a holder, no
 // holder (its 404 naming the role unclaimed), or a 500, which only its route handlers write (a
 // role claim it cannot decode), and which the boot does not wait out, since asking again changes
@@ -1611,17 +1607,17 @@ type listenerCredential struct {
 // transport answers when it trades again, as it does once the token in hand lapses while the boot
 // waits, refuses the boot too, in the broker's words, as the first trade's refusal does
 // (tradeBrokerCredential).
-func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
+func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, listenerAuth notify.Credential, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
 	if !cfg.ListenerPresentsBrokerToken() {
-		return listenerCredential{bearer: envoyToken}, nil
+		return listenerCredential{bearer: envoyToken, credential: listenerAuth}, nil
 	}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		return listenerCredential{}, err
 	}
-	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
+	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport), credential: listenerAuth}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
-	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's selected credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
 		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && refused.Status == listenerwire.FaultStatus {
 			return nil
@@ -1633,7 +1629,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 			return listenerCredential{}, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded again for the boot's role lookup at the Envoy listener at envoy_url %s: %w",
 				brokerReason(cfg), dispatch.DaemonSession(cfg.Project), cfg.EnvoyURL, err)
 		}
-		return listenerCredential{}, fmt.Errorf("envoy_token_file is unset, so the daemon presents its broker token to the Envoy listener at envoy_url %s, which does not answer it as the listener: %w; the listener must take broker tokens (ENVOY_AGENT_SECRETS_URL and the settings beside it), and envoy_url must be its ENVOY_PUBLIC_URL, the origin every proof names",
+		return listenerCredential{}, fmt.Errorf("the Envoy listener at envoy_url %s gave no valid readiness answer under the daemon's selected credential: %w; platform calls require envoy_daemon_token_file and ENVOY_LEGION_DAEMON_PRINCIPALS; broker calls require ENVOY_AGENT_SECRETS_URL and envoy_url matching ENVOY_PUBLIC_URL",
 			cfg.EnvoyURL, err)
 	}
 	log.Info(listenerCredentialLine, "credential", "broker", "session", dispatch.DaemonSession(cfg.Project))

@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -50,244 +52,352 @@ const envoyCaptureStopMillis int64 = 2000000000000
 
 func TestTheDaemonsEnvoyCredentialFollowsTheStateItReadLast(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"lastReadPublic", "lastReadClosingOrPrivate", "noReadSinceStart", "privatePod", "noDispatch"} {
+	for _, scenario := range []string{"lastReadPublic", "lastReadClosingOrPrivate", "noReadSinceStart", "privatePod", "noDispatch", "noPlatformTokenBeforeAnyRead", "noPlatformTokenAfterAClosingRead"} {
 		t.Run(scenario, func(t *testing.T) {
-			var mu sync.Mutex
-			var heard []daemonEnvoyRequest
-			platform := "platform-one"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, err := io.ReadAll(r.Body)
-				if err != nil {
-					t.Error(err)
-				}
-				mu.Lock()
-				class := "unknown"
-				switch r.Header.Get("Authorization") {
-				case "Bearer shared":
-					if scenario == "privatePod" {
-						t.Error("a private-only caller used the shared credential")
-					}
-					class = "shared"
-				case "Bearer " + platform:
-					class = "platform"
-				case "":
-					class = "none"
-				}
-				if class == "unknown" {
-					t.Errorf("listener received an unexpected credential class")
-				}
-				heard = append(heard, daemonEnvoyRequest{r.Method, r.URL.RequestURI(), class, string(body)})
-				mu.Unlock()
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/v1/messages/publish":
-					io.WriteString(w, `{"holder":"ses_daemon_capture"}`)
-				case "/v1/roles/" + envoyCaptureRole:
-					io.WriteString(w, `{"holder":"ses_daemon_capture","last_seen":1}`)
-				case "/v1/registry/" + envoyCaptureSession:
-					io.WriteString(w, `{"client_instance_id":"epoch-1","last_seen":1}`)
-				case "/v1/sessions/" + envoyCaptureSession:
-					io.WriteString(w, `{"deleted":true}`)
-				default:
-					t.Errorf("unlisted listener request %s %s", r.Method, r.URL)
-				}
-			}))
-			defer server.Close()
-			take := func() []daemonEnvoyRequest {
-				mu.Lock()
-				defer mu.Unlock()
-				got := heard
-				heard = nil
-				return got
-			}
-			file := filepath.Join(t.TempDir(), "platform-token")
-			writeToken := func(value string) {
-				t.Helper()
-				if err := os.WriteFile(file, []byte(value), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			writeToken(platform)
-			state := dispatch.PrivacyPublic
-			var readErr error
-			g := privacy.New("PRIV", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
-				return dispatch.Privacy{Project: "PRIV", State: state}, readErr
-			}), privacy.Options{})
-			var output testlog.Buffer
-			log := slog.New(slog.NewJSONHandler(&output, nil))
-			cfg := config.Config{EnvoyURL: server.URL, EnvoyDaemonTokenFile: file, DispatchURL: "https://dispatch.invalid"}
-			p := plan{project: "PRIV", privacy: g, secrets: map[string]string{"ENVOY_TOKEN": "shared"}}
-			if scenario == "privatePod" {
-				// A private workload has no shared bearer available. Its daemon calls must still
-				// use the rotating platform token; placement's pod-environment test owns the strip.
-				p.secrets = nil
-			}
-			if scenario == "noDispatch" {
-				cfg.DispatchURL = ""
-			}
-			publisher := p.envoyPublisher(cfg, log)
-			runner := &outbox{notices: publisher, log: log}
-			lookup := roleHolderLookup(cfg.EnvoyURL, p.envoyListenerCredential(cfg, log))
-			prober := controller.NewProber(controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: "shared", Credential: p.envoyCredential(cfg, log), Project: "priv", Log: log})
-			publish := func() error {
-				return runner.publish(t.Context(), "notifications.legion.priv.state", "a daemon notice", map[string]string{"project": "PRIV"}, "daemon-capture")
-			}
-			calls := func(class string, capture string) {
-				t.Helper()
-				if err := publish(); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := runner.publishKept(t.Context(), "notifications.legion.priv.state", "a daemon notice", map[string]string{"project": "PRIV"}, "daemon-capture-kept"); err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := lookup(t.Context(), envoyCaptureRole); err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := publisher.RoleHolder(t.Context(), envoyCaptureRole); err != nil {
-					t.Fatal(err)
-				}
-				if got := prober.Probe(t.Context(), envoyCaptureSession); got != controller.Live {
-					t.Fatalf("liveness = %s", got)
-				}
-				(sessionStop{sessions: publisher, log: log}).send(envoyCaptureSession, time.UnixMilli(envoyCaptureStopMillis))
-				requests := take()
-				if len(requests) != 7 {
-					t.Fatalf("listener heard %d requests, want 7", len(requests))
-				}
-				for _, request := range requests {
-					want := class
-					if request.Method == http.MethodDelete {
-						want = "platform"
-					}
-					if request.Credential != want {
-						t.Errorf("%s %s credential = %s, want %s", request.Method, request.Path, request.Credential, want)
-					}
-				}
-				if capture != "" {
-					holdDaemonEnvoyCapture(t, capture, requests)
-				}
-				var inFlight sessionStopsInFlight
-				cleanSessionStop(&inFlight, cfg.EnvoyURL, p.envoyListenerCredential(cfg, log), cfg.EnvoyDaemonTokenFile, log)(envoyCaptureSession)
-				inFlight.wait()
-				stopped := take()
-				if len(stopped) != 2 || stopped[0].Credential != class || stopped[1].Credential != "platform" {
-					t.Fatalf("the real asynchronous clean stop sent %+v", stopped)
-				}
-			}
-			held := func() {
-				t.Helper()
-				// A marshaler that fails proves the hold runs before payload serialization.
-				err := runner.publish(t.Context(), "notifications.legion.priv.state", "held", json.RawMessage("invalid-json"), "held")
-				if !errors.Is(err, notify.ErrPublishHeld) || !errors.Is(err, wait.ErrWaiting) || errors.Is(err, notify.ErrNoHolder) || permanentRefusal(record.OutboxRow{}, err) {
-					t.Fatalf("publish hold = %v", err)
-				}
-				if _, err := runner.publishKept(t.Context(), "notifications.legion.priv.state", "held", nil, "held-kept"); !errors.Is(err, notify.ErrPublishHeld) {
-					t.Fatalf("kept publish hold = %v", err)
-				}
-				if got := take(); len(got) != 0 {
-					t.Fatalf("held publish sent %d requests", len(got))
-				}
-			}
-			switch scenario {
-			case "noReadSinceStart":
-				held()
-				readErr = errors.New("state unavailable")
-				g.Refresh(t.Context())
-				held()
-				if _, _, err := lookup(t.Context(), envoyCaptureRole); err != nil {
-					t.Fatal(err)
-				}
-				if prober.Probe(t.Context(), envoyCaptureSession) != controller.Live {
-					t.Fatal("unread liveness held")
-				}
-				(sessionStop{sessions: publisher, log: log}).send(envoyCaptureSession, time.UnixMilli(envoyCaptureStopMillis))
-				unread := take()
-				if len(unread) != 4 {
-					t.Fatalf("unread state sent %d liveness and stop requests, want 4", len(unread))
-				}
-				for _, request := range unread {
-					want := "shared"
-					if request.Method == http.MethodDelete {
-						want = "platform"
-					}
-					if request.Credential != want {
-						t.Errorf("unread credential = %s, want %s", request.Credential, want)
-					}
-				}
-				holdDaemonEnvoyCapture(t, "noReadSinceStart-reads", unread)
-				readErr = nil
-				g.Refresh(t.Context())
-				calls("shared", scenario)
-			case "lastReadPublic":
-				g.Refresh(t.Context())
-				calls("shared", scenario)
-				readErr = errors.New("state unavailable")
-				g.Refresh(t.Context())
-				calls("shared", "")
-			case "lastReadClosingOrPrivate", "privatePod":
-				for _, known := range []dispatch.PrivacyState{dispatch.PrivacyClosing, dispatch.PrivacyPrivate} {
-					state, readErr = known, nil
-					g.Refresh(t.Context())
-					calls("platform", scenario+"-"+string(known))
-					readErr = errors.New("state unavailable")
-					g.Refresh(t.Context())
-					calls("platform", "")
-					mu.Lock()
-					platform += "-rotated"
-					mu.Unlock()
-					writeToken(platform)
-					calls("platform", "")
-				}
-				for _, bad := range []string{"blank", "missing", "unreadable", "unconfigured"} {
-					t.Run(bad, func(t *testing.T) {
-						switch bad {
-						case "blank":
-							writeToken(" \n")
-						case "missing":
-							if err := os.Remove(file); err != nil {
-								t.Fatal(err)
-							}
-						case "unreadable":
-							if err := os.Mkdir(file, 0700); err != nil {
-								t.Fatal(err)
-							}
-						case "unconfigured":
-							cfg.EnvoyDaemonTokenFile = ""
-							publisher = p.envoyPublisher(cfg, log)
-							runner.notices = publisher
-						}
-						held()
-						held()
-						if _, _, err := publisher.RoleHolder(t.Context(), envoyCaptureRole); err == nil {
-							t.Fatal("private role read fell back to shared")
-						}
-						if _, err := publisher.ReadSessionRegistration(t.Context(), envoyCaptureSession); err == nil {
-							t.Fatal("private registration read fell back to shared")
-						}
-						probe := controller.NewProber(controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: "shared", Credential: p.envoyCredential(cfg, log), Project: "priv", Log: log})
-						if probe.Probe(t.Context(), envoyCaptureSession) != controller.Unknown {
-							t.Fatal("private liveness read fell back to shared")
-						}
-						if got := take(); len(got) != 0 {
-							t.Fatalf("unavailable private credential sent %d reads", len(got))
-						}
-					})
-				}
-				if got := strings.Count(output.String(), "listener publication held"); got != 2 {
-					t.Fatalf("hold diagnostics = %d, want once per credential selector: %s", got, output.String())
-				}
-				state, readErr = dispatch.PrivacyPublic, nil
-				g.Refresh(t.Context())
-				if err := publish(); err != nil {
-					t.Fatalf("public return did not release the same publisher: %v", err)
-				}
-				take()
-			case "noDispatch":
-				calls("shared", scenario)
+			for _, mode := range []string{"shared", "broker"} {
+				t.Run(mode, func(t *testing.T) {
+					testDaemonEnvoyCredentials(t, scenario, mode)
+				})
 			}
 		})
 	}
 	t.Run("guard", daemonEnvoyRouteInventory)
+}
+
+func testDaemonEnvoyCredentials(t *testing.T, scenario, mode string) {
+	t.Helper()
+	var mu sync.Mutex
+	var heard []daemonEnvoyRequest
+	platform := "platform-one"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		class := "unknown"
+		switch r.Header.Get("Authorization") {
+		case "Bearer shared":
+			if scenario == "privatePod" || mode == "broker" {
+				t.Error("a caller without a shared credential presented one")
+			}
+			class = "shared"
+		case "DPoP " + daemonBrokerToken:
+			if mode != "broker" || r.Header.Get("DPoP") == "" {
+				t.Error("a broker call lacked its configured transport or proof")
+			}
+			class = "broker"
+		case "Bearer " + platform:
+			class = "platform"
+		case "":
+			class = "none"
+		}
+		if class == "unknown" {
+			t.Error("listener received an unexpected credential class")
+		}
+		if class != "broker" && r.Header.Get("DPoP") != "" {
+			t.Error("a non-broker call carried a broker proof")
+		}
+		heard = append(heard, daemonEnvoyRequest{r.Method, r.URL.RequestURI(), class, string(body)})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/messages/publish":
+			io.WriteString(w, `{"holder":"ses_daemon_capture"}`)
+		case "/v1/roles/" + envoyCaptureRole:
+			io.WriteString(w, `{"holder":"ses_daemon_capture","last_seen":1}`)
+		case "/v1/registry/" + envoyCaptureSession:
+			io.WriteString(w, `{"client_instance_id":"epoch-1","last_seen":1}`)
+		case "/v1/sessions/" + envoyCaptureSession:
+			io.WriteString(w, `{"deleted":true}`)
+		default:
+			t.Errorf("unlisted listener request %s %s", r.Method, r.URL)
+		}
+	}))
+	defer server.Close()
+	take := func() []daemonEnvoyRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		got := heard
+		heard = nil
+		return got
+	}
+	file := filepath.Join(t.TempDir(), "platform-token")
+	writeToken := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeToken(platform)
+	state := dispatch.PrivacyPublic
+	var readErr error
+	g := privacy.New("PRIV", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
+		return dispatch.Privacy{Project: "PRIV", State: state}, readErr
+	}), privacy.Options{})
+	var output testlog.Buffer
+	log := slog.New(slog.NewJSONHandler(&output, nil))
+	cfg := config.Config{Project: "PRIV", EnvoyURL: server.URL, EnvoyDaemonTokenFile: file, DispatchURL: "https://dispatch.invalid"}
+	p := plan{project: "priv", privacy: g, secrets: map[string]string{"ENVOY_TOKEN": "shared"}}
+	baseClass, capture := "shared", scenario
+	if mode == "broker" {
+		cfg.Runtime = listenerBrokerConfig(server.URL).Runtime
+		broker := newCredentialBroker(t, mintsTheDaemonsToken)
+		client, _, err := tradeBrokerCredential(t.Context(), cfg, getenvOf(podIdentity(t, broker.url)), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.listener.transport = cipherclient.NewTokenTransport(client, http.DefaultTransport)
+		p.secrets = nil
+		baseClass, capture = "broker", "broker-"+scenario
+	}
+	if scenario == "privatePod" {
+		p.secrets = nil
+		if mode == "shared" {
+			baseClass = "none"
+		}
+	}
+	if scenario == "noDispatch" {
+		cfg.DispatchURL = ""
+	}
+	if scenario == "noPlatformTokenBeforeAnyRead" || scenario == "noPlatformTokenAfterAClosingRead" {
+		cfg.EnvoyDaemonTokenFile = ""
+	}
+	var publisher *notify.HTTPPublisher
+	var lookup func(context.Context, string) (string, string, error)
+	var prober *controller.Prober
+	runner := &outbox{log: log}
+	rebuild := func() {
+		publisher = p.envoyPublisher(cfg, log)
+		runner.notices = publisher
+		lookup = roleHolderLookup(cfg.EnvoyURL, p.envoyListenerCredential(cfg, log))
+		prober = controllerProber(cfg, p, log)
+	}
+	rebuild()
+	publish := func() error {
+		return runner.publish(t.Context(), "notifications.legion.priv.state", "a daemon notice", map[string]string{"project": "PRIV"}, "daemon-capture")
+	}
+	check := func(requests []daemonEnvoyRequest, class string, count int) {
+		t.Helper()
+		if len(requests) != count {
+			t.Fatalf("listener heard %d requests, want %d", len(requests), count)
+		}
+		for _, request := range requests {
+			want := class
+			if request.Method == http.MethodDelete && cfg.EnvoyDaemonTokenFile != "" {
+				want = "platform"
+			}
+			if request.Credential != want {
+				t.Errorf("%s %s credential = %s, want %s", request.Method, request.Path, request.Credential, want)
+			}
+		}
+	}
+	cleanStop := func() {
+		var inFlight sessionStopsInFlight
+		cleanSessionStop(&inFlight, cfg.EnvoyURL, p.envoyListenerCredential(cfg, log), cfg.EnvoyDaemonTokenFile, log)(envoyCaptureSession)
+		inFlight.wait()
+	}
+	checkCleanStop := func(class string) {
+		t.Helper()
+		requests := take()
+		check(requests, class, 2)
+		if requests[0].Method != http.MethodGet || !strings.HasPrefix(requests[0].Path, "/v1/registry/") || requests[1].Method != http.MethodDelete || !strings.HasPrefix(requests[1].Path, "/v1/sessions/") {
+			t.Fatal("the asynchronous clean stop lost its registration-read/delete sequence")
+		}
+	}
+	calls := func(class, name string) {
+		t.Helper()
+		if err := publish(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runner.publishKept(t.Context(), "notifications.legion.priv.state", "a daemon notice", map[string]string{"project": "PRIV"}, "daemon-capture-kept"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := lookup(t.Context(), envoyCaptureRole); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := publisher.RoleHolder(t.Context(), envoyCaptureRole); err != nil {
+			t.Fatal(err)
+		}
+		if got := prober.Probe(t.Context(), envoyCaptureSession); got != controller.Live {
+			t.Fatalf("liveness = %s", got)
+		}
+		(sessionStop{sessions: publisher, log: log}).send(envoyCaptureSession, time.UnixMilli(envoyCaptureStopMillis))
+		requests := take()
+		check(requests, class, 7)
+		if name != "" {
+			holdDaemonEnvoyCapture(t, name, requests)
+		}
+		cleanStop()
+		checkCleanStop(class)
+	}
+	held := func() {
+		t.Helper()
+		// A marshaler that fails proves the hold runs before payload serialization.
+		err := runner.publish(t.Context(), "notifications.legion.priv.state", "held", json.RawMessage("invalid-json"), "held")
+		if !errors.Is(err, notify.ErrPublishHeld) || !errors.Is(err, wait.ErrWaiting) || errors.Is(err, notify.ErrNoHolder) || permanentRefusal(record.OutboxRow{}, err) {
+			t.Fatalf("publish hold = %v", err)
+		}
+		if _, err := runner.publishKept(t.Context(), "notifications.legion.priv.state", "held", nil, "held-kept"); !errors.Is(err, notify.ErrPublishHeld) {
+			t.Fatalf("kept publish hold = %v", err)
+		}
+		if got := take(); len(got) != 0 {
+			t.Fatalf("held publish sent %d requests", len(got))
+		}
+	}
+	unavailable := func() {
+		t.Helper()
+		held()
+		held()
+		if _, _, err := lookup(t.Context(), envoyCaptureRole); err == nil {
+			t.Fatal("unavailable platform credential allowed a supervisor role read")
+		}
+		if _, _, err := publisher.RoleHolder(t.Context(), envoyCaptureRole); err == nil {
+			t.Fatal("unavailable platform credential allowed a role read")
+		}
+		if _, err := publisher.ReadSessionRegistration(t.Context(), envoyCaptureSession); err == nil {
+			t.Fatal("unavailable platform credential allowed a registration read")
+		}
+		if prober.Probe(t.Context(), envoyCaptureSession) != controller.Unknown {
+			t.Fatal("unavailable platform credential allowed a liveness read")
+		}
+		if _, err := publisher.DeleteSession(t.Context(), envoyCaptureSession, notify.DeleteConditions{NotRegisteredAfter: time.UnixMilli(envoyCaptureStopMillis)}); err == nil {
+			t.Fatal("unavailable platform credential allowed a direct delete")
+		}
+		cleanStop()
+		if got := take(); len(got) != 0 {
+			t.Fatalf("unavailable platform credential sent %d requests", len(got))
+		}
+	}
+	switch scenario {
+	case "noReadSinceStart", "noPlatformTokenBeforeAnyRead":
+		held()
+		readErr = errors.New("state unavailable")
+		g.Refresh(t.Context())
+		held()
+		if cfg.EnvoyDaemonTokenFile != "" {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			unavailable()
+			writeToken(platform)
+		}
+		if _, _, err := lookup(t.Context(), envoyCaptureRole); err != nil {
+			t.Fatal(err)
+		}
+		if prober.Probe(t.Context(), envoyCaptureSession) != controller.Live {
+			t.Fatal("unread liveness held")
+		}
+		(sessionStop{sessions: publisher, log: log}).send(envoyCaptureSession, time.UnixMilli(envoyCaptureStopMillis))
+		class := baseClass
+		if cfg.EnvoyDaemonTokenFile != "" {
+			class = "platform"
+		}
+		unread := take()
+		check(unread, class, 4)
+		holdDaemonEnvoyCapture(t, capture+"-reads", unread)
+		cleanStop()
+		checkCleanStop(class)
+		readErr = nil
+		g.Refresh(t.Context())
+		calls(baseClass, capture)
+	case "lastReadPublic":
+		g.Refresh(t.Context())
+		calls(baseClass, capture)
+		readErr = errors.New("state unavailable")
+		g.Refresh(t.Context())
+		calls(baseClass, "")
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := publish(); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := lookup(t.Context(), envoyCaptureRole); err != nil {
+			t.Fatal(err)
+		}
+		if prober.Probe(t.Context(), envoyCaptureSession) != controller.Live {
+			t.Fatal("public liveness required the missing platform token")
+		}
+		if _, err := publisher.ReadSessionRegistration(t.Context(), envoyCaptureSession); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := publisher.DeleteSession(t.Context(), envoyCaptureSession, notify.DeleteConditions{}); err == nil {
+			t.Fatal("public delete fell back from a configured missing platform file")
+		}
+		cleanStop()
+		check(take(), baseClass, 5)
+		writeToken(platform)
+		calls(baseClass, "")
+	case "lastReadClosingOrPrivate", "privatePod":
+		for _, known := range []dispatch.PrivacyState{dispatch.PrivacyClosing, dispatch.PrivacyPrivate} {
+			state, readErr = known, nil
+			g.Refresh(t.Context())
+			calls("platform", capture+"-"+string(known))
+			readErr = errors.New("state unavailable")
+			g.Refresh(t.Context())
+			calls("platform", "")
+			mu.Lock()
+			platform += "-rotated"
+			mu.Unlock()
+			writeToken(platform)
+			calls("platform", "")
+		}
+		for _, bad := range []string{"blank", "missing", "unreadable", "unconfigured"} {
+			t.Run(bad, func(t *testing.T) {
+				switch bad {
+				case "blank":
+					writeToken(" \n")
+				case "missing":
+					if err := os.Remove(file); err != nil {
+						t.Fatal(err)
+					}
+				case "unreadable":
+					if err := os.Remove(file); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(file, 0700); err != nil {
+						t.Fatal(err)
+					}
+				case "unconfigured":
+					cfg.EnvoyDaemonTokenFile = ""
+					rebuild()
+				}
+				unavailable()
+				if bad == "unreadable" {
+					if err := os.Remove(file); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if bad != "unconfigured" {
+					writeToken(platform)
+					calls("platform", "")
+				}
+			})
+		}
+		if got := strings.Count(output.String(), "listener publication held"); got != 2 {
+			t.Fatalf("hold diagnostics = %d, want once per credential selector: %s", got, output.String())
+		}
+		state, readErr = dispatch.PrivacyPublic, nil
+		g.Refresh(t.Context())
+		calls(baseClass, "")
+	case "noPlatformTokenAfterAClosingRead":
+		if _, err := publisher.ReadSessionRegistration(t.Context(), envoyCaptureSession); err != nil {
+			t.Fatal(err)
+		}
+		check(take(), baseClass, 1)
+		state = dispatch.PrivacyClosing
+		g.Refresh(t.Context())
+		unavailable()
+		readErr = errors.New("state unavailable")
+		g.Refresh(t.Context())
+		unavailable()
+		state, readErr = dispatch.PrivacyPublic, nil
+		g.Refresh(t.Context())
+		calls(baseClass, "")
+	case "noDispatch":
+		calls(baseClass, capture)
+	}
 }
 
 func holdDaemonEnvoyCapture(t *testing.T, name string, requests []daemonEnvoyRequest) {

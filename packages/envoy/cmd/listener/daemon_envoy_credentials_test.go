@@ -5,12 +5,15 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -27,8 +30,7 @@ type daemonListenerCapture struct {
 	requests []daemonListenerRequest
 }
 
-// These files are written only by the daemon capture test's existing -update mode. The reader
-// preserves each captured path and body; only the credential class becomes a real fixture token.
+// Captures contain credential classes rather than reusable tokens or proofs.
 func readDaemonListenerCaptures(t *testing.T) []daemonListenerCapture {
 	t.Helper()
 	dir := filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-envoy-requests")
@@ -36,12 +38,16 @@ func readDaemonListenerCaptures(t *testing.T) []daemonListenerCapture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"lastReadClosingOrPrivate-closing.json", "lastReadClosingOrPrivate-private.json", "lastReadPublic.json", "noDispatch.json", "noReadSinceStart-reads.json", "noReadSinceStart.json", "privatePod-closing.json", "privatePod-private.json"}
+	want := []string{"lastReadClosingOrPrivate-closing.json", "lastReadClosingOrPrivate-private.json", "lastReadPublic.json", "noDispatch.json", "noPlatformTokenBeforeAnyRead-reads.json", "noPlatformTokenBeforeAnyRead.json", "noReadSinceStart-reads.json", "noReadSinceStart.json", "privatePod-closing.json", "privatePod-private.json"}
+	for _, name := range slices.Clone(want) {
+		want = append(want, "broker-"+name)
+	}
 	var names []string
 	var captures []daemonListenerCapture
 	for _, path := range paths {
 		name := filepath.Base(path)
 		names = append(names, name)
+		scenario := strings.TrimPrefix(name, "broker-")
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -58,7 +64,10 @@ func readDaemonListenerCaptures(t *testing.T) []daemonListenerCapture {
 			route := daemonListenerRoute(t, request)
 			counts[route]++
 			credential := "shared"
-			if strings.HasPrefix(name, "lastReadClosingOrPrivate-") || strings.HasPrefix(name, "privatePod-") || route == "cleanStop" {
+			if strings.HasPrefix(name, "broker-") {
+				credential = "broker"
+			}
+			if strings.HasPrefix(scenario, "lastReadClosingOrPrivate-") || strings.HasPrefix(scenario, "privatePod-") || scenario == "noReadSinceStart-reads.json" || (route == "cleanStop" && !strings.HasPrefix(scenario, "noPlatformTokenBeforeAnyRead")) {
 				credential = "platform"
 			}
 			if request.Credential != credential {
@@ -66,7 +75,7 @@ func readDaemonListenerCaptures(t *testing.T) []daemonListenerCapture {
 			}
 		}
 		for route, count := range map[string]int{"publish": 2, "roleRead": 3, "registrationRead": 1, "cleanStop": 1} {
-			if name == "noReadSinceStart-reads.json" {
+			if scenario == "noReadSinceStart-reads.json" || scenario == "noPlatformTokenBeforeAnyRead-reads.json" {
 				if route == "publish" {
 					count = 0
 				}
@@ -129,6 +138,8 @@ func TestTheDaemonsListenerCallsSucceedInEachState(t *testing.T) {
 	}
 	rig.deps.legionDaemons = daemons
 	platform := rig.cluster.token(t, daemonStopPrincipal)
+	const broker = "access-token-of-the-captured-daemon"
+	rig.broker.Says(broker, daemonAnswer("PRIV", "capture@example.com", rig.caller.JKT()))
 	// Do not open or replace the listener's first-answer gate. Start and await the actual view.
 	rig.startView(t)
 	private := false
@@ -165,14 +176,28 @@ func TestTheDaemonsListenerCallsSucceedInEachState(t *testing.T) {
 								if daemonListenerRoute(t, request) != route {
 									continue
 								}
+								replayPath := request.Path
 								if route == "cleanStop" {
 									register(t)
+									// Keep deterministic fixtures while honoring daemonCleanStopSkew on broker replay.
+									moment := strconv.FormatInt(time.Now().Add(time.Minute).UnixMilli(), 10)
+									replayPath = strings.Replace(replayPath, "if_not_registered_after=2000000000000", "if_not_registered_after="+moment, 1)
 								}
-								bearer := privateRigSharedToken
-								if request.Credential == "platform" {
-									bearer = platform
+								var answer *httptest.ResponseRecorder
+								switch request.Credential {
+								case "broker":
+									answer = rig.call(t, request.Method, broker, replayPath, request.Body)
+								case "shared":
+									answer = rig.callBearer(t, request.Method, privateRigSharedToken, replayPath, request.Body)
+								case "platform":
+									answer = rig.callBearer(t, request.Method, platform, replayPath, request.Body)
+								default:
+									t.Fatalf("unlisted daemon credential class %q", request.Credential)
 								}
-								answer := rig.callBearer(t, request.Method, bearer, request.Path, request.Body)
+								if route == "cleanStop" && private && request.Credential == "shared" {
+									requireStatus(t, answer, http.StatusForbidden, capture.name+" "+route+" while "+state)
+									continue
+								}
 								requireStatus(t, answer, http.StatusOK, capture.name+" "+route+" while "+state)
 								switch route {
 								case "publish":

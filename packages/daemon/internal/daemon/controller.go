@@ -410,13 +410,11 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 // so one log query on it counts either mode.
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
-// controllerProber is the sweep's read of the controller role at the Envoy listener, presenting
-// the credential every call of the daemon's to the listener presents (plan.listener): the bearer,
-// or the daemon's own broker token through its transport.
 func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.Prober {
+	credential := p.envoyListenerCredential(cfg, log)
 	return controller.NewProber(controller.ProberOptions{
-		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport,
-		Credential: p.envoyCredential(cfg, log), Project: p.project, Log: log,
+		EnvoyURL: cfg.EnvoyURL, EnvoyToken: credential.bearer, Transport: credential.transport,
+		Credential: credential.credential, Project: p.project, Log: log,
 	})
 }
 

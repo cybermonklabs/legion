@@ -12230,15 +12230,20 @@ A role relaunched into such a pod by a daemon that holds no bearer would have no
 The supervisor waits for the round, charging the claim nothing, as it waits for a Dispatch launch under `dispatch_token_broker` with no transition file.
 There is no transition token for the listener: a project at work that cannot wait for its rounds keeps `envoy_token_file` until every pod carries the identity, and removes it then.
 
-The daemon's own calls to the listener present its own broker token: the outbox's publishes, the role lookups and clean stops of its supervisor, and the controller sweep's probe (`Config.ListenerPresentsBrokerToken`; `listenerCredentialOf`, `packages/daemon/internal/daemon/daemon.go`).
-The token is traded with the same pod identity, the same broker client and the same renewal as the Dispatch credential above, for the session `legion-daemon:<PROJECT>` (`settleCredentials`).
+After a public project-state read, the daemon's publishes, role lookups and registration reads use its own broker token (`Config.ListenerPresentsBrokerToken`; `listenerCredentialOf`, `packages/daemon/internal/daemon/daemon.go`).
+The token is traded with the same pod identity, broker client and renewal as the Dispatch credential, for the session `legion-daemon:<PROJECT>` (`settleCredentials`).
+After closing or private, those calls use the rotating platform bearer from `envoy_daemon_token_file`, through a plain transport that cannot replace it with broker authentication.
+A configured platform file supplies every clean-stop delete, regardless of state.
+Before the first successful state read, publication waits, while role and registration reads and clean-stop deletes use the platform token if configured, otherwise the base listener credential.
+An unset, missing, blank or unreadable platform file permits no broker fallback after closing or private.
+A failed later state read preserves the preceding successful state's credential choice.
 The daemon's pod therefore needs the identity variables and the `BROKER_EXCHANGE_ACCOUNTS` entry that `dispatch_token_broker` needs, with or without that setting.
-A daemon that sets both makes one trade at boot, and its Dispatch and listener calls present the same token.
+A daemon that sets both makes one trade at boot, and its Dispatch and public-state listener calls present the same token.
 The first trade, its refusals and its renewal are those of the Dispatch credential: each refusal opens with `envoy_token_file is unset beside runtime.kubernetes.agent_secrets.exchange_audience`, or with both settings where both apply.
 
-Each listener call carries `Authorization: DPoP <token>` and a proof of the call's URL (`cipherclient.NewTokenTransport`, `packages/envoy/cipherclient`), and follows no redirect (`notify.NewWithTransport`, `controller.ProberOptions.Transport`).
+Each broker-authenticated listener call carries `Authorization: DPoP <token>` and a proof of the call's URL (`cipherclient.NewTokenTransport`, `packages/envoy/cipherclient`), and follows no redirect (`notify.NewWithTransport`, `controller.ProberOptions.Transport`).
 The listener checks that URL against its own `ENVOY_PUBLIC_URL`, so `envoy_url` must be that origin, and the listener must take broker tokens (`ENVOY_AGENT_SECRETS_URL` and the settings beside it, `packages/envoy/cmd/listener/brokerauth.go`); a listener without them that has a bearer of its own answers the token `401`.
-So the boot, after its first trade, reads the project's controller role at the listener with the token.
+After its first trade, the boot reads the project's controller role using the same per-call state policy, including the configured platform token before the first successful state read.
 It waits out a listener that does not answer, or answers `429`, `502`, `503` or `504`, and no boot budget bounds that wait, but a refusal of the secrets broker that no retry cures, which the token transport answers when it trades again for the lookup, refuses the boot in the broker's words (`tradeTransient`).
 The boot goes on only on an answer the listener gives behind its credential check: a holder, no holder (its `404` naming the role unclaimed), or a `500`, which only its route handlers write.
 Every other answer refuses the boot, naming `envoy_url` and `ENVOY_PUBLIC_URL` (`listenerCredentialOf`): a `401` or `403`, and a redirect or a body that is not the listener's, which is a server at `envoy_url` that is not the listener.

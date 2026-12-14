@@ -37,10 +37,14 @@ func TestListenerCredentialsAreSelectedBeforeEachCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	var call Call
-	token := "first"
+	authentication := Authentication{Bearer: "first"}
 	var failure error
 	var selections int
-	p := New(server.URL, "shared").StopsAs(file).AuthenticatesWith(func(selected Call) (string, error) { call = selected; selections++; return token, failure })
+	p := NewWithTransport(server.URL, presentingTransport{authorization: "DPoP broker"}).StopsAs(file).AuthenticatesWith(func(selected Call) (Authentication, error) {
+		call = selected
+		selections++
+		return authentication, failure
+	})
 	for _, operation := range []struct {
 		name string
 		call Call
@@ -58,14 +62,22 @@ func TestListenerCredentialsAreSelectedBeforeEachCall(t *testing.T) {
 		{"registration", RegistrationReadCall, func() error { _, err := p.ReadSessionRegistration(t.Context(), "session"); return err }},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
-			for _, fresh := range []string{"first", "rotated"} {
-				token = fresh
+			for _, selected := range []struct {
+				authentication Authentication
+				want           string
+			}{
+				{Authentication{UseBaseTransport: true}, "DPoP broker"},
+				{Authentication{Bearer: "first"}, "Bearer first"},
+				{Authentication{Bearer: "rotated"}, "Bearer rotated"},
+				{Authentication{UseBaseTransport: true}, "DPoP broker"},
+			} {
+				authentication = selected.authentication
 				before := selections
 				if err := operation.run(); err != nil {
 					t.Fatal(err)
 				}
 				got := testwait.Receive(t, "the call's captured credential", heard)
-				if got != "Bearer "+fresh || call != operation.call || selections != before+1 {
+				if got != selected.want || call != operation.call || selections != before+1 {
 					t.Fatalf("call selected %v (%d selections) with unexpected credential", call, selections-before)
 				}
 			}
@@ -80,11 +92,28 @@ func TestListenerCredentialsAreSelectedBeforeEachCall(t *testing.T) {
 			failure = nil
 		})
 	}
+	failure = errors.New("publication held")
 	before := selections
 	if _, err := p.DeleteSession(context.Background(), "session", DeleteConditions{NotRegisteredAfter: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if got := testwait.Receive(t, "the delete's captured credential", heard); got != "Bearer platform-delete" || selections != before {
 		t.Fatal("delete did not keep StopsAs's independent credential")
+	}
+	p.StopsAs("")
+	before = selections
+	if _, err := p.DeleteSession(t.Context(), "session", DeleteConditions{}); err == nil {
+		t.Fatal("a delete ignored its state-dependent credential refusal")
+	}
+	if len(heard) != 0 || call != DeleteCall || selections != before+1 {
+		t.Fatal("a refused delete sent a request or failed to select its own credential")
+	}
+	failure = nil
+	authentication = Authentication{UseBaseTransport: true}
+	if _, err := p.DeleteSession(t.Context(), "session", DeleteConditions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the base delete credential", heard); got != "DPoP broker" {
+		t.Fatal("an allowed base delete lost its broker transport")
 	}
 }

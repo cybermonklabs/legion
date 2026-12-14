@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -159,13 +161,7 @@ func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, toke
 	}
 }
 
-// TestPublishPresentsTheDaemonsBrokerToken: a daemon under runtime: kubernetes that holds no Envoy
-// bearer, beside runtime.kubernetes.agent_secrets.exchange_audience, trades its own pod identity at
-// the secrets broker once at boot and presents the token it gets, `Authorization: DPoP` beside a
-// proof of each request's own URL, on every call it makes of the listener: the outbox's publish,
-// the supervisor's role lookup and clean stop, and the controller sweep's probe. The control is a
-// daemon that holds the bearer: each of the same calls carries `Bearer <the file's token>` and no
-// proof, and the broker is asked nothing.
+// With no state gate or platform file, public broker authentication remains unchanged.
 func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 	t.Parallel()
 	t.Run("no envoy_token_file, under exchange_audience", func(t *testing.T) {
@@ -173,7 +169,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
 		var logged testlog.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", nil, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -201,7 +197,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		cfg := listenerBrokerConfig(listener.URL)
 		cfg.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
 		var logged testlog.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", nil, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -268,7 +264,7 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			}))
 			t.Cleanup(listener.Close)
 			cfg := listenerBrokerConfig(listener.URL)
-			credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+			credentials, err := settleCredentials(t.Context(), cfg, "", "", "", nil, getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if err != nil {
 				t.Fatalf("settleCredentials: %v", err)
 			}
@@ -307,7 +303,7 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 	listener := newCredentialListener(t)
 	cfg := listenerBrokerConfig(listener.URL)
 	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatchServer.URL, true
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", nil, getenvOf(podIdentity(t, broker.url)), quietLogger())
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -340,7 +336,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 		cipherclient.MachineTokenFileVar: writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
 	}
 	cfg := listenerBrokerConfig(listener.URL)
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(env), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", nil, getenvOf(env), quietLogger())
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -515,7 +511,7 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 			_, _ = io.WriteString(w, given.body)
 		}))
 		t.Cleanup(listener.Close)
-		_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+		_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", nil, getenvOf(podIdentity(t, broker.url)), quietLogger())
 		mu.Lock()
 		defer mu.Unlock()
 		return listener.URL, asked, err
@@ -586,4 +582,102 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 			t.Fatalf("the boot made %d role lookups, want at most 1: the boot asked the listener again after the broker refused the trade for good", made)
 		}
 	})
+}
+
+func TestTheBootSelectsItsListenerCredentialFromTheLastStateRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		state      dispatch.PrivacyState
+		configured bool
+		failedRead bool
+		want       string
+	}{
+		{name: "startup with platform", configured: true, want: "Bearer platform"},
+		{name: "public with platform", state: dispatch.PrivacyPublic, configured: true, want: "DPoP " + daemonBrokerToken},
+		{name: "closing with platform", state: dispatch.PrivacyClosing, configured: true, want: "Bearer platform"},
+		{name: "private with platform", state: dispatch.PrivacyPrivate, configured: true, want: "Bearer platform"},
+		{name: "failed read after closing", state: dispatch.PrivacyClosing, configured: true, failedRead: true, want: "Bearer platform"},
+		{name: "startup without platform", want: "DPoP " + daemonBrokerToken},
+		{name: "public without platform", state: dispatch.PrivacyPublic, want: "DPoP " + daemonBrokerToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := newCredentialBroker(t, mintsTheDaemonsToken)
+			listener := newCredentialListener(t)
+			cfg := listenerBrokerConfig(listener.URL)
+			cfg.DispatchURL = "https://dispatch.invalid"
+			if tc.configured {
+				cfg.EnvoyDaemonTokenFile = writeSecret(t, "platform-token", "platform")
+			}
+			var readErr error
+			gate := privacy.New(cfg.Project, privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
+				return dispatch.Privacy{Project: cfg.Project, State: tc.state}, readErr
+			}), privacy.Options{})
+			if tc.state != "" {
+				gate.Refresh(t.Context())
+			}
+			if tc.failedRead {
+				readErr = context.DeadlineExceeded
+				gate.Refresh(t.Context())
+			}
+			p := plan{project: "example", privacy: gate}
+			if _, err := settleCredentials(t.Context(), cfg, "", "", "", p.envoyCredential(cfg, quietLogger()), getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
+				t.Fatal(err)
+			}
+			requests := listener.received()
+			if len(requests) != 1 || requests[0].path != "/v1/roles/legion-example-controller" {
+				t.Fatalf("boot readiness requests = %+v", requests)
+			}
+			if got := requests[0].header.Get("Authorization"); got != tc.want {
+				t.Fatal("boot readiness used the wrong credential class")
+			}
+			if strings.HasPrefix(tc.want, "DPoP ") {
+				requireDPoP(t, listener.URL, requests[0], daemonBrokerToken)
+			} else if requests[0].header.Get("DPoP") != "" {
+				t.Fatal("platform readiness carried a broker proof")
+			}
+		})
+	}
+}
+
+func TestTheBootReselectsItsListenerTransportAfterARetry(t *testing.T) {
+	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	state := dispatch.PrivacyPublic
+	gate := privacy.New("EXAMPLE", privacyStateReader(func(context.Context, string) (dispatch.Privacy, error) {
+		return dispatch.Privacy{Project: "EXAMPLE", State: state}, nil
+	}), privacy.Options{})
+	gate.Refresh(t.Context())
+	var mu sync.Mutex
+	var heard []listenerRequest
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		heard = append(heard, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
+		first := len(heard) == 1
+		mu.Unlock()
+		if first {
+			state = dispatch.PrivacyClosing
+			gate.Refresh(r.Context())
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		io.WriteString(w, `{"holder":"ses-controller","last_seen":1}`)
+	}))
+	defer listener.Close()
+	cfg := listenerBrokerConfig(listener.URL)
+	cfg.DispatchURL = "https://dispatch.invalid"
+	cfg.EnvoyDaemonTokenFile = writeSecret(t, "platform-token", "platform")
+	p := plan{project: "example", privacy: gate}
+	if _, err := settleCredentials(t.Context(), cfg, "", "", "", p.envoyCredential(cfg, quietLogger()), getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(heard) != 2 {
+		t.Fatalf("boot made %d readiness reads, want 2", len(heard))
+	}
+	requireDPoP(t, listener.URL, heard[0], daemonBrokerToken)
+	if heard[1].header.Get("Authorization") != "Bearer platform" || heard[1].header.Get("DPoP") != "" {
+		t.Fatal("readiness retried with a broker credential after closing")
+	}
 }
