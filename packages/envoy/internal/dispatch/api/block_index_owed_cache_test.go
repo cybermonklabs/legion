@@ -55,7 +55,7 @@ func TestAnotherProcessReadsAnOwedHistoryWithoutParsingItAgain(t *testing.T) {
 	summed := func() int {
 		t.Helper()
 		var rows int
-		if err := rig.database.Pool.QueryRow(ctx, `select count(*) from document_version_sums where artifact_id = $1::uuid`, rig.specID).Scan(&rows); err != nil {
+		if err := rig.database.Pool.QueryRow(ctx, `select count(*) from document_version_sums where artifact_id = $1::uuid and block_id is null`, rig.specID).Scan(&rows); err != nil {
 			t.Fatalf("count the spec's recorded block sums: %v", err)
 		}
 		return rows

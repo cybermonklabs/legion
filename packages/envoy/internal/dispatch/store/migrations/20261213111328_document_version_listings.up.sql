@@ -18,3 +18,8 @@ create table document_version_listings (
   blocks jsonb not null,
   primary key (artifact_id, version)
 );
+
+-- The latest version the reconciliation carried a document's rows through, which the owed read
+-- of a block reads on every read (refs.KeepUnchangedVersion), found without walking the written
+-- listings above it.
+create index document_version_listings_carried on document_version_listings (artifact_id, version) where carried;

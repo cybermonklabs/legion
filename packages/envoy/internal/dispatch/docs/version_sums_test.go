@@ -95,7 +95,7 @@ func owedUnsummedCount(t *testing.T, database *store.Store) int {
 // summedVersions is the versions of document whose block sums document_version_sums records.
 func summedVersions(t *testing.T, database *store.Store, document string) []int {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select version from document_version_sums where artifact_id = $1 order by version`, document)
+	rows, err := database.Pool.Query(context.Background(), `select version from document_version_sums where artifact_id = $1 and block_id is null order by version`, document)
 	if err != nil {
 		t.Fatalf("read the recorded block sums: %v", err)
 	}

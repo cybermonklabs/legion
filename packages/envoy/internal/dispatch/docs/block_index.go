@@ -243,7 +243,9 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// versions those indexings read whole themselves rather than from a read handed to them
 		// (readingTally). sums= is how many versions of retired documents the tick recorded the
 		// block sums of, and owed_unlisted= how many owed documents still hold a version a read of
-		// one of their blocks would parse; once it is zero no read parses a stored version again.
+		// one of their blocks would parse for its block sums; once it is zero no read parses a
+		// version for them, though the references read of a block still parses the owed version
+		// for the block's own text once in a process.
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,

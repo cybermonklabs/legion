@@ -29,11 +29,13 @@ body: |-
   same bytes, as each write's listing, a carried listing or an earlier build's stored text shows
   it, so a block that one owed version changed and a later one restored, or that a version holds
   twice beside itself, answers no earlier version than the reconciliation records. Each write's
-  listing records its blocks' text sums for that read. A process reads each listing once for all
-  of a document's blocks, not again for each block read or after each later write, and an earlier
-  build's version is parsed once for the whole deployment: the read that parses it records its
-  block sums in a new table, `document_version_sums`, which every later read in any process takes
-  them from, and whose rows go once the block index holds their version. A read that stops part
+  listing records its blocks' text sums for that read. The read reads only its own block's entry
+  in each listing and its row of each version's recorded sums, and the server process holds each
+  read's answer, so a read asked again reads one row, at about the cost of the read before this
+  release. An earlier build's version is parsed once for the whole deployment: the read that
+  parses it records the sum of each of its blocks in a new table, `document_version_sums`, which
+  every later read in any process takes them from, and whose rows go once the block index holds
+  their version. A read that stops part
   way keeps the versions it read. The block-index reconciliation records those sums for a retired
   document, which it does not index, and the `dispatch: block index` log line counts the owed
   documents a read would still parse a version of (`owed_unlisted`) and the versions it recorded
@@ -49,7 +51,10 @@ body: |-
   writing it tries, and it counts how far each mark reaches once per writing rather than at
   every text. `POST /api/v2/markdown-writes` stops writing once the Markdown passes the 1 MiB
   document bound rather than at an 11 MiB construction ceiling, and writes every tree whose
-  Markdown fits as `pmdoc.Render` does.
+  Markdown fits as `pmdoc.Render` does. The serializer puts a text's marks in writing order in
+  time linear-logarithmic in their number, in the same order as before, ties included, so a text
+  under thousands of marks, which a client's tree or a live document's update can hold, no longer
+  costs time in the square of its marks.
 time: 2026-12-13T04:00:00Z
 custom:
   Issue: pr9376

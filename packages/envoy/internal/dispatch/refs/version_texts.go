@@ -50,11 +50,10 @@ type versionBlocks struct {
 // versionTextsHeld of them, the least recently read leaving first. Dispatch writes a version's
 // markdown once, with its artifact_versions row, and deletes that row only with its whole document
 // (artifact removal), whose uuid no later document takes, so an entry never goes stale. It also
-// holds what each version between an owed document's indexed version and its owed one holds of
-// each block (versionBlockFacts), at most versionFactsHeld facts, so the reads of a document's
-// blocks read each listing and parse each earlier build's version once in a process. Its zero
-// value holds nothing. Every method is safe to call from concurrent requests. A server holds one
-// for its process, every request shares it, and each test's server holds its own.
+// holds the answers of the owed reads of a block (owedKey), at most owedAnswersHeld of them, so a
+// read asked again reads one row and walks no history. Its zero value holds nothing. Every method
+// is safe to call from concurrent requests. A server holds one for its process, every request
+// shares it, and each test's server holds its own.
 type VersionTexts struct {
 	mu sync.Mutex
 	// entries finds each held version's element of order, which lists the held versions most
@@ -62,16 +61,14 @@ type VersionTexts struct {
 	entries map[versionKey]*list.Element
 	order   list.List
 	// parsing parses each version once however many reads miss it at the same moment, for its
-	// texts (parse) and for its facts (storedFacts).
+	// texts (parse) and for its facts (storedFact).
 	parsing singleflight.Group
 	parses  atomic.Uint64
-	// facts finds each held version's facts' element of factsOrder, the most recently read first,
-	// factsHeld is how many facts they hold together, and sourcesOf names the sources held of
-	// each document (heldSourcesOf).
-	facts      map[factsKey]*list.Element
-	factsOrder list.List
-	factsHeld  int
-	sourcesOf  map[string]map[factsSource]struct{}
+	// answers finds each held answer's element of answersOrder, the most recently read first, and
+	// answered counts the answers made (holdAnswer).
+	answers      map[owedKey]*list.Element
+	answersOrder list.List
+	answered     atomic.Uint64
 }
 
 // BlockText is the text of block blockID in version of document artifactID, as the block index's
@@ -101,7 +98,7 @@ func (c *VersionTexts) versionBlocks(ctx context.Context, q store.Queryer, artif
 	return c.parse(key, markdown), nil
 }
 
-// Parses is how many versions c has parsed, for their texts (parse) or their facts (storedFacts):
+// Parses is how many versions c has parsed, for their texts (parse) or their facts (storedFact):
 // one for each version a read found unheld, which a test reads to tell a read that parsed from one
 // the cache answered.
 func (c *VersionTexts) Parses() uint64 {

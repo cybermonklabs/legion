@@ -143,7 +143,7 @@
 # `analyze refs, artifact_versions` gives the after side's plans the statistics production's
 # autovacuum keeps.
 #
-# The large mode (--large) measures a version of more than the 2,000 blocks a write indexes in its
+# The large mode (--large) measures a version of more than the 1,500 blocks a write indexes in its
 # own request (docs' deferBlockIndexBlocks), written through the same upload route
 # (docs.WriteDocumentText), which leaves its blocks to the block-index reconciliation and cuts no
 # excerpt in the request. It waits for no marking line: once each server's boot has settled, it
