@@ -736,6 +736,9 @@ type OfferedMeasures struct {
 	WebhookDeliveriesPerS      map[string]map[string]float64 `json:"webhook_deliveries_per_s"`
 	Burst                      float64                       `json:"burst"`
 	QuestionMapPerS            float64                       `json:"question_map_per_s"`
+	// KeepAlivesPerS is the sessions' own keep-alive registrations a second, which is no axis:
+	// RegistrationsPerS and TopicsPerSession leave them out.
+	KeepAlivesPerS float64 `json:"keep_alives_per_s"`
 }
 
 // MeasureOffered uses only generated populations, assignments and in-window
