@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch reads a carriage return and line feed, or a lone carriage return, exactly as it reads a
+  line feed, wherever it stands in a document: in text, code, raw HTML, a picture's alt text and a
+  title. Before, a paragraph's line ending written that way could keep its carriage return in the
+  text, so a link on the next line read with a stray carriage return before it, and a fenced code
+  block's last line could keep one at its end. Every place a reading reports still counts the
+  stored bytes.
+time: 2026-12-14T16:00:00Z
+custom:
+  Issue: LINUX-3461
