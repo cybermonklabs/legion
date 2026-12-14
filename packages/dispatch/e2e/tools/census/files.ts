@@ -39,7 +39,7 @@ const proofTestsPrefix = "packages/proof-editor/tests/";
 const proofSrcTestsPrefix = "packages/proof-editor/src/tests/";
 const packageRoots = ["packages/dispatch", "packages/proof-editor"] as const;
 
-/** Bun's test filename rule (`e2e/row-limits.ts:366`): `.test`, `_test`, `.spec`, or `_spec`
+/** Bun's test filename rule: `.test`, `_test`, `.spec`, or `_spec`
  *  followed by one of the eight JS/TS extensions in any case. `.d.ts` does not match because
  *  `.d` stands between the stem and `.ts`. */
 const collectedTestName = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
@@ -62,7 +62,6 @@ function isWebTestPath(path: string): boolean {
   return collectedTestName.test(name);
 }
 
-/** Whether `path` is in the `web-support` population. */
 function isWebSupportPath(path: string): boolean {
   if (!path.startsWith(webSrcPrefix) || !isCodeFile(path) || isWebTestPath(path)) return false;
   const segments = path.slice(webSrcPrefix.length).split("/");
@@ -206,7 +205,7 @@ export function readWorkingTreePopulations(
 
 /** Read populations at a git revision: its paths from `git ls-tree`, and the text of each path a
  *  population holds from a `git archive` of those paths alone, extracted into a scratch directory
- *  under `$TMPDIR`. Never runs `git ls-files` on the extracted archive. */
+ *  under `$TMPDIR`. */
 export function readRevisionPopulations(
   repoRoot: string,
   rev: string,

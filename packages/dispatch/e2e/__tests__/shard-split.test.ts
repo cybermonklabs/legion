@@ -253,7 +253,6 @@ for (const { name, shards, whole } of selections) {
       }
       const ran = rowsOfListing(legReport).map(rowKey).sort();
       expect(new Set(ran).size, `duplicates on leg ${leg} of ${name}`).toBe(ran.length);
-      // Against the placement, name only the rows this leg omitted, added or took from another leg.
       const ranHere = new Set(ran);
       const owed = new Set(expected);
       const elsewhere = new Set(otherLegs);

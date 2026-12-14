@@ -1,6 +1,6 @@
 /** The visual review: one row per page of `e2e/review-routes.ts`'s shot set, comparing each
  *  listed page section against its own committed baseline in light and in dark, plus the two
- *  kept shell full-page layouts on `not-found`. The accessibility layer (`e2e/accessibility.e2e.ts`)
+ *  shell full-page layouts on `not-found`. The accessibility layer (`e2e/accessibility.e2e.ts`)
  *  reads the same corpus and the same readiness locators, so a finding of one layer is a finding
  *  about the page the other shot.
  *
@@ -165,7 +165,8 @@ const TOUCH_HEIGHT_READS = 5;
 
 /** The stylesheet added to the page right after navigation (so C1, C2, C3 and every shot see
  *  one layout) and passed as `stylePath` on every capture. It paints `<time>`, pins the
- *  `Generated` stamp to a fixed painted box, and pins the Delivery timeline to a fixed height. */
+ *  `Generated` stamp to a fixed painted box, and pins the Delivery timeline and touch priority
+ *  work table to fixed heights. */
 const TIME_PAINT = fileURLToPath(new URL("./visual-time.css", import.meta.url));
 
 /** The JSON `e2e/visual-seed.ts` wrote on the host. Unset says this run is not the containerised
@@ -361,9 +362,6 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
       // Each of these was found by reading a diff image of a container run against the run
       // before it, not by widening the bound until the rows passed.
       mask: [...masks],
-      // Paints `<time>`, pins `[data-visual-stamp]` to a fixed painted box, and pins
-      // `[data-visual-fill]` to a fixed height (also added to the live page right after
-      // navigation so C1/C2/C3 measure the same layout).
       stylePath: TIME_PAINT,
       // MEASURED, both numbers, by starting at zero.
       // (docs/solutions/testing/a-tolerance-is-measured-by-setting-it-to-zero-and-ships-with
@@ -440,9 +438,10 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
       // the page drawn for it loses `(any-pointer: coarse)`: its 44 px floor, and each control
       // that `(hover: none)` shows, such as an Inbox thread row's Dismiss. On touch rows we grow
       // the viewport to the page's settled height while that height holds, then run C1, C2, C3
-      // and every shot at that same viewport so no capture goes beyond the viewport. Where the
-      // height follows the viewport and never holds (`priority`), we keep the phone viewport and
-      // check before each section shot that the section fits inside it.
+      // and every shot at that same viewport so no capture goes beyond the viewport. The
+      // priority table's height is fixed by `visual-time.css`, so it does not grow with this
+      // viewport. If the page height still moves after the reads, we keep the phone viewport
+      // and check before each section shot that the section fits inside it.
       let held = false;
       try {
         if (touchViewport !== null) {
@@ -481,7 +480,6 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
           expect.soft(found, `${check} on ${route.name} (${project}, ${colorScheme})`).toEqual([]);
         };
 
-        // C1: unshot-part absence, forbidden section roots, coverage walk, and `settings` order.
         const presentUnshot = await findPresentUnshotParts(page, routeUnshotParts);
         expectNone(
           presentUnshot.map(
@@ -522,7 +520,6 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
           "C2 section independence failed"
         );
 
-        // C3: section granularity (no unsplit multi-part section without a `whole` reason).
         const multiPart = await multiPartSections(page, activeSections);
         expectNone(multiPart, "C3 sections holding multiple parts without a `whole` reason");
 
@@ -530,7 +527,6 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
           passedCoverage.push(colorScheme);
         }
 
-        // Section shots: `locator.toHaveScreenshot`, never `fullPage`.
         for (const section of activeSections) {
           const segments = sectionShotPath(
             section.owner,

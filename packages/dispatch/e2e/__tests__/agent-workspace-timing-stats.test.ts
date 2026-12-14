@@ -1,7 +1,6 @@
-/** Job: no browser row checks the arithmetic of the timing rows' rule (INFRA-7716 R5), so this
- *  file holds its case table: five readings, every one taken, and the median of them held to the
- *  row's bound. Each row below is one case, with the verdict and the median that case must come
- *  to. */
+/** Job: no browser row checks the arithmetic of the timing rows' rule, so this file holds its
+ *  case table: five readings, every one taken, and the median of them held to the row's bound.
+ *  Each row below is one case, with the verdict and the median that case must come to. */
 import { expect, test } from "bun:test";
 
 import {
@@ -40,7 +39,6 @@ test("three readings of the five a row judges is UNKNOWN", () => {
   ).toThrow(/^UNKNOWN: agents-600 took 3 readings of the 5/);
 });
 
-// The same guard on the other side: a sixth reading is a sample of six, not of the five judged.
 test("six readings of the five a row judges is UNKNOWN", () => {
   expect(() => judgeMedian("ordinary-wake", [80, 95, 110, 90, 105, 99], FIVE, BOUND_MS)).toThrow(
     /^UNKNOWN: ordinary-wake took 6 readings of the 5/
@@ -51,12 +49,11 @@ test("five fast readings pass, at a median of 95, every one kept in the order ta
   const verdict = judgeMedian("ordinary-wake", [80, 95, 110, 90, 105], FIVE, BOUND_MS);
   expect(verdict.inside).toBe(true);
   expect(verdict.median).toBe(95);
-  expect(verdict.readings).toEqual([80, 95, 110, 90, 105]);
-  expect(verdict.sorted).toEqual([80, 90, 95, 105, 110]);
+  expect(verdict.summary).toContain("taken=80,95,110,90,105 sorted=80,90,95,105,110 ");
 });
 
-// The shape c-timing-row plants: the first reading untouched, every later one slowed past the
-// bound. The walk this rule replaced stopped at the first reading and passed it.
+// The first reading untouched and every later one slowed past the bound: a rule that judged the
+// first reading alone would pass it.
 test("one fast reading among four slow ones fails, at a median of 1020", () => {
   const verdict = judgeMedian("ordinary-wake", [80, 1020, 1050, 1010, 1040], FIVE, BOUND_MS);
   expect(verdict.inside).toBe(false);
@@ -91,7 +88,11 @@ test("five loads inside both bounds pass, at a median score of 0.62", () => {
   );
   expect(verdict.inside).toBe(true);
   expect(verdict.median).toBe(0.62);
-  expect(verdict.sorted).toEqual(loads([55, 57], [57, 0], [62, 48], [70, 60], [90, 113]));
+  expect(verdict.summary).toContain(
+    "sorted=0.55(paintMs=55,longestTaskMs=57),0.57(paintMs=57,longestTaskMs=0)," +
+      "0.62(paintMs=62,longestTaskMs=48),0.70(paintMs=70,longestTaskMs=60)," +
+      "0.90(paintMs=90,longestTaskMs=113) "
+  );
 });
 
 test("one clean load and four that paint slowly fail, at a median score of 6.2", () => {
@@ -165,8 +166,6 @@ test("a reading's line names its row, its place in the sample and each figure in
   ).toBe("TIMING ordinary-wake sample=1/5 totalMs=92 resubscribeMs=40 replayMs=null renderMs=32");
 });
 
-// No reading ends the sample: a first reading far inside the bound is followed by the other
-// four all the same, each handed its own number, in order.
 test("every reading of the sample is taken, in order, however fast the first one is", async () => {
   const asked: number[] = [];
   const taken = await takeEvery(FIVE, async (sample) => {

@@ -63,10 +63,7 @@ test("a span's CPU time is its end mark's thread clock less its start mark's, no
     ],
     NAME
   );
-  expect(spans).toEqual([
-    { cpuMs: 0.3, wallMs: 40 },
-    { cpuMs: 1.5, wallMs: 2 },
-  ]);
+  expect(spans).toEqual([{ cpuMs: 0.3 }, { cpuMs: 1.5 }]);
 });
 
 test("a start with no end, an end with no start, and a pair across threads make no span", () => {
@@ -81,13 +78,11 @@ test("a start with no end, an end with no start, and a pair across threads make 
     ],
     NAME
   );
-  expect(spans).toEqual([{ cpuMs: 0.25, wallMs: 0.5 }]);
+  expect(spans).toEqual([{ cpuMs: 0.25 }]);
 });
 
 test("a span whose marks carry no thread clock reads null CPU time, never zero", () => {
-  expect(pairedSpans(marks({ ts: 1_000 }, { ts: 2_000 }), NAME)).toEqual([
-    { cpuMs: null, wallMs: 1 },
-  ]);
+  expect(pairedSpans(marks({ ts: 1_000 }, { ts: 2_000 }), NAME)).toEqual([{ cpuMs: null }]);
 });
 
 test("the clock's step is the greatest common divisor of its readings, not the smallest gap", () => {

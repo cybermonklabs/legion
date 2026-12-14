@@ -65,7 +65,6 @@ export function findRepoRoot(cwd: string, env?: NodeJS.ProcessEnv): string {
   return mustGit(cwd, ["rev-parse", "--show-toplevel"], "find repository root", env);
 }
 
-/** Whether `repoRoot` is a shallow clone. */
 function isShallowRepo(repoRoot: string, env?: NodeJS.ProcessEnv): boolean {
   return (
     mustGit(repoRoot, ["rev-parse", "--is-shallow-repository"], "check shallow state", env) ===
@@ -174,7 +173,6 @@ export function mergeBaseWithMain(
   const tempBare = mkdtempSync(join(tmpdir(), "census-mergebase-"));
   try {
     mustGit(tempBare, ["init", "--bare", "--quiet"], "initialize temporary bare repository", env);
-    // Fetch main and the target head treeless into the temporary bare repository.
     const combined = runGit(
       tempBare,
       [

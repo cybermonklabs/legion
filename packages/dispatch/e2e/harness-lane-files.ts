@@ -61,9 +61,6 @@ function readHarnessFiles(dispatchDir: string): string[] {
   for (const file of driverRoots) {
     for (const importer of importers.get(file) ?? []) driverRoots.add(importer);
   }
-  for (const file of files) {
-    if (/\/unit-repeat(?:-budgets)?\.test\.ts$/.test(file)) driverRoots.add(file);
-  }
   const driverFiles = new Set(driverRoots);
   for (const file of driverFiles) {
     for (const dependency of edges.get(file) ?? []) driverFiles.add(dependency);

@@ -15,17 +15,18 @@
      transparent text and `#ff00ff` fill, so the heading and window control stay compared without
      masking the whole header.
    - `[data-visual-fill]` (sized rule 2): pins the Delivery timeline container (`Timeline.tsx`) to
-     `flex: none` and `height: 28rem` so it no longer takes whatever room the sections above it
+     `flex: none` and `height: 28rem` so it does not take whatever room the sections above it
      leave in the page's `xl:h-[calc(100dvh-3rem)]` box, letting C2 verify independence and keeping
      the timeline baseline one height regardless of changes above it.
    - `@media (any-pointer: coarse)` priority work table (sized rule 3): holds `[data-testid="issues-table-scroll"]`
-     inside `section[aria-label="Work advancing this priority"]` (`PriorityPage.tsx:272-297`) at
-     its own 400 px minimum (`table-layout.ts:430`) with `!important` over the inline `height`
-     `boxHeightNow` writes. On a phone the priority margin sits below the table, so every
-     viewport growth in `visual.e2e.ts`'s touch height loop turned the margin's height into
-     positive slack (`table-layout.ts:428`) and grew the table without end; holding that one box
-     at 400 px lets the phone page height settle so the row shoots at the grown viewport (where
-     the 1073 px margin fits) and keeps `work-table` independent of every section above it (C2). */
+     inside `section[aria-label="Work advancing this priority"]` (`PriorityPage.tsx`) at its own
+     400 px minimum (`table-layout.ts`, `boxHeightNow`) with `!important` over the inline `height`
+     `boxHeightNow` writes. On a phone the priority margin sits below the table, so without this
+     rule each viewport growth in `visual.e2e.ts`'s touch height loop turns the margin's height
+     into positive `slack` in `boxHeightNow` and grows the table without end. Holding that one
+     box at 400 px lets the phone page height settle so the row shoots at the grown viewport
+     (where the 1073 px margin fits) and keeps `work-table` independent of every section above
+     it (C2). */
 time,
 time * {
   background: #ff00ff;

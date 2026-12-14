@@ -40,6 +40,8 @@ import {
   forEachNode,
   importOf,
   isCodeFile,
+  isLiteralText,
+  isModuleSpecifier,
   literalText,
   oneLine,
   parseCode,
@@ -125,30 +127,13 @@ function resolvePath(expression: ts.Expression, followed: Set<ts.Expression>): P
   return resolvePath(value, followed);
 }
 
-/** Whether a string or template literal piece is the module specifier of an import or export. */
-function isModuleSpecifier(node: ts.Node): boolean {
-  const parent = node.parent;
-  return (
-    (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) &&
-    parent.moduleSpecifier === node
-  );
-}
-
 /** Whether any string or template literal in `source` names a `.ts`/`.tsx`/`.mts`/`.cts` path or
  *  a source directory (`web/src`, or a `src/` segment). */
 function fileNamesSource(source: ts.SourceFile): boolean {
-  return someNode(source, (node) => {
-    if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node)
-    ) {
-      return !isModuleSpecifier(node) && fileSourceReference.test(node.text);
-    }
-    return false;
-  });
+  return someNode(
+    source,
+    (node) => isLiteralText(node) && !isModuleSpecifier(node) && fileSourceReference.test(node.text)
+  );
 }
 
 function namesSource(path: ts.Expression, fileHasSource: () => boolean): boolean {

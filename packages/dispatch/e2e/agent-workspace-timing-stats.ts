@@ -1,6 +1,6 @@
 /**
- * How the timed rows of `e2e/agent-workspace-timing.e2e.ts` take and judge their readings
- * (INFRA-7716, R5): a fixed number of readings, every one of them taken - nothing a reading
+ * How the timed rows of `e2e/agent-workspace-timing.e2e.ts` take and judge their readings:
+ * a fixed number of readings, every one of them taken - nothing a reading
  * shows ends the sample early - and the median of them held to the row's bound. Nothing here
  * opens a browser, so `e2e/__tests__/agent-workspace-timing-stats.test.ts` holds each case of
  * the rule in well under a second.
@@ -23,16 +23,12 @@ export interface Load {
 }
 
 /** A row's verdict on its whole sample. */
-export interface Verdict<Reading> {
+interface Verdict {
   /** Whether the median is strictly under the bound: what the row asserts. */
   readonly inside: boolean;
   /** The median's score: the reading itself for a row with one bound, and for the Agents row
    *  the larger of the median load's paint and longest task, each over its own bound. */
   readonly median: number;
-  /** Every reading, in the order it was taken. */
-  readonly readings: readonly Reading[];
-  /** Every reading, lowest score first. */
-  readonly sorted: readonly Reading[];
   /** The row's summary line: printed once its sample is in, and quoted in its assertion. */
   readonly summary: string;
 }
@@ -75,7 +71,7 @@ function judge<Reading>(
     show: (reading: Reading) => string;
     text: string;
   }
-): Verdict<Reading> {
+): Verdict {
   if (expected < 1 || readings.length !== expected) {
     throw new Error(
       `UNKNOWN: ${row} took ${readings.length} readings of the ${expected} it judges, so it has ` +
@@ -90,7 +86,7 @@ function judge<Reading>(
     `TIMING ${row} summary rule=${rule.text} taken=${readings.map(rule.show).join(",")} ` +
     `sorted=${sorted.map(rule.show).join(",")} p50=${rule.show(middle)} ` +
     `verdict=${inside ? "pass" : "fail"}`;
-  return { inside, median, readings, sorted, summary };
+  return { inside, median, summary };
 }
 
 /** A row with one bound, in milliseconds: the median of its `expected` readings strictly
@@ -100,7 +96,7 @@ export function judgeMedian(
   readings: readonly number[],
   expected: number,
   boundMs: number
-): Verdict<number> {
+): Verdict {
   return judge(row, readings, expected, {
     bound: boundMs,
     score: (ms) => ms,
@@ -123,7 +119,7 @@ export function judgeSameLoad(
   loads: readonly Load[],
   expected: number,
   bounds: Load
-): Verdict<Load> {
+): Verdict {
   const score = (load: Load) =>
     Math.max(load.paintMs / bounds.paintMs, load.longestTaskMs / bounds.longestTaskMs);
   return judge(row, loads, expected, {

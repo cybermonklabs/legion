@@ -168,15 +168,15 @@ budget, and GitHub's limit never decides.
 ### What was measured again, on 2026-12-03 and 2026-12-04
 
 Main's suite had grown again, and the deadlines stopped legs whose rows passed: a web leg of
-INFRA-7720's head `904935ae` (run 47388205746, round 2) at 3,961 s, after 285,815 of a whole
+a branch's head `904935ae` (run 47388205746, round 2) at 3,961 s, after 285,815 of a whole
 leg's 286,100 results, and a web-cold leg of its head `1faef936` (run 47384859122, round 3) at
 360 s, after 14,266 of 14,305. Their reports name no failed row. So the legs were read again, as
 "When to measure again" says, from `gh api repos/cybermonklabs/legion/actions/runs/<id>/jobs`:
 every leg of the 37 runs with an ended leg among the workflow's 40 newest on 2026-12-04 at 19:10Z,
 from run 47192319971 (2026-12-03T20:06Z) to run 47403887582 (2026-12-04T19:01Z), pull requests
-and hand-started runs on eight branches. Their legs run main's runner or INFRA-7720's; both
-steps' names start "Run the lane under one seed". A stopped leg of INFRA-7720's runner, whose
-step log holds a line for each result, is estimated as above, from its results against a whole
+and hand-started runs on eight branches. Their legs run main's runner or a branch's runner
+that logs a line for each result; both steps' names start "Run the lane under one seed".
+A stopped leg of that runner is estimated as above, from its results against a whole
 leg of its own run; main's runner prints no such line, so its stopped legs give only the time
 they were stopped at.
 
@@ -187,9 +187,9 @@ they were stopped at.
 | harness | 81, 961 to 5,005 s | none | 5,005 s, run 47388205746, round 1 |
 
 The 37 legs whose step GitHub reports cancelled are left out: a cancelled leg has no time of its
-own and no report. The harness lane's slowest, 5,005 s, is a leg of INFRA-7720's own head, which
-carries the census tests of #7097 that it is stacked on; the window's legs of other branches took
-less. The budgets rest on
+own and no report. The harness lane's slowest, 5,005 s, is a leg of a branch's head that
+carries the census tests' harness rows; the window's legs of other branches took less.
+The budgets rest on
 all 68 runs: each lane's `slowest_seconds` and `other_steps_seconds` are the larger of the two
 windows' readings, so the harness lane keeps the 229 s of its zsh install.
 
@@ -321,5 +321,5 @@ A value that is not a number of seconds above 0 is refused with exit 2 before th
 
 `web/src/features/issue/useIssueDrafts.exploration.test.ts` plays a seeded sample of its sequences in `test:web`, and all 186,538 of them where `DISPATCH_EXPLORATION_FULL=1` is set.
 The step "Run the full issue-draft exploration" runs it so in the first web leg of each run, the weekly scheduled one included, with `--timeout 1100000` in place of `test:web`'s 60 s guard.
-The full sweep took 383 to 482 s under load when it moved out of `test:web`.
+The full sweep took 383 to 482 s under load.
 The step's 20 minutes leave room for that guard's 1,100 s, and the web lane's `job_minutes` counts all 20 minutes before the repeat step's 135, so the job's budget cannot stop the repeat step before it writes its deadline report.

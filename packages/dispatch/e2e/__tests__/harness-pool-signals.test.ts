@@ -26,10 +26,10 @@ import { runBounded, watch, whether } from "./bounded-subprocess";
 // file: where `/proc/sys/kernel/core_pattern` pipes the dump to a program, as an Ubuntu runner's
 // apport or systemd-coredump does, it still writes the whole core to that program (fs/coredump.c
 // skips a piped dump for a limit of 1 alone; core(5), "Piping core dumps to a program"), and the
-// process ends only once the dump is written. Under the harness lane's parallel reruns those dumps
-// held a SIGQUIT run 23 to 60 s, past its bound (job 139962547817). So on Linux the script makes
-// itself not dumpable, `prctl(PR_SET_DUMPABLE, 0)`, which the kernel checks before any dump, piped
-// or not, reads the flag back, and prints it beside the core pattern, before it raises UP_SIGNAL.
+// process ends only once the dump is written. Such a dump can hold a SIGQUIT run tens of seconds,
+// past its bound. So on Linux the script makes itself not dumpable, `prctl(PR_SET_DUMPABLE, 0)`,
+// which the kernel checks before any dump, piped or not, reads the flag back, and prints it beside
+// the core pattern, before it raises UP_SIGNAL.
 //
 // Where a row names a signal it ignores, the shell ignores that one
 // first, as `nohup` ignores SIGHUP for the command it runs; it stays ignored once the stack is up,

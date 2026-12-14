@@ -328,10 +328,8 @@ test("a sleeping view of an ordinary conversation comes back inside half a secon
 // slow ones, a slice of the run the machine spent elsewhere, do not. A median is the page's
 // only where the machine is the run's alone, which is why the file runs in `chromium-alone`,
 // one worker wide. In this pod, beside its other roles, it is not: three runs of eight wakes on
-// 2026-11-10 read medians of 1379, 1127 and 1102 ms against minima of 861, 861 and 972 ms, and
-// the unmodified copy of this file from that head's parent failed the same bound against that
-// head's page (a wake of 1401 ms), so the slow readings were not that head's change to this
-// file. Nothing in this pod can measure its load - `/proc/loadavg` reads 0.00 with both CPUs
+// 2026-11-10 read medians of 1379, 1127 and 1102 ms against minima of 861, 861 and 972 ms.
+// Nothing in this pod can measure its load - `/proc/loadavg` reads 0.00 with both CPUs
 // busy and `/proc/stat` reports 91% busy either way, both blind under gVisor (measured
 // 2026-11-10) - so a host that is slow for as long as it runs and another of this pod's roles
 // working beside this run are the same reading from in here.
@@ -439,17 +437,15 @@ test("a sleeping view at the stream's worst case comes back inside 1.2 seconds a
 // every row cost 177 to 374 ms with a longest task of up to 290, and the windowed list 23 to
 // 40 ms with no long task - so what is timed here is the same thing: the page's own work
 // drawing its list of six hundred, with the whole list folded away and then drawn again. The
-// app's cold boot is no part of it, since no requirement here changed what a cold boot costs:
-// this pod takes about 140 ms to start the page whether it lists ten sessions or six hundred.
+// app's cold boot is no part of it: this pod takes about 140 ms to start the page whether it
+// lists ten sessions or six hundred.
 //
 // The row takes five loads, every one of them, and holds their median, so three slow loads
 // fail it even when the other two are fast, and one or two slow ones, a slice of the run the
 // machine spent elsewhere, do not. A median is the page's only where the machine is the run's
 // alone, which is why the file runs in `chromium-alone`, one worker wide. In this pod, beside
 // its other roles, it is not: three runs of twenty loads on 2026-11-10 read medians of 111, 109
-// and 101 ms against minima of 90, 57 and 59 ms, and the unmodified copy of this file from that
-// head's parent failed the same bound against that head's page (a paint of 128 ms), so the slow
-// readings were not that head's change to this file. Why the machine is slow is not something
+// and 101 ms against minima of 90, 57 and 59 ms. Why the machine is slow is not something
 // a reading here can say: nothing in this pod can measure its load - `/proc/loadavg` reads 0.00
 // with both CPUs busy and `/proc/stat` reports 91% busy either way, both blind under gVisor
 // (measured 2026-11-10) - so a host that is slow for as long as it runs and another of this

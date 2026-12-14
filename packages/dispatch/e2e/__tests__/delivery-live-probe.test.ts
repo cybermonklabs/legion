@@ -953,7 +953,6 @@ test("a --compare read that receives nothing ends the probe by itself after SIGI
   expect(stderr).toContain("received nothing for 1 s (--read-within)");
 });
 
-// A body sent in 16 pieces on separate event loop turns is read whole and compared.
 // The read gets the page's own deadline, `REQUEST_DEADLINE_MS`. `silence-read.test.ts`
 // proves on a fake clock that the deadline starts over on the headers and each piece.
 test("a --compare read whose body arrives in pieces is read whole", async () => {

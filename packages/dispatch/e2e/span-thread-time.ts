@@ -4,7 +4,7 @@
  *
  *  Why CPU time and not the measure's own duration: a span of 0.5 ms of arithmetic lasted 10 to
  *  45 ms of wall time now and then on a busy machine, with no layout, style or garbage collection
- *  inside it (builds Jobs e2e-rows-njfd9, -gsdfs, -zjl6x, INFRA-7716): the system had taken the
+ *  inside it (builds Jobs e2e-rows-njfd9, -gsdfs, -zjl6x): the system had taken the
  *  renderer's main thread off the CPU. The thread's own clock does not run then. It does run while
  *  `Emulation.setCPUThrottlingRate` slows the thread, since Chromium's throttler slows it by having
  *  it busy-wait in a signal handler (`thread_cpu_throttler.cc`), so under the throttle a span's CPU
@@ -36,16 +36,14 @@ export interface TraceEvent {
   readonly tid?: number;
 }
 
-export interface Span {
-  /** The span's wall-clock length from the marks' own timestamps, in ms. */
-  readonly wallMs: number;
+interface Span {
   /** The main thread's CPU time over the span, in ms; null where a mark carries no thread clock. */
   readonly cpuMs: number | null;
 }
 
 /** What the row reads of a trace: its spans, the clock's step, and why the row must fail, if it
  *  must. `refusal` is undefined only when the spans can be summed. */
-export interface TraceReading {
+interface TraceReading {
   readonly spans: readonly Span[];
   /** The step the thread clock ticks in, in ms (`clockStepMs`); undefined where the trace holds
    *  fewer than two different readings. */
@@ -112,7 +110,6 @@ export function pairedSpans(events: readonly TraceEvent[], name: string): Span[]
         typeof open.tts === "number" && typeof mark.tts === "number"
           ? (mark.tts - open.tts) / 1000
           : null,
-      wallMs: ((mark.ts ?? 0) - (open.ts ?? 0)) / 1000,
     });
     open = undefined;
   }

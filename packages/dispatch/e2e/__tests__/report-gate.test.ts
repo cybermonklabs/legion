@@ -429,7 +429,8 @@ for (const hasCommit of [true, false]) {
     const missing = key(casesFile, "gone");
     const report = reports(result(only), result(missing));
     const metadata = hasCommit ? { gitCommit: { hash: "different" } } : {};
-    const path = save(root, "run", { ...report, config: { metadata } });
+    const path = join(root, "report.json");
+    writeJSON(path, { ...report, config: { metadata } });
     const verdict = await judgeReport(path, options);
     refuses(verdict, "unresolved source", missing);
     expect(verdict.passedOver).toEqual([]);

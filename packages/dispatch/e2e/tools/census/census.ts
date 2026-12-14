@@ -408,10 +408,8 @@ async function runCheck(
   return errorCount > 0 ? 1 : 0;
 }
 
-export async function main(argv: readonly string[]): Promise<number> {
+async function main(argv: readonly string[]): Promise<number> {
   const args = readArguments(argv);
-  // With no --rule, a rewrite of the baselines takes every rule and the check (`bun run
-  // census:tests`) takes `censusRules` alone.
   const rewrites = args.update || args.drop.length > 0 || args.seed.length > 0;
   const rules = selectRules(args.ruleIds, rewrites ? allRules : censusRules);
   const repoRoot = findRepoRoot(process.cwd());

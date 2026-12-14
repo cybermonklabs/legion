@@ -53,7 +53,10 @@ import {
 } from "../rule";
 
 const spawners = new Set(["spawn", "spawnSync", "execFile", "execFileSync"]);
-const childModules = new Set(["node:child_process", "child_process"]);
+export const childModules: Record<string, true> = {
+  "node:child_process": true,
+  child_process: true,
+};
 const shells = new Set(["bash", "sh"]);
 /** A shell option whose value is the next word: `-o pipefail`, `-O extglob`, `--rcfile <file>`. */
 const shellValueOption = /^(?:[-+][A-Za-z]*[oO][A-Za-z]*|--rcfile|--init-file)$/;
@@ -111,7 +114,7 @@ export function runsPsql(line: string): boolean {
   return commandsOf(line).some(({ name }) => name === "psql");
 }
 
-export type PsqlCommandLine = {
+type PsqlCommandLine = {
   readonly node: ts.StringLiteral | ts.TemplateLiteral;
   readonly text: string;
 };
@@ -169,7 +172,7 @@ function passedValues(call: ts.CallExpression): ts.Expression[] {
   return values;
 }
 
-export type PsqlCallForms = {
+type PsqlCallForms = {
   /** Argv element lists whose command by `commandOf` is `psql`. */
   readonly argvs: readonly (readonly ts.Expression[])[];
   /** Command-line literals whose commands include `psql`, a shell argv's command string among them. */
@@ -205,7 +208,9 @@ export function psqlCallForms(call: ts.CallExpression): PsqlCallForms {
       readArgv([command, ...args]);
     }
   }
-  const exported = callees.some((callee) => childModules.has(importOf(callee)?.module ?? ""));
+  const exported = callees.some((callee) =>
+    Object.hasOwn(childModules, importOf(callee)?.module ?? "")
+  );
   if (exported && first !== undefined) {
     const line = commandLineOf(first);
     if (line !== undefined && runsPsql(line.text)) commandLines.push(line);
@@ -223,7 +228,6 @@ export function psqlCallForms(call: ts.CallExpression): PsqlCallForms {
   return { argvs, commandLines };
 }
 
-/** Whether a call starts a psql child. */
 export function startsPsql(call: ts.CallExpression): boolean {
   const forms = psqlCallForms(call);
   return forms.argvs.length > 0 || forms.commandLines.length > 0;

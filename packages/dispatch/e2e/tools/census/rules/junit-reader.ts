@@ -34,6 +34,8 @@ import {
   calleeName,
   equalities,
   isCodeFile,
+  isLiteralText,
+  isModuleSpecifier,
   literalText,
   parseCode,
   perFile,
@@ -112,32 +114,10 @@ function takesValuesOut(node: ts.Node): boolean {
   return (stringMethods.has(method) || searchMethods.has(method)) && namesMarkup(argument);
 }
 
-function isLiteralText(
-  node: ts.Node
-): node is
-  | ts.StringLiteral
-  | ts.NoSubstitutionTemplateLiteral
-  | ts.TemplateHead
-  | ts.TemplateMiddle
-  | ts.TemplateTail {
-  return (
-    ts.isStringLiteral(node) ||
-    ts.isNoSubstitutionTemplateLiteral(node) ||
-    ts.isTemplateHead(node) ||
-    ts.isTemplateMiddle(node) ||
-    ts.isTemplateTail(node)
-  );
-}
-
 /** Whether a node is a literal (or a part of a template) that names a junit report, other than a
  *  module specifier. */
 function namesReport(node: ts.Node): boolean {
-  if (!isLiteralText(node)) return false;
-  const { parent } = node;
-  const specifies =
-    (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) &&
-    parent.moduleSpecifier === node;
-  return !specifies && reportName.test(node.text);
+  return isLiteralText(node) && !isModuleSpecifier(node) && reportName.test(node.text);
 }
 
 /** The names a file imports from an XML parser's module. */
@@ -167,7 +147,6 @@ function rootName(expression: ts.Expression): string | undefined {
   return ts.isIdentifier(at) ? at.text : undefined;
 }
 
-/** Whether a node calls an XML parser. */
 function parsesXml(node: ts.Node, parsers: ReadonlySet<string>): boolean {
   if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return false;
   const name = calleeName(node);

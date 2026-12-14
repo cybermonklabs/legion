@@ -85,7 +85,7 @@ export type ReviewRoute =
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
       /** Why neither visual project shoots this reviewed route. Required on every scan-only entry
-       *  of `reviewRoutes` (`e2e/__tests__/visual-sections.test.ts`, V10); omitted on shot routes. */
+       *  of `reviewRoutes` (`e2e/__tests__/visual-sections.test.ts`); omitted on shot routes. */
       readonly notShot?: string;
     }
   | {

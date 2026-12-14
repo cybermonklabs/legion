@@ -29,8 +29,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   Once a projection passes the deadline, the script stops the leg then, and the summary names that file with its runs ended, its fastest run and the projection; a file whose projection stays inside the deadline stops nothing.
   The artifact keeps the wrapper's record, the deadline status and Bun's stderr.
 
-- `bun run test:harness` is one `bun test` whose preload fills the Playwright listing cache
-  before each file's rows start.
+- `bun run test:harness` is one `bun test` whose preload fills the Playwright listing cache before each file's rows start.
   Under `--parallel`, Bun loads the preload for each file with that file in `process.argv`.
   It warms only that file's listings, or the whole table when argv names no file in the package.
   A file with no listing reader starts none.

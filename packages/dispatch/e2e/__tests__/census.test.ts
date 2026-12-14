@@ -3,7 +3,7 @@
  *
  *  The rows G-1 through G-23 and B-1 through B-8 hold the command of `e2e/tools/census/`; I-1 its
  *  web-test population, over a tree of named files, against a table of Bun's rule for the files
- *  `bun test` collects; and A-1 through A-11 and F-1 through F-4 its `fixed-waits` rule, A-11 the
+ *  `bun test` collects; and A-1 through A-13 and F-1 through F-5 its `fixed-waits` rule, A-13 the
  *  canary that fails a run whose plugin did not run. G-22 holds that a rewrite with no `--rule`
  *  takes `fixed-waits` too, and that the check with no `--rule` does not. All planted rule inputs
  *  live in `fixtures/census/command.txt` (and F-1's in `fixtures/census/waits.txt`), so this
@@ -12,6 +12,7 @@
  *  F-1 to F-4 read four reports of the pinned Biome kept under `fixtures/census/`, each written
  *  by the command beside its row from `packages/dispatch` and then formatted by Biome with the
  *  root config, so that `biome check` passes them; the JSON value is the one Biome printed.
+ *  F-5 reads F-1's report again.
  */
 
 import { expect, test } from "bun:test";
@@ -81,8 +82,8 @@ type RepoHandle = {
   readonly env: Record<string, string>;
 };
 
-function makeEnv(home: string, extra?: Record<string, string | undefined>): Record<string, string> {
-  const base: Record<string, string> = {
+function makeEnv(home: string, extra?: Record<string, string>): Record<string, string> {
+  return {
     PATH: process.env.PATH ?? "",
     TMPDIR: process.env.TMPDIR ?? "/tmp",
     ...bunCacheOff,
@@ -91,14 +92,8 @@ function makeEnv(home: string, extra?: Record<string, string | undefined>): Reco
     GIT_AUTHOR_EMAIL: "census-test@example.invalid",
     GIT_COMMITTER_NAME: "Census Test",
     GIT_COMMITTER_EMAIL: "census-test@example.invalid",
+    ...extra,
   };
-  if (extra !== undefined) {
-    for (const [key, value] of Object.entries(extra)) {
-      if (value === undefined) delete base[key];
-      else base[key] = value;
-    }
-  }
-  return base;
 }
 
 function git(cwd: string, env: Record<string, string>, args: readonly string[]): string {
@@ -174,7 +169,7 @@ function shallowClone(
 function runCensus(
   repo: RepoHandle,
   args: readonly string[],
-  extraEnv?: Record<string, string | undefined>
+  extraEnv?: Record<string, string>
 ): RunResult {
   const env = makeEnv(repo.home, extraEnv);
   const result = Bun.spawnSync([process.execPath, censusScript, ...args], {
@@ -406,7 +401,6 @@ test("G-6: raising a file's spyon-api allowance by 1 fails as raised count (unnu
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t5`, `${inboxFile}\t7\t#6606`]);
   const base = commitAll(repo, "base counts");
 
-  // Raise unnumbered line above every line at base
   writeFiles(repo.root, { [inboxFile]: spyonFile(8) });
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t8`, `${inboxFile}\t7\t#6606`]);
   const unnumbered = runCensus(repo, ["--rule", "spyon-api", "--base", base]);
@@ -414,7 +408,6 @@ test("G-6: raising a file's spyon-api allowance by 1 fails as raised count (unnu
   expect(unnumbered.output).toContain(`spyon-api: raised count: ${inboxFile}\t8 (base 5)`);
   expect(unnumbered.output).not.toContain("added entry");
 
-  // Raise numbered line above base
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t5`, `${inboxFile}\t8\t#6606`]);
   const numbered = runCensus(repo, ["--rule", "spyon-api", "--base", base]);
   expect(numbered.exitCode).toBe(1);
@@ -510,7 +503,6 @@ test("G-21: revision populations use git ls-tree; working tree uses untracked an
   });
   const rev = git(repo.root, repo.env, ["rev-parse", "HEAD"]);
 
-  // Delete the tracked file on disk and add an untracked test file
   rmSync(join(repo.root, trackedFile));
   writeFiles(repo.root, { [untrackedFile]: fixture("clean-web-test") });
 
@@ -532,7 +524,6 @@ test("G-12: base with no baseline file validates against base tree and pinned he
   });
   const baseSha = git(source.root, source.env, ["rev-parse", "HEAD"]);
 
-  // Branch for PR #3924 adding beta once and raising inbox spyon count to 4
   git(source.root, source.env, ["checkout", "-b", "pr-3924"]);
   writeFiles(source.root, {
     [betaFile]: fixture("stopped-write-beta"),
@@ -540,12 +531,10 @@ test("G-12: base with no baseline file validates against base tree and pinned he
   });
   const pr3924Sha = commitAll(source, "pr 3924");
 
-  // Return to main and publish origin with refs/pull/3924/head
   git(source.root, source.env, ["checkout", "main"]);
   const origin = createBareOrigin(source);
   git(source.root, source.env, ["push", "origin", `${pr3924Sha}:refs/pull/3924/head`]);
 
-  // Create a shallow depth=1 clone of main (as in CI)
   const repo = shallowClone("g12-clone", origin);
 
   // 1. A head line found at the base -> exit 0
@@ -830,7 +819,7 @@ test("G-23: landing rule warns on stale lines above base and tree, and fails on 
   const baseSha = git(repo.root, repo.env, ["rev-parse", "HEAD"]);
 
   // Base holds no baselines; head lands baselines with an extra item (beta) and count (3, vs
-  // base 1 and tree 1) — the RelatedItems shape after main removed items post-seeding.
+  // base 1 and tree 1).
   writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t3`]);
 
@@ -940,12 +929,10 @@ test("B-1: CENSUS_BASE selects the comparison base commit", () => {
   writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
   const firstBase = commitAll(repo, "first base");
 
-  // Second commit adds beta item and its baseline line
   writeFiles(repo.root, { [betaFile]: fixture("stopped-write-beta") });
   writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   commitAll(repo, "second commit");
 
-  // With CENSUS_BASE=firstBase, beta's baseline entry is an added entry
   const result = runCensus(repo, ["--rule", "stopped-write-note"], { CENSUS_BASE: firstBase });
   expect(result.exitCode).toBe(1);
   expect(result.output).toContain("added entry");
@@ -957,7 +944,6 @@ test("B-2: GITHUB_EVENT_NAME=merge_group in a depth=1 clone resolves the main co
   writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
   const mainTip = commitAll(source, "main tip");
 
-  // Queue commit built on mainTip that adds beta + baseline line
   git(source.root, source.env, ["checkout", "-b", "queue-head", mainTip]);
   writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
   writeBaseline(source.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
@@ -967,7 +953,6 @@ test("B-2: GITHUB_EVENT_NAME=merge_group in a depth=1 clone resolves the main co
   const origin = createBareOrigin(source);
   git(source.root, source.env, ["push", "origin", "queue-head:refs/heads/queue-head"]);
 
-  // Depth=1 clone of queue-head
   const repo = shallowClone("b2-clone", origin, "queue-head");
 
   const result = runCensus(repo, ["--rule", "stopped-write-note"], {
@@ -983,7 +968,6 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
   writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
   const forkBase = commitAll(source, "fork base on main");
 
-  // Parent branch forks from forkBase
   git(source.root, source.env, ["checkout", "-b", "parent-branch", forkBase]);
   writeFiles(source.root, { "packages/dispatch/e2e/parent.ts": "export const parent = 1;\n" });
   const parentBase = commitAll(source, "parent commit");
@@ -1088,7 +1072,6 @@ test("B-4: GITHUB_EVENT_NAME=workflow_dispatch resolves fork on a branch, and HE
   writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
   const mainTip = commitAll(source, "main tip");
 
-  // Branch forked from main adds beta + baseline line
   git(source.root, source.env, ["checkout", "-b", "feature", mainTip]);
   writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
   writeBaseline(source.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
@@ -1129,7 +1112,7 @@ test("B-6: GITHUB_EVENT_NAME=pull_request on an open PR forked before baselines 
   const source = createRepo({ [alphaFile]: fixture("clean-web-test") });
   const forkBase = commitAll(source, "main before baselines landed");
 
-  // Open PR (like #2813 or an unrelated Go PR) forked from forkBase and touches no baseline.
+  // An open PR forked from forkBase that touches no baseline.
   git(source.root, source.env, ["checkout", "-b", "open-pr", forkBase]);
   writeFiles(source.root, { "packages/daemon/open-pr.go": "package daemon\n" });
   const openPrHead = commitAll(source, "open PR unrelated change");
@@ -1213,7 +1196,6 @@ test("B-8: pull_request fails on a baseline line the head adds even when the mer
   writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
   const forkBase = commitAll(source, "main with alpha");
 
-  // PR head adds beta and its baseline line.
   git(source.root, source.env, ["checkout", "-b", "pr-head", forkBase]);
   writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
   writeBaseline(source.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
@@ -1409,11 +1391,11 @@ test("A-10: an unlisted wait in a file that starts with biome-ignore-all fails, 
   await failsNaming(waitsFile, fixture("wait-under-ignore-all"), 4);
 });
 
-test("A-10: an unlisted wait inside a biome-ignore-start range fails, naming it", async () => {
+test("A-11: an unlisted wait inside a biome-ignore-start range fails, naming it", async () => {
   await failsNaming(waitsFile, fixture("wait-in-ignore-range"), 4);
 });
 
-test("A-10: F-2's file, whose biome-ignore names another rule, passes", () => {
+test("A-12: F-2's file, whose biome-ignore names another rule, passes", () => {
   // F-2's file holds a biome-ignore of a root-config rule; its comment is planted as it stands.
   const otherRule =
     "packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx";
@@ -1425,7 +1407,7 @@ test("A-10: F-2's file, whose biome-ignore names another rule, passes", () => {
   expect(result.output).toContain("(0 items)");
 });
 
-test("A-11: a run whose Biome config loads no plugin fails, naming the canary and the plugin", () => {
+test("A-13: a run whose Biome config loads no plugin fails, naming the canary and the plugin", () => {
   // census: checks how source is written: reads no code but the Biome config that loads the fixed-waits plugin
   const { plugins, ...withoutPlugin } = JSON.parse(readFileSync(pluginConfig, "utf8")) as Record<
     string,

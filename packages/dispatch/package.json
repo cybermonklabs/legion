@@ -5,8 +5,8 @@
   "type": "module",
   "private": true,
   "//": [
-    "test: builds contracts, then runs the web tests, app-sign-out.test.tsx alone, and the harness tests. CI runs the same four commands, and packages/dispatch/BUILD.bazel's _TEST_SCRIPT holds this script to them. Both web invocations use test:web's 60000 ms guard for every row.",
-    "test:web: --timeout 60000 for every row; no web/src row sets its own guard. test:web:cold adds a preload and uses the same guard. The timer-crossings preload runs first to observe product timers before the DOM captures them. The row-deadline preload runs after setup.ts so its after-row mark follows the clock restore. useIssueDrafts.exploration.test.ts plays a seeded sample here; .github/workflows/dispatch-unit-repeat.yaml runs the full sweep once per workflow run, in web round 1."
+    "test: CI runs the same four commands, and packages/dispatch/BUILD.bazel's _TEST_SCRIPT holds this script to them.",
+    "test:web: no web/src row sets its own guard. The timer-crossings preload runs first to observe product timers before the DOM captures them. The row-deadline preload runs after setup.ts so its after-row mark follows the clock restore. useIssueDrafts.exploration.test.ts plays a seeded sample here; .github/workflows/dispatch-unit-repeat.yaml runs the full sweep once per workflow run, in web round 1."
   ],
   "scripts": {
     "dev": "vite --config web/vite.config.ts",

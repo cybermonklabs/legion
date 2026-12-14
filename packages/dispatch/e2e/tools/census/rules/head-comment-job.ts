@@ -49,7 +49,6 @@ function codeHead(file: CensusFile): string[] | undefined {
   if (head === undefined) return undefined;
   const lineOf = (position: number): number => source.getLineAndCharacterOfPosition(position).line;
   const comment = [head];
-  // `//` lines one after another are one comment.
   for (const range of head.kind === ts.SyntaxKind.SingleLineCommentTrivia ? rest : []) {
     const last = comment.at(-1) ?? head;
     if (range.kind !== ts.SyntaxKind.SingleLineCommentTrivia) break;

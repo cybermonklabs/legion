@@ -50,7 +50,14 @@ import {
   shellParts,
   withoutWrappers,
 } from "../rule";
-import { commandWordOf, psqlCallForms, runsPsql, startsPsql, templateText } from "./psql-child";
+import {
+  childModules,
+  commandWordOf,
+  psqlCallForms,
+  runsPsql,
+  startsPsql,
+  templateText,
+} from "./psql-child";
 
 /** The shapes of a statement, each matched on its text made one line. */
 const statementShapes: readonly RegExp[] = [
@@ -63,7 +70,6 @@ const statementShapes: readonly RegExp[] = [
 ];
 
 const dbMethods = new Set(["query", "unsafe", "exec", "execute"]);
-const childModules = new Set(["node:child_process", "child_process"]);
 const domReceivers = new Set([
   "page",
   "document",
@@ -348,7 +354,7 @@ function databaseLiterals(source: ts.SourceFile): Set<ts.Node> {
       const method = callee.name.text;
       if (
         dbMethods.has(method) &&
-        !childModules.has(importOf(callee)?.module ?? "") &&
+        !Object.hasOwn(childModules, importOf(callee)?.module ?? "") &&
         !isNonDatabaseReceiver(callee.expression)
       ) {
         const [first] = node.arguments;

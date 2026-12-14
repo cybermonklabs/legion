@@ -76,7 +76,6 @@ function serializeLines(lines: readonly string[]): string {
 }
 
 function splitNonEmptyLines(text: string): string[] {
-  if (text === "") return [];
   const trimmed = text.endsWith("\n") ? text.slice(0, -1) : text;
   if (trimmed === "") return [];
   return trimmed.split("\n");
@@ -361,7 +360,6 @@ export function compareRule(options: {
     return { accepted, warnings, errors };
   }
 
-  // Non-count rule
   const treeEntries =
     treeBaselineText === undefined ? [] : parseItemBaseline(treeBaselineText, treeSource);
 
@@ -553,7 +551,7 @@ export function seedRuleBaseline(
   if (rule.counts) {
     const workingCounts = countByFile(workingItems);
     for (const [file, count] of workingCounts) {
-      if (count > 0) lines.push(formatCountEntry({ file, count }));
+      lines.push(formatCountEntry({ file, count }));
     }
     for (const pr of prs) {
       for (const [file, count] of countByFile(pr.headItems)) {

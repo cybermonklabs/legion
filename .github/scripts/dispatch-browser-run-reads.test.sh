@@ -6,10 +6,9 @@
 # Each case writes the jobs a stand-in `gh` serves one page per request, and which requests it
 # refuses, then runs the real script with the stand-in first on PATH and reads the file it wrote,
 # the arguments the stand-in recorded and the lines the script printed.
-# The stand-in also follows `--paginate`, so the reverted whole-list read can be driven by the
-# same cases. The ladder's waits are the case's own, `retry_seconds` seconds for the first and
-# twice that for the second, which `fixture` resets to
-# 0. A stand-in `sleep` records each wait the ladder asks for through the `sleep` on PATH, and
+# The ladder's waits are the case's own, `retry_seconds` seconds for the first and twice that
+# for the second, which `fixture` resets to 0. A stand-in `sleep` records each wait the ladder
+# asks for through the `sleep` on PATH, and
 # the cases read those records, not how long the drive took: two cases set the knob to 1 and read
 # the waits 1 s and 2 s, or 1 s. The control runs the drive of a gh answering at once under
 # strace and holds it to none of the calls TIMED_WAITS lists, the census of the kernel's calls
@@ -79,7 +78,7 @@ cat > "$work/bin/gh" <<GH
 # Without the latter file that page is always refused. A page that would hold more than 50 of
 # run-jobs.json's jobs is refused with \`gh: Server Error (HTTP 502)\` on every call, as GitHub
 # refused each page of 100 of the 122 jobs of run 46179591750 in the merge jobs of its attempts
-# 2, 3 and 4. --paginate follows pages internally, stopping at the first refusal, as gh does.
+# 2, 3 and 4.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   n=\$(find "$work/rate-calls" -maxdepth 1 -type f | wc -l)
@@ -97,52 +96,39 @@ if [ "\$((calls + 1))" -le "\$(cat "$work/refuse")" ]; then
   fi
   exit 1
 fi
-paginate=false
-slurp=false
-for arg in "\$@"; do
-  case \$arg in --paginate) paginate=true ;; --slurp) slurp=true ;; esac
-done
 route=\${@: -1}
 per_page=\${route##*per_page=}
 per_page=\${per_page%%&*}
 page=1
 [[ \$route != *'&page='* ]] || page=\${route##*&page=}
-answered=""
-while :; do
-  request=\$(find "$work/requests" -maxdepth 1 -type f | wc -l)
-  printf '%s\n' "\$page" > "$work/requests/request.\$request"
-  refused=false
-  if [ -f "$work/refuse-every" ] && [ \$(((request + 1) % \$(cat "$work/refuse-every"))) -eq 0 ]; then
+request=\$(find "$work/requests" -maxdepth 1 -type f | wc -l)
+printf '%s\n' "\$page" > "$work/requests/request.\$request"
+refused=false
+if [ -f "$work/refuse-every" ] && [ \$(((request + 1) % \$(cat "$work/refuse-every"))) -eq 0 ]; then
+  refused=true
+fi
+if [ -f "$work/refuse-page" ] && [ "\$page" -eq "\$(cat "$work/refuse-page")" ]; then
+  seen=\$(cat "$work/page-refusals")
+  if [ ! -f "$work/refuse-page-times" ] || [ "\$seen" -lt "\$(cat "$work/refuse-page-times")" ]; then
+    printf '%s\n' "\$((seen + 1))" > "$work/page-refusals"
     refused=true
   fi
-  if [ -f "$work/refuse-page" ] && [ "\$page" -eq "\$(cat "$work/refuse-page")" ]; then
-    seen=\$(cat "$work/page-refusals")
-    if [ ! -f "$work/refuse-page-times" ] || [ "\$seen" -lt "\$(cat "$work/refuse-page-times")" ]; then
-      printf '%s\n' "\$((seen + 1))" > "$work/page-refusals"
-      refused=true
-    fi
-  fi
-  if [ "\$refused" = true ]; then
+fi
+if [ "\$refused" = true ]; then
+  echo "gh: Server Error (HTTP 502)" >&2
+  exit 1
+fi
+if [ -f "$work/run-jobs.json" ]; then
+  if [ "\$per_page" -gt 50 ] && [ "\$(jq length "$work/run-jobs.json")" -gt 50 ]; then
     echo "gh: Server Error (HTTP 502)" >&2
     exit 1
   fi
-  if [ -f "$work/run-jobs.json" ]; then
-    if [ "\$per_page" -gt 50 ] && [ "\$(jq length "$work/run-jobs.json")" -gt 50 ]; then
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
-    fi
-    answer=\$(jq -c --argjson per "\$per_page" --argjson page "\$page" '
-      {total_count: length, jobs: .[(\$page - 1) * \$per:\$page * \$per]}' "$work/run-jobs.json")
-  else
-    answer=\$(cat "$work/page.json")
-  fi
-  answered+="\$answer"$'\n'
-  if [ "\$paginate" = false ] || [ \$((page * per_page)) -ge "\$(jq .total_count <<<"\$answer")" ]; then
-    break
-  fi
-  page=\$((page + 1))
-done
-if [ "\$slurp" = true ]; then jq -s . <<<"\$answered"; else printf '%s' "\$answered"; fi
+  answer=\$(jq -c --argjson per "\$per_page" --argjson page "\$page" '
+    {total_count: length, jobs: .[(\$page - 1) * \$per:\$page * \$per]}' "$work/run-jobs.json")
+else
+  answer=\$(cat "$work/page.json")
+fi
+printf '%s\n' "\$answer"
 GH
 chmod +x "$work/bin/gh"
 
@@ -355,8 +341,7 @@ ln -s "$(type -P bash)" "$work/bin/Runner.Worker"
 
 # page <id>|<name>|<conclusion>...: the one page the stand-in answers each page request with,
 # its `total_count` the number of jobs given. `run_attempt` is in each job because the jobs API
-# puts it there; nothing in the script reads it any more, which is what the entries this writes
-# are held against.
+# puts it there; nothing in the script reads it, and the entries this writes are held against that.
 page() {
   jq -n '{total_count: ($ARGS.positional | length),
     jobs: [$ARGS.positional[] | split("|")

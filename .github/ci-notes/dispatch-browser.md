@@ -123,7 +123,6 @@ The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](
 
 The slowest measured alone leg, chromium-alone in job 151060783510, took 492 s, 333 s of it its browser step.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
-The visual browser step also had a 120 s run; its bound now rests on the 298 s of its per-section runs.
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
 
 
@@ -1894,11 +1893,10 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
-and both downloads summed to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s, under the job's 15
-minutes, before the move to per-section baselines below.
+and both downloads summed, over the first six columns above, to 240 + 297 + 120 + 240 = 897 s,
+or 14 min 57 s.
 
-With the move to per-section baselines and per-section coverage, independence and granularity
-checks, the last three columns above (runs 47326311697, 47347375821 and 47363777699; jobs
+The last three columns above (runs 47326311697, 47347375821 and 47363777699; jobs
 145041995670, 145109031559 and 145167132029) measured the browser step at 286-298 s, so
 298 x 1.15 = 343 s -> 6 min (360 s). Those three columns also raised four unbudgeted rows of the
 table (`checkout` from 8 to 24 s, `the go cache restore` from 17 to 27 s, `bun install` from 7 to
@@ -2098,7 +2096,7 @@ step 0 s, the ci-ok report 0 s, Post setup-bun, Post checkout and Complete job 0
 The same gate over that run's report took 56 s in a two-CPU development pod, at 1.68 GB of peak
 memory.
 
-The merge step now carries a budget of its own: its 46 s x 1.15 = 53 s, at the rule's two-minute
+The merge step carries a budget of its own: its 46 s x 1.15 = 53 s, at the rule's two-minute
 floor. A listing that hangs is stopped by that budget, which names the step, before the listing's
 own bound (`packages/dispatch/e2e/__tests__/bounded-subprocess.ts#listing`).
 

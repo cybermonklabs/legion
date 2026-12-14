@@ -31,8 +31,6 @@ import type { ShotSection, UnshotPart } from "./visual-sections";
 export interface CoverageBox {
   readonly width: number;
   readonly height: number;
-  readonly x?: number;
-  readonly y?: number;
 }
 
 /** Minimal computed style shape satisfied by both `CSSStyleDeclaration` and plain test fixtures. */
@@ -74,32 +72,32 @@ export interface CoverageNode {
   readonly getAttribute: (name: string) => string | null;
 }
 
-export interface NamedNode {
+interface NamedNode {
   readonly id: string;
   readonly el: CoverageNode;
 }
 
-export interface PresentUnshotPart {
+interface PresentUnshotPart {
   readonly id: string;
   readonly owner: string;
   readonly reason: string;
   readonly count: number;
 }
 
-export type MarginAxis = "margin-bottom" | "margin-right";
+type MarginAxis = "margin-bottom" | "margin-right";
 
 export interface SectionSize {
   readonly width: number;
   readonly height: number;
 }
 
-export interface MarginMeasurement {
+interface MarginMeasurement {
   readonly before: Readonly<Record<string, SectionSize>>;
   readonly during: Readonly<Record<string, SectionSize>>;
   readonly after: Readonly<Record<string, SectionSize>>;
 }
 
-export interface ResizedNeighbour {
+interface ResizedNeighbour {
   readonly grown: string;
   readonly axis: MarginAxis;
   readonly neighbour: string;
@@ -367,7 +365,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
   };
 
   /** Names an element by its role and accessible name, else its `data-testid`, else its tag and
-   *  first words (rule (c)). */
+   *  first words. */
   const describeNode = (el: CoverageNode): string => {
     const name = accessibleNameOf(el);
     const role = roleOf(el, name !== "");
@@ -451,7 +449,6 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
         return;
       }
 
-      // Holds no covered element.
       if (isRenderedVisible(boxOf(node), style)) {
         if (subtreePaints(node)) {
           uncovered.push(describeNode(node));
@@ -640,6 +637,8 @@ export function checkSectionGranularity(
   return `${section.id} holds ${parts.length} parts without a \`whole\` reason: ${parts.join(", ")}`;
 }
 
+const tolerancePx = 0.5;
+
 /** Pure C2 independence check: probes each section with `margin-bottom` and `margin-right` via
  *  `measureAfterMargin`, which is handed the section's id, the axis and the section itself, and
  *  returns every neighbour whose box size changed during the probe or failed to return to its
@@ -650,8 +649,7 @@ export async function findResizedNeighbours<S extends Pick<ShotSection, "id">>(
     sectionId: string,
     axis: MarginAxis,
     section: S
-  ) => Promise<MarginMeasurement> | MarginMeasurement,
-  tolerancePx = 0.5
+  ) => Promise<MarginMeasurement> | MarginMeasurement
 ): Promise<ResizedNeighbour[]> {
   if (sections.length <= 1) return [];
   const axes: readonly MarginAxis[] = ["margin-bottom", "margin-right"];

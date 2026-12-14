@@ -21,18 +21,9 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
 - A row of `e2e/__tests__/` starts a subprocess it waits for through `runBounded` (`e2e/__tests__/bounded-subprocess.ts`).
   Rows and hooks that stay in `test:harness` inherit its 60 s guard and set no guard of their own.
   Their sequential waits total less than 55 s, with concurrent waits counted at their largest bound.
-  Driver rows still use `rowLimit(...)`.
+  Driver rows state their limit with `rowLimit(...)`.
 
-- `bun run test:harness` preloads the listings in `e2e/__tests__/harness-listings.ts` before each file's rows.
-  Bun's parallel workers give the preload that file's path; it warms only the listings whose readers name the file.
-  With no file in the package named in argv it warms the whole table; a file with no listing reader starts none.
-  Each preload runs at most two listings at once, each under its own bound.
-  A failed or over-bound listing rejects the preload with the listing's error and fails that file; other files still run.
-
-- Successful `playwright test --list` JSON is shared in `node_modules/.cache/dispatch-listings`.
-  The key covers the config path, arguments, extra reporters, child environment, Bun and Playwright versions, and the paths and contents of the suite, source and manifest inputs.
-  A waiter whose key owner fails to publish the entry fails instead of retrying the listing.
-  `DISPATCH_E2E_NO_LISTING_CACHE=1` skips warming and runs Playwright directly in the rows.
+- `docs/testing/a-dispatch-unit-test-runs-in-random-order.md` says how `bun run test:harness` preloads the Playwright listings and shares them in a cache.
 
 - A markdown shape is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.

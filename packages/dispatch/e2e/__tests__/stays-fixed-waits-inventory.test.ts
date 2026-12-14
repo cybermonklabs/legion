@@ -286,15 +286,7 @@ test("no web/src test or helper file waits a fixed time", () => {
 });
 
 test("no STAYS file of e2e/__tests__ waits a fixed time", () => {
-  assertNoFixedWaits(
-    "STAYS",
-    "e2e/__tests__/",
-    staysHarnessFiles(dispatchDir).filter(
-      (file) =>
-        file !== "e2e/__tests__/fixtures/fixed-waits.fixture.ts" &&
-        file !== "e2e/__tests__/fixed-waits.test.ts"
-    )
-  );
+  assertNoFixedWaits("STAYS", "e2e/__tests__/", staysHarnessFiles(dispatchDir));
 });
 
 test("a planted Bun.sleep, waitForTimeout, aliased timers/promises sleep, new Promise around setTimeout and zero-delay wait are each found", () => {

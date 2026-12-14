@@ -184,6 +184,31 @@ export function literalText(node: ts.Node): string | undefined {
     : undefined;
 }
 
+export function isLiteralText(
+  node: ts.Node
+): node is
+  | ts.StringLiteral
+  | ts.NoSubstitutionTemplateLiteral
+  | ts.TemplateHead
+  | ts.TemplateMiddle
+  | ts.TemplateTail {
+  return (
+    ts.isStringLiteral(node) ||
+    ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isTemplateHead(node) ||
+    ts.isTemplateMiddle(node) ||
+    ts.isTemplateTail(node)
+  );
+}
+
+export function isModuleSpecifier(node: ts.Node): boolean {
+  const parent = node.parent;
+  return (
+    (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) &&
+    parent.moduleSpecifier === node
+  );
+}
+
 /** An expression without the wrappers that leave its value as it is: parentheses, `as`,
  *  `satisfies`, `!`, `await` and a type assertion. */
 export function withoutWrappers(expression: ts.Expression): ts.Expression {
@@ -460,7 +485,6 @@ function isDescribeChain(chain: readonly string[]): boolean {
   );
 }
 
-/** Whether a node is an arrow function or a function expression. */
 export function isFunction(node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression {
   return ts.isArrowFunction(node) || ts.isFunctionExpression(node);
 }

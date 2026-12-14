@@ -69,12 +69,11 @@
  *
  * The census row waits on one child; a merge row's setup and merge bounds total 50 s.
  *
- * Driver and repeat rows still size their guards with `rowLimit`. Their bounds are at least
+ * Driver and repeat rows size their guards with `rowLimit`. Their bounds are at least
  * three times the largest reading of their kind:
  *
- * - `short` remains 60 s for driver rows until INFRA-7715 moves them out. The driver of
- *   `replace-blocks-guard.test.ts` and its psql and tail read at most 3.59 s (in the check at
- *   dc68da15 on 2026-11-15), 0.803 s and 0.19 s.
+ * - `short` is 60 s, for driver rows. The driver of `replace-blocks-guard.test.ts` and its psql
+ *   and tail read at most 3.59 s (in the check at dc68da15 on 2026-11-15), 0.803 s and 0.19 s.
  * - `edgeRun`, against 175.0 s: the slowest of 30 runs, one after another, of
  *   `e2e/acceptance/outside-edge-refusals.sh` against one stand-in edge of its tests, with their
  *   lists and probe bounds, on a dev box of 288 CPUs at a 1-minute load of 1,024 to 1,892 on

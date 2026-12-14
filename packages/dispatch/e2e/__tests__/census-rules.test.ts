@@ -407,10 +407,10 @@ const rows: readonly Row[] = [
     what: "the R-C7 form in an e2e spec and in a proof-editor test is an item in each",
     expected: ["a hit is drawn in its surface's class"],
   },
-  // R-C14 to R-C20 are the sites the rule missed that #7104's rewrite of the web tests' class
-  // checks found, each in a minimal case of its shape; R-C21 to R-C25 are comparisons that pin no
-  // class string, which stay none; R-C26 is a recorded markup that holds each class, which stays
-  // an item now that a function of the file reads by what it returns.
+  // R-C14 to R-C20 are class checks of other shapes found in the web tests, each in a minimal
+  // case of its shape; R-C21 to R-C25 are comparisons that pin no class string, which stay none;
+  // R-C26 is a recorded markup that holds each class, an item because the rule reads a function
+  // of the file by what it returns.
   {
     id: "R-C14",
     rule: classString,
@@ -1003,7 +1003,7 @@ const rows: readonly Row[] = [
     expected: ["packages/dispatch/e2e/__recordings__/reader.ts"],
   },
   // R-J14 to R-J18 hold the reader of a junit report: a file that names the report and takes
-  // values out of text. R-J14 is row I-1 of census.test.ts as it stood at 3366afe5.
+  // values out of text.
   {
     id: "R-J14",
     rule: junitReader,

@@ -29,7 +29,7 @@ import {
 } from "../visual-coverage";
 import { coveredIn, type ShotSection, unshotParts } from "../visual-sections";
 
-const DEFAULT_BOX: CoverageBox = { height: 100, width: 300, x: 0, y: 0 };
+const DEFAULT_BOX: CoverageBox = { height: 100, width: 300 };
 
 const DEFAULT_STYLE: CoverageStyle = {
   backgroundColor: "rgba(0, 0, 0, 0)",
@@ -84,8 +84,8 @@ function el(
 }
 
 /** Minimal plain-node Playwright `Page` adapter implementing only the locator methods used by
- *  `unshotParts` (`getByRole`, `getByText`, `Locator.or`, `Locator.count`) so C1-absent-error
- *  exercises the real inventory locator from `e2e/visual-sections.ts` with no DOM library. */
+ *  `unshotParts` (`getByRole`, `getByText`, `Locator.or`, `Locator.count`) so the absent-error
+ *  row exercises the real inventory locator from `e2e/visual-sections.ts` with no DOM library. */
 function plainNodePage(root: CoverageNode): Page {
   const allNodes = (node: CoverageNode): CoverageNode[] => {
     const out: CoverageNode[] = [node];
@@ -140,7 +140,6 @@ function plainNodePage(root: CoverageNode): Page {
 }
 
 describe("visual review coverage, independence and granularity helpers", () => {
-  // C1-aria-hidden
   test("reports an unlisted visibly painted aria-hidden section", () => {
     const icon = el("svg");
     const hiddenFromAt = el(
@@ -158,7 +157,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(uncovered).toEqual(['region "Decorative chart"']);
   });
 
-  // C1-sr-only
   test("ignores a visually clipped sr-only span", () => {
     const srOnly = el("span", { class: "sr-only" }, ["Skip to content"]);
     const body = el("body", {}, [srOnly]);
@@ -176,7 +174,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(findUncovered(body, new Set(), boxOf, styleOf)).toEqual([]);
   });
 
-  // C1-frame
   test("treats an ancestor of covered sections as frame without hiding an unlisted sibling", () => {
     const coveredSection = el("section", { "aria-label": "Projects" }, ["Projects"]);
     const unlistedSibling = el("section", { "aria-label": "Stray panel" }, ["Stray"]);
@@ -206,7 +203,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(uncovered).not.toContain('[data-testid="app-shell"]');
   });
 
-  // C1-main-sibling
   test("reports a painted sibling beside a route-owned root", () => {
     const routeRoot = el("section", { "aria-label": "Inbox" }, ["Inbox body"]);
     const straySibling = el("section", { "aria-label": "Unlisted banner" }, ["Banner"]);
@@ -233,7 +229,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     ]);
   });
 
-  // C1-absent-error
   test("fails when an unshot part's error form draws inside a covered root", async () => {
     const errorLine = el("p", {}, ["Couldn't load credential requests."]);
     const inboxRoot = el("section", { "aria-label": "Inbox" }, [errorLine]);
@@ -256,7 +251,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(present.map((part) => part.id)).toEqual(["credential-requests"]);
   });
 
-  // C1-contents-wrapper
   test("reports a painted fixed child of a boxless wrapper", () => {
     const reviewPanel = el("aside", { "aria-label": "Review panel" }, ["Review notes"]);
     const contentsWrapper = el("div", {}, [reviewPanel]);
@@ -273,7 +267,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(uncovered).toEqual(['complementary "Review panel"']);
   });
 
-  // C3-two-parts
   test("reports a section that holds two parts", () => {
     const nav = el("nav", { "aria-label": "Open decisions" }, ["1 open"]);
     const article = el("article", { "aria-label": "Document" }, ["Body"]);
@@ -289,7 +282,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(failure).toContain('article "Document"');
   });
 
-  // C3-nested
   test("counts a part inside a part once", () => {
     const list = el("ul", {}, [el("li", {}, ["Row"])]);
     const inner = el("section", { "aria-label": "Inner" }, [list]);
@@ -299,7 +291,7 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(parts).toEqual(['region "Inner"']);
     expect(checkSectionGranularity({ id: "single" }, parts)).toBeNull();
   });
-  // C3-list
+
   test("counts a list of records as one part", () => {
     const listOfArticles = el("section", { "aria-label": "Records" }, [
       el("ul", { "aria-label": "Items" }, [
@@ -326,7 +318,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(checkSectionGranularity({ id: "projects" }, tableParts)).toBeNull();
   });
 
-  // C3-wrapped
   test("reports two parts under one wrapper", () => {
     const nav = el("nav", { "aria-label": "Open decisions" }, ["1 open"]);
     const article = el("article", { "aria-label": "Document" }, ["Body"]);
@@ -343,7 +334,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(failure).toContain('article "Document"');
   });
 
-  // C3-hidden
   test("ignores a part that is not visible", () => {
     const nav = el("nav", { "aria-label": "Open decisions" }, ["1 open"]);
     const hiddenArticle = el("article", { "aria-label": "Document", hidden: "" }, ["Body"]);
@@ -354,7 +344,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(checkSectionGranularity({ id: "one-visible" }, parts)).toBeNull();
   });
 
-  // C3-whole
   test("accepts a section with its reason", () => {
     const nav = el("nav", { "aria-label": "Open decisions" }, ["1 open"]);
     const article = el("article", { "aria-label": "Document" }, ["Body"]);
@@ -370,13 +359,11 @@ describe("visual review coverage, independence and granularity helpers", () => {
     ).toBeNull();
   });
 
-  // C1-order
   test("names a section listed out of the page's order", () => {
     expect(outOfOrder(["a", "b", "c"], [0, 200, 100])).toEqual(["c"]);
     expect(outOfOrder(["a", "b", "c"], [0, 100, 200])).toEqual([]);
   });
 
-  // C1-dark-only
   test("reports a part drawn only in the dark scheme", () => {
     const covered = el("section", { "aria-label": "Main" }, ["Main"]);
     const darkOnly = el("section", { "aria-label": "Dark notice" }, ["Dark mode detail"]);
@@ -399,7 +386,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     ]);
   });
 
-  // C3-dark-only
   test("reports a second part drawn only in the dark scheme inside a listed section", () => {
     const nav = el("nav", { "aria-label": "Open decisions" }, ["1 open"]);
     const darkArticle = el("article", { "aria-label": "Dark preview" }, ["Dark only"]);
@@ -430,7 +416,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(failure).toContain('article "Dark preview"');
   });
 
-  // C2-dark-only
   test("fails when resizing a dark-only section changes a neighbour's box in dark", async () => {
     const sections: readonly ShotSection[] = [
       {
@@ -491,7 +476,6 @@ describe("visual review coverage, independence and granularity helpers", () => {
     ]);
   });
 
-  // C1-not-found-sibling
   test("reports an unlisted sibling added beside the not-found message", () => {
     const rail = el("aside", { "aria-label": "Navigation" }, ["Inbox"]);
     const notFoundSection = el("section", {}, [el("h1", {}, ["Page not found"])]);

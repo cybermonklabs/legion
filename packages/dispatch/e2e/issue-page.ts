@@ -100,7 +100,7 @@ export async function gotoIssue(page: Page, path: string, wait: PageWait = {}): 
 /** How long a wait of `gotoIssue` or `issueRead` lasts: the project's `expect` timeout where it
  *  names none. A row whose page boots slower than that, on a renderer it slowed itself, names its
  *  own. */
-export interface PageWait {
+interface PageWait {
   readonly timeout?: number;
 }
 

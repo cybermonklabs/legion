@@ -187,7 +187,7 @@ const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 const pidPublicationGraceMs = 2000;
 const runSlots = 2;
 
-export type CacheStatus = "made" | "hit" | "waited" | "bypassed";
+type CacheStatus = "made" | "hit" | "waited" | "bypassed";
 export type CacheLog = (state: CacheStatus, elapsedMs: number) => void;
 
 type CacheOptions = ListingInputs & {

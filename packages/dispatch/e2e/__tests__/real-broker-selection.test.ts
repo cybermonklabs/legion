@@ -374,7 +374,6 @@ describe("which processes start the pair", () => {
     startsBoth
   );
 
-  // Each environment is one reading of its own, all at once.
   const environmentsWithoutThePair: Record<string, string>[] = [
     { DISPATCH_E2E_AGENT_SECRETS_URL: "" },
     { DISPATCH_E2E_AGENT_SECRETS_URL: "http://127.0.0.1:9/" },
@@ -414,7 +413,6 @@ describe("which processes start the pair", () => {
     expect(await pairIn(harnessUpArgv)).toEqual({ handed: null, started: thePair });
   });
 
-  // A runner over each inherited answer, both at once.
   const overInherited = [
     { argv: playwrightArgv("e2e/broker-approval.e2e.ts"), inherited: "0" },
     { argv: playwrightArgv(unrelatedSpec), inherited: "1" },

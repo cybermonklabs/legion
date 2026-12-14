@@ -310,7 +310,7 @@ for (const row of rows) {
 }
 
 /** A git work tree holding `files`, untracked, read as the census reads the working tree. */
-function censusTree(files: readonly CensusFile[]): { root: string; handed: CensusFile[] } {
+function censusTree(files: readonly CensusFile[]): CensusFile[] {
   const scratch = makeDirectory("tree");
   const root = join(scratch, "work");
   mkdirSync(root, { recursive: true });
@@ -318,8 +318,7 @@ function censusTree(files: readonly CensusFile[]): { root: string; handed: Censu
   const init = Bun.spawnSync([gitBin, "init", "-q", root], { env, stdout: "pipe", stderr: "pipe" });
   expect(init.exitCode).toBe(0);
   writeFiles(root, Object.fromEntries(files.map((file) => [file.path, file.text])));
-  const handed = filesForRule(readWorkingTreePopulations(root, new Set(rule.reads)), rule.reads);
-  return { root, handed };
+  return filesForRule(readWorkingTreePopulations(root, new Set(rule.reads)), rule.reads);
 }
 
 test("W-22: a wait in product code is never handed to Biome, though the plugin would see it", () => {
@@ -327,7 +326,7 @@ test("W-22: a wait in product code is never handed to Biome, though the plugin w
   const [webTest] = casesOf("W-11");
   if (product === undefined || webTest === undefined) throw new Error("W-22 needs its cases");
   expect(diagnosticsOf([product])).toEqual([{ file: product.path, start: 2, end: 2 }]);
-  const { handed } = censusTree([product, webTest]);
+  const handed = censusTree([product, webTest]);
   expect(handed.map((file) => file.path)).toEqual([webTest.path]);
 });
 
@@ -348,10 +347,10 @@ test("W-25: no stylesheet or JSON file reaches Biome, and a malformed code file 
   const malformed = planted.find((input) => input.path.endsWith("/malformed.ts"));
   const webTest = planted.find((input) => input.path.endsWith("/clean.test.ts"));
   if (malformed === undefined || webTest === undefined) throw new Error("W-25 needs its cases");
-  const clean = censusTree(planted.filter((input) => input !== malformed)).handed;
+  const clean = censusTree(planted.filter((input) => input !== malformed));
   expect(clean.map((file) => file.path)).toEqual([webTest.path]);
   expect(await rule.find(clean)).toEqual([]);
-  const { handed } = censusTree(planted);
+  const handed = censusTree(planted);
   expect(handed.map((file) => file.path).sort()).toEqual([malformed.path, webTest.path].sort());
   expect(() => rule.find(handed)).toThrow(
     `fixed-waits: Biome reported parse at ${malformed.path}:1:`
@@ -361,6 +360,6 @@ test("W-25: no stylesheet or JSON file reaches Biome, and a malformed code file 
 test("W-29: a wait under e2e/__recordings__ is handed to Biome, and is one", () => {
   const [recorded] = casesOf("W-29");
   if (recorded === undefined) throw new Error("W-29 needs its case");
-  expect(censusTree([recorded]).handed.map((file) => file.path)).toEqual([recorded.path]);
+  expect(censusTree([recorded]).map((file) => file.path)).toEqual([recorded.path]);
   expect(diagnosticsOf([recorded])).toEqual([{ file: recorded.path, start: 2, end: 2 }]);
 });

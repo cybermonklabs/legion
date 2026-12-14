@@ -6,12 +6,9 @@
  * comments that end above a line are read as one reason (`reasonEndingAbove`, and
  * `reasonAboveCall` for a call), the half of a refusal that says a reason is too short
  * (`shortReason`), and which files of the `e2e` directory are the suite (`suiteFiles`).
- * `e2e/row-limits.ts` reads the reason above a wall-clock limit of `e2e/__tests__` by it, and
- * `e2e/zero-wait-probes.ts` the reason above a probe whose answer decides a path. Their tests,
- * `e2e/__tests__/row-limits.test.ts` and `e2e/__tests__/zero-wait-probes.test.ts`, import it too,
- * so a test holds a scan to the same constant the scan reads; and
- * `e2e/__tests__/fixtures/row-limits.fixture.ts` imports `minimumReasonWords` only as a name a
- * planted limit is stated by. Two rules of the test census import it as well:
+ * `e2e/zero-wait-probes.ts` reads the reason above a probe whose answer decides a path by it,
+ * and its test, `e2e/__tests__/zero-wait-probes.test.ts`, imports it too, so the test holds the
+ * scan to the same constant the scan reads. Two rules of the test census import it as well:
  * `e2e/tools/census/rules/head-comment-job.ts` counts the words of a module's `Job:` line by it,
  * and `e2e/tools/census/rules/source-text-read.ts` reads the declaration above a read of source
  * by `reasonEndingAbove` and counts its words the same way. One module holds the measure, so the

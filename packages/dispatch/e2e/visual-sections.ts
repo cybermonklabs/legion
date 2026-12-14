@@ -1,6 +1,6 @@
 /** The section inventory for the visual review (`e2e/visual.e2e.ts`): every shot route's sections
  *  in top-to-bottom order with the feature that owns each baseline, the parts the review seed does
- *  not draw (`unshotParts`), the two kept full-page shell layouts (`fullPageLayouts`), the shell
+ *  not draw (`unshotParts`), the two full-page shell layouts (`fullPageLayouts`), the shell
  *  and layout-frame exclusions (`shellParts`, `frameParts`), and the path and reporting helpers
  *  shared by the browser rows and `e2e/__tests__/visual-sections.test.ts`.
  *
@@ -871,7 +871,7 @@ export const unshotParts: Readonly<Record<string, readonly UnshotPart[]>> = {
   ],
 };
 
-/** The two kept full-page layouts, each belonging to `shell` alone. No other baseline is a full page. */
+/** The two full-page layouts, each belonging to `shell` alone. No other baseline is a full page. */
 export const fullPageLayouts: readonly FullPageLayout[] = [
   {
     project: "visual",
@@ -891,8 +891,7 @@ export function shellParts(page: Page): readonly Locator[] {
   return [
     page.getByRole("complementary", { exact: true, name: "Navigation" }),
     page.getByRole("banner"),
-    // The three floats rendered inside the status corner (app.tsx:1057-1083); the corner wrapper
-    // itself paints nothing of its own.
+    // The status corner's wrapper paints nothing of its own, so only its three floats are listed.
     testId(page, "pending-writes"),
     testId(page, "drafts-not-kept"),
     testId(page, "connection-pill"),
@@ -1002,14 +1001,6 @@ export function expectedShotsOf(
     }
   }
   return shots;
-}
-
-/** Every baseline comparison the real inventory requires, as `"<project> <route> <id> <scheme>"`
- *  lines matching the `jq` read over `visual-shots.json` artifacts. */
-export function expectedShots(): readonly string[] {
-  return expectedShotsOf(shotSections, fullPageLayouts).map(
-    (shot) => `${shot.project} ${shot.route} ${shot.id} ${shot.scheme}`
-  );
 }
 
 /** Records the shots and coverage checks a visual row ran into `testInfo.outputPath("visual-shots.json")`. */

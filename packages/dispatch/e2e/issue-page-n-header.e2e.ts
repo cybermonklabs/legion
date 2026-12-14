@@ -211,7 +211,7 @@ const THROTTLE = 4;
 // measure's wall-clock duration. Chromium's throttler slows the thread by having it busy-wait in a
 // signal handler (`thread_cpu_throttler.cc`), so the thread's CPU time is already the time of a CPU
 // four times slower: 4,000,000 square roots took 32 ms of it at rate 4 against about 10 ms at
-// rate 1 (builds Jobs e2e-rows-qczg8 and -66zfx, INFRA-7716). What it leaves out is the time the
+// rate 1 (builds Jobs e2e-rows-qczg8 and -66zfx). What it leaves out is the time the
 // system takes the thread off the CPU, which a wall-clock duration holds: on a busy machine a
 // measure of a few tenths of a millisecond of work took 25 to 45 ms of wall time now and then,
 // with no layout, style or collection inside it (e2e-rows-gsdfs, -zjl6x and -h9tkm). The wall-clock
@@ -220,8 +220,9 @@ const THROTTLE = 4;
 // than the count of those measures, or a thread clock that steps in more than 1 ms (a gVisor
 // sandbox's ticks every 10 ms, and a span of a fraction of a millisecond reads 0 or 10 ms there):
 // CI's runners (GitHub's `ubuntu-24.04`) have the fine clock. Slowing only adds time, so a sum of
-// at most 50 ms still proves R21 at full speed. At full speed on `main`'s page, the merge-base's
-// reading takes 32 to 74 ms, so it does not fail the row every time.
+// at most 50 ms still proves the header fits its labels within 50 ms at full speed. At full
+// speed on `main`'s page, the merge-base's reading takes 32 to 74 ms, so it does not fail the row
+// every time.
 // SLOW(>=2s): the copy of INFRA-3149 written - 69 documents of 45,738 blocks, 39 files and 113
 // comments - and the block index's drain waited for, then one cold load with the CPU slowed
 // four times.

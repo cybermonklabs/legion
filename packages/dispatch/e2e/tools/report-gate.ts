@@ -53,8 +53,8 @@ interface Project {
 
 export interface Report {
   suites: ReportSuite[];
-  config?: { projects?: Project[]; metadata?: unknown };
-  stats?: { unexpected: number; flaky: number };
+  config?: { projects?: Project[] };
+  stats?: { unexpected: number };
 }
 
 interface ReportSuite {
@@ -109,7 +109,7 @@ interface ListedTest {
   projectTimeout: number | undefined;
 }
 
-export interface ResolvedRow extends Observation {
+interface ResolvedRow extends Observation {
   file: ts.SourceFile;
   call: ts.CallExpression;
   listed: ListedTest;
@@ -119,7 +119,7 @@ interface UnresolvedRow extends Observation {
   reason: string;
 }
 
-export interface PassingRow {
+interface PassingRow {
   maxMs: number;
   observations: Observation[];
 }
@@ -143,7 +143,7 @@ interface Violation {
   key: string;
   projects: readonly string[];
   ms?: number;
-  timeout?: number | string;
+  timeout?: number;
   detail?: string;
 }
 
@@ -324,10 +324,8 @@ async function recordDirectory(dir: string, limit: number | undefined): Promise<
   return { runs, rows };
 }
 
-const stockEnvironment = [{}];
-const jobEnvironments: Record<JobTag, Record<string, string>[]> = {
-  "no tag": stockEnvironment,
-  "job-visual": stockEnvironment,
+const jobEnvironments: Record<Exclude<JobTag, "job-visual">, Record<string, string>[]> = {
+  "no tag": [{}],
   "job-embedder": [{ DISPATCH_E2E_EMBEDDER: "fake" }],
   "job-multiprocess": [
     // The job's two-builds run names a B dist, which selects the two-builds spec. A listing serves
@@ -361,10 +359,10 @@ async function listingsInOrder<T>(pending: Promise<T>[]): Promise<T[]> {
 /** The wildcard includes projects Playwright excludes from its default run. */
 async function listSource(
   source: string,
-  tag: JobTag,
-  files?: ReadonlySet<string>,
-  probe = false,
-  bound: BoundName = "listing"
+  tag: Exclude<JobTag, "job-visual">,
+  files: ReadonlySet<string> | undefined,
+  probe: boolean,
+  bound: BoundName
 ): Promise<JobListing> {
   // Playwright treats a positional file argument as a regular expression on the absolute path.
   const filter = files
@@ -443,7 +441,7 @@ async function resolveRows(
   bound: BoundName
 ): Promise<Resolution> {
   source = resolve(source);
-  const filesByTag = new Map<JobTag, Set<string>>();
+  const filesByTag = new Map<Exclude<JobTag, "job-visual">, Set<string>>();
   for (const [key, row] of rows) {
     const path = join(source, (JSON.parse(key) as string[])[0]);
     for (const observation of row.observations) {
@@ -1215,12 +1213,12 @@ function importedBinding(declaration: ts.Declaration) {
   return { module: clause.moduleSpecifier.text, name };
 }
 
-function listingTag(tag: JobTag): JobTag {
+function listingTag(tag: JobTag): Exclude<JobTag, "job-visual"> {
   return tag === "job-visual" ? "no tag" : tag;
 }
 
 function passingReportTimeout(row: ResolvedRow, ownTree: boolean): number | undefined {
-  if (ownTree && row.lastPassed && typeof row.reportTimeout === "number") return row.reportTimeout;
+  if (ownTree && row.lastPassed) return row.reportTimeout;
 }
 
 function reportSetsTimeout(row: ResolvedRow, timeout: number | undefined): boolean {

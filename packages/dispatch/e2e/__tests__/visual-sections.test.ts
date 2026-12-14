@@ -72,7 +72,6 @@ function walkPngs(directory: string): string[] {
 }
 
 describe("the visual review's section inventory", () => {
-  // V1
   test("gives every shot route its sections in each project that shoots it", () => {
     requireNonEmpty(shotRoutes.length, "shotRoutes");
     requireNonEmpty(phoneShotRoutes.length, "phoneShotRoutes");
@@ -124,7 +123,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "shotSections does not match shotRoutes and phoneShotRoutes");
   });
 
-  // V2
   test("names a directory of web/src/features as the owner of each section and each unshot part", () => {
     const featureDirs = new Set(
       readdirSync(featuresRoot, { withFileTypes: true })
@@ -166,7 +164,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "section or unshot-part owners do not match web/src/features directories");
   });
 
-  // V3
   test("gives each section of a route its own id, and each baseline its own path", () => {
     const sectionEntries = Object.entries(shotSections).flatMap(([route, sections]) =>
       sections.map((section) => ({ route, section }))
@@ -204,7 +201,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "duplicate section ids or colliding baseline paths");
   });
 
-  // V4
   test("commits a baseline for each section and layout in each scheme of each project that shoots it", () => {
     const expected = expectedShotsOf(shotSections, fullPageLayouts);
     requireNonEmpty(expected.length, "expected shots");
@@ -217,7 +213,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(missing, `${missing.length} of ${expected.length} expected baselines are missing`);
   });
 
-  // V5
   test("holds no baseline that the list does not name", () => {
     const expected = expectedShotsOf(shotSections, fullPageLayouts);
     requireNonEmpty(expected.length, "expected shots");
@@ -235,7 +230,9 @@ describe("the visual review's section inventory", () => {
         for (const png of walkPngs(projectDir)) {
           const rel = relative(featuresRoot, png).replaceAll("\\", "/");
           if (!expectedPaths.has(rel)) {
-            problems.push(`web/src/features/${rel}: not named by expectedShots()`);
+            problems.push(
+              `web/src/features/${rel}: not named by expectedShotsOf(shotSections, fullPageLayouts)`
+            );
           }
         }
       }
@@ -252,7 +249,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "orphan or legacy screenshot baselines found on disk");
   });
 
-  // V6
   test("keeps the two shell layouts and no other full-page shot", () => {
     requireNonEmpty(fullPageLayouts.length, "fullPageLayouts");
 
@@ -286,7 +282,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "fullPageLayouts must contain exactly the two not-found shell layouts");
   });
 
-  // V7
   test("gives every issue route its own issue-header baseline", () => {
     const issueDesktopRoutes = shotRoutes.filter((route) => route.name.startsWith("issue-"));
     const issuePhoneRoutes = phoneShotRoutes.filter((route) => route.name.startsWith("issue-"));
@@ -346,7 +341,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "issue-header baselines or route-owned PNG names are invalid");
   });
 
-  // V8
   test("gives each unshot part a reason and a locator", () => {
     const entries = Object.entries(unshotParts);
     requireNonEmpty(entries.length, "routes in unshotParts");
@@ -383,7 +377,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "unshotParts entries are invalid");
   });
 
-  // V9
   test("names a listed section for each `shot` entry of the classification", () => {
     const shotEntries = Object.entries(SHARED_CONTROL_HOLDERS).filter(
       (entry): entry is [string, Extract<(typeof entry)[1], { kind: "shot" }>] =>
@@ -411,7 +404,7 @@ describe("the visual review's section inventory", () => {
 
     failIfAny(problems, "shot entries in shared-control-holders.ts name unlisted sections");
   });
-  // V10
+
   test("keeps each scan-only page unshot with its reason", () => {
     requireNonEmpty(reviewRoutes.length, "reviewRoutes");
 
@@ -449,7 +442,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "scan-only routes in e2e/review-routes.ts failed notShot invariants");
   });
 
-  // V11
   test("lists the Delivery and Pipeline headers as sections with their baselines", () => {
     const routes = ["delivery", "pipeline"] as const;
 
@@ -479,7 +471,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "the Delivery and Pipeline headers are not sections with baselines");
   });
 
-  // V12
   test("lists the Project documents create control, upload area and document list as three sections with their baselines", () => {
     const sections = shotSections["project-documents"] ?? [];
     requireNonEmpty(sections.length, "project-documents sections");
@@ -510,7 +501,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "project-documents must list header, create, upload and list only");
   });
 
-  // V13
   test("splits the parts that change apart on issue-spec and Delivery", () => {
     const issueSpecSections = shotSections["issue-spec"] ?? [];
     const deliverySections = shotSections.delivery ?? [];
@@ -546,7 +536,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "issue-spec and delivery must split independent sections");
   });
 
-  // V14
   test("gives each `whole` section a reason", () => {
     const requiredWhole: readonly {
       readonly route: string;
@@ -588,7 +577,6 @@ describe("the visual review's section inventory", () => {
     failIfAny(problems, "whole section reasons are missing or blank");
   });
 
-  // V15
   test("shoots a dark-only section in the dark scheme alone", () => {
     const fixtureSections: Readonly<Record<string, readonly ShotSection[]>> = {
       "dark-only-fixture": [

@@ -26,7 +26,7 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
 /** `cwd` lists a config of another tree; the cache digests this tree's inputs, so such a caller
  *  also passes `cache: false`. */
-export type ListingOptions = { name?: string; log?: CacheLog; cache?: false; cwd?: string };
+type ListingOptions = { name?: string; log?: CacheLog; cache?: false; cwd?: string };
 
 /** What `playwright test --list` reports for the config at `configPath`, relative to `cwd`
  *  (packages/dispatch by default), run under `environment` and nothing else of the shell's,
@@ -48,10 +48,10 @@ export async function listing(
   from: string,
   configPath: string,
   environment: Record<string, string | undefined>,
-  extra: readonly string[] = [],
-  reporters: readonly string[] = [],
-  bound: BoundName = "listing",
-  options: ListingOptions = {}
+  extra: readonly string[],
+  reporters: readonly string[],
+  bound: BoundName,
+  options: ListingOptions
 ): Promise<Listing> {
   const cwd = options.cwd ?? dispatchPackage;
   // The cache keys the same environment the child receives. A listing runs no globalSetup,
