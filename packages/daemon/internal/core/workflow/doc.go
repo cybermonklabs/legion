@@ -303,6 +303,10 @@
 // naming every failed input, and nothing returns. A task that implements its own work returns as
 // any other.
 //
+// The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
+// (enter, the return's stop), each naming the episode of an owe effect the core emitted before and
+// still holds in Owed.
+//
 // # Words
 //
 // Each refusal's and notice's words are composed in words.go from the values the rule read. Where the
