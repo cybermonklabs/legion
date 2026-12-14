@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,210 @@
+@@ -21,83 +21,211 @@
   * any app-shell singleton.
   */
  
@@ -152,6 +152,7 @@
 +import { caretAfterTypingPlugin } from "./caret-after-typing";
 +import { caretBeforeEnterPlugin } from "./caret-before-enter";
 +import { caretOnFocusPlugin } from "./caret-on-focus";
++import { caretThroughRedrawsPlugin } from "./caret-through-redraws";
 +import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 +import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
 +import { clipboardPastePlugin } from "./clipboard-paste";
@@ -273,7 +274,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +232,79 @@ export type {
+@@ -105,22 +233,79 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -357,7 +358,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +321,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +322,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -388,7 +389,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +353,109 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +354,109 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -503,7 +504,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +464,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +465,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -615,7 +616,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +575,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +576,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -629,7 +630,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +606,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +607,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -646,7 +647,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +620,287 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +621,287 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -953,7 +954,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +910,105 @@ export async function createProofEditor(
+@@ -304,49 +911,107 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1004,6 +1005,8 @@
 +    .use(caretBeforeEnterPlugin)
 +    // A click that focuses the editor keeps its caret through ProseMirror's focus timer
 +    .use(caretOnFocusPlugin)
++    // A redraw that writes the editor's selection over a caret the browser has not reported puts it back
++    .use(caretThroughRedrawsPlugin)
 +    // The composer's own record-mark writes are never undo steps
 +    .use(recordMarkHistoryPlugin)
 +    .use(editorHighlightsPlugin)
@@ -1080,7 +1083,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1016,223 @@ export async function createProofEditor(
+@@ -354,91 +1019,223 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1355,7 +1358,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1242,147 @@ export async function createProofEditor(
+@@ -448,16 +1245,147 @@ export async function createProofEditor(
        }
        return null;
      },

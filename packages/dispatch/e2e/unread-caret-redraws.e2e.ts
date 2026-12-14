@@ -353,3 +353,60 @@ for (const path of paths) {
     });
   }
 }
+
+// A comment's mark glows for 2 seconds after it is made, and each repaint of the marks works the
+// glow out afresh (`indexed-mark-decorations.ts`), so the first repaint after those 2 seconds
+// redraws the mark, whatever the update was for. The row lets that redraw land after a click into
+// a decision and before the browser reports the click's caret. ProseMirror also reads an unread
+// caret when its DOM observer sees any change in the editor, so the repaint follows the click at
+// once, with the glow's 2 seconds already over. The editor holds the focus before the click, so
+// the click goes through none of the editor's focus handling.
+// SLOW(>=2s): waits out a mark's 2-second glow before the click.
+test("a click into a decision enters it when a mark's glow ends before the browser reports the click", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [
+      "Intro words",
+      ':::ask{#first urgency="med" multiple="false" state="open"}\nFirst question?\n\n- Yes\n- No\n:::',
+      "Below the decision",
+    ].join("\n\n"),
+    title: "A click before a mark's glow ends",
+  });
+  await openSpec(page, issue.key, "Below the decision");
+  const editor = documentEditor(page);
+  const decision = editor.locator('[data-dispatch-ask-block="first"]');
+  await expect(decision.locator("[data-ask-card]"), "the decision's answer card").toBeVisible();
+  await placeCaret(page, "after", "Below the decision");
+  await page.mouse.move(0, 0);
+
+  const comment = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "Intro words" },
+    body: "A fresh comment.",
+  });
+  if (comment.anchor === null) throw new Error("the comment has no document mark");
+  const glow = editor.locator(`[data-mark-id="${comment.anchor.mark_id}"]`);
+  await expect(glow, "the fresh comment's mark glows").toHaveClass(/proof-mark-new/);
+  const glowingSince = await page.evaluate(() => Date.now());
+
+  // The glow lasts 2 seconds from the mark's own time, which is no later than when the row first
+  // saw it glow, so past that the next repaint drops it.
+  await page.waitForFunction((since) => Date.now() >= since + 2_000, glowingSince);
+  await expect(glow, "nothing repainted the mark in its 2 seconds").toHaveClass(/proof-mark-new/);
+
+  await holdSelectionReads(page);
+  await decision.getByText("First question?").click();
+  // The pointer moves on over another block, and the outline controls follow it in a transaction
+  // that sets no selection. Its repaint drops the glow before the browser reports the click.
+  await editor.getByText("Below the decision").hover();
+  await expect(glow, "the repaint dropped the glow before selectionchange").not.toHaveClass(
+    /proof-mark-new/
+  );
+  await endSelectionHold(page);
+  await expect(decision, "the click put the caret in the decision").toHaveAttribute(
+    "data-dispatch-ask-editing",
+    "true"
+  );
+});

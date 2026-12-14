@@ -181,6 +181,15 @@ So for keyboard focus without a recent pointer act, ProseMirror still writes the
 `tests/progressive-build-host.test.ts`'s `a focus of the built editor over a caret the browser has not reported` holds these cases, and its click row fails without the module.
 In a browser, `packages/dispatch/e2e/markdown-table-width.e2e.ts`'s `a document table edits the clicked cells and saves their words` types into each cell right after its click.
 
+`src/caret-through-redraws.ts` is legion's own module, not a patch.
+A transaction that sets no selection and lands between a click's caret and the browser's report of it makes prosemirror-view write the editor's older selection over the caret when the update redraws any part of the document, as a decoration that changes does (`updateStateInner` calls `selectionToDOM` once the mouse button is up).
+Before such a transaction is drawn, the module reads the page's selection where `canReadTheCaret` and `pageSelectionProseMirrorWouldTake` allow it, and carries it through the transaction's changes.
+Once the view has drawn the transaction, where the page no longer shows that caret, it sets the caret as the editor's selection, in a microtask.
+An update that redraws nothing writes no selection, so the module leaves the page's caret unread there, for the keys `packages/dispatch/e2e/unread-caret-keys.e2e.ts` and `packages/dispatch/e2e/unread-caret-remote.e2e.ts` press at it.
+It reads nothing while the editable takes the focus, so `EditorView.focus()` keeps the selection its caller wrote.
+`tests/progressive-build-host.test.ts`'s `keeps the caret a click put in through a redraw of the editor's decorations before the browser reports it` fails without the module.
+In a browser, `packages/dispatch/e2e/unread-caret-redraws.e2e.ts`'s `a click into a decision enters it when a mark's glow ends before the browser reports the click` holds the browser's report across that redraw.
+
 ## The prosemirror-view internals the folds read
 
 `src/outliner-folds.ts`'s `FoldDecorations` extends prosemirror-view's `@internal` constructor, `new DecorationSet(local, children)`, and gives it as `children` the nested set's `@internal` `children` field, which `treeOf` reads.

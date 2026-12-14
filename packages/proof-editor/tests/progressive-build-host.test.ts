@@ -6,7 +6,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
@@ -1642,6 +1642,75 @@ describe("a focus of the built editor over a caret the browser has not reported"
       } finally {
         throwFromSelection = false;
         warn.mockRestore();
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps the caret a click put in through a redraw of the editor's decorations before the browser reports it", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let highlighted = false;
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update, (built) =>
+        built.setProps({
+          plugins: [
+            ...(built.props.plugins ?? []),
+            new Plugin({
+              props: {
+                decorations: (state) =>
+                  highlighted
+                    ? DecorationSet.create(state.doc, [
+                        Decoration.node(0, state.doc.child(0).nodeSize, { class: "highlighted" }),
+                      ])
+                    : null,
+              },
+            }),
+          ],
+        })
+      );
+      const clicked = (text.textContent ?? "").length;
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The reader presses at the end of the first block's words. The browser focuses the
+          // editable and only then puts the caret where the reader pressed, so the read after the
+          // focus finds no caret to take, and the browser reports the caret later.
+          text.parentNode?.dispatchEvent(
+            new window.MouseEvent("mousedown", {
+              bubbles: true,
+              cancelable: true,
+              clientX: 40,
+              clientY: 30,
+            }) as unknown as Event
+          );
+          view.dom.focus();
+          await turn();
+          text.ownerDocument.getSelection()?.collapse(text, clicked);
+          text.parentNode?.dispatchEvent(
+            new window.MouseEvent("mouseup", {
+              bubbles: true,
+              cancelable: true,
+              clientX: 40,
+              clientY: 30,
+            }) as unknown as Event
+          );
+          // The host highlights a block before that report, in a transaction that sets no
+          // selection, and ProseMirror redraws the block.
+          highlighted = true;
+          view.dispatch(view.state.tr);
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          thePagesCaret(view),
+          "the redraw put the page's caret back where the editor's was"
+        ).toBe(1 + clicked);
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not where the reader clicked"
+        ).toBe(1 + clicked);
+      } finally {
         await handle.destroy();
       }
     });

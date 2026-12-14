@@ -108,6 +108,7 @@ import {
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
+import { caretThroughRedrawsPlugin } from "./caret-through-redraws";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
 import { clipboardPastePlugin } from "./clipboard-paste";
@@ -949,6 +950,8 @@ async function theConstruction(
     .use(caretBeforeEnterPlugin)
     // A click that focuses the editor keeps its caret through ProseMirror's focus timer
     .use(caretOnFocusPlugin)
+    // A redraw that writes the editor's selection over a caret the browser has not reported puts it back
+    .use(caretThroughRedrawsPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
