@@ -5,8 +5,9 @@
 -- shim_record is what the delivery's last write knew of that record (supervise's
 -- Delivery.ShimRecord): the generation of the process whose shim holds it, the news it carries
 -- where that is known, and whether the shim holds it for certain. A daemon built from the row
--- credits exactly that news, or none where it may differ. Null is no record known, which every
--- earlier row is: no earlier row has a prompt of a kept id behind it.
+-- credits exactly that news, or none where it may differ. Null is a row whose last write knew of
+-- no record, which a daemon reads as one carrying the row's own news, since a prompt no write saw
+-- carried that; every earlier row is null, and none has a prompt of a kept id behind it.
 --
 -- An older daemon does not read the column. To roll back, stop every daemon on the database and
 -- run this way back before starting older ones. A repeated way back is safe.

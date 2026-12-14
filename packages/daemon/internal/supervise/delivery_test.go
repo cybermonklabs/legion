@@ -935,6 +935,27 @@ func TestTheShimsAnswerToASendAfterTheWaitRanOutChargesTheSlowStartOnce(t *testi
 	}
 }
 
+// A task keeps its id across the death of the process whose turn ran it, so the result of the
+// prompt that process was running names the task's id as the relaunched process's prompt does. A
+// result read from the dead process's connection after the relaunched process was sent the task —
+// it waited in the queues behind the death — is of the earlier launch, and settles nothing: the
+// task stays pending for the turn of the prompt the relaunched process took.
+func TestAPromptResultOfAnEarlierLaunchSettlesNothingOnceTheRelaunchSendsTheTask(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	task, dead := h.pending().ID, h.generation()
+	h.observe(runtime.Gone)
+	h.relaunched()
+	if p := h.pending(); p.ID != task || p.DeliveredAt.IsZero() || h.generation() == dead {
+		t.Fatalf("pending after the relaunch = %+v in generation %d, want %s sent to the relaunched process again", p, h.generation(), task)
+	}
+
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: true, Status: "completed", Generation: dead})
+	if p := h.claim().Pending; p == nil || p.ID != task {
+		t.Fatalf("pending after the earlier launch's result = %+v, want %s still owed to the relaunched process", p, task)
+	}
+}
+
 // B1: the agent's own agent_start carries no delivery id and confirms the delivery in flight —
 // here before the machine has even heard the send's acknowledgement.
 func TestARealTurnStartConfirmsTheDeliveryInFlight(t *testing.T) {

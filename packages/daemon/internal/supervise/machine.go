@@ -4322,9 +4322,12 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		// task carries its one id (Delivery), and the shim lets one of them reach Oh My Pi until Oh
 		// My Pi's answer leaves the task still to do (shimwire's Dedupe), so a result naming the
 		// pending id is the task's, whichever send of it Oh My Pi took, after the wait for its turn
-		// took the task back among them. The one exception is the prompt a take-back of the task
-		// from its turn replaced (interrupted), until the task goes out again (Machine.replaced).
-		if pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID {
+		// took the task back among them. The exceptions are the prompt a take-back of the task from
+		// its turn replaced (interrupted), until the task goes out again (Machine.replaced), and a
+		// prompt of an earlier launch of the claim, whose result can wait in the queues behind the
+		// relaunch's send of the task under the same id.
+		earlier := ev.Generation != 0 && ev.Generation != m.claim.Generation
+		if pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID || earlier {
 			m.dropStale("StreamPromptResult", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
