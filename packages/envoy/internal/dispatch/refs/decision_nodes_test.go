@@ -685,3 +685,69 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOwedDecisionRestoredAcrossAHistoryGapPredictsItsSettledChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := parentDatabase(t)
+	document := newParentDocument(t, database, "GAP", "decision-history-md")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	first := renderTypedVersion(t, ":::decision{#d1}\nWe chose REST.\n:::\n")
+	document.indexWhole(t, 1, first, alice)
+	paragraph := first.tree.Children[0].Children[0].Children[0]
+	paragraph.Text = "We chose gRPC."
+	changed := renderTypedTree(t, first.tree)
+	document.writeVersion(t, 2, changed.markdown, alice)
+	paragraph.Text = "We chose REST."
+	restored := renderTypedTree(t, first.tree)
+	if restored.markdown != first.markdown || restored.blocks[0].ID != "d1" {
+		t.Fatal("the decision restore must retain its saved native ID and exact version 1 bytes")
+	}
+	record := document.writeVersion(t, 3, restored.markdown, bob)
+	owed, isOwed, err := OwedBlockNode(ctx, database.Pool, alice, document.address("d1"))
+	if err != nil || !isOwed || !owed.Seen || !owed.Stated {
+		t.Fatalf("read the owed decision: owed %t, seen %t, stated %t, %v", isOwed, owed.Seen, owed.Stated, err)
+	}
+	var texts VersionTexts
+	body, held, err := texts.BlockText(ctx, database.Pool, document.artifact, 3, "d1")
+	if err != nil || !held {
+		t.Fatalf("read the owed decision's native text: held %t, %v", held, err)
+	}
+	predicted := owed.Node
+	predicted.Text = body
+	if err := KeepUnchangedVersion(ctx, database.Pool, &predicted, &texts); err != nil {
+		t.Fatal(err)
+	}
+	wantAuthors := []model.Actor{bob}
+	if predicted.ChangedVersion != 3 || predicted.ChangedAt == nil || !predicted.ChangedAt.Equal(record.at) ||
+		predicted.ParentVersion == nil || *predicted.ParentVersion != 3 || !reflect.DeepEqual(predicted.ChangedBy, wantAuthors) {
+		t.Errorf("the owed decision predicts version %d, time %v, parent %v, authors %+v; want version 3, time %s, parent 3, authors %+v",
+			predicted.ChangedVersion, predicted.ChangedAt, predicted.ParentVersion, predicted.ChangedBy, record.at, wantAuthors)
+	}
+	commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+		facts, err := versionFacts(ctx, tx, document.artifact, 3, restored, writerSources(tx, document.artifact, bob))
+		if err != nil {
+			return graphstore.Uncaused{}, err
+		}
+		_, won, stated, err := IndexBlocks(ctx, tx, document.artifact, 3, record.at, restored.markdown, restored.blocks,
+			restored.located, restored.pointers, text.Origins{}, facts)
+		if err == nil && !won {
+			err = fmt.Errorf("version 3 lost the revision fence")
+		}
+		return stated, err
+	}, record.event)
+	settled, found, err := Node(ctx, database.Pool, alice, "block", document.address("d1"), true)
+	if err != nil || !found {
+		t.Fatalf("read the settled decision: found %t, %v", found, err)
+	}
+	if settled.ChangedVersion != 3 || settled.ChangedAt == nil || !settled.ChangedAt.Equal(record.at) ||
+		settled.ParentVersion == nil || *settled.ParentVersion != 3 || !reflect.DeepEqual(settled.ChangedBy, wantAuthors) {
+		t.Errorf("the settled decision changed at version %d, time %v, parent %v, authors %+v; want version 3, time %s, parent 3, authors %+v",
+			settled.ChangedVersion, settled.ChangedAt, settled.ParentVersion, settled.ChangedBy, record.at, wantAuthors)
+	}
+	if predicted.ChangedVersion != settled.ChangedVersion || !reflect.DeepEqual(predicted.ChangedAt, settled.ChangedAt) ||
+		!reflect.DeepEqual(predicted.ParentVersion, settled.ParentVersion) || !reflect.DeepEqual(predicted.ChangedBy, settled.ChangedBy) {
+		t.Error("the owed decision's predicted last change disagrees with its settled last change")
+	}
+}

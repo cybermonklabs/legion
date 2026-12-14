@@ -95,24 +95,25 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
 			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
-		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
+		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
 }
 
 // indexDeferredVersion indexes one document version whose blocks its write leaves to the
-// block-index reconciliation (deferBlockIndexBlocks), written at versionAt, in a transaction
-// holding the document owner's lock: its references, as indexUnrenderedVersion indexes them, and
-// its decisions, readings and ask blocks through the typed-node pass on its own
-// (refs.PlanDecisionNodes), which plans those nodes, their values and their ties' rows from
-// rendered, the tree the write left, against what the block index holds (heldBlockIndex), and
-// writes them through write. The targets those ties moved are counted with the references'. What
-// the pass states, the removals a person's own write of this transaction made of answered asks'
-// blocks among it (removalsOf), is answered for the caller's event, as the block index's is. The
-// version takes this build's own index mark first (queueDocumentIndexOwed), as indexDocument's
-// unrendered one does, so a version the release before indexes first during a roll is drained by
-// this build once the roll ends.
-func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
+// block-index reconciliation (deferBlockIndexBlocks, or a history past refs.RequestHistoryBytes:
+// indexDocument), written at versionAt, in a transaction holding the document owner's lock: its
+// references, as indexUnrenderedVersion indexes them, and its decisions, readings and ask blocks
+// through the typed-node pass on its own (refs.PlanDecisionNodes), which plans those nodes, their
+// values and their ties' rows from rendered, the tree the write left, against what the block index
+// holds (heldBlockIndex), with the authors settled names (typedSources), and writes them through
+// write. The targets those ties moved are counted with the references'. What the pass states, the
+// removals a person's own write of this transaction made of answered asks' blocks among it
+// (removalsOf), is answered for the caller's event, as the block index's is. The version takes this
+// build's own index mark first (queueDocumentIndexOwed), as indexDocument's unrendered one does, so
+// a version the release before indexes first during a roll is drained by this build once the roll
+// ends.
+func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -122,7 +123,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered.tree),
-		typedSources(ctx, tx, artifactID, rendered.tree, nil))
+		typedSources(ctx, tx, artifactID, rendered.tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -159,6 +160,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 // transaction made of answered asks' blocks of the document (removalsOf): planned into the index
 // pass's own write where one runs, and queued on their own where none does (queueRemovals).
 //
+// A writer's index pass parses no more of the versions no pass indexed before this one than
+// refs.RequestHistoryBytes: a version whose history is larger (refs.ErrHistoryPastBudget, answered
+// before any of it is read) is indexed as one past the block bound is (indexDeferredVersion), and
+// the reconciliation, which reads history with no bound, indexes its blocks.
+//
 // That trigger's mark is the null version, which the release before this one reads and drains
 // too, so during a roll a pod of that release can index this version first and write its rows
 // naming no node. Such a version therefore takes this build's own mark as well, in this same
@@ -178,7 +184,13 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
+	changes, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil, refs.RequestHistoryBytes)
+	if errors.Is(err, refs.ErrHistoryPastBudget) {
+		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: the versions no pass indexed before it are more than a write reads in its own request",
+			"artifact", artifactID, "version", version, "bound_bytes", refs.RequestHistoryBytes)
+		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
+	}
+	return changes, stated, err
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -229,7 +241,11 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+//
+// historyBudget is the most bytes of the versions no pass indexed that the plan may parse
+// (refs.VersionBlocks.HistoryBudget): a writer passes refs.RequestHistoryBytes and the
+// reconciliation 0, no bound. A plan past it answers refs.ErrHistoryPastBudget before any write.
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64, historyBudget int) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -252,7 +268,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: publicationSeq, Syntax: written,
+		PublicationSeq: publicationSeq, Syntax: written, HistoryBudget: historyBudget,
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err

@@ -1393,7 +1393,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 		return model.Event{}, err
 	}
 	publicationSeq := latePublicationSequence(ctx, eventID)
-	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
+	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq, 0)
 	if err != nil {
 		return model.Event{}, err
 	}

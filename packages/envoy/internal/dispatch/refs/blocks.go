@@ -312,6 +312,11 @@ type VersionBlocks struct {
 	// Syntax is the syntax tree the caller already read of Markdown, where it has one; the plan
 	// reads what it needs itself where it is nil or of other bytes (SourceSyntax).
 	Syntax *SourceSyntax
+	// HistoryBudget is the most bytes of stored versions a pass over versions no pass indexed may
+	// parse (gapReadings), 0 for no bound: a write in its own request passes RequestHistoryBytes,
+	// and a plan whose history is larger answers ErrHistoryPastBudget before reading any of it, so
+	// the write leaves its blocks to the reconciliation, which passes no bound.
+	HistoryBudget int
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -348,6 +353,9 @@ type BlockIndexing struct {
 	sinceAt                                      []time.Time
 	// readings counts how the plan answered the blocks it compared in place (ReadingCounts).
 	readings ReadingCounts
+	// gapDates dates each text of the version by the versions no pass indexed, read once by
+	// gapReadings for a pass over them, which planTextSince takes in place of textSince's read.
+	gapDates map[string]blockDate
 	// candidates are the blocks among ids whose changed version another renderer version stored
 	// or none stamped and that aloneCandidates keeps, which KeepRespelled reads and decides;
 	// respelledIDs, respelledSums and respelledExcerpts are those it keeps the changed version of,
@@ -531,6 +539,15 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 		}
 		return indexing, nil
 	}
+	if first, crosses := index.gapFrom(version.Number); crosses && version.HistoryBudget > 0 {
+		bytes, err := historyBytes(ctx, q, version.ArtifactID, first, version.Number)
+		if err != nil {
+			return BlockIndexing{}, err
+		}
+		if bytes > int64(version.HistoryBudget) {
+			return BlockIndexing{}, ErrHistoryPastBudget
+		}
+	}
 	stale := index.stand.stale()
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
@@ -627,7 +644,13 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	}
 	source := newIndexedSource(b.version, markdown, current)
 	var readings []blockReading
-	if len(moved) > 0 {
+	if _, crosses := index.gapFrom(b.version); crosses {
+		var err error
+		readings, err = b.gapReadings(ctx, q, index, source, nodes, parents, moved)
+		if err != nil {
+			return blockTexts{}, err
+		}
+	} else if len(moved) > 0 {
 		answers, err := b.movedReadings(ctx, q, index, source, nodes, parents, moved)
 		if err != nil {
 			return blockTexts{}, err
@@ -664,7 +687,7 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 		if readings != nil {
 			reading = readings[position]
 		}
-		if kept && previous.sum == string(sum[:]) && reading != readingDifferent {
+		if kept && previous.sum == string(sum[:]) && reading != readingDifferent && reading != readingUnproved {
 			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), parent: parent}
 			continue
 		}
@@ -714,21 +737,30 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 // block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
 // the row's changed version, that change's time and that version's authors, and belongs to its
 // document at that version; a block the index holds no row of, or one whose text the owed version
-// moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
-// version of a block whose text only another renderer version's spelling moved (KeepRespelled), by
-// reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
-// read makes neither, so such a block answers the owed version while the index is owed.
-// Authors that do not decode (storedActors) fail.
-func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
+// moved, keeps the owed version OwedBlockNode gave it. Where the index skipped versions before the
+// owed one, the reconciliation keeps the row's change only for a block its saved id finds reading
+// unchanged through each of them (VersionTexts.unchangedThrough, the rule gapReadings decides a
+// typed block by), and otherwise dates the block's text as that pass does; cache holds those
+// versions' parses, which the owed version's text was cut from too. A read that needs more versions
+// than cache holds - the one the index stands at, each skipped one and the owed one - or whose
+// versions cache does not hold would parse more than RequestHistoryBytes, reads none of them and
+// answers ErrHistoryPastBudget. The reconciliation also keeps the changed version of a
+// block whose text only another renderer version's spelling moved, by reading the trees of both
+// texts in place (gapReadings, movedReadings) or alone (KeepRespelled); this read makes neither,
+// so such a block answers the owed version while the index is owed. Authors that do not decode
+// (storedActors) fail.
+func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode, cache *VersionTexts) error {
 	var sum string
-	var changed int
+	var changed, before int
+	var named bool
 	var changedAt time.Time
 	var authors []byte
 	err := q.QueryRow(ctx, `
-		select b.text_sha256, b.changed_version, b.changed_at, v.authors
+		select b.text_sha256, b.changed_version, b.changed_at, v.authors, b.node_kind is not null and coalesce(b.node_address, '') <> '',
+		       coalesce((select max(i.version) from document_indexed_versions i where i.artifact_id = b.artifact_id), 0)
 		from document_blocks b
 		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
-		where b.artifact_id = $1::uuid and b.block_id = $2`, node.Parent.ID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors)
+		where b.artifact_id = $1::uuid and b.block_id = $2`, node.Parent.ID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors, &named, &before)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -737,6 +769,32 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 	}
 	if sum != BlockTextSum(node.Text) {
 		return nil
+	}
+	if before > 0 && before < node.ChangedVersion-1 {
+		if node.ChangedVersion-before+1 > versionTextsHeld {
+			return ErrHistoryPastBudget
+		}
+		uncached, err := cache.uncachedBytes(ctx, q, node.Parent.ID, before, node.ChangedVersion)
+		if err != nil {
+			return err
+		}
+		if uncached > RequestHistoryBytes {
+			return ErrHistoryPastBudget
+		}
+		continuous, since, err := cache.unchangedThrough(ctx, q, node.Parent.ID, node.BlockID, sum, node.Text, before, node.ChangedVersion)
+		if err != nil {
+			return err
+		}
+		if !continuous || !named {
+			if since == node.ChangedVersion {
+				return nil
+			}
+			changed = since
+			if err := q.QueryRow(ctx, `select created_at, authors from artifact_versions where artifact_id = $1::uuid and number = $2`,
+				node.Parent.ID, changed).Scan(&changedAt, &authors); err != nil {
+				return fmt.Errorf("read the change of owed block %s: %w", node.ID, err)
+			}
+		}
 	}
 	changers, err := storedActors(authors)
 	if err != nil {
@@ -749,13 +807,28 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 // planTextSince is the step of a pass that dates the texts planBlockTexts recorded: a changed
 // block's row and its text are recorded at the version its text stands since (textSince), and a
 // deleted block's text at this version, so the text a reader reads at an indexed version is the
-// latest row at or before it, as ever, and the row a block's changed_version names.
+// latest row at or before it, as ever, and the row a block's changed_version names. A pass over
+// versions no pass indexed takes the dates gapReadings read off those versions by textSince's
+// rule, so no version is read or parsed a second time.
 func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, index BlockIndex) error {
+	dates := b.gapDates
+	b.gapDates = nil
 	b.textVersions = make([]int32, len(b.textIDs))
 	for position := range b.textVersions {
 		b.textVersions[position] = int32(b.version)
 	}
 	if len(b.ids) == 0 {
+		return nil
+	}
+	if dates != nil {
+		b.since, b.sinceAt = make([]int32, len(b.ids)), make([]time.Time, len(b.ids))
+		for position, body := range b.texts[:len(b.ids)] {
+			b.since[position], b.sinceAt[position] = int32(b.version), b.versionAt
+			if date := dates[*body]; date.last == b.version-1 {
+				b.since[position], b.sinceAt[position] = int32(date.version), date.at
+			}
+		}
+		copy(b.textVersions, b.since)
 		return nil
 	}
 	before, err := indexedBefore(ctx, q, b.artifactID, b.version, index.stand)
@@ -850,7 +923,10 @@ func (b *BlockIndexing) moveChangedBlockLinks(changed map[string]struct{}) {
 // phase right after PlanBlocks and before every other use of the indexing (Moved, Cited, Held,
 // Queue), so the parse and render it makes (pmdoc.FragmentReadsAs) hold no transaction id. It
 // reads nothing when the plan named no candidate (aloneCandidates), as for a pass that lost the
-// revision fence, so a version that moves no such block pays nothing for it.
+// revision fence, so a version that moves no such block pays nothing for it. A pass over versions
+// no pass indexed names none: gapReadings decides every block the index holds by its reading
+// through those versions, so no recorded text is compared with this one across a version neither
+// read.
 func (b *BlockIndexing) KeepRespelled(ctx context.Context, q store.Queryer) error {
 	kept, err := respelledBlocks(ctx, q, b.artifactID, b.candidates)
 	b.candidates = nil

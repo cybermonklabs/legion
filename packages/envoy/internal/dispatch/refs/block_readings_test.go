@@ -55,12 +55,13 @@ func planVersion(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at
 }
 
 // A block whose earlier reading the plan cannot place, or cannot read in place, keeps the byte
-// rule, and the plan counts it as unknown rather than as a comparison made: a pass over a version
-// no pass indexed, a slice its parents leave on two nodes that read apart, a text that calls a
-// footnote, whose reading depends on definitions outside it, and a list that stood indented on its
-// line, whose items alone take other content columns. A respelled block that reads the same counts
-// as the same, a list in a quote that another block follows among them, whose node the parser ends
-// on the `>` of the blank line after it (ownEnd); and a reworded one counts as different.
+// rule, and the plan counts it as unknown rather than as a comparison made: a slice its parents
+// leave on two nodes that read apart, a text that calls a footnote, whose reading depends on
+// definitions outside it, and a list that stood indented on its line, whose items alone take other
+// content columns. A respelled block that reads the same counts as the same, a list in a quote
+// that another block follows among them, whose node the parser ends on the `>` of the blank line
+// after it (ownEnd), and a respelled list read through a version no pass indexed that respelled
+// it; and a reworded one counts as different.
 func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 	t.Parallel()
 	type cut = struct{ nodeType, text string }
@@ -117,12 +118,12 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			want:   ReadingCounts{Unknown: 1},
 		},
 		{
-			name:   "a pass over a version no pass indexed",
+			name:   "a respelled list read through a version no pass indexed",
 			before: "{o} a\n{o} b\n",
 			cuts:   []cut{{"bullet_list", "{o} a\n{o} b"}, {"paragraph", "a"}, {"paragraph", "b"}},
 			after:  func(*pmdoc.Node) {},
 			skip:   true,
-			want:   ReadingCounts{Unknown: 1},
+			want:   ReadingCounts{Same: 1},
 		},
 		{
 			name:   "a list that stood indented on its line",

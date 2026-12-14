@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A block-index pass that covers versions no pass indexed now keeps a block's changed version only
+  where the block reads unchanged through each of those versions. Before, it compared only the
+  indexed version with the new one: a block changed in a skipped version and restored byte for
+  byte, or restored in an older renderer's spelling, kept its old changed version and its
+  citations did not move, while a list inside a quote that a skipped version only respelled took
+  a new changed version and moved its citations. A block is followed through each stored version
+  by its parents and by reading, a typed block by its saved id; a missing or refused version, or a
+  place more than one block could fill, proves nothing, and the block takes the new version. The
+  references read of an owed decision or reading now answers the last change the reconciliation
+  will record across such versions, reading them from the process's bounded cache of owed versions.
+  One request parses at most 1 MiB, the most one document may hold, of such versions that it has
+  not already parsed: a write whose skipped versions hold more leaves its blocks to the
+  block-index reconciliation, as a write of more than 2,000 blocks does, and an owed read whose
+  history is longer, or needs more versions than the cache holds, answers 409 BLOCK_INDEX_OWED.
+time: 2026-12-14T06:00:00Z
+custom:
+  Issue: LINUX-3461
