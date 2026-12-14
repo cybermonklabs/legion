@@ -919,6 +919,15 @@ async function recoveryRows(artifact: string) {
   return rows.filter((row) => row.kind === "recovery");
 }
 
+/** The update of the refusal's recovery row for `artifact`; a refusal that wrote none fails. */
+async function recoveryUpdate(artifact: string): Promise<Uint8Array> {
+  const [recovery] = await recoveryRows(artifact);
+  if (recovery === undefined) {
+    throw new Error("the refusal wrote no recovery row");
+  }
+  return recovery.update;
+}
+
 /** The text of the document's block at `index`. */
 function blockText(doc: Y.Doc, index: number): Y.XmlText {
   const block = doc.getXmlFragment("prosemirror").get(index);
@@ -1148,9 +1157,9 @@ test("a refusal keeps, in its recovery row, the content a relay brought that the
 
   expect(await refuse(started, [[doc.clientID, refusedAt]])).toEqual(outcome(1));
 
-  const [recovery] = await recoveryRows(artifact);
+  const recovery = await recoveryUpdate(artifact);
   const fresh = browserDoc(6002, server);
-  Y.applyUpdate(fresh, recovery?.update ?? Uint8Array.of(0, 0));
+  Y.applyUpdate(fresh, recovery);
   expect(paragraphText(fresh).toString()).toBe("shared relayed kept");
   expect(shown(fresh)).not.toContain("refused");
 
@@ -1717,11 +1726,7 @@ test("a recovery row cuts a collected struct that spans the refused clock, so it
 
   expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1));
 
-  const [recovery] = await recoveryRows(artifact);
-  if (recovery === undefined) {
-    throw new Error("the refusal stored a recovery row");
-  }
-  const ownStructs = Y.decodeUpdate(recovery.update).structs.filter(
+  const ownStructs = Y.decodeUpdate(await recoveryUpdate(artifact)).structs.filter(
     (struct) => struct.id.client === client
   );
   expect(ownStructs.length).toBeGreaterThan(0);
@@ -1906,15 +1911,14 @@ for (const kind of ["ordinary", "recovery"] as const) {
       await sync.frameReceived(syncStatusFrame(false));
       expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(kind === "ordinary" ? 1 : 0, true));
       expect(sent).toEqual(sentBeforeAnswers);
-      const [recovery] = await recoveryRows(artifact);
-      expect(recovery).toBeDefined();
+      const recovery = await recoveryUpdate(artifact);
       const recovered = browserDoc(6002, server);
-      Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+      Y.applyUpdate(recovered, recovery);
       const kept = browserDoc(6003, server);
       if (earlier) Y.applyUpdate(kept, valid);
       expect(shown(recovered)).toBe(shown(kept));
       expect(shown(recovered)).toContain("Edit the requirement body.");
-      expect(deletes(recovery?.update ?? Uint8Array.of(0, 0), requirement)).toBe(false);
+      expect(deletes(recovery, requirement)).toBe(false);
     });
   }
 }
@@ -1953,9 +1957,9 @@ test("the editor's repair made while a restored row is unanswered is sent in no 
 
   // The refusal drops the row, and its recovery row leaves the requirement standing.
   expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(1));
-  const [recovery] = await recoveryRows(artifact);
+  const recovery = await recoveryUpdate(artifact);
   const recovered = browserDoc(6002, server);
-  Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+  Y.applyUpdate(recovered, recovery);
   expect(shown(recovered)).toBe(shown(server));
 });
 
@@ -1980,10 +1984,10 @@ test("the editor's repair made while the refusal of a restored row is handled is
   expect(await refusal).toEqual(outcome(1));
   expect(sent).toEqual([invalid]);
 
-  const [recovery] = await recoveryRows(artifact);
-  expect(deletes(recovery?.update ?? Uint8Array.of(0, 0), requirement)).toBe(false);
+  const recovery = await recoveryUpdate(artifact);
+  expect(deletes(recovery, requirement)).toBe(false);
   const recovered = browserDoc(6002, server);
-  Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+  Y.applyUpdate(recovered, recovery);
   expect(shown(recovered)).toBe(shown(server));
 });
 
@@ -2051,9 +2055,9 @@ test("the editor's repair kept while restored rows are unanswered is never sent 
   expect(sent).toEqual([invalid, other]);
   // The recovery row leaves the repair out: the requirement stands, with the other row's
   // paragraph after it.
-  const [recovery] = await recoveryRows(artifact);
+  const recovery = await recoveryUpdate(artifact);
   const recovered = browserDoc(6002, server);
-  Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+  Y.applyUpdate(recovered, recovery);
   const kept = browserDoc(6003, server);
   Y.applyUpdate(kept, other);
   expect(shown(recovered)).toBe(shown(kept));
