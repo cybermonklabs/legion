@@ -18,8 +18,8 @@ import (
 // and each table a foreign key cascades the write to, it also runs each column default and
 // generated column, each check constraint, each check constraint and default of its columns'
 // domains, each index expression and predicate, each rule's action and each trigger, with its WHEN
-// condition; and a statement that rewrites, rebuilds or validates a table evaluates its
-// partition-key, column, check and index expressions over its rows (rebuiltTables). The catalog
+// condition; and a statement that rewrites, rebuilds or validates a table, attaches a partition or
+// creates one evaluates stored expressions over existing rows (rebuiltTables). The catalog
 // holds each of them (catalog.stored), bound to the objects it names. The check reads them before
 // the statement, as PostgreSQL deparses them under the session's search_path, so each name they
 // hold resolves as PostgreSQL resolves it when they run, and judges each as part of the statement:
@@ -46,15 +46,18 @@ const (
 var storedSources = map[string]storedSource{"query": sourceQuery, "policy": sourcePolicy, "partition": sourcePartition,
 	"column": sourceColumn, "check": sourceCheck, "index": sourceIndex, "rule": sourceRule, "trigger": sourceTrigger}
 
-// storedReach is how a statement reaches a relation: it reads its rows, writes them, or rewrites,
+// storedReach is how a statement reaches a relation: it reads its rows, writes them, rewrites,
 // rebuilds or validates the table, which evaluates its stored expressions over its rows and fires
-// none of its triggers or rules (rebuiltTables).
+// none of its triggers or rules, or checks rows against a partitioned table's partition constraint
+// as it attaches a partition to it or creates one (rebuiltTables).
 type storedReach uint8
 
 const (
 	reachRead storedReach = iota
 	reachWrite
 	reachRebuild
+	reachAttach      // ATTACH PARTITION: the parent's partition keys and the indexes it builds on the attached table.
+	reachPartitionOf // CREATE TABLE … PARTITION OF: the parent's partition keys over its default partition.
 )
 
 // runs reports whether a statement that reaches a relation so runs a stored text of source.
@@ -62,8 +65,12 @@ func (r storedReach) runs(source storedSource) bool {
 	switch r {
 	case reachRead:
 		return source == sourceQuery || source == sourcePolicy || source == sourcePartition
+	case reachPartitionOf:
+		return source == sourcePartition
 	case reachRebuild:
 		return source == sourcePartition || source == sourceColumn || source == sourceCheck || source == sourceIndex
+	case reachAttach:
+		return source == sourcePartition || source == sourceIndex
 	}
 	return true
 }
@@ -443,37 +450,94 @@ func (w *writeReader) cascaded(tables []object) ([]object, error) {
 	return tables, nil
 }
 
-// rebuiltTables reads the tables whose column, check and index expressions node evaluates over their
-// rows, firing none of their triggers or rules (reachRebuild): the table of an ALTER TABLE that
-// rewrites or validates it (rewrites), with each child it reaches without ONLY; the table of a
-// REINDEX of the table or of one of its indexes, and of a CLUSTER, with its partitions; and the
-// materialized view a REFRESH fills, whose indexes it rebuilds. VACUUM FULL rewrites a table too, and
-// VACUUM has no rule.
-func (w *writeReader) rebuiltTables(node proto.Message) ([]object, error) {
-	var name relation
-	want, partitionsOnly, children := pg.ObjectType(0), true, false
+// scannedTable is a table whose stored expressions a statement evaluates over the rows of the
+// table, of its partitions or of its default partition, and which of them it evaluates.
+type scannedTable struct {
+	table object
+	reach storedReach
+}
+
+// rebuiltTables reads each table whose stored expressions node evaluates over existing rows. The
+// list is PostgreSQL 18's: each statement of src/backend/commands that scans the rows of a table or
+// of its partitions and evaluates an expression over them, by the function that does it.
+//   - ALTER TABLE that rewrites the table (ATRewriteTables and ATRewriteTable, then finish_heap_swap's
+//     reindex_relation) or validates a constraint, on the table and each child it reaches without
+//     ONLY (rewrites): ALTER COLUMN … TYPE (ATPrepAlterColumnType, which also adds and validates the
+//     constraints on the column again, ATPostAlterTypeCleanup), SET EXPRESSION
+//     (ATExecSetExpression), ADD COLUMN with a generation expression, an identity or a default
+//     (ATExecAddColumn), SET LOGGED and SET UNLOGGED (ATPrepChangePersistence), SET ACCESS METHOD
+//     (ATPrepSetAccessMethod) and VALIDATE CONSTRAINT (ATExecValidateConstraint): reachRebuild.
+//   - ALTER TABLE … ATTACH PARTITION (ATExecAttachPartition): the parent's partition constraint, of its
+//     partition key and each ancestor's (get_qual_from_partbound, RelationGetPartitionQual), over the
+//     rows of the attached table and its partitions, and the parent's key over the rows of its default
+//     partition and that partition's partitions (QueuePartitionConstraintValidation); and the
+//     expression and predicate of each index of the parent that the attached table has no match for,
+//     which it builds there (AttachPartitionEnsureIndexes): reachAttach on the parent.
+//   - CREATE TABLE … PARTITION OF … FOR VALUES (DefineRelation): the parent's partition key over the
+//     rows of its default partition and that partition's partitions (check_default_partition_contents),
+//     read whether or not the parent has a default partition: reachPartitionOf on the parent. The new
+//     partition holds no row when PostgreSQL builds its indexes.
+//   - REINDEX of a table or of one of its indexes (reindex_relation, reindex_index) and CLUSTER
+//     (cluster_rel), with the table's partitions, and REFRESH MATERIALIZED VIEW, whose indexes it
+//     rebuilds (ExecRefreshMatView): reachRebuild.
+//
+// These evaluate stored expressions that call nothing the rules refuse, or only what the statement's
+// text holds, whose calls are its own: a new check, not-null or primary-key constraint
+// (ATAddCheckNNConstraint, ATExecSetNotNull), CREATE INDEX and a UNIQUE, PRIMARY KEY or EXCLUDE
+// constraint (DefineIndex), a default that ADD COLUMN stores as the missing value (ATExecAddColumn) and
+// a partition bound (transformPartitionBound); a virtual generated column, which a check or a not-null
+// constraint expands (expand_generated_columns_in_expr, ExecRelGenVirtualNotNull), and which PostgreSQL
+// restricts to built-in immutable functions (heap.c, check_virtual_generated_security); a foreign key's
+// validation (validateForeignKeyConstraint, ATExecAlterConstrEnforceability), which compares key
+// columns; and TRUNCATE, which rebuilds the indexes of an empty table (ExecuteTruncateGuts). The check
+// refuses the rest by their rules: VACUUM FULL (cluster_rel) and ANALYZE (compute_index_stats,
+// BuildRelationExtStatistics) have no rule, and ALTER DOMAIN … ADD or VALIDATE CONSTRAINT
+// (validateDomainCheckConstraint, validateDomainNotNullConstraint) is refused with every domain.
+func (w *writeReader) rebuiltTables(node proto.Message) ([]scannedTable, error) {
 	switch n := node.(type) {
 	case *pg.AlterTableStmt:
-		if !tableObject(n.Objtype) || !rewrites(n) {
+		if !tableObject(n.Objtype) {
 			return nil, nil
 		}
-		name, partitionsOnly, children = relationOf(n.Relation), false, n.Relation.GetInh()
+		var scanned []scannedTable
+		if rewrites(n) {
+			tables, err := w.scanned(relationOf(n.Relation), 0, false, n.Relation.GetInh(), reachRebuild)
+			if err != nil {
+				return nil, err
+			}
+			scanned = append(scanned, tables...)
+		}
+		if attaches(n) {
+			tables, err := w.scanned(relationOf(n.Relation), 0, false, false, reachAttach)
+			if err != nil {
+				return nil, err
+			}
+			scanned = append(scanned, tables...)
+		}
+		return scanned, nil
+	case *pg.CreateStmt:
+		if n.Partbound == nil || n.Partbound.IsDefault || len(n.InhRelations) != 1 {
+			return nil, nil
+		}
+		return w.scanned(relationOf(n.InhRelations[0].GetRangeVar()), 0, false, false, reachPartitionOf)
 	case *pg.ReindexStmt:
 		switch n.Kind {
 		case pg.ReindexObjectType_REINDEX_OBJECT_INDEX:
-			name, want = relationOf(n.Relation), indexObject
+			return w.scanned(relationOf(n.Relation), indexObject, true, false, reachRebuild)
 		case pg.ReindexObjectType_REINDEX_OBJECT_TABLE:
-			name, children = relationOf(n.Relation), true
-		default:
-			return nil, nil
+			return w.scanned(relationOf(n.Relation), 0, true, true, reachRebuild)
 		}
 	case *pg.ClusterStmt:
-		name, children = relationOf(n.Relation), true
+		return w.scanned(relationOf(n.Relation), 0, true, true, reachRebuild)
 	case *pg.RefreshMatViewStmt:
-		name = relationOf(n.Relation)
-	default:
-		return nil, nil
+		return w.scanned(relationOf(n.Relation), 0, true, false, reachRebuild)
 	}
+	return nil, nil
+}
+
+// scanned reads the relation name, of kind want (the table of an index for indexObject), as reached
+// so, with its partitions, or each child for !partitionsOnly, where children is set.
+func (w *writeReader) scanned(name relation, want pg.ObjectType, partitionsOnly, children bool, reach storedReach) ([]scannedTable, error) {
 	if name.name == "" || name.catalog != "" {
 		return nil, nil // The rule of the statement refuses a name it cannot read.
 	}
@@ -490,15 +554,27 @@ func (w *writeReader) rebuiltTables(node proto.Message) ([]object, error) {
 	if !o.found() {
 		return nil, nil
 	}
-	tables := []object{o}
+	tables := []scannedTable{{o, reach}}
 	if children && o.kind == pg.ObjectType_OBJECT_TABLE {
 		reached, err := w.readChildren(o, partitionsOnly)
 		if err != nil {
 			return nil, err
 		}
-		tables = append(tables, reached...)
+		for _, child := range reached {
+			tables = append(tables, scannedTable{child, reach})
+		}
 	}
 	return tables, nil
+}
+
+// attaches reports whether an ALTER TABLE attaches a partition to the table.
+func attaches(n *pg.AlterTableStmt) bool {
+	for _, item := range n.Cmds {
+		if item.GetAlterTableCmd().GetSubtype() == pg.AlterTableType_AT_AttachPartition {
+			return true
+		}
+	}
+	return false
 }
 
 // rewrites reports whether an ALTER TABLE has a subcommand that evaluates the table's column, check
@@ -526,7 +602,7 @@ func rewrites(n *pg.AlterTableStmt) bool {
 }
 
 // readRelations judges what PostgreSQL runs for each relation node reads (relationsRead), and for
-// each table it rewrites, rebuilds or validates (rebuiltTables).
+// each table whose stored expressions it evaluates over existing rows (rebuiltTables).
 func (w *writeReader) readRelations(node proto.Message) error {
 	for _, rel := range relationsRead(node) {
 		o, err := w.readRelation(relationOf(rel), 0)
@@ -539,12 +615,12 @@ func (w *writeReader) readRelations(node proto.Message) error {
 			}
 		}
 	}
-	rebuilt, err := w.rebuiltTables(node)
+	scanned, err := w.rebuiltTables(node)
 	if err != nil {
 		return err
 	}
-	for _, table := range rebuilt {
-		if err := w.judgeStored(table, reachRebuild); err != nil {
+	for _, s := range scanned {
+		if err := w.judgeStored(s.table, s.reach); err != nil {
 			return err
 		}
 	}
@@ -743,12 +819,12 @@ func (w *writeReader) addStored(c *bodyCommand, tree protoreflect.Message) error
 					}
 				}
 			}
-			rebuilt, err := w.rebuiltTables(node)
+			scanned, err := w.rebuiltTables(node)
 			if err != nil {
 				return err
 			}
-			for _, table := range rebuilt {
-				if err := reach(table, reachRebuild); err != nil {
+			for _, s := range scanned {
+				if err := reach(s.table, s.reach); err != nil {
 					return err
 				}
 			}
