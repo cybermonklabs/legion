@@ -32,7 +32,7 @@ var gridBlockTags = []string{
 // each later line of the paragraph behind.
 var hardBreakGridContainers = []struct{ name, before, prefix string }{
 	{"at the top level", "x\\\n", ""},
-	{"in a bullet list item", "* x\\\n  ", "  "},
+	{"in a bullet list item", "- x\\\n  ", "  "},
 	{"in a quote", "> x\\\n> ", "> "},
 }
 
