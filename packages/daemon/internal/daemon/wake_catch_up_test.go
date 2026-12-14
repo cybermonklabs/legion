@@ -522,9 +522,9 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	// Put the catch-up behind two other places. The first turn was spent before it joined.
 	clock := &waveClock{now: now}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
-	pacing.pacer.Join(wakepace.Second)
-	pacing.pacer.Join(wakepace.Second)
-	pacing.pacer.Join(wakepace.Second)
+	pacing.pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacing.pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacing.pacer.Join(wakepace.Second, wakepace.Rank{})
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, record.CatchUpHeldAt)
 	pacing.hold(id, "LEGION-1")
 	letOutCatchUps(t, clock, 3)
@@ -904,7 +904,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	// These rows were written before the restart and have no places yet. Their issue order is
 	// not their id order. The fresh pacer's first turn has already been spent.
-	pacing.pacer.Join(wakepace.Second)
+	pacing.pacer.Join(wakepace.Second, wakepace.Rank{})
 	keys := []string{"LEGION-3", "LEGION-2", "LEGION-1"}
 	var ids []int64
 	for _, key := range keys {

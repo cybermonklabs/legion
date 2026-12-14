@@ -286,33 +286,39 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 	}
 }
 
-// Roles that share a working copy cannot start its branch while another claim has a turn in it.
-// The tester's turn holds the implementer's next-change task until that turn ends.
-func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
-	testerInTurn := true
-	h := identityHarness(t, func(deps *Deps) {
-		deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
-			if adoption.Claim != testToken || !testerInTurn {
-				return "", false
+// A task of a next change starts the working copy at the branch and goes at once while another
+// role of the issue is in a turn, on a daemon whose role's App adopts the working copy as on one
+// with no App, which adopts nothing.
+func TestStartAtBranchGoesAtOnceWhileAnotherRoleOfTheIssueIsInATurn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		implementer func(t *testing.T) *harness
+		adoptions   int
+	}{
+		{name: "where the role's App adopts", implementer: func(t *testing.T) *harness { return identityHarness(t, nil) }, adoptions: 1},
+		{name: "where no App adopts", implementer: func(t *testing.T) *harness {
+			h := newHarness(t)
+			h.reach(StateReady)
+			return h
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.implementer(t)
+			tester := newHarnessOf(t, testerClaim())
+			tester.reach(StateReady)
+			tester.must(StreamTurnStart{Claim: testerToken})
+			tester.wantState(StateWorking)
+			h.rt.ScriptStartAtBranch(movedTo)
+
+			h.must(nextChangeTask())
+
+			h.wantCalls("StartAtBranch", 1)
+			h.wantCalls("AdoptWorkingCopy", tc.adoptions)
+			if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+				t.Fatalf("sent %q, want the task behind what the start did", sent.Message)
 			}
-			return testerToken, true
-		}
-	})
-	h.rt.ScriptStartAtBranch(movedTo)
-
-	h.must(nextChangeTask())
-	h.wantCalls("StartAtBranch", 0)
-	h.wantPrompts(0)
-
-	testerInTurn = false
-	h.must(IssueTurnEnded{Claim: testToken})
-	h.wantCalls("StartAtBranch", 1)
-	h.wantPrompts(1)
-
-	h.must(IssueTurnEnded{Claim: testToken})
-	h.observe(runtime.Alive)
-	h.wantCalls("StartAtBranch", 1)
-	h.wantPrompts(1)
+		})
+	}
 }
 
 // A daemon with no GitHub Apps adopts nothing (adopts), but the branch moved all the same, so the
