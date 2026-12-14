@@ -24,7 +24,7 @@ import (
 // stopped step, though its step runs as step too: it is not refused TASK_STOPPED, and it moves
 // nothing, the issue held for its stopped task as before. The linter works no step of the held
 // phase (record.WorkingRoles names the checker, whose step the stop ended), and its step 2 ran
-// unreported (ranUnreported), so its report is taken as the late report of a run the daemon moved
+// unreported (the workflow core's ranUnreported), so its report is taken as the late report of a run the daemon moved
 // the issue on from: no refusal, and nothing moves.
 func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	t.Parallel()
@@ -36,7 +36,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	linter := seedPhaseWorker(t, pool, root.Key, "linter", "")
 	// Each of the two steps started in this run: its role's run holds the task of an entry
 	// (record.RunEntry.Task), which is what makes a report of that run the report of a started
-	// step (ranUnreported), as enter writes it. The checker's run of step 3, where the task stands,
+	// step (the workflow core's ranUnreported), as enter writes it. The checker's run of step 3, where the task stands,
 	// is open, the one the stop ends; the linter's of step 2 ended before it (seedStandingEntry).
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: checker})
 	seedStandingEntry(t, pool, root.Key, "checker", record.RunEntry{Entry: 1, Task: "check this change"}, stepClock)

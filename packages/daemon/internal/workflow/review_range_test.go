@@ -639,8 +639,10 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 	issue.Status = "testing"
 	seedAt(t, pool, *issue, phase.Testing)
-	complete(t, pool, engine, "generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
-		Summary: "tested", Verdict: "pass", HandoffRecord: "test-9", HandoffVersion: 9})
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
+	mustTake(t, "the generation 2 tester's pass", complete(t, pool, engine, "generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208",
+		Role: claim.RoleTester, Claim: tester, Summary: "tested", Verdict: "pass", HandoffRecord: "test-9", HandoffVersion: 9}))
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed generation 2 the issue is in %s, want reviewing", got)
 	}

@@ -59,7 +59,7 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 		// each fact), so its start queues no row: the review started under the release before,
 		// which counted no start of it (startedUncounted). The reviewer's step started: that run
 		// holds the reviewer's entry and its task (entryOnOpenRun), so its completion after the
-		// approval is a late report of that step: a claim alone proves no start (ranUnreported).
+		// approval is a late report of that step: a claim alone proves no start (the workflow core's ranUnreported).
 		{name: "the review's end, the acceptance's start, and the reviewer's late report", from: phase.Reviewing, writes: 3, marked: "report", walk: func(t *testing.T, pool *pgxpool.Pool) {
 			engine := returnEngine()
 			reviewer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
