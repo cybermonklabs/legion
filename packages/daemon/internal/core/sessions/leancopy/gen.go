@@ -233,7 +233,7 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 	case 15:
 		return sessions.NewWaitEnded(at, sessions.WaitEnded{Agent: key, Wait: []string{"", "w1", "w2"}[g.pick(3)],
 			Cause: []string{sessions.WaitEndedTask, sessions.WaitEndedNews, sessions.WaitEndedFresh, sessions.WaitEndedRunEnd}[g.pick(4)],
-			Task: g.word()})
+			Task:  g.word()})
 	case 16:
 		return sessions.NewForget(at, key, g.word())
 	case 17:

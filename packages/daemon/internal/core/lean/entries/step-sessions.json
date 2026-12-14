@@ -16,7 +16,8 @@
       "Cores.Sessions.Faults.L7",
       "Cores.Sessions.Faults.L8",
       "Cores.Sessions.Faults.L12",
-      "Cores.Sessions.Faults.LateAdmitted"
+      "Cores.Sessions.Faults.LateAdmitted",
+      "Cores.Sessions.Proofs"
     ],
     "archive": "Cores.Sessions.Link"
   },
@@ -49,6 +50,21 @@
       "name": "Sessions.limits_decode_encode",
       "module": "Cores.Sessions.Codec",
       "test": "TestLean_limits_decode_encode"
+    },
+    {
+      "name": "Sessions.c5_waits",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_c5_waits"
+    },
+    {
+      "name": "Sessions.no_idle_pod_stop",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_no_idle_pod_stop"
+    },
+    {
+      "name": "Sessions.relaunch_started_wanted",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_relaunch_started_wanted"
     }
   ],
   "faults": [
