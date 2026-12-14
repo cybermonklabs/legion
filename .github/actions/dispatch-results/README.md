@@ -5,7 +5,7 @@ It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
 Each Go test job of `ci.yaml` runs it near its end, except the two jobs below.
 `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`) uploads the Go test events of its model report and has no results step.
-`envoy-go-race-forced-order` runs harness targets that run Go tests themselves, rather than Go test targets, and has no results step.
+`envoy-go-race-forced-order` runs harness targets (`packages/envoy/scripts/forced-order.sh`) whose `go test -json -v` events stay in the test's own temporary directory, since Bazel passes the test no `RUNNER_TEMP`, so the job has no `go test -json` report to give, and has no results step.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -20,7 +20,7 @@ Dispatch accepts a result only for that mapped job and that check run's `head_sh
 On `pull_request_review`, the action reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`; no workflow of this repository starts this path.
 For such a run whose token names no `base_ref`, as GitHub writes these tokens, Dispatch also checks the tested merge commit: it has exactly two parents, its first parent is on the default branch and its second parent is the check run's `head_sha`.
 This rejects a stale `refs/pull/<n>/merge` whose code tests an older head than its check runs name.
-The action then installs Bun and the workspace, with `--ignore-scripts` as every install of CI, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+The action then installs Bun and the workspace with `--ignore-scripts`, since the dispatch command needs no lifecycle script's output, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
 It prints one JSON line for each check, and an error annotation, with the check and the line's `why`, for each line whose `stored` is `false`: a write that Dispatch refused, one that failed, or a call that printed no stored result.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.

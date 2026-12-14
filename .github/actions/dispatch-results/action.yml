@@ -275,8 +275,8 @@ runs:
     # Only a job some check names gets here, and only such a job pays for Bun: the step report
     # runs the dispatch command under Bun, which imports the workspace's packages. A second
     # install in a job that installed Bun already is the existing one (setup-bun's action.yml).
-    # --ignore-scripts, as every install of CI: a lifecycle script of a package would run in a job
-    # that can mint OIDC tokens, and the dispatch command needs none of their output.
+    # --ignore-scripts: a lifecycle script of a package would run in a job that can mint OIDC
+    # tokens, and the dispatch command needs none of their output.
     - id: bun
       name: Install Bun for the dispatch command
       if: steps.plan.outputs.join == 'true'
