@@ -127,10 +127,6 @@ const brassLabel = "The brass sextant";
  *  counts it. Its link there is its plain projection. */
 const compassQuestion = "Does the **compass** need calibration?";
 
-/** The question of the ask that alice answers twice, replies to and cites in a comment. Its plain
- *  words are its name wherever the page names it. */
-const instrumentQuestion = "Which **instrument** takes the altitude?";
-
 /** The words of the Verification document's one check, which serves `r1`, and what its one result
  *  observed. */
 const checkWords = "The **plumb** line reads true.";
@@ -274,7 +270,7 @@ async function seedStoredTexts(): Promise<Seeded> {
     issue.key,
     {
       options: [{ label: sextant }, { label: astrolabe }],
-      question: instrumentQuestion,
+      question: "Which **instrument** takes the altitude?",
     },
     session
   );
@@ -704,7 +700,7 @@ function surfaces(seeded: Seeded): Surface[] {
     },
     {
       name: "the activity feed",
-      seeds: [plain(instrumentQuestion)],
+      seeds: ["Which instrument takes the altitude?"],
       show: async (page) => {
         await page.goto(`/issues/${key}/activity`);
         // The feed draws each event as a line of its own rather than as a body: the line of
@@ -907,14 +903,12 @@ function surfaces(seeded: Seeded): Surface[] {
         await expect(bold(page, "sighting")).toBeVisible();
         await expect(contentsLine(page, "The sighting question is")).toBeVisible();
         await expect(foldedLine(page, plain("A **thread** alice opened."))).toBeVisible();
-        // The row and its Contents line name the cited ask by what the batched read of the page's
-        // references answers, so both walks read their words once that name is drawn.
-        await expect
-          .poll(() => wordsAround(bold(page, "sighting")))
-          .toContain(plain(instrumentQuestion));
-        await expect(contentsLine(page, "The sighting question is")).toContainText(
-          plain(instrumentQuestion)
-        );
+        // The row and its Contents line cite the ask by what the batched read of the page's
+        // references answers (`<KEY> · question by <author>`, `post-citation.ts`), so both walks
+        // read their words once each draws that citation rather than the ask's address.
+        const citedAsk = `${key} · question by ${plannerSession.title}`;
+        await expect.poll(() => wordsAround(bold(page, "sighting"))).toContain(citedAsk);
+        await expect(contentsLine(page, "The sighting question is")).toContainText(citedAsk);
       },
       words: async (page) => [
         await wordsAround(bold(page, "sighting")),
@@ -1332,7 +1326,7 @@ function activityLine(page: Page): Locator {
   return page
     .getByRole("list", { name: "Issue activity" })
     .getByRole("listitem")
-    .filter({ hasText: `replied to “${plain(instrumentQuestion)}”` });
+    .filter({ hasText: "replied to “Which instrument takes the altitude?”" });
 }
 
 /** The body of version `version` of a document, as its read-only editor draws it. */
