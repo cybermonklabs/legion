@@ -161,7 +161,7 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 // reaches every test that stores one.
 func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
 	t.Helper()
-	inputs := NewAttributor().attributionInputsFrom(attributionFacts{
+	inputs := attributionInputsFrom(attributionFacts{
 		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
 		CommitMessages: pull.commits,
 	})
