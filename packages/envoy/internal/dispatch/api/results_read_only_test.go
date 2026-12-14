@@ -498,17 +498,19 @@ func (c *parityClock) set(at time.Time) {
 // compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
 // refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
-// (listsRuns), and parityLinkedRepo, which the stand-in holds only once the test gives it one
-// (linksTo). A row changes it through parityScript, which makes each change on the script of every
-// stack.
+// (listsRuns), parityLinkedRepo, which the stand-in holds only once the test gives it one
+// (linksTo), and a test's own intercept, which answers a request in the script's place where it
+// takes one (intercepts). A row changes the script through parityScript, which makes each change
+// on the script of every stack.
 type parityGitHub struct {
-	mu      sync.Mutex
-	pulls   func(sha string) string
-	compare func(base, head string) (int, string)
-	limited map[int]bool
-	runs    map[string][]map[string]any
-	details map[int]string
-	linked  *parityLinked
+	mu        sync.Mutex
+	pulls     func(sha string) string
+	compare   func(base, head string) (int, string)
+	limited   map[int]bool
+	runs      map[string][]map[string]any
+	details   map[int]string
+	linked    *parityLinked
+	intercept func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 // parityLinked is parityLinkedRepo as the script answers it, as linkedGitHub answers each of its
@@ -569,6 +571,17 @@ func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
 		g.runs = map[string][]map[string]any{}
 	}
 	g.runs[sha] = runs
+}
+
+// intercepts makes intercept see each request this stand-in serves from now on, with the route
+// the request is served under (parityPulls and its kin), before the script answers it: where
+// intercept returns true it has answered the request itself, a fault, a hold or an answer of a
+// test's own, and the script answers nothing. Every test that sets none is answered by the
+// script alone.
+func (g *parityGitHub) intercepts(intercept func(w http.ResponseWriter, r *http.Request, route string) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.intercept = intercept
 }
 
 // linksTo makes the stand-in hold parityLinkedRepo as linked says, from now on.
@@ -671,6 +684,12 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 				calls.add(parityLinkedCall(pattern))
 			} else {
 				calls.add(pattern)
+			}
+			script.mu.Lock()
+			intercept := script.intercept
+			script.mu.Unlock()
+			if intercept != nil && intercept(w, r, pattern) {
+				return
 			}
 			serve(w, r)
 		})
@@ -908,6 +927,17 @@ type parityStep struct {
 // is appKey (stack).
 func newParityPair(t *testing.T, appKey string) *parityPair {
 	t.Helper()
+	pair := newParityIdentity(t, appKey)
+	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
+	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
+	return pair
+}
+
+// newParityIdentity is a pair with no stack yet: its clock, its caller, and what every stack's
+// stub broker says of parityWriterToken and of parityReadOnlyToken. A test that reads one stack
+// with both tokens builds that one stack alone from it (stack).
+func newParityIdentity(t *testing.T, appKey string) *parityPair {
+	t.Helper()
 	pair := &parityPair{
 		clock:  &parityClock{at: time.Now().UTC().Truncate(time.Second)},
 		caller: newBrokerCaller(t),
@@ -917,8 +947,6 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.jkt, parityTestSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
 	pair.writing = pair.narrowed
 	pair.writing.ProjectScope, pair.writing.Scope = ciphertoken.ProjectScopePerson, ""
-	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
-	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
 	return pair
 }
 
@@ -1292,6 +1320,32 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 	`, parityRepo, number, sha, issueKey, learned); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
 	}
+}
+
+// storeUnattributedHead stores the open pull request number of parityRepo with its head at sha,
+// credited to nobody by a write that could not read every source of its attribution
+// (attribution_complete false), with no event time and no read time, as an incomplete write of a
+// pull request no event has told Dispatch of leaves it.
+func storeUnattributedHead(t *testing.T, database *store.Store, number int, sha string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, attribution_complete)
+		values ($1, $2, $3, 'legion/x', 'main', 'open', false)
+	`, parityRepo, number, sha); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
+	}
+}
+
+// parityAttributionComplete is whether database stores the attribution of parityRepo's pull
+// request number as read from every source (pull_request_heads.attribution_complete).
+func parityAttributionComplete(t *testing.T, database *store.Store, number int) bool {
+	t.Helper()
+	var complete bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select attribution_complete from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&complete); err != nil {
+		t.Fatalf("read the attribution of %s#%d: %v", parityRepo, number, err)
+	}
+	return complete
 }
 
 // parityRows is every pull_request_heads and branch_commits row database holds, each named by its

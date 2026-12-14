@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -975,6 +976,71 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 // budget).
 func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
 	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
+}
+
+// CommitMessageReads is one delivery reconcile pass's memo of the commit-message reads its owed
+// reads' attributions make (attributeHead): what each read of a pull request's commits answered,
+// its messages or its error, by the repository, lowercased, and the pull request's number. Two
+// owed reads of one pass whose pull requests GitHub names as the same pull request attribute it
+// twice, and the second takes the first's answer, whether it read the messages or failed, rather
+// than paging the pull request's commits again: one pass asks GitHub each key once.
+// readOwedComparisonReads makes one for its pass and drops it with the pass, so no answer reaches
+// another pass. Nil holds nothing and reads every time, which every other caller of the
+// attribution passes: the result write's read-through, the reconcile's head refresh, the merge
+// window reconcile and the intakes.
+type CommitMessageReads struct {
+	mu    sync.Mutex
+	reads map[commitMessageKey]*commitMessageRead
+}
+
+// commitMessageKey is one pull request's key in CommitMessageReads: its repository, lowercased,
+// and its number.
+type commitMessageKey struct {
+	repo   string
+	number int
+}
+
+// commitMessageRead is one read CommitMessageReads holds: done is closed once messages and err
+// hold its answer.
+type commitMessageRead struct {
+	done     chan struct{}
+	messages []string
+	err      error
+}
+
+// read is the commit messages of pull request number of owner/repo and the error of their read
+// (fetchCommitMessagesWithToken), read once for each key of m: a later caller of the key takes the
+// first's answer, waiting for it while it is under way, and gives up when its own ctx ends first.
+// A nil m reads every time.
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, error) {
+	if m == nil {
+		messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
+		return messages, err
+	}
+	key := commitMessageKey{repo: strings.ToLower(owner + "/" + repo), number: number}
+	m.mu.Lock()
+	held, found := m.reads[key]
+	if !found {
+		if m.reads == nil {
+			m.reads = map[commitMessageKey]*commitMessageRead{}
+		}
+		held = &commitMessageRead{done: make(chan struct{})}
+		m.reads[key] = held
+	}
+	m.mu.Unlock()
+	if found {
+		select {
+		case <-held.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	} else {
+		held.messages, _, held.err = fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
+		close(held.done)
+	}
+	// Clipped, so a caller that appends to its messages copies them rather than writing into
+	// another caller's.
+	return slices.Clip(held.messages), held.err
 }
 
 // sessionTrailers is every `Omp-Session:` commit trailer across messages (LEGION-294's rule,

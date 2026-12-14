@@ -368,9 +368,9 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` prints them
 # at any time. A commit that moves one of the three lines without the other two fails the tar
 # stage's `sha256sum --check --strict`.
-ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
+ARG TAR_VERSION=1.35+dfsg-4ubuntu0.5
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
-ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a7798d04c4
 # UBUNTU_SNAPSHOT is a Snapshot ID of Ubuntu's snapshot service (https://snapshot.ubuntu.com): a
 # UTC time in the form YYYYMMDDTHHMMSSZ. The address
 # https://snapshot.ubuntu.com/ubuntu/<ID>/pool/main/t/tar/<file> serves the archive's pool as it
@@ -384,7 +384,7 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # not TAR_..., because scripts/e2e/tar-pin.sh tells a person to paste its three lines over the
 # `ARG TAR_` lines (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be
 # pasted over.
-ARG UBUNTU_SNAPSHOT=20261203T000000Z
+ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
 # musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails

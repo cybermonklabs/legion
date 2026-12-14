@@ -60,6 +60,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	alicesRoom := service.srv.GetDoc(artifactID)
 	head := storedHead(t, database, artifactID)
 
 	// The room's appends are held until well after both keystrokes, so the first one's call
@@ -88,6 +89,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	if failed.Load() {
 		t.Fatal("the refusal of the batch's rest failed the room rather than closing it for its issue")
 	}
+	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", stored)
 }
 
