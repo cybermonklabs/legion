@@ -50,10 +50,12 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 
 // The generator's coverage: over the fixed seeds, every event kind is generated and the Go step
 // answers with every effect kind and reaches every process state and operation phase, so the
-// comparison meets each row of the step.
+// comparison meets each row of the step. The kept-volume rule is met too: an operation keeps a volume
+// no pod holds before a good save, and a release_kept releases one.
 func TestGeneratorReachesEveryInput(t *testing.T) {
 	events, effects, procs, phases := map[sessions.EventKind]int{}, map[sessions.EffectKind]int{}, map[sessions.Proc]int{},
 		map[sessions.OpPhase]int{}
+	kept, keptReleased := 0, 0
 	for seed := range uint64(compareSeeds) {
 		l := leancopy.SomeLimits(seed)
 		s := sessions.State{}
@@ -64,11 +66,19 @@ func TestGeneratorReachesEveryInput(t *testing.T) {
 			for _, f := range fx {
 				effects[f.Kind]++
 			}
+			if e.Kind == sessions.EventReleaseKept &&
+				slices.ContainsFunc(fx, func(f sessions.Effect) bool { return f.Kind == sessions.EffectReleasePod }) {
+				keptReleased++
+			}
 			for _, a := range s.Agents {
 				procs[a.Proc]++
 			}
 			for _, i := range s.Issues {
 				phases[i.Op.Phase]++
+				if i.Op.Kind != sessions.OpNone && i.PodUID == "" && i.Volume != "" && slices.Contains([]sessions.OpPhase{
+					sessions.PhaseDraining, sessions.PhaseFreezing, sessions.PhaseSaving, sessions.PhaseThawing}, i.Op.Phase) {
+					kept++
+				}
 			}
 		}
 	}
@@ -79,7 +89,8 @@ func TestGeneratorReachesEveryInput(t *testing.T) {
 		sessions.EventRegistered, sessions.EventRegisterRefused, sessions.EventReady, sessions.EventBegin, sessions.EventSpawned,
 		sessions.EventStartRefused, sessions.EventStopped, sessions.EventFrozen, sessions.EventThawed, sessions.EventSaved,
 		sessions.EventReleased, sessions.EventRestored, sessions.EventDropped, sessions.EventReplace, sessions.EventFail,
-		sessions.EventProgress, sessions.EventWork, sessions.EventTick, sessions.EventWorkPoint, sessions.EventRestart} {
+		sessions.EventProgress, sessions.EventWork, sessions.EventTick, sessions.EventWorkPoint, sessions.EventRestart,
+		sessions.EventReleaseKept} {
 		if events[k] == 0 {
 			t.Errorf("no sequence has the event %s", k)
 		}
@@ -106,5 +117,10 @@ func TestGeneratorReachesEveryInput(t *testing.T) {
 			t.Errorf("no sequence reaches an operation in %s", p)
 		}
 	}
-	_ = slices.Contains[[]int]
+	if kept == 0 {
+		t.Error("no sequence reaches an operation that keeps a volume no pod holds before a good save")
+	}
+	if keptReleased == 0 {
+		t.Error("no release_kept releases a kept volume")
+	}
 }
