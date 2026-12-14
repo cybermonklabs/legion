@@ -582,9 +582,6 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, raise
 	if pr == nil {
 		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it", issue)
 	}
-	if !assigned {
-		raised = time.Time{}
-	}
 	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
 	return pr.HeadSHA, base, err
 }
