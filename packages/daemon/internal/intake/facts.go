@@ -1045,12 +1045,12 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // left, with the head's whole set of checks (Checks).
 // In the set form, which tells a head's set of checks where no check's own event tells it (a head
 // with no check, a check removed), Check and State are "". State is `yes`, `no` or `unknown`;
-// Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes;
-// Roles are the roles whose pass counts there; CICase is the `ci.case` of a check CI proves
-// (`not_completed` while its run goes on), one of the closed list github.com/sjawhar/envoy/cicase
-// reads, which the decoder holds it to, and "" for every other check. Mark places the event in the
-// issue's Dispatch event log: the store keeps the state of the newest sequence
-// (record.Store.PutCheckState).
+// Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes,
+// the closed list the decoder holds it to; Roles are the roles whose pass counts there; CICase is
+// the `ci.case` of a check CI proves (`not_completed` while its run goes on), one of the closed
+// list github.com/sjawhar/envoy/cicase reads, which the decoder holds it to, and "" for every other
+// check. Mark places the event in the issue's Dispatch event log: the store keeps the state of the
+// newest sequence (record.Store.PutCheckState).
 type DispatchCheckState struct {
 	Key        string
 	Mark       record.EventMark

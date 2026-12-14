@@ -949,13 +949,20 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 // lowercase hex digits, as Dispatch stores a pull request's head.
 var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// checkStateReasons is the closed list the event's schema accepts for why a check's state is not
+// yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
+// reasons Dispatch gives a pass.
+var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.PassStandsReasonNoResult,
+	dispatch.PassStandsReasonPassAndFail, dispatch.PassStandsReasonReadFailed}
+
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
 // check at a head, and moves nothing by. A payload of another issue, with no repository, a head
-// that is no full commit id, a state outside `yes`, `no` and `unknown`, a CI case outside the
-// closed list (cicase.Known), a check with no state or a state of no check cannot be kept as a
-// state, so each is an error and the consumer terminates the event as poison: a fact the workflow
-// cannot read must not pass in silence, as a nil fact would.
+// that is no full commit id, a state outside `yes`, `no` and `unknown`, a reason outside the
+// closed list (checkStateReasons), a CI case outside the closed list (cicase.Known), a check with
+// no state or a state of no check cannot be kept as a state, so each is an error and the consumer
+// terminates the event as poison: a fact the workflow cannot read must not pass in silence, as a
+// nil fact would.
 func decodeCheckState(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		Issue  string   `json:"issue"`
@@ -978,6 +985,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
 	case !commitHead.MatchString(payload.Head):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !slices.Contains(checkStateReasons, payload.Reason):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts", payload.CICase)
 	}
