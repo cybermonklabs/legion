@@ -3019,10 +3019,7 @@ type stepSessions struct {
 // instead, as a real session does, and so stays live through a missed one. An interval of 0 stays
 // 0: the driver's DefaultRegistrationInterval.
 func keepAliveInterval(interval time.Duration) time.Duration {
-	if keep := interval * 3 / 2; keep <= keepAliveBound {
-		return keep
-	}
-	return DefaultRegistrationInterval
+	return interval * 3 / 2
 }
 
 // keepAliveBound is the listener's live window less one plugin heartbeat. contracts.SessionLiveWindow
@@ -3299,10 +3296,6 @@ func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, registration := range all[s.registrations:] {
-		if registration.KeepAlive {
-			s.work.tracker.RecordKeepAlive(registration.At)
-			continue
-		}
 		s.work.tracker.RecordRegistration(registration.At, len(registration.Topics))
 	}
 	s.registrations = len(all)
