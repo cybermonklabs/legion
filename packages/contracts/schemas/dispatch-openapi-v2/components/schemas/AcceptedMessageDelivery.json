@@ -73,6 +73,12 @@
         "string"
       ]
     },
+    "reply_reason": {
+      "enum": [
+        "transcript_unread"
+      ],
+      "type": "string"
+    },
     "requested_by": {
       "anyOf": [
         {

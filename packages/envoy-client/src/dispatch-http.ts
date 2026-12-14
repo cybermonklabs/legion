@@ -3245,16 +3245,17 @@ export class DispatchClient {
    * reply to that delivery attempt, or why it could not honour it (`postDeliveryReply`, whose
    * body names the session as `actor` and the `attempt`). `followUp` is `messageReply`'s own
    * option: the attempt is settled by the first reply Dispatch takes, so a second answer to it -
-   * the output a waiting reply promised - is posted only when it asks (`?follow_up=true`).
+   * the output a waiting reply promised - is posted only when it asks (`?follow_up=true`). It
+   * answers what its row reads of Dispatch's answer (`WRITE_ROWS.deliveryReply`).
    */
   async deliveryReply(
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<void> {
+  ): Promise<{ readonly reply_reason?: string }> {
     const collection = resource === "message" ? "messages" : "comments";
-    await this.#write(
+    return this.#write(
       "POST",
       ["api", "v1", collection, id, "reply"],
       WRITE_ROWS.deliveryReply,

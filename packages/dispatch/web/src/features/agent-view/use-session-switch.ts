@@ -7,6 +7,7 @@ import {
   deliveryOutcome,
   nativeWriteNotice,
   nativeWrittenText,
+  notYetKnownText,
 } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
@@ -131,6 +132,8 @@ function storedAnswer(
       return { words: `No answer came from the session. ${nativeWriteNotice(outcome)}` };
     case "withdrawn":
       return { words: "A stop withdrew this message before it ran." };
+    case "not-yet-known":
+      return { words: notYetKnownText };
     case "refused":
       return {
         words: attempt?.answeredWithError

@@ -402,6 +402,8 @@ func commentDeliveriesShadow(cut string) string {
 //   - write_receipt_expired_at: the newest receipt's at the cut, as error is, since a later host
 //     failure, reply or receipt correcting the expiry clears the row's; null for an attempt a
 //     reply at the cut answered.
+//   - held_reason, held_at and reply_reason: the newest receipt's at the cut. A reply's reason
+//     that changed appends a receipt, and every later receipt carries the row's.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
@@ -438,7 +440,8 @@ func messageDeliveriesShadow(cut string) string {
 		case when not y.replied and r.id is not null
 			then (r.payload->>'write_receipt_expired_at')::timestamptz end as write_receipt_expired_at,
 		r.payload->>'held_reason' as held_reason,
-		(r.payload->>'held_at')::timestamptz as held_at
+		(r.payload->>'held_at')::timestamptz as held_at,
+		r.payload->>'reply_reason' as reply_reason
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

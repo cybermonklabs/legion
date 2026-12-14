@@ -158,6 +158,7 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"message_deliveries.message_delivery_held_reason_valid":    testedIn("api.validHeldReason", "api.TestAttemptHeldWriteReadClear"),
+	"message_deliveries.message_delivery_reply_reason_valid":   testedIn("api.validReplyReason", "api.TestAReplyReasonOutsideAnErrorReplyIsRefused"),
 	"session_holds.session_holds_held_count_check":             testedIn("api.server.recordSessionHeld refuses a negative count and deletes the row at 0, so it stores a positive count alone", "api.TestSessionHeldCountWriteReadClear"),
 	"session_holds.session_holds_held_reason_check":            testedIn("api.validSessionHeldReason", "api.TestSessionHeldCountWriteReadClear"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),

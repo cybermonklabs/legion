@@ -23,6 +23,7 @@ import {
 import {
   createDeliveryDedupe,
   type DeliveryClaim,
+  type DeliveryReplyAnswer,
   type DeliveryReplyArgs,
   type DeliveryReplyTarget,
   type DispatchDelivery,
@@ -398,7 +399,7 @@ type ChannelReply = (
   target: DeliveryReplyTarget,
   result: Parameters<UserTurnRouterOptions["reply"]>[1],
   recipient: string,
-) => Promise<void>
+) => Promise<DeliveryReplyAnswer | void>
 
 export interface ChannelDelivery {
   /**
@@ -722,7 +723,7 @@ export async function postDispatchReply(
   result: DeliveryReplyArgs,
   userAgent: string,
   acceptingSessionId?: string,
-): Promise<void> {
+): Promise<DeliveryReplyAnswer> {
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
@@ -733,10 +734,9 @@ export async function postDispatchReply(
   const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
-    await postDeliveryReply(config, replySessionId, target, ordinaryReply, userAgent)
-    return
+    return postDeliveryReply(config, replySessionId, target, ordinaryReply, userAgent)
   }
-  await postDeliveryReply(config, replySessionId, target, result, userAgent)
+  return postDeliveryReply(config, replySessionId, target, result, userAgent)
 }
 
 /** How the delivery queue's stderr line for a frame whose delivery failed begins; the failure's

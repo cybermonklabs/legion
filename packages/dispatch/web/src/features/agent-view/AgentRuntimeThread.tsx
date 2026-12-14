@@ -31,6 +31,7 @@ import {
   attemptOutcome,
   deliveryOutcome,
   heldNotice,
+  showsHold,
 } from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
@@ -264,7 +265,7 @@ function storedDeliveryNotice(
   const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
   if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
   const notice = attemptNotice(outcome, latest.held_reason);
-  if (latest.held_reason != null && (outcome === "pending" || outcome === "unconfirmed")) {
+  if (latest.held_reason != null && showsHold(outcome)) {
     return [notice, heldNotice(latest.held_reason)].filter(Boolean).join("\n");
   }
   return notice;

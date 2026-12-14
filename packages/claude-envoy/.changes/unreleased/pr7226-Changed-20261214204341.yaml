@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The error reply of a Send whose arrival the Legion bridge cannot tell (its transcript_unread
+  and legacy_unknown answers) carries reason transcript_unread, so Dispatch keeps the attempt's
+  state and held report and the card shows the not-yet-known words with no "Failed:" headline.
+  A Dispatch older than reply reasons settles that reply failed as before, and the session logs
+  that the reason was not acknowledged. The reply's words now say that sending the message again
+  may run it twice.
+time: 2026-12-14T20:43:41Z
+custom:
+  Issue: pr7226

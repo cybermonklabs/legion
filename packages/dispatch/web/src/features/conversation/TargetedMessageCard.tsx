@@ -26,6 +26,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  showsHold,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -177,10 +178,7 @@ export function DeliveryStatus({
   const delivery = deliveries.at(-1);
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
   const outcome = attemptOutcome(delivery);
-  const hold =
-    outcome === "pending" || outcome === "unconfirmed"
-      ? heldNotice(delivery?.heldReason ?? null)
-      : undefined;
+  const hold = showsHold(outcome) ? heldNotice(delivery?.heldReason ?? null) : undefined;
   return (
     <>
       <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>

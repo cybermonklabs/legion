@@ -173,11 +173,18 @@ export function messageDelivery(
   };
 }
 
-export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
+export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome" | "reason">> & {
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
 };
+
+/** What a caller reads of Dispatch's answer to a reply (`postDeliveryReply`): `reply_reason`, the
+ *  reason of an error reply that Dispatch stored, which a Dispatch older than the member never
+ *  answers. */
+export interface DeliveryReplyAnswer {
+  readonly reply_reason?: string;
+}
 
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
@@ -194,8 +201,9 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
  * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
- * for the original session of an accepted direct command. `userAgent` names the host
- * program that answers (`DispatchClient`'s `userAgent`).
+ * for the original session of an accepted direct command. `reason` is why an error reply says
+ * what it does, which Dispatch acknowledges as the answer's `reply_reason`. `userAgent` names the
+ * host program that answers (`DispatchClient`'s `userAgent`).
  */
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
@@ -203,13 +211,13 @@ export async function postDeliveryReply(
   delivery: DeliveryReplyTarget,
   result: DeliveryReplyArgs,
   userAgent?: string
-): Promise<void> {
+): Promise<DeliveryReplyAnswer> {
   const { followUp, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
   });
-  await client.deliveryReply(
+  return client.deliveryReply(
     delivery.resource,
     delivery.id,
     {

@@ -146,6 +146,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261214193336_held_undecided_input": {
 			"message_deliveries": {"AccessExclusiveLock"},
 		},
+		"20261214202512_delivery_reply_reason": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

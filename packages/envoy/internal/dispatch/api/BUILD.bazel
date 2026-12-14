@@ -1154,6 +1154,7 @@ go_test(
         "delivery_pipeline_test.go",
         "delivery_queued_test.go",
         "delivery_rank_test.go",
+        "delivery_reply_reason_test.go",
         "delivery_session_groups_test.go",
         "delivery_session_groups_timeline_test.go",
         "delivery_sweep_test.go",

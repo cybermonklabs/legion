@@ -139,7 +139,8 @@ const acceptDirect = `coalesce((
 type acceptedDelivery struct {
 	model.MessageDelivery
 	Body string `json:"body"`
-	// Answered is a stored reply, host failure or explicit withdrawal; recovery must not inject it again.
+	// Answered is a stored reply, host failure or explicit withdrawal, or an error reply that gave
+	// its reason (deliveryAnswered); recovery must not inject it again.
 	Answered bool `json:"answered,omitempty"`
 }
 
@@ -380,7 +381,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 			return
 		}
 		WriteJSON(w, http.StatusOK, acceptedDelivery{
-			MessageDelivery: accepted, Body: message.Body, Answered: messageDeliverySettled(accepted),
+			MessageDelivery: accepted, Body: message.Body, Answered: deliveryAnswered(accepted),
 		})
 		return
 	case taken != nil:
@@ -446,7 +447,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	s.publish(ctx, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{
-		MessageDelivery: accepted, Body: message.Body, Answered: messageDeliverySettled(accepted),
+		MessageDelivery: accepted, Body: message.Body, Answered: deliveryAnswered(accepted),
 	})
 }
 
@@ -892,7 +893,7 @@ func messageDeliveryReceipt(
 			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
 			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt, WriteReceiptExpiredAt: attempt.WriteReceiptExpiredAt,
-			HeldReason: attempt.HeldReason, HeldAt: attempt.HeldAt,
+			HeldReason: attempt.HeldReason, HeldAt: attempt.HeldAt, ReplyReason: attempt.ReplyReason,
 		})
 }
 
@@ -1292,6 +1293,20 @@ type messageReplyInput struct {
 	InReplyToBlock *string `json:"in_reply_to_block"`
 	Quote          *string `json:"quote"`
 	Occurrence     *int    `json:"occurrence"`
+	// Reason is the code of an error reply that says why (validReplyReason). Dispatch answers
+	// the attempt with it as reply_reason, the acknowledgement its caller requires: a build
+	// older than it ignores the member and settles the reply failed (cmd/dispatch/README.md,
+	// "Two builds at once").
+	Reason *string `json:"reason,omitempty" enum:"transcript_unread" description:"Why an error reply says what it does. transcript_unread: whether the session has the message cannot be told, so the attempt keeps its state, its expiry and its held report, and a later receipt, reply or host refusal still decides it. Only with error, and never with command_outcome. The answer carries it as reply_reason."`
+}
+
+// replyReasonTranscriptUnread is the one code an error reply carries (messageReplyInput.Reason).
+const replyReasonTranscriptUnread = "transcript_unread"
+
+// validReplyReason is message_delivery_reply_reason_valid: the codes message_deliveries.reply_reason
+// holds.
+func validReplyReason(reason *string) bool {
+	return reason != nil && *reason == replyReasonTranscriptUnread
 }
 
 // messageReplyPlan is everything a session's reply to a message delivery is decided on, read
@@ -1425,6 +1440,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
 		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+		return
+	}
+	if input.Reason != nil && (!validReplyReason(input.Reason) || input.Error == nil || input.CommandOutcome != nil) {
+		writeError(w, r, apicode.InvalidMessage, "reason must be transcript_unread, on an error reply with no command_outcome")
 		return
 	}
 
@@ -1653,13 +1672,41 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// is stored then, nor a command outcome, and the attempt answers as it stands, as it does
 		// for an error report on an attempt already settled any other way.
 		response = attempt
+	case input.Reason != nil:
+		// Whether the session has the message cannot be told, which ends only the session's wait
+		// for its evidence: the attempt keeps its state, its expiry and its hold, so a later
+		// receipt, reply or host refusal still decides it. The reason alone is stored, and its
+		// receipt appended where it changed; a pending attempt's sender appends that receipt.
+		response = attempt
+		if deref(attempt.ReplyReason) == *input.Reason {
+			break
+		}
+		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
+			update message_deliveries set reply_reason = $3
+			where message_id = $1 and attempt = $2
+			returning `+messageDeliveryColumns,
+			message.ID, attempt.Attempt, *input.Reason,
+		))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		response = updated
+		if updated.State != model.DeliveryStatePending {
+			receipt, err := s.appendEvent(r.Context(), tx, messageDeliveryReceipt(message, actor, updated, ""))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			events = append(events, receipt)
+		}
 	case input.Error != nil:
 		// A host refusal settles the outcome even if native-write evidence arrived first, and it
-		// replaces Dispatch's own expiry, whose fact it clears. Keep written_at as independent
-		// evidence and leave legacy receipt metadata null.
+		// replaces Dispatch's own expiry, whose fact it clears, and an earlier error reply's
+		// reason. Keep written_at as independent evidence and leave legacy receipt metadata null.
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
-				write_receipt_expired_at = null, held_reason = null, held_at = null
+				write_receipt_expired_at = null, held_reason = null, held_at = null, reply_reason = null
 			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, attempt.Attempt, *input.Error,
@@ -1697,7 +1744,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
 				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
-					write_receipt_expired_at = null, held_reason = null, held_at = null
+					write_receipt_expired_at = null, held_reason = null, held_at = null, reply_reason = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, attempt.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
@@ -1914,7 +1961,7 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at, held_reason, held_at`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at, held_reason, held_at, reply_reason`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1925,7 +1972,7 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
 		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt,
-		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt, &delivery.HeldReason, &delivery.HeldAt,
+		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt, &delivery.HeldReason, &delivery.HeldAt, &delivery.ReplyReason,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err

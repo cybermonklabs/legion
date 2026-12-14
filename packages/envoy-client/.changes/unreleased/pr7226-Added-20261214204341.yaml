@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  postDeliveryReply sends an error reply's reason and answers the reply_reason Dispatch
+  acknowledges it with (DeliveryReplyAnswer), which a Dispatch older than reply reasons leaves
+  out.
+time: 2026-12-14T20:43:41Z
+custom:
+  Issue: pr7226

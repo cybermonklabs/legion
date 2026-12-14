@@ -25,6 +25,12 @@ export const DeliveryHeldReasonSchema = z.enum([
 ]);
 export type DeliveryHeldReason = z.output<typeof DeliveryHeldReasonSchema>;
 
+/** Why a session's error reply says what it does (`reason` on the reply, `reply_reason` on the
+ *  attempt): `transcript_unread`, whether the session has the message cannot be told, which ends
+ *  only the session's wait, so the attempt keeps its state, its expiry and its held report. */
+export const DeliveryReplyReasonSchema = z.enum(["transcript_unread"]);
+export type DeliveryReplyReason = z.output<typeof DeliveryReplyReasonSchema>;
+
 export const messageDeliveryFields = {
   message_id: z.string(),
   attempt: z.number().int().positive(),
@@ -81,6 +87,9 @@ export const messageDeliveryFields = {
   withdrawn_at: z.string().nullable().optional(),
   held_reason: DeliveryHeldReasonSchema.nullable().optional(),
   held_at: z.string().nullable().optional(),
+  /** The reason of the session's error reply (`DeliveryReplyReasonSchema`). Absent on every other
+   *  attempt, and from a Dispatch older than the field, which settles that reply failed. */
+  reply_reason: DeliveryReplyReasonSchema.optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
@@ -196,6 +205,7 @@ export const messageDeliveryEventPayloadFields = {
   write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
   held_reason: messageDeliveryFields.held_reason,
   held_at: messageDeliveryFields.held_at,
+  reply_reason: messageDeliveryFields.reply_reason,
 };
 
 export const WrittenMessageDeliveryEventPayloadSchema = z
@@ -222,6 +232,7 @@ export const MessageDeliveryEventPayloadSchema = z.object({
   write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
   held_reason: messageDeliveryFields.held_reason,
   held_at: messageDeliveryFields.held_at,
+  reply_reason: messageDeliveryFields.reply_reason,
 });
 
 /** `message.accepted`: the session an attempt went to took the message as its user's own turn.

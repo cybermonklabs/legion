@@ -100,6 +100,13 @@ A gone or expired attempt keeps its held explanation beside the late-resume warn
 Older clients report nothing and keep their existing behavior.
 Deploy Dispatch before the reporting bridge; an older server's refusal is a failed report, not a failed delivery.
 
+A session's error reply to an attempt may carry `reason: "transcript_unread"`: whether the session has the message cannot be told.
+Such a reply ends only the session's wait, so Dispatch keeps the attempt's state, its pending receipt and expiry deadline, and its held report, and stores the reason as the attempt's `reply_reason`, which its answer carries.
+Its accept, recover, written and held-report answers then read `answered: true`, as a failed attempt's do, so the plugin hands nothing over again.
+A later written receipt, reply, host refusal or withdrawal still decides the attempt; a host refusal or a reply clears the reason, and a written receipt keeps it beside the receipt, which outranks it on every surface.
+The reason is only on an error reply with no `command_outcome`; any other use is `400 INVALID_MESSAGE`.
+A Dispatch older than the field ignores it and settles the reply failed, and its answer carries no `reply_reason`, which is how the plugin tells the two apart: deploy Dispatch before the plugin.
+
 ## GitHub Topic Hierarchy
 
 The GitHub receiver publishes per-resource topics. Consumers subscribe at the

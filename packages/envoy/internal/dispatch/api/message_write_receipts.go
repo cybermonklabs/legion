@@ -48,6 +48,15 @@ func messageDeliverySettled(attempt model.MessageDelivery) bool {
 		attempt.State == model.DeliveryStateFailed && attempt.WriteReceiptExpiredAt == nil
 }
 
+// deliveryAnswered is the answered flag of every answer that carries an attempt and the message's
+// body (acceptedDelivery): a settled attempt, and one whose session's error reply gave its reason.
+// That reply decides no delivery and leaves the attempt to the deadline as it stands, but the
+// session has answered it, so a plugin's accept and recovery leave it as they leave a failed one
+// and hand nothing over again. A later reply, receipt or host refusal still moves it.
+func deliveryAnswered(attempt model.MessageDelivery) bool {
+	return messageDeliverySettled(attempt) || attempt.ReplyReason != nil
+}
+
 // writeReceiptHorizon is the listener's gone horizon that Dispatch's boot read
 // (ENVOY_SESSION_GONE_HORIZON), else its default, which the listener's session.GoneHorizon is.
 func (s *server) writeReceiptHorizon() time.Duration {
@@ -119,7 +128,7 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if attempt.WrittenAt != nil {
 		WriteJSON(w, http.StatusOK, acceptedDelivery{
-			MessageDelivery: attempt, Body: message.Body, Answered: messageDeliverySettled(attempt),
+			MessageDelivery: attempt, Body: message.Body, Answered: deliveryAnswered(attempt),
 		})
 		return
 	}
@@ -176,7 +185,7 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 		s.publish(ctx, event)
 	}
 	WriteJSON(w, http.StatusOK, acceptedDelivery{
-		MessageDelivery: updated, Body: message.Body, Answered: messageDeliverySettled(updated),
+		MessageDelivery: updated, Body: message.Body, Answered: deliveryAnswered(updated),
 	})
 }
 

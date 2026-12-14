@@ -177,8 +177,10 @@ test("a held attempt without receipt metadata explains the hold rather than clai
 });
 
 const NOT_YET_KNOWN =
-  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.";
-const UNDECIDED_INPUT = "Held: the session has not confirmed whether this message arrived";
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
+const UNDECIDED_INPUT =
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
+const WAITING = "Waiting for the session to confirm a transcript write or store a reply.";
 
 for (const receipt of ["pending", "legacy"] as const) {
   test(`a live ${receipt} attempt held as the undecided input reads not yet known with its own held line and no Retry`, () => {
@@ -192,7 +194,9 @@ for (const receipt of ["pending", "legacy"] as const) {
       expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
       expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
       expect(
-        screen.queryByText("Waiting for the session to confirm a transcript write or store a reply.")
+        screen.queryByText(
+          "Waiting for the session to confirm a transcript write or store a reply."
+        )
       ).not.toBeInTheDocument();
       expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
@@ -212,6 +216,116 @@ test("a gone session's undecided input keeps today's late-resume words beside it
   try {
     expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
     expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+/** An accepted attempt whose session's reply said whether it arrived cannot be told
+ *  (`reply_reason`), as Dispatch keeps it: its state, receipt and hold as they stood. */
+function codedReply(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+  return row({
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "undecided_input",
+    held_at: "2026-10-12T01:00:30Z",
+    reply_reason: "transcript_unread",
+    ...overrides,
+  });
+}
+
+test("a cannot-tell reply on the undecided input reads not yet known with its held line, no Failed: and no Retry", () => {
+  const view = render(card(deliveryAttempts([codedReply()], "planner", "session:planner")));
+  try {
+    expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A legacy_unknown line and a Send refused before the first snapshot are never held, so the
+// stored code alone draws the not-yet-known text. Control: the same error stored failed with no
+// code, as an older Dispatch stores it, reads as the failure.
+test("a cannot-tell reply with no hold reads not yet known from its code alone; without the code it reads Failed:", () => {
+  const unheld = codedReply({ held_reason: null, held_at: null });
+  const view = render(card(deliveryAttempts([unheld], "planner", "session:planner")));
+  try {
+    expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const failed = row({
+      withdrawn_at: undefined,
+      write_receipt: "pending",
+      state: "failed",
+      error: NOT_YET_KNOWN,
+    });
+    view.rerender(card(deliveryAttempts([failed], "planner", "session:planner")));
+    expect(screen.getByText(`Failed: ${NOT_YET_KNOWN}`)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// Dispatch's own gone-deadline expiry fails the attempt and keeps the reply's code and hold; the
+// reply ranks above it. Control: the same expiry without the code reads the late-resume words.
+test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; without it the expiry shows", () => {
+  const expired = codedReply({
+    write_receipt: "unconfirmed",
+    write_receipt_expired_at: "2026-10-12T02:00:00Z",
+    state: "failed",
+    error:
+      "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes.",
+  });
+  const view = render(card(deliveryAttempts([expired], "planner", "session:planner", [])));
+  try {
+    expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/It may still arrive if the session resumes/)
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    view.rerender(
+      card(
+        deliveryAttempts(
+          [{ ...expired, reply_reason: undefined }],
+          "planner",
+          "session:planner",
+          []
+        )
+      )
+    );
+    expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+    expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A decided outcome outranks the reply, which Dispatch keeps beside it: the written receipt reads
+// delivered and the session's reply reads answered, never "It was not sent again" beside them.
+// Control: the same attempt before its receipt reads not yet known.
+test("a written receipt or a reply after a cannot-tell reply reads decided, not not yet known", () => {
+  const view = render(card(deliveryAttempts([codedReply()], "planner", "session:planner")));
+  try {
+    expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    const written = codedReply({
+      write_receipt: "written",
+      written_at: "2026-10-12T01:01:00Z",
+      held_reason: null,
+      held_at: null,
+    });
+    view.rerender(card(deliveryAttempts([written], "planner", "session:planner")));
+    expect(screen.getByText(/Delivered to/)).toBeInTheDocument();
+    expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+    const answered = codedReply({ reply_id: "reply-1", held_reason: null, held_at: null });
+    view.rerender(card(deliveryAttempts([answered], "planner", "session:planner")));
+    expect(screen.getByText("Answered")).toBeInTheDocument();
     expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
   } finally {
     view.unmount();

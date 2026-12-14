@@ -473,8 +473,10 @@ export const WRITE_ROWS = {
       withdrawn_at: messageDeliveryFields.withdrawn_at,
     }),
   ]),
-  /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
-  deliveryReply: writeObject({}),
+  /** `postDeliveryReply`'s caller reads one member of the answer, behind a guard of its own: the
+   *  `reply_reason` that acknowledges a reply's `reason`, which a Dispatch older than the member
+   *  answers without. So any object Dispatch answers is the row. */
+  deliveryReply: writeObject({ reply_reason: z.string().optional() }),
   acceptMessageDelivery: acceptedDelivery,
   recoverMessageDelivery: acceptedDelivery,
   confirmMessageDeliveryWritten: acceptedDelivery,

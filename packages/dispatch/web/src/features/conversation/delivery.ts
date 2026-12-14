@@ -184,6 +184,9 @@ export interface DeliveryOutcome {
   readonly replyId?: MessageDelivery["reply_id"];
   readonly withdrawnAt?: MessageDelivery["withdrawn_at"];
   readonly heldReason?: MessageDelivery["held_reason"];
+  /** The reason of the session's error reply (`reply_reason`): `transcript_unread`, whether the
+   *  session has the message cannot be told. */
+  readonly replyReason?: MessageDelivery["reply_reason"];
   readonly sessionGone?: boolean;
 }
 
@@ -213,6 +216,7 @@ export function deliveryOutcome(
     error: row.error,
     heldReason: row.held_reason,
     replyId: row.reply_id,
+    replyReason: row.reply_reason,
     state: deliveryOutcomeState(row.state),
     withdrawnAt: row.withdrawn_at,
     writeReceipt: row.write_receipt,
@@ -228,13 +232,17 @@ export function deliveryOutcome(
  *  over failure. Dispatch's own expiry reads unconfirmed with its late-arrival warning, then
  *  comes waiting for the session. A failure stored after the expiry clears that fact, so it is
  *  told from the expiry by the fact, never by its words. Missing receipts otherwise retain the
- *  older protocol's acceptance precedence. */
+ *  older protocol's acceptance precedence. The session's reply that whether it has the message
+ *  cannot be told (`replyReason`) reads not yet known: below every decided outcome above it, and
+ *  above the hold, a gone session, the older acceptance and Dispatch's own expiry, whose words
+ *  would say more than is known. */
 export type AttemptOutcome =
   | "none"
   | "withdrawn"
   | "answered"
   | "legacy-accepted"
   | "written"
+  | "not-yet-known"
   | "pending"
   | "unconfirmed"
   | "refused"
@@ -255,6 +263,7 @@ export function attemptOutcome(
         | "replyId"
         | "withdrawnAt"
         | "heldReason"
+        | "replyReason"
         | "sessionGone"
       >
     | undefined
@@ -271,6 +280,7 @@ export function attemptOutcome(
     return "refused";
   if (latest.withdrawnAt != null) return "withdrawn";
   if (latest.writeReceipt === "written") return "written";
+  if (latest.replyReason === "transcript_unread") return "not-yet-known";
   if (latest.heldReason != null) {
     return latest.sessionGone === true || latest.writeReceiptExpiredAt != null
       ? "unconfirmed"
@@ -309,20 +319,29 @@ export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
   return undefined;
 }
 
-/** What a live attempt held as the input its session has not confirmed reads in place of the
- *  waiting line: whether it arrived cannot be told, and it was not sent again. */
+/** What an attempt whose arrival cannot be told reads in place of the waiting line: the live
+ *  undecided input, and an attempt whose session's reply says so (`not-yet-known`). It is the
+ *  words of that reply (claude-envoy's `NATIVE_WRITE_UNKNOWN_REPLY`). */
 export const notYetKnownText =
-  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.";
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
 
-/** The outcome line of an attempt held for `heldReason`: not yet known for the undecided input
- *  while its session lives, and `nativeWriteNotice` otherwise, so once its session is gone it
- *  reads unconfirmed as every other held attempt does. */
+/** The outcome line of an attempt: not yet known where its session's reply says so, and for the
+ *  undecided input while its session lives, and `nativeWriteNotice` otherwise, so once its
+ *  session is gone an undecided input with no such reply reads unconfirmed as every other held
+ *  attempt does. */
 export function attemptNotice(
   outcome: AttemptOutcome,
   heldReason: MessageDelivery["held_reason"] | undefined
 ): string | undefined {
+  if (outcome === "not-yet-known") return notYetKnownText;
   if (outcome === "pending" && heldReason === "undecided_input") return notYetKnownText;
   return nativeWriteNotice(outcome);
+}
+
+/** Whether an attempt with `outcome` shows its held line (`heldNotice`): one still waiting, one
+ *  whose session left, and one whose arrival cannot be told. */
+export function showsHold(outcome: AttemptOutcome): boolean {
+  return outcome === "pending" || outcome === "unconfirmed" || outcome === "not-yet-known";
 }
 
 export function heldNotice(reason: MessageDelivery["held_reason"]): string | undefined {
@@ -331,7 +350,7 @@ export function heldNotice(reason: MessageDelivery["held_reason"]): string | und
   if (reason === "behind_undecided")
     return "Held: waiting behind an earlier message the session has not confirmed";
   if (reason === "undecided_input")
-    return "Held: the session has not confirmed whether this message arrived";
+    return "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
   return undefined;
 }
 

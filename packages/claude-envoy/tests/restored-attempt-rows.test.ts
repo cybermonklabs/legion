@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { dirname, join } from "node:path"
-import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyAnswer, DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -32,6 +32,7 @@ import type { TakenMessage } from "../src/taken-messages"
 import {
   createUserTurnRouter,
   NATIVE_WRITE_UNKNOWN_REPLY,
+  replyReasonUnacknowledged,
   type UserTurnRouter,
 } from "../src/user-turn-router"
 import { readUserTurnState, type UserTurnState, userTurnStateFile } from "../src/user-turn-state"
@@ -209,7 +210,8 @@ type Bridge = Awaited<ReturnType<typeof bridgeStandIn>>
  * message `threads` leaves out cannot be read. While `gate` stands, every recovery and thread read
  * waits for it, and while `threadGate` stands, every thread read; `waits` counts those calls as
  * they come. `requests` hears each request as it is answered and `replies` each reply the router
- * posts; a reply settles its attempt.
+ * posts; a reply settles its attempt, and answers `replyAnswer` of it: Dispatch's acknowledgement
+ * of the reply's reason, which an older Dispatch never gives.
  */
 function dispatchFake(
   input: {
@@ -227,6 +229,8 @@ function dispatchFake(
     gate: undefined as Promise<void> | undefined,
     waits: 0,
     threadGate: undefined as Promise<void> | undefined,
+    replyAnswer: (result: DeliveryReplyArgs): DeliveryReplyAnswer =>
+      result.reason === undefined ? {} : { reply_reason: result.reason },
     /** The write receipts among `requests`, from its index `from` on. */
     writes(from = 0): string[] {
       return fake.requests.slice(from).filter((request) => request.startsWith("written"))
@@ -297,7 +301,7 @@ type DispatchFake = ReturnType<typeof dispatchFake>
  * line, a person's Send or a card, to `bridge` through the server's own inbox notifier made for
  * `inboxRows` (`InboxRows`), or, where none is given, records each line in `lines` and answers
  * it taken. Its router reads the bridge's answers under the same `inboxRows`, and records each
- * take in `takes`. `logs` hears the channel's stderr.
+ * take in `takes`. `logs` hears the channel's stderr, and `warnings` the router's.
  */
 async function paneProcess(input: {
   readonly directory: string
@@ -310,6 +314,7 @@ async function paneProcess(input: {
   const lines: ChannelNotification[] = []
   const logs: string[] = []
   const takes: TakenMessage[] = []
+  const warnings: string[] = []
   const notifier = input.bridge?.notifier(input.inboxRows)
   const notification = async (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
     if (notifier !== undefined) return await notifier.notification(line)
@@ -330,6 +335,7 @@ async function paneProcess(input: {
             const key = `${delivery.id}#${delivery.attempt}`
             input.fake.replies.push({ key, ...result })
             input.fake.answered.add(key)
+            return input.fake.replyAnswer(result)
           },
           sessionId: () => identity.id,
           session: modSession({
@@ -345,7 +351,9 @@ async function paneProcess(input: {
           dispatch: async () => input.fake.client(),
           effortPicked: () => undefined,
           refreshSettings: () => undefined,
-          warn: () => undefined,
+          warn: (line) => {
+            warnings.push(line)
+          },
         })
         routing = { state, router }
         return router
@@ -367,6 +375,7 @@ async function paneProcess(input: {
     lines,
     logs,
     takes,
+    warnings,
     identity,
     /** The Dispatch message the session tells the live view a row is (`ChannelSession`). */
     messageOf: (row: string) => session.messageOf(row),
@@ -949,8 +958,8 @@ async function behindQueuedLine(input: {
 // message's tag may be the same Send: the message reaches the transcript once. The hold proves
 // no write, even where Dispatch's thread holds Z/1 alone, so Z/1 is not counted written and no
 // write receipt is posted; its frames hand nothing over again, no Stop withdraws or names it,
-// and recovery answers it with an error, after which the session's real reply is still stored
-// as Z/1's reply.
+// and recovery answers it with an error whose reason, transcript_unread, says its arrival cannot
+// be told, after which the session's real reply is still stored as Z/1's reply.
 for (const old of ["still queued", "written after the restore's read"] as const) {
   test(`on a guarded bridge a Send behind an earlier release's line of its message, ${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`, async () => {
     const { pane, bridge, fake, transcript } = await behindQueuedLine({
@@ -973,7 +982,12 @@ for (const old of ["still queued", "written after the restore's read"] as const)
       await router.recover()
       expect(fake.writes()).toEqual([])
       expect(fake.replies).toEqual([
-        { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
+        {
+          key: Z1,
+          error: NATIVE_WRITE_UNKNOWN_REPLY,
+          reason: "transcript_unread",
+          followUp: false,
+        },
       ])
       bridge.release()
       expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
@@ -1169,9 +1183,11 @@ test("a superseded answer to a Send's line holds the Send unknown on a bridge wi
 
 // On a `transcript_unread` answer, the write rejects with `InboxLegacyConflictError`: the plugin
 // keeps the Send unknown, hands nothing over on its next frame, and gives it no Stop entry.
-// Recovery answers it with an error and confirms no write. See `InboxLegacyConflictError` in
-// `src/legion-inbox.ts` for the bridge's contract.
-test("a transcript_unread answer to a Send's line holds the Send unknown: no second handoff, no Stop entry, and recovery's error reply", async () => {
+// Recovery answers it with an error that carries reason `transcript_unread`, which Dispatch
+// acknowledges and answers answered, and confirms no write: a redelivery and a later pass hand
+// nothing over and post nothing more. See `InboxLegacyConflictError` in `src/legion-inbox.ts` for
+// the bridge's contract.
+test("a transcript_unread answer to a Send's line holds the Send unknown: no second handoff, no Stop entry, and recovery's one error reply with its reason", async () => {
   const fake = dispatchFake({ threads: [[Z, [1]]] })
   const pane = await restoredPane({
     restored: { handled: [], receipt_states: [] },
@@ -1195,8 +1211,89 @@ test("a transcript_unread answer to a Send's line holds the Send unknown: no sec
     expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
     expect(state.withdrawal(Z1)).toBeUndefined()
     await router.recover()
-    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
+    const replied = [
+      {
+        key: Z1,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread" as const,
+        followUp: false,
+      },
+    ]
+    expect(fake.replies).toEqual(replied)
+    expect(pane.warnings).toEqual([])
+    await pane.channel.enqueue(personSend(Z, 1), openDelivery)
+    await router.recover()
+    expect(bridge.lines).toHaveLength(1)
+    expect(fake.replies).toEqual(replied)
     expect(fake.writes()).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// A guarded bridge answers `legacy_unknown` for an attempt's line whose message's tag the
+// transcript holds: which attempt was written cannot be told, so recovery's error reply carries
+// reason `transcript_unread` as it does for that answer.
+test("a legacy_unknown answer to a Send's line gets recovery's error reply with reason transcript_unread", async () => {
+  const fake = dispatchFake({ threads: [[Z, [1]]] })
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [inboxUserUUID(Z)],
+    fake,
+    inboxRows: "attempt",
+    bridge: (transcript) => bridgeStandIn(transcript, true),
+  })
+  try {
+    const { state, router } = pane.routing()
+    const error = await pane.channel.enqueue(personSend(Z, 1), openDelivery).catch((e) => e)
+    expect(error).toBeInstanceOf(InboxLegacyConflictError)
+    expect((error as InboxLegacyConflictError).code).toBe("legacy_unknown")
+    expect(state.nativeUnknown(Z1)).toBe(true)
+    await router.recover()
+    expect(fake.replies).toEqual([
+      {
+        key: Z1,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread" as const,
+        followUp: false,
+      },
+    ])
+    expect(fake.writes()).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// A Dispatch older than reply reasons ignores the reason and settles the attempt failed: its
+// answer carries no `reply_reason`, the session saves the reply's record as it always has, and
+// stderr says the reason was not acknowledged.
+test("an answer that does not acknowledge the reply's reason is taken as today's failed settlement and logged", async () => {
+  const fake = dispatchFake({ threads: [[Z, [1]]] })
+  fake.replyAnswer = () => ({})
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [],
+    fake,
+    inboxRows: "attempt",
+    bridge: (transcript) => bridgeStandIn(transcript, true),
+  })
+  try {
+    const { state, router } = pane.routing()
+    const bridge = pane.bridge
+    if (bridge === undefined) throw new Error("the pane has no bridge")
+    bridge.answer = () => "unread"
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
+    await router.recover()
+    expect(fake.replies).toEqual([
+      {
+        key: Z1,
+        error: NATIVE_WRITE_UNKNOWN_REPLY,
+        reason: "transcript_unread" as const,
+        followUp: false,
+      },
+    ])
+    expect(pane.warnings).toEqual([replyReasonUnacknowledged(Z1, "transcript_unread")])
+    expect(state.receiptConfirmed(Z1)).toBe(true)
   } finally {
     await pane.close()
   }

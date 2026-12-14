@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Message deliveries and message.delivery receipts carry an optional reply_reason, the reason of
+  the session's error reply (transcript_unread: whether the session has the message cannot be
+  told), and the reply routes take it as reason (DeliveryReplyReasonSchema).
+time: 2026-12-14T20:43:41Z
+custom:
+  Issue: pr7226

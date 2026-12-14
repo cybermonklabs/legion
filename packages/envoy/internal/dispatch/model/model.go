@@ -4153,6 +4153,10 @@ type MessageDelivery struct {
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 	HeldReason  *string    `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input"`
 	HeldAt      *time.Time `json:"held_at"`
+	// ReplyReason is the code the session's error reply gave: transcript_unread is a reply that
+	// says whether the session has the message cannot be told, which ends no wait for its
+	// evidence, so the attempt keeps its state and hold. Absent on every other attempt.
+	ReplyReason *string `json:"reply_reason,omitempty" enum:"transcript_unread"`
 }
 
 // connectedOnlyMark is the one value message_deliveries.connected_only holds beside null
@@ -4276,6 +4280,7 @@ type MessageDeliveryEventPayload struct {
 	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	HeldReason            *string    `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input"`
 	HeldAt                *time.Time `json:"held_at,omitempty"`
+	ReplyReason           *string    `json:"reply_reason,omitempty" enum:"transcript_unread"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the

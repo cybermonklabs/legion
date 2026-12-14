@@ -245,8 +245,9 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
 }
 
 const NOT_YET_KNOWN =
-  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.";
-const UNDECIDED_INPUT = "Held: the session has not confirmed whether this message arrived";
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
+const UNDECIDED_INPUT =
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 
 test("the live view shows the undecided input as not yet known with its own held line, and replays it", async () => {
   const read = withdrawnSend(false, {
@@ -261,7 +262,9 @@ test("the live view shows the undecided input as not yet known with its own held
       expect(await screen.findByText(NOT_YET_KNOWN), pass).toBeInTheDocument();
       expect(screen.getByText(UNDECIDED_INPUT), pass).toBeInTheDocument();
       expect(
-        screen.queryByText("Waiting for the session to confirm a transcript write or store a reply."),
+        screen.queryByText(
+          "Waiting for the session to confirm a transcript write or store a reply."
+        ),
         pass
       ).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" }), pass).not.toBeInTheDocument();
@@ -285,13 +288,70 @@ test("a gone session's undecided input keeps today's late-resume words in the li
     await act(async () => {
       seedChunk(client, [`session:${SESSION}`], []);
     });
-    expect(await screen.findByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/It may still arrive if the session resumes/)
+    ).toBeInTheDocument();
     expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
     expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
   } finally {
     cleanup();
   }
 });
+
+// The session's reply that whether the Send arrived cannot be told keeps the not-yet-known text
+// and its held line after the session leaves the live list, where the same hold without the
+// reply reads the late-resume words (the row above).
+test("a cannot-tell reply keeps the live row not yet known with its held line, also once the session is gone", async () => {
+  const read = withdrawnSend(false, {
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "undecided_input",
+    held_at: "2026-09-27T21:16:17Z",
+    reply_reason: "transcript_unread",
+  });
+  try {
+    const client = openLiveView(read);
+    expect(await screen.findByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    await act(async () => {
+      seedChunk(client, [`session:${SESSION}`], []);
+    });
+    expect(await screen.findByText(NOT_YET_KNOWN)).toBeInTheDocument();
+    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/It may still arrive if the session resumes/)
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+// A cannot-tell reply with no hold reads not yet known from its code alone; the same error stored
+// failed with no code, as an older Dispatch stores it, reads as the failure.
+for (const coded of [true, false]) {
+  test(`a cannot-tell reply with no hold reads ${coded ? "not yet known from its code" : "Failed: without its code"} in the live row`, async () => {
+    const read = withdrawnSend(false, {
+      withdrawn_at: undefined,
+      write_receipt: "pending",
+      ...(coded
+        ? { reply_reason: "transcript_unread" as const }
+        : { state: "failed" as const, error: NOT_YET_KNOWN }),
+    });
+    try {
+      openLiveView(read);
+      if (coded) {
+        expect(await screen.findByText(NOT_YET_KNOWN)).toBeInTheDocument();
+        expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+      } else {
+        expect(await screen.findByText(`Failed: ${NOT_YET_KNOWN}`)).toBeInTheDocument();
+      }
+    } finally {
+      cleanup();
+    }
+  });
+}
 
 for (const [count, reason, line] of [
   [1, "undecided_input", "1 message held: the session has not confirmed whether it arrived"],
@@ -301,7 +361,11 @@ for (const [count, reason, line] of [
     "output_and_messages",
     "Output held: the session record cannot be saved yet. 3 messages held.",
   ],
-  [1, "output_and_messages", "Output held: the session record cannot be saved yet. 1 message held."],
+  [
+    1,
+    "output_and_messages",
+    "Output held: the session record cannot be saved yet. 1 message held.",
+  ],
 ] as const) {
   test(`the session line reads ${reason} with ${count} held`, async () => {
     const read = withdrawnSend(false, { withdrawn_at: undefined });

@@ -60,7 +60,8 @@ This uses an additional controls row instead of cutting off the delivery mode.
 
 The live view shows `Output held: the session record cannot be saved yet` while the session reports blocked output, and adds `N messages held.` while messages are held at the same time.
 That notice is separate from each Send's delivery status: a taken Send may have output waiting to be saved.
-A live attempt held as the undecided input reads `Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again.` in place of the waiting line, with `Held: the session has not confirmed whether this message arrived` under it, and offers no Retry.
+A live attempt held as the undecided input reads `Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.` in place of the waiting line, with `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.` under it, and offers no Retry.
+An attempt whose session's error reply carries reason `transcript_unread` reads those same not-yet-known words, with no `Failed:` headline and no Retry, and with its held line under them where it is held: above a gone session and Dispatch's own expiry, and below a written receipt, the session's reply, a withdrawal and a host refusal.
 When output drains, the notice clears and any remaining session hold count and attempt explanations stay visible.
 Clearing the session's count alone does not clear an unresolved attempt's hold, including one reported by a legacy session.
 Reload reads the stored facts again; a gone or expired attempt keeps its held explanation beside the late-resume warning rather than claiming Delivered or offering Retry.

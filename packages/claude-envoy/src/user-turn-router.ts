@@ -19,6 +19,7 @@
 import { comparableLines, type MessageRead } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
+  DeliveryReplyAnswer,
   DeliveryReplyArgs,
   DeliveryReplyTarget,
   DispatchDelivery,
@@ -225,9 +226,20 @@ export const STOP_WITHDREW_SEND =
  *  outcome, since its cause is not always known. It is an error, not a body, because the Send may
  *  have run: an error sets no reply, so Dispatch still stores the session's real reply to the
  *  attempt as its reply, which moves the attempt from failed to sent
- *  (`packages/envoy/internal/dispatch/api/message_delivery.go`). */
+ *  (`packages/envoy/internal/dispatch/api/message_delivery.go`). Where the bridge answered the
+ *  Send's line `transcript_unread` or `legacy_unknown`, the reply carries reason
+ *  `transcript_unread` (`answerUnknownWrite`), and Dispatch keeps the attempt's state and held
+ *  report rather than failing it, and answers it answered as it does a failed one. */
 export const NATIVE_WRITE_UNKNOWN_REPLY =
-  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again."
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice."
+
+/** What stderr says where Dispatch's answer to an error reply carries no `reply_reason` for its
+ *  `reason`: a Dispatch older than reply reasons ignored the reason and settled the attempt failed,
+ *  as it settles every error reply, which the session takes as it always has
+ *  (packages/envoy/cmd/dispatch/README.md, "Two builds at once"). */
+export function replyReasonUnacknowledged(key: string, reason: string): string {
+  return `Dispatch's answer to the error reply of attempt ${key} does not acknowledge its reason ${reason}: that Dispatch settled the attempt failed, as it settles every error reply`
+}
 
 /** What stderr says when a recovery pass's step for an attempt waits behind another action on
  *  that attempt (`recoverReservations`' `queued`), and when that step has ended. Every host of
@@ -360,7 +372,7 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
  *  The post's error is rethrown for the caller to report. A command's final reply, a BTW's answer
  *  and Codex's refusal of a command all record their take here. */
 export async function postThenRecordTake(
-  post: () => Promise<void>,
+  post: () => Promise<unknown>,
   recordTake: () => void,
 ): Promise<void> {
   try {
@@ -388,7 +400,7 @@ export function answerBtw(
   reply: (
     delivery: DispatchDelivery,
     result: { readonly body?: string; readonly error?: string },
-  ) => Promise<void>,
+  ) => Promise<unknown>,
   warn: (text: string) => void,
   taken: () => void,
 ): void {
@@ -456,7 +468,7 @@ export interface UserTurnRouterOptions {
     target: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
-  ) => Promise<void>
+  ) => Promise<DeliveryReplyAnswer | void>
   /**
    * Where a person's own message goes in a Legion pane: the bridge's inbox, which makes it a user
    * turn (`./legion-inbox`), and the row ids it writes a Send's line under (`InboxRows`), as its
@@ -643,6 +655,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** The deliveries this session has already answered, oldest first: every answer after the
    *  first has to ask Dispatch to post it (`post`). */
   const answered = new Set<string>()
+  /** The attempts whose line the bridge answered `transcript_unread` or `legacy_unknown`: whether
+   *  Claude Code has the Send cannot be told, so recovery's error reply gives that reason
+   *  (`answerUnknownWrite`). In memory, as the hold of the line it marks is
+   *  (`UserTurnState.legacyConflict`). */
+  const cannotTell = new Set<string>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
   options.inbox?.receipts?.bind({
@@ -967,7 +984,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           // and recovery answers it (`UserTurnState.legacyConflict`). Otherwise the inbox did
           // not take the Send, so no row of it is held: a frame of the attempt sent again hands
           // it over again.
-          if (error instanceof InboxLegacyConflictError) state.legacyConflict(key)
+          if (error instanceof InboxLegacyConflictError) {
+            state.legacyConflict(key)
+            if (error.code === "transcript_unread" || error.code === "legacy_unknown") {
+              rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
+            }
+          }
           forgetRow(started.expected)
           throw error
         }
@@ -1050,13 +1072,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  (`post`), and saves no record of it (`recordReply`). `recordTake` records the take of its
    *  message as `postThenRecordTake` does: once the answer posted, or landed on Dispatch with no
    *  copy of its answer (`DispatchWriteLandedError`). A post that fails rejects with its own
-   *  error. */
+   *  error. It answers what Dispatch's answer carries, undefined where it gave none to read. */
   const postHeld = async (
     target: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
     recordTake?: () => void,
-  ): Promise<void> => {
+  ): Promise<DeliveryReplyAnswer | undefined> => {
     const key = handledAttemptKey(target.id, target.attempt)
     const followUp = answered.has(key)
     if (!followUp) {
@@ -1064,11 +1086,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // attempt is inserted as the first reply anyway, so the record is kept either way.
       rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
     }
-    const posting = (): Promise<void> => reply(target, { ...result, followUp }, acceptingSessionId)
-    await posted(
-      target,
-      recordTake === undefined ? posting() : postThenRecordTake(posting, recordTake),
-    )
+    const posting = async (): Promise<DeliveryReplyAnswer | undefined> => {
+      const answer = await reply(target, { ...result, followUp }, acceptingSessionId)
+      return typeof answer === "object" ? answer : undefined
+    }
+    if (recordTake === undefined) return posted(target, posting())
+    await posted(target, postThenRecordTake(posting, recordTake))
+    return undefined
   }
 
   /** Saves that Dispatch holds the outcome of the attempt `key` names, which an answer posted on
@@ -1084,15 +1108,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Waits for `posting`, a reply to `delivery`: one Dispatch made and gave no copy of its answer
    *  for (`DispatchWriteLandedError`) is posted, and stderr says so (`replyWarning`); any other
    *  failure rejects. */
-  const posted = async (
+  const posted = async <T>(
     delivery: Pick<DispatchDelivery, "id">,
-    posting: Promise<void>,
-  ): Promise<void> => {
+    posting: Promise<T>,
+  ): Promise<T | undefined> => {
     try {
-      await posting
+      return await posting
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) throw error
       warn(replyWarning(delivery.id, error))
+      return undefined
     }
   }
 
@@ -1132,19 +1157,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     unrecordedReplies.delete(key)
   }
 
-  /** Posts the error reply `error` on the attempt `target` names, then saves its outcome through
-   *  `record`, once in this process (`replyRecorded`), as the attempt's action its caller holds. */
+  /** Posts the error reply `error` on the attempt `target` names, with its `reason` where it has
+   *  one, then saves its outcome through `record`, once in this process (`replyRecorded`), as the
+   *  attempt's action its caller holds. An answer that does not acknowledge the reason is saved
+   *  all the same, and stderr says so (`replyReasonUnacknowledged`). */
   const errorReplyRecorded = (
     target: DeliveryReplyTarget,
     error: string,
     record: (key: string) => Promise<void>,
+    reason?: DeliveryReplyArgs["reason"],
   ): Promise<void> => {
     const key = handledAttemptKey(target.id, target.attempt)
     return replyRecorded(
       key,
       target.id,
       async () => {
-        await postHeld(target, { error })
+        const answer = await postHeld(target, reason === undefined ? { error } : { error, reason })
+        if (reason !== undefined && answer !== undefined && answer.reply_reason !== reason) {
+          warn(replyReasonUnacknowledged(key, reason))
+        }
         return "posted"
       },
       () => record(key),
@@ -1261,15 +1292,22 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Answers the Send whose write cannot be told (`UserTurnState.writeUnknown`), which Dispatch
    *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
-   *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`errorReplyRecorded`). A reply that fails
-   *  rejects and leaves the reservation to the next step. */
+   *  `NATIVE_WRITE_UNKNOWN_REPLY`, with reason `transcript_unread` where the bridge answered its
+   *  line so (`cannotTell`), then its record (`errorReplyRecorded`). A reply that fails rejects and
+   *  leaves the reservation to the next step. */
   const answerUnknownWrite = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>,
   ): Promise<void> => {
     const { delivery } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (!state.writeUnknown(key)) return
-    await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY, recordReply)
+    await errorReplyRecorded(
+      delivery,
+      NATIVE_WRITE_UNKNOWN_REPLY,
+      recordReply,
+      cannotTell.has(key) ? "transcript_unread" : undefined,
+    )
+    cannotTell.delete(key)
   }
 
   /** Whether Dispatch's thread of the message `messageId` holds its attempt `attempt` and no

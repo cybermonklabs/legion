@@ -99,6 +99,9 @@ Migration `20261214193336_held_undecided_input` widens the attempt check to acce
 Each check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` and `session_holds` only for the catalog change.
 The attempt check still refuses `output_unsaved` and `output_and_messages`.
 An image rollback needs no schema change: the earlier build writes neither new reason and serves a stored one as it is.
+Migration `20261214202512_delivery_reply_reason` adds nullable `reply_reason` to `message_deliveries`, with a not-valid check that admits `transcript_unread` alone.
+It rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
+The earlier build neither reads nor writes the column, and settles every error reply failed as it always has; a rollback needs no schema change.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

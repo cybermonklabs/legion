@@ -2084,7 +2084,12 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
 });
 
 test("delivery event readers retain held reasons and their clear", () => {
-  for (const held_reason of ["record_unsaved", "behind_undecided", "undecided_input", null] as const) {
+  for (const held_reason of [
+    "record_unsaved",
+    "behind_undecided",
+    "undecided_input",
+    null,
+  ] as const) {
     const row = { held_reason, held_at: held_reason === null ? null : "2026-12-13T00:00:00Z" };
     expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
   }
@@ -2098,4 +2103,15 @@ test("delivery event readers reject a session-only output hold", () => {
       held_reason
     ).toBe(false);
   }
+});
+
+test("delivery readers retain a reply's reason, and a receipt from before the field reads without it", () => {
+  const row = { held_reason: "undecided_input", reply_reason: "transcript_unread" } as const;
+  expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
+  expect(MessageDeliveryEventPayloadSchema.parse({ held_reason: null })).not.toHaveProperty(
+    "reply_reason"
+  );
+  expect(MessageDeliveryEventPayloadSchema.safeParse({ reply_reason: "superseded" }).success).toBe(
+    false
+  );
 });
