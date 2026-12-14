@@ -91,9 +91,10 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Run("the merger, started at the retro's completion", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, root := seed(t, phase.Retro)
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+		implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{
-			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
+			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer, Summary: "retro done", Commit: "head"}))
 		namesBoth(t, "started merger", lastStart(t, pool, root.Key, claim.RoleMerger))
 	})
 

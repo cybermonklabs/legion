@@ -85,12 +85,7 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("the issue is in %s, want %s", got, tc.want)
 			}
-			var handoff string
-			if err := pool.QueryRow(ctx, "select handoff_record from phases where issue = $1 and role = $2",
-				"LEGION-208", "reviewer").Scan(&handoff); err != nil {
-				t.Fatal(err)
-			}
-			if handoff != "review-1" {
+			if handoff := roleRowOf(t, pool, engine, "LEGION-208", claim.RoleReviewer).HandoffRecord; handoff != "review-1" {
 				t.Fatalf("the reviewer's handoff record = %q, want its completion's review-1", handoff)
 			}
 			if got := implementerRounds(t, pool); got != tc.rounds {
