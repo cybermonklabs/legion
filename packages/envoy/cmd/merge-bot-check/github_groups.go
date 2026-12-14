@@ -349,6 +349,15 @@ func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, e
 
 func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, []int, error) {
 	owner, name, _ := strings.Cut(repo, "/")
+	type queueNode struct {
+		Head *struct {
+			OID string `json:"oid"`
+		} `json:"headCommit"`
+		PR struct {
+			Number int `json:"number"`
+		} `json:"pullRequest"`
+		Position int `json:"position"`
+	}
 	var response struct {
 		Repository struct {
 			Queue *struct {
@@ -356,15 +365,7 @@ func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([
 					PageInfo struct {
 						Next bool `json:"hasNextPage"`
 					} `json:"pageInfo"`
-					Nodes []struct {
-						Head *struct {
-							OID string `json:"oid"`
-						} `json:"headCommit"`
-						PR struct {
-							Number int `json:"number"`
-						} `json:"pullRequest"`
-						Position int `json:"position"`
-					} `json:"nodes"`
+					Nodes []queueNode `json:"nodes"`
 				} `json:"entries"`
 			} `json:"mergeQueue"`
 		} `json:"repository"`
@@ -382,15 +383,7 @@ func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([
 	if nodes == nil {
 		return nil, nil, fmt.Errorf("scratch merge queue entry list is unreadable")
 	}
-	slices.SortFunc(nodes, func(a, b struct {
-		Head *struct {
-			OID string `json:"oid"`
-		} `json:"headCommit"`
-		PR struct {
-			Number int `json:"number"`
-		} `json:"pullRequest"`
-		Position int `json:"position"`
-	}) int {
+	slices.SortFunc(nodes, func(a, b queueNode) int {
 		return a.Position - b.Position
 	})
 	var groups []measuredGroup
