@@ -1831,6 +1831,7 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.writer.Landed(c.sid, c.ctx, marker.Sequence)
 	sourced, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, subject)
 	if err != nil || headerValueOf(sourced.Header, "KV-Operation") != "DEL" {
 		t.Fatalf("the head subject's newest record = %+v, %v; want the deletion marker's", sourced, err)
