@@ -969,8 +969,8 @@ async function theConstruction(
           ...hardBreakHandlers,
           // An autolink's address is written without escapes (./autolink-address.ts).
           ...autolinkHandlers,
-          // The text that opens a list item is written with its box or its leading space escaped
-          // (./empty-list-paragraph.ts).
+          // The text that opens a list item before an empty comment is written with its box or its
+          // leading space escaped (./empty-list-paragraph.ts).
           text: liveItemOpeningText(prev.handlers?.text),
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it

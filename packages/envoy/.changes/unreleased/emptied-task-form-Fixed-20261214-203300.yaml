@@ -4,7 +4,10 @@ body: |-
   stores and serves. A version, the text route and the document editor's Markdown write it as its
   box and an empty comment on the item's line, `- [x] <!-- -->`, with the blocks it holds on the
   lines after it, where they wrote a plain item and dropped the box. Every reader reads that line
-  as the task with its blocks. A stored rendering made before this release is written again.
+  as the task with its blocks. A stored rendering made before this release is written again. An
+  API edit, an accepted suggestion or a rejected one that deletes a task's words now stores the
+  task with its box, where it was refused or stored the plain item, and a replace whose `with` is
+  a box alone sets the item's box and deletes its words, where it was refused.
   The document editor also writes a list item whose text opens with a literal box, and a task
   whose first paragraph opens with a space, so that each reads back as it was.
 time: 2026-12-14T20:33:00Z

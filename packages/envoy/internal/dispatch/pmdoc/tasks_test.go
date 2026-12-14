@@ -35,33 +35,41 @@ func TestCountTasks(t *testing.T) {
 	}
 }
 
-// A task item emptied of its text, as a browser leaves one it has just added, renders as a plain
-// `- ` (render.go), so the live tree's count agrees with its stored rendering's: zero.
+// A task item emptied of its text, as a browser leaves one it has just added, is written as its
+// box and the empty comment (render.go), and is no task in the live tree, in its stored rendering
+// or in that rendering read back, so the counts agree: zero.
 func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
 	}}}}
-	if got := CountTasks(doc); got != (TaskProgress{Done: 0, Total: 1}) {
-		t.Fatalf("CountTasks = %+v, want 0/1: the empty checked item renders as a plain item", got)
+	want := TaskProgress{Done: 0, Total: 1}
+	if got := CountTasks(doc); got != want {
+		t.Fatalf("CountTasks = %+v, want %+v: the empty checked item is no task", got, want)
 	}
 	markdown, err := Render(doc)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
+	if form := "- [x] <!-- -->\n- [ ] real\n"; markdown != form {
+		t.Fatalf("Render = %q, want the form %q", markdown, form)
+	}
 	back, err := ParseRendering(markdown)
 	if err != nil {
 		t.Fatalf("parse rendering %q: %v", markdown, err)
 	}
-	if got := CountTasks(back); got != (TaskProgress{Done: 0, Total: 1}) {
-		t.Fatalf("CountTasks of the rendering %q = %+v, want 0/1", markdown, got)
+	if got := CountTasks(back); got != want {
+		t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, want)
+	}
+	if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
+		t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
 	}
 }
 
-// A task item emptied of its words that holds a block after it renders as a plain item too
-// (render.go), so the live tree's count skips it as its stored rendering's does, and counts the
-// tasks it holds.
+// A task item emptied of its words that holds a block after it is written as its box and the
+// empty comment too (render.go), so the live tree's count skips it as its stored rendering's does,
+// read back or read as markdown, and counts the tasks it holds.
 func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
@@ -70,11 +78,14 @@ func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	)}}
 	want := TaskProgress{Done: 1, Total: 3}
 	if got := CountTasks(doc); got != want {
-		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, want)
+		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item is no task", got, want)
 	}
 	markdown, err := Render(doc)
 	if err != nil {
 		t.Fatalf("render: %v", err)
+	}
+	if form := "- [x] <!-- -->\n  - [x] C\n  - [ ] D\n- [ ] S\n"; markdown != form {
+		t.Fatalf("Render = %q, want the form %q", markdown, form)
 	}
 	back, err := ParseRendering(markdown)
 	if err != nil {
@@ -140,6 +151,10 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 		"---\n- [x] task one\n- [ ] task two\n",
 		"---\n- [x] task one\n\n- [ ] after a blank\n",
 		"- [ ] \n- [x] real\n",
+		"- [x] <!-- -->\n- [ ] real\n",
+		"- [ ] <!-- -->\n  # h\n- [x] real\n",
+		"- [x] <!-- -->\n\n  > q\n- [ ] real\n",
+		"- [x] <!-- --> words\n- [ ] <!--x-->\n",
 	} {
 		doc, err := ParseRendering(markdown)
 		if err != nil {

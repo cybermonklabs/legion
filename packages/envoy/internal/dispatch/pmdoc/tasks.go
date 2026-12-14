@@ -23,10 +23,10 @@ type TaskProgress struct {
 // and conversion only copies it (taskCheckbox, which parseListItem reads too). Front matter is
 // read as Parse reads it, an unclosed opener included, and so is a byte order mark the markdown
 // starts with, dropped before the first line (text.WithoutLeadingMark), so the two agree on every
-// document both can read; a task item emptied of its text is skipped as CountTasks skips it. What
-// is still an error is what the reader itself refuses: markdown nested past its bounds
-// (parseSource). A read-back's budget counts no elements and this read checks no table padding,
-// so neither refuses.
+// document both can read; a task item emptied of its text, written as its box and the empty
+// comment (`- [x] <!-- -->`), is skipped as CountTasks skips it. What is still an error is what
+// the reader itself refuses: markdown nested past its bounds (parseSource). A read-back's budget
+// counts no elements and this read checks no table padding, so neither refuses.
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
@@ -49,8 +49,13 @@ func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 			return ast.WalkContinue, nil
 		}
 		// The checkbox is the paragraph's first inline; an item whose paragraph holds nothing
-		// else is the empty item CountTasks skips, which the renderer writes as a plain `- `.
-		if checkbox.NextSibling() == nil && item.FirstChild().NextSibling() == nil {
+		// else, or only the empty comment the renderer writes an emptied task's paragraph as, is
+		// the emptied task CountTasks skips.
+		next := checkbox.NextSibling()
+		if next == nil && item.FirstChild().NextSibling() == nil {
+			return ast.WalkContinue, nil
+		}
+		if raw, ok := next.(*ast.RawHTML); ok && raw.NextSibling() == nil && segmentsText(raw.Segments, source[rest:]) == emptyTaskComment {
 			return ast.WalkContinue, nil
 		}
 		progress.Total++
@@ -74,11 +79,13 @@ func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {
 // CountTasks counts the document's task items as its rendering carries them, nested lists and
 // lists inside callouts and quotes included. A task item is a list item whose `checked` attribute
 // is set (Parse sets it from `- [ ]` and `- [x]`, and leaves it nil for a plain item) and whose
-// first paragraph holds text: the renderer writes an item whose first paragraph is empty as a
-// plain item (render.go, opensWithEmptyParagraph), so a blank checkbox a browser has just added is
-// not a task until it has words, nor is a task emptied of its words above blocks of its own, and
-// the count of a live tree equals the count of the markdown its version stores. Code is never a
-// list, so nothing inside a code block counts.
+// first paragraph holds text. The renderer writes a task whose first paragraph is empty as its box
+// and an empty comment (`- [x] <!-- -->`, withEmptyTaskComments), which Parse reads back as the
+// task with that comment alone in its first paragraph, so an item whose first paragraph is empty
+// or holds only that comment is no task: a blank checkbox a browser has just added is not a task
+// until it has words, nor is a task emptied of its words, and the count of a live tree equals the
+// count of the markdown its version stores. Code is never a list, so nothing inside a code block
+// counts.
 func CountTasks(doc *Node) TaskProgress {
 	var progress TaskProgress
 	Walk(doc, func(node *Node) bool {
@@ -86,7 +93,7 @@ func CountTasks(doc *Node) TaskProgress {
 			return true
 		}
 		checked, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
-		if !task || opensWithEmptyParagraph(node) {
+		if !task || opensWithEmptyTaskParagraph(node) {
 			return true
 		}
 		progress.Total++
@@ -96,6 +103,20 @@ func CountTasks(doc *Node) TaskProgress {
 		return true
 	})
 	return progress
+}
+
+// opensWithEmptyTaskParagraph reports whether list item item's first paragraph is empty or holds
+// only emptyTaskComment, as the renderer writes an empty one in a task.
+func opensWithEmptyTaskParagraph(item *Node) bool {
+	if opensWithEmptyParagraph(item) {
+		return true
+	}
+	first := item.Children
+	if len(first) == 0 || first[0].Type != "paragraph" || len(first[0].Children) != 1 || first[0].Children[0].Type != "html" {
+		return false
+	}
+	value, _ := attrsOf[HTMLAttrs](first[0].Children[0].Attrs.Core).Value.Get()
+	return value == emptyTaskComment
 }
 
 var leadingTaskCheckbox = regexp.MustCompile(`^\[([ xX])\][ \t]+`)

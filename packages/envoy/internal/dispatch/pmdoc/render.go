@@ -710,13 +710,13 @@ func opensWithEmptyParagraph(item *Node) bool {
 // comment as the task, its first paragraph holding the comment.
 const emptyTaskComment = "<!-- -->"
 
-// withEmptyTaskComments is written, a tree charactersWrittenTree gave asWritten, with the empty
-// first paragraph of each task item holding emptyTaskComment as its one inline node: the tree the
-// item's markdown reads back as, so the list writes the item's box and the comment on its marker's
-// line, each block after the paragraph is spaced as it is after a paragraph of words (itemBlocks,
-// opensAfterParagraphAlone), and a read-back compares the item with what it reads back as. The
-// paragraph keeps its block id. It shares written's nodes wherever they are written as they are,
-// and is written itself where no task item opens with an empty paragraph.
+// withEmptyTaskComments is written, the tree charactersWrittenTree returns for asWritten, with the
+// empty first paragraph of each task item holding emptyTaskComment as its one inline node: the
+// tree the item's markdown reads back as, so the list writes the item's box and the comment on its
+// marker's line, each block after the paragraph is spaced as it is after a paragraph of words
+// (itemBlocks, opensAfterParagraphAlone), and a read-back compares the item with what it reads
+// back as. The paragraph keeps its block id. It shares written's nodes wherever they are written
+// as they are, and is written itself where no task item opens with an empty paragraph.
 func withEmptyTaskComments(written *Node) *Node {
 	if isTextblock(written.Type) {
 		return written

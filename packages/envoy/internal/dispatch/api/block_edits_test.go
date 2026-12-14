@@ -525,11 +525,12 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 // A plain list item whose first paragraph is empty is written with its next block on the marker's
 // line, so a rule there is written `***`: `- ---` would be a thematic break at the list's level,
 // and the item and the list around it would be lost, here and in the browser editor. An edit that
-// empties a task item's first paragraph is taken, checked or not, with a block after it or none:
-// the item keeps its box and is written with an empty comment on its marker's line, which reads
-// back as the task. The room's live tree holds the same task, so a browser holds the list items
-// the stored text reads back as, and every other item, under the emptied one or beside it, keeps
-// the box it had before the edit.
+// empties a task item's first paragraph is taken, checked or not, with a block after it or none,
+// and so is a box alone over its words: the item keeps its box and is written with an empty
+// comment on its marker's line, which reads back as the task. The room's live tree holds the same
+// task, its first paragraph empty, so a browser holds the list items the stored text reads back
+// as, and every other item, under the emptied one or beside it, keeps the box it had before the
+// edit.
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -546,6 +547,7 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 		{"a task over a checked sublist beside a checked task", "- [ ] Body.\n  - [x] sub\n- [x] Sibling\n", "", "- [ ] <!-- -->\n  - [x] sub\n- [x] Sibling\n",
 			[]string{"[ ] ", "[x] sub", "[x] Sibling"}},
 		{"a task holding no other block", "- [ ] Body.\n- [x] two\n", "", "- [ ] <!-- -->\n- [x] two\n", []string{"[ ] ", "[x] two"}},
+		{"a box alone over a task's words", "- [ ] Body.\n  - sub\n- [x] two\n", "[x] ", "- [x] <!-- -->\n  - sub\n- [x] two\n", []string{"[x] ", "sub", "[x] two"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "L"+string(rune('A'+index)), test.name, test.spec)
@@ -574,6 +576,9 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 				if items := listItemBoxes(tree); !slices.Equal(items, test.items) {
 					t.Errorf("%s holds the list items %q, want %q", name, items, test.items)
 				}
+			}
+			if empty, comment := emptiedTaskParagraphs(live); empty != strings.Count(test.want, "<!-- -->") || comment != 0 {
+				t.Errorf("the live tree holds %d emptied tasks whose first paragraph is empty and %d holding the comment, want %d and 0", empty, comment, strings.Count(test.want, "<!-- -->"))
 			}
 			storedRendering, storedErr := pmdoc.Render(stored)
 			liveRendering, liveErr := pmdoc.Render(live)
@@ -726,6 +731,28 @@ func listItemBoxes(tree *pmdoc.Node) []string {
 		return true
 	})
 	return items
+}
+
+// emptiedTaskParagraphs counts tree's task items whose first paragraph is empty, and those whose
+// first paragraph holds only the empty comment the writers write such a paragraph as.
+func emptiedTaskParagraphs(tree *pmdoc.Node) (empty, comment int) {
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		attrs, _ := node.Attrs.Core.(pmdoc.ListItemAttrs)
+		if _, task := attrs.Checked.Get(); node.Type != "list_item" || !task || len(node.Children) == 0 || node.Children[0].Type != "paragraph" {
+			return true
+		}
+		switch inline := node.Children[0].Children; {
+		case len(inline) == 0:
+			empty++
+		case len(inline) == 1 && inline[0].Type == "html":
+			html, _ := inline[0].Attrs.Core.(pmdoc.HTMLAttrs)
+			if value, _ := html.Value.Get(); value == "<!-- -->" {
+				comment++
+			}
+		}
+		return true
+	})
+	return empty, comment
 }
 
 // The browser editor's parser ends a typed block at a line of at least its fence's colons starting
@@ -977,7 +1004,9 @@ type acceptCase struct{ name, spec, quote, with, emptied, refill, says, want str
 // the live document: a document seeded with the stored markdown, uploaded under the same issue
 // (docs' SeedText seeds an upload as it seeds a spec), holds the accepted one's token, except
 // after an empty replacement, whose emptied paragraph stays in the live document, and in a
-// document the browser left reading back otherwise already.
+// document the browser left reading back otherwise already. A task item left with an empty first
+// paragraph keeps its box and that empty paragraph in the room's tree, while its markdown, the box
+// and the empty comment, reads back with the comment in that paragraph.
 func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Service, key string, test acceptCase) {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, key, test.name, test.spec)
@@ -1019,6 +1048,19 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 	}
 	if stored != test.want {
 		t.Fatalf("after accepting = %q, want %q", stored, test.want)
+	}
+	if forms := strings.Count(stored, "<!-- -->"); forms > 0 {
+		peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+		testcleanup.Add(t, peer.close)
+		peer.barrier(t)
+		live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Fatalf("read the browser peer's tree: %v", err)
+		}
+		if empty, comment := emptiedTaskParagraphs(live); empty != forms || comment != 0 {
+			t.Fatalf("the room's tree holds %d emptied tasks whose first paragraph is empty and %d holding the comment, want %d and 0", empty, comment, forms)
+		}
+		return
 	}
 	if test.with == "" || test.emptied != "" {
 		return

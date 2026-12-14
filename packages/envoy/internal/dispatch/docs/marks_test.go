@@ -516,14 +516,16 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	}
 }
 
-// A reject whose removal empties a task item's first paragraph above a block of its own is taken:
-// the document stores the item with its box and an empty comment on its marker's line, the block
-// after it kept, and reads on.
-func TestRejectSuggestionEmptyingATaskAboveABlockKeepsItsBox(t *testing.T) {
+// A reject whose removal empties a task item's first paragraph is taken, with a block after the
+// paragraph or none: the document reads as the item with its box and an empty comment on its
+// marker's line, the block after it kept, and the room's tree holds the task with its first
+// paragraph empty.
+func TestRejectSuggestionEmptyingATaskKeepsItsBox(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, spec, want string }{
 		{"before a nested list", "- [ ] QQ\n  - child\n", "- [ ] <!-- -->\n  - child\n"},
 		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- [ ] <!-- -->\n\n  more\n"},
+		{"with no block after it", "- [ ] QQ\n- [x] two\n", "- [ ] <!-- -->\n- [x] two\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -535,6 +537,11 @@ func TestRejectSuggestionEmptyingATaskAboveABlockKeepsItsBox(t *testing.T) {
 				t.Fatalf("reject: %v", err)
 			}
 			waitForDocumentText(t, service, artifactID, test.want)
+			item := liveTree(t, service, artifactID).Children[0].Children[0]
+			attrs, _ := item.Attrs.Core.(pmdoc.ListItemAttrs)
+			if checked, task := attrs.Checked.Get(); !task || checked || item.Children[0].Type != "paragraph" || len(item.Children[0].Children) != 0 {
+				t.Fatalf("the room's tree holds the emptied item as %+v, want the unchecked task with its first paragraph empty", item)
+			}
 		})
 	}
 }

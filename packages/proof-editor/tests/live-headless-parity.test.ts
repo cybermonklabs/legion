@@ -1437,7 +1437,11 @@ for (const [name, doc, written] of [
         {
           type: "paragraph",
           content: [
-            { type: "text", text: "[x] ", marks: [{ type: "proofAuthored", attrs: { by: "human:alice" } }] },
+            {
+              type: "text",
+              text: "[x] ",
+              marks: [{ type: "proofAuthored", attrs: { by: "human:alice" } }],
+            },
             { type: "text", text: "b" },
           ],
         },
