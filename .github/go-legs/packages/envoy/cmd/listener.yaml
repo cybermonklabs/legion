@@ -170,6 +170,7 @@
   - TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead  # 0.7 s
   - TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsWrite  # 0.7 s
   - TestARelayRestartStartedJustBeforeTheLeasesLossDeadlineIsCutOffAtIt
+  - TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
   - TestARelaySocketCarriesEveryValueOfAHeaderInOrder  # 0.3 s
   - TestARelaySocketForwardsAFrameAndPublishesItsReceipt  # 0.4 s
   - TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits  # 1.8 s
