@@ -28,8 +28,6 @@ type Record struct {
 	Functions       []string  `yaml:"functions,omitempty"`
 	WrittenBy       []string  `yaml:"written_by,omitempty"`
 	Readers         []Reader  `yaml:"readers,omitempty"`
-	OverCensusLimit bool      `yaml:"over_census_limit,omitempty"`
-	Measured        *Measured `yaml:"measured,omitempty"`
 }
 
 // Trigger describes the owning function and its effects, including effects through calls.
@@ -44,11 +42,6 @@ type Trigger struct {
 type Reader struct {
 	Package string `yaml:"package"`
 	Reason  string `yaml:"reason"`
-}
-
-type Measured struct {
-	Date   string `yaml:"date"`
-	Source string `yaml:"source"`
 }
 
 type Owner struct {

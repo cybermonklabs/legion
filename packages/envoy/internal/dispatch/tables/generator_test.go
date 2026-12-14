@@ -52,8 +52,6 @@ triggers:
 
 # This reader is not generated.
 readers: [{package: sampleaudit, reason: "An audit reads these rows."}]
-over_census_limit: true
-measured: {date: '2026-12-01', source: "Initial reading"}
 ...
 `
 	const oldTrigger = "triggers:\n  - name: old_trigger\n    function: old_function\n    owner: platform\n"

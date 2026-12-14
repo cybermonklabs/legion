@@ -102,8 +102,4 @@ readers:
     reason: >-
       Count version nodes, replay indexed markdown to estimate block changes, and date outstanding
       index work.
-over_census_limit: true
-measured:
-  date: "2026-12-02T20:11:30Z"
-  source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8
 written_by: []

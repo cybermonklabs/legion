@@ -27,8 +27,4 @@ readers:
     reason: >-
       Check that block nodes have the right document and parent, and count ask copies and block graph
       writes.
-over_census_limit: true
-measured:
-  date: "2026-12-02T20:11:30Z"
-  source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8
 written_by: []
