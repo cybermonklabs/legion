@@ -192,33 +192,6 @@ func TestTheWithdrawalOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// A completion of b's tester k at the head an earlier merge forward of b's pull request replaced,
-// while the implementer's ask of the head it left is owed, is fenced (mergedForwardRefusalOf), and
-// told to make the merge, its own, rather than to wait: k is the agent the plan names for both b's
-// tester step and b's implementer step.
-//
-// The fault it catches is one agent on both steps read from the roles' rows (its control: oneAgent
-// reading workers.of(a), the tester's row now, a's test-a, under which the fence tells k to wait).
-func TestTheFenceOfATasksCompletionReadsTheAgentsOfItsOwnSteps(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ask := ownTaskAsk(phase.Testing)
-	ask.Earlier = []record.LandedMergeForward{{Head: "head-b-before", Landed: ownTaskHeadB}}
-	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"k", "k", "rev-b"}, &ask)
-
-	var fence mergedForwardFence
-	var fenced bool
-	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-		var err error
-		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s, claim.RoleTester, phase.Testing, "head-b-before", pr)
-		return err
-	})
-
-	if !fenced || fence.Wait || fence.Own != claim.RoleImplementer {
-		t.Fatalf("the completion of b's tester k at a replaced head is fenced %t with %+v, want it told the merge is its own, the implementer's", fenced, fence)
-	}
-}
-
 // A merge forward asked of the merger in merging while task c's pull request still holds an
 // unlanded implementer ask withdraws that ask and tells task c's own implementer agent impl-c
 // (mergeForward's withdrawn-implementer recipient), while the implementer's phases row now names

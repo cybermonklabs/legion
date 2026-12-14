@@ -243,7 +243,7 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	mustSpend(t, "close #4585 unmerged", apply("closed-4585", intake.PullRequestClosed{
 		Repo: repo, Number: 4585, HeadSHA: head, UpdatedAt: at.Add(2 * time.Minute)}))
 
-	mustSpend(t, "implementer completes implementing at head-4582", apply("implement-done", intake.HandoffComplete{
+	mustSpend(t, "implementer completes implementing at head-4582", complete(t, pool, engine, "implement-done", intake.HandoffComplete{
 		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim",
 		Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}))
 

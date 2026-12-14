@@ -110,7 +110,7 @@ func assertFirstReportTaken(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 	at phase.Phase, place record.TaskPlace, task string, reviewed int) {
 	t.Helper()
 	starts := startCounts(t, pool, key)
-	result := applyFacts(t, pool, engine)("first-report", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+	result := complete(t, pool, engine, "first-report", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 	if result.Refusal != nil {
 		t.Fatalf("the reviewer's first completion after its review event ended its step = %d %s %q; want it taken, moving nothing, "+
 			"with its report on the ended review step", result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
@@ -167,7 +167,7 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
-		result := applyFacts(t, pool, engine)("after-stop", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		result := complete(t, pool, engine, "after-stop", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 		if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" {
 			t.Fatalf("the reviewer's completion of a stopped task = %+v, want TASK_STOPPED", result.Refusal)
 		}
@@ -180,14 +180,14 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root, reviewer := defaultAtReviewing(t, pool, engine)
-		if result := applyFacts(t, pool, engine)("first", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "first", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
 			t.Fatalf("the reviewer's completion in reviewing = %+v, want it taken", result.Refusal)
 		}
 		reviewApprovedNow(t, pool, engine, root.Key)
 		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 5}
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
 		reports := reportsAt(t, pool, root.Key, 4)
-		dup := applyFacts(t, pool, engine)("duplicate", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		dup := complete(t, pool, engine, "duplicate", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 		if dup.Refusal == nil || dup.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 			t.Fatalf("the duplicate of the reviewer's taken completion = %+v, want HANDOFF_NOT_CURRENT_PHASE", dup.Refusal)
 		}
