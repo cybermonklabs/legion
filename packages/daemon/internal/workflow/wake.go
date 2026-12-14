@@ -392,11 +392,11 @@ func ReleasedWakeTask(kind, detail, task string) string {
 // claim, and it resumes a claim that is still `released` in the pod that stayed. WakeTask wrote
 // its task for a session an idle release stopped (StoppedByRelease), and it says that the pod was
 // released. The cancel made that false: the release did not finish, and the pod never went away.
-// So the answer is the same
-// wake and detail in the words of a release that did not finish (stoppedByCancelledRelease). The
-// wake's own sentences stay, a message wake's among them, because the role reads this start's task
-// when it comes back. The review round's sentences that the queue appended stay too. A task that
-// does not begin with WakeTask of the wake for a session a release stopped is answered as it is.
+// So the answer is the same wake and detail in the words of a release that did not finish
+// (stoppedByCancelledRelease). The wake's own sentences stay, a message wake's among them, because
+// the role reads this start's task when it comes back. The review round's sentences that the
+// queue appended stay too. A task that does not begin with WakeTask of the wake for a session a
+// release stopped is answered as it is.
 //
 // The cancel's resume of a tree root's architect that a retro's finding woke (the daemon's
 // releaseResume, record.SuperviseRequest.RetroWake) carries the task of the wake's start it

@@ -81,25 +81,25 @@ func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 		}
 	})
 
-	t.Run("an operator's take-over of a step-suspended claim clears it", func(t *testing.T) {
+	t.Run("a daemon suspension's take-over of a step-suspended claim clears it", func(t *testing.T) {
 		c := queuedClaim()
 		c.SessionAgent = stepAgentA
 		h := newHarnessOf(t, c)
 		h.reach(StateIdle)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the operator holds it"})
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the daemon drains the issue"})
 		if got := h.claim(); got.StepSuspended || got.SuspendedBy != SuspendedByDaemon {
-			t.Fatalf("after the operator's take-over the claim is %+v, want it the operator's with StepSuspended cleared", got)
+			t.Fatalf("after the daemon's take-over the claim is %+v, want it the daemon's with StepSuspended cleared", got)
 		}
 	})
 }
 
 // A step preparation's suspension that reaches a claim in a turn behind a held idle release takes
-// that release over with its mark, so the turn ends suspended for the step's own agent; an
-// operator's take-over of a held step suspension clears the mark, so the operator's suspension lands
+// that release over with its mark, so the turn ends suspended for the step's own agent; a daemon
+// suspension's take-over of a held step suspension clears the mark, so that suspension lands
 // unmarked. The fault: the step suspension behind the release changed nothing, so the turn ended
-// unmarked and a no-agent resume ran the other agent's session; or the operator's take-over kept the
-// mark, so its suspension landed as a step's.
+// unmarked and a no-agent resume ran the other agent's session; or the take-over kept the mark, so
+// its suspension landed as a step's.
 func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 	t.Parallel()
 
@@ -121,7 +121,7 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 		}
 	})
 
-	t.Run("an operator's take-over of a held step suspension lands unmarked", func(t *testing.T) {
+	t.Run("a daemon suspension's take-over of a held step suspension lands unmarked", func(t *testing.T) {
 		c := queuedClaim()
 		c.SessionAgent = stepAgentA
 		h := newHarnessOf(t, c)
@@ -129,13 +129,13 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the step suspension mid-turn = %v, want it held", err)
 		}
-		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the operator holds it"}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("the operator's suspension mid-turn = %v, want it held", err)
+		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the daemon drains the issue"}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the daemon's suspension mid-turn = %v, want it held", err)
 		}
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateSuspended)
 		if got := h.claim(); got.StepSuspended || got.SuspendedBy != SuspendedByDaemon {
-			t.Fatalf("after the turn the claim is %+v, want it the operator's with StepSuspended cleared", got)
+			t.Fatalf("after the turn the claim is %+v, want it the daemon's with StepSuspended cleared", got)
 		}
 	})
 

@@ -186,12 +186,11 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 // (deliverResuming). Those are the controller's two exempt launches that keep a session
 // (exemptWake; an operator's retry never reaches the controller, askedRetry; the operator's spawn
 // route names an issue; and the keeper's start message, the daemon's own task of no row, resumes
-// nothing:
-// RequestDeliver.ResumesNothing), and the wake gate lets every launch of the controller through by
-// identity, so for the controller exempt is read for this rule alone. The
-// fresh agent is told in its first prompt which session it replaces and why (abandonedTask), and
-// one Warn line names the old session, the reason and when it started (R4). The old session's
-// transcript stays in its store.
+// nothing: RequestDeliver.ResumesNothing), and the wake gate lets every launch of the controller
+// through by identity, so for the controller exempt is read for this rule alone. The fresh agent
+// is told in its first prompt which session it replaces and why (abandonedTask), and one Warn line
+// names the old session, the reason and when it started (R4). The old session's transcript stays
+// in its store.
 //
 // The age is the time the session id records, a UUIDv7, so it survives a daemon restart and a new
 // pod. An id of another form says nothing of its age: the session is resumed, and one Warn line,

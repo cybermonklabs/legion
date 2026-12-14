@@ -31,12 +31,11 @@
 //     takes its place, also behind an acknowledged prompt of the ended look whose turn starts late
 //     (part 6); the check of an issue that runs again stays open at its look and takes the report
 //     of that look from the session whose turn ran its task, once that turn has ended — a root
-//     reopened inside its
-//     tree's linger (part 7) and a child that re-enters (part 8); and the check of an issue that
-//     ran again closes as not run when the run's next merge replaces it (part 9) and when the run
-//     leaves with no merge (part 10, a child and then a root), with no row of its own for the
-//     issue's claims and pod. A last part, which no check numbers, holds that the ready after a
-//     fresh session sends nothing of a look that ended.
+//     reopened inside its tree's linger (part 7) and a child that re-enters (part 8); and the
+//     check of an issue that ran again closes as not run when the run's next merge replaces it
+//     (part 9) and when the run leaves with no merge (part 10, a child and then a root), with no
+//     row of its own for the issue's claims and pod. A last part, which no check numbers, holds
+//     that the ready after a fresh session sends nothing of a look that ended.
 //   - upgrade (c-upgrade), the ten parts the check names, each on a daemon and a check of its own,
 //     part 6 in both of its orders: the store left as a daemon of the release before this change
 //     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
@@ -2775,16 +2774,16 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // the open look a look id of its own and keeps its number and the check open (lookGivenAnID, parts
 // 1, 2, 4, 6 to 8 and 9); when no text that release left — the tester's pending task, and in
 // part 6 the task of that release's start row of the look — reaches a connection (notOlder,
-// noOlderText); and when the
-// task of the open look, giving check_opened_at and the look's id, reaches the connection
-// (upgradedLook) and a report with both is answered 200 (reportUpgraded). Part 6 runs in both
-// orders, the older start row after the boot's row, as the check names it, and before it.
+// noOlderText); and when the task of the open look, giving check_opened_at and the look's id,
+// reaches the connection (upgradedLook) and a report with both is answered 200 (reportUpgraded).
+// Part 6 runs in both orders, the older start row after the boot's row, as the check names it,
+// and before it.
 //
 // What the way back does is the guide's section "Rolling back the release whose look report gives
 // its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id and a new
 // task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. After the way back,
-// the seed of parts 1, 2, 6 and 8 leaves the check with no look id (seedOlder says where
-// such a check comes from), so where those parts leave a look open the boot finds it with no look
+// the seed of parts 1, 2, 6 and 8 leaves the check with no look id (seedOlder says where such a
+// check comes from), so where those parts leave a look open the boot finds it with no look
 // id of its own. Part 7's seed leaves the check with the look id of the check a later merge
 // replaced. Parts 4 and 9 keep the id the way back kept in their seed (lookIDSeed.keepsID) and
 // read that it did (wayBackKept) on a root that stays out of the workflow, as its merge left it.
@@ -2909,12 +2908,11 @@ const lookIDMigration = 20261127171352
 // leaves the look id in place on a row that this release wrote (parts 4 and 7). The fixture writes
 // these older states on its newest check's row, selected by opening time, without changing the
 // other checks the issue retains. With the columns null, the boot finds an open look of the check
-// with no look id of its own
-// (record.ProductionCheck.CurrentLookID is ""). Last, the tester's pending task holds seed's text,
-// a task of seed's look of the check, in a delivery that holds no look id, and the tester's claim
-// is registered on that release's contract (lookIDOldContract). The base
-// commit has none of the look-id columns and no such migration, so there only the task and the
-// contract are written.
+// with no look id of its own (record.ProductionCheck.CurrentLookID is ""). Last, the tester's
+// pending task holds seed's text, a task of seed's look of the check, in a delivery that holds no
+// look id, and the tester's claim is registered on that release's contract (lookIDOldContract).
+// The base commit has none of the look-id columns and no such migration, so there only the task
+// and the contract are written.
 func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.t.Helper()
 	target := f.check().OpenedAt

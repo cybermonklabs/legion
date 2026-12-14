@@ -838,10 +838,10 @@ const roleFreedBound = "max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZO
 // who does. It is a wait (it matches wait.ErrWaiting too), which ends when the process under that
 // session stops and the listener frees the role: in the case it exists for, another claim's live
 // process runs under the session, and only a stop of that claim (for a tree's root, a move of its
-// issue to backlog) stops it, so a
-// caller that retries on a backoff of its own logs it where an operator sees it (the controller
-// keeper at Warn; settle raises a waiting row to Warn from waitWarnAttempts). A lookup the listener
-// refuses for good is no wait but a fault (notify.RoleLookupRefused).
+// issue to backlog) stops it, so a caller that retries on a backoff of its own logs it where an
+// operator sees it (the controller keeper at Warn; settle raises a waiting row to Warn from
+// waitWarnAttempts). A lookup the listener refuses for good is no wait but a fault
+// (notify.RoleLookupRefused).
 var ErrForgetWaitsForRole = errors.New("the clear of the session waits for the Envoy listener to free the claim's role")
 
 // forgetWait is a mayForget refusal's sentence, which errors.Is reads as ErrForgetWaitsForRole
