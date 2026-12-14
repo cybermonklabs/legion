@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,20 +14,19 @@ import (
 
 // ChildrenFirstCandidates is every issue of issues whose own first phase has not started yet and
 // could: it stands at phase.Admitted, Dispatch still shows it in the workflow, its tree is not
-// lingering, and its tree's design gate stands open. Those are the only issues whose first phase
-// the children-first rule can hold, so they are the only parents whose Dispatch children this
-// judgement reads (readChildWaits). A parent whose phases started is read by StartedParents, since
-// an open child holds every later phase start of it too (dispatch://INFRA-3320 R9). The keys come
-// out sorted, so one pass reads the same set in the same order whatever order the records arrived
-// in.
+// lingering, and, for a tree's own root, its design is complete (designed, LineFacts.Designed).
+// Those are the only issues whose first phase the children-first rule can hold, so they are the
+// only parents whose Dispatch children this judgement reads (readChildWaits). A parent whose
+// phases started is read by StartedParents, since an open child holds every later phase start of
+// it too (dispatch://INFRA-3320 R9). The keys come out sorted, so one pass reads the same set in
+// the same order whatever order the records arrived in.
 //
-// The open gate is what puts the start of the wait where the spec puts it: at the gate's
-// opening, before the architect's design-approved turn releases the wave. Before that opening a
-// root's architect is still writing the spec and its own first phase is nothing the line would
-// offer a slot to, so a root there waits for nothing and is told nothing; from the opening the
-// root and every released member of its tree are issues whose first phase the line does offer a
-// slot to, and each of them waits for whatever Dispatch still shows hanging under it.
-func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
+// Before its design is complete a root's architect is still writing the spec and its own first
+// phase is nothing the line would offer a slot to, so a root there waits for nothing and is told
+// nothing; from then on the root and every released member of its tree are issues whose first
+// phase the line does offer a slot to, and each of them waits for whatever Dispatch still shows
+// hanging under it.
+func ChildrenFirstCandidates(issues []Issue, designed map[string]time.Time) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
@@ -41,7 +41,7 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
 			continue
 		}
-		if !gates[issue.Tree].Open() {
+		if _, done := designed[issue.Key]; claim.IsTreeRoot(issue.Key, issue.Tree) && !done {
 			continue
 		}
 		keys = append(keys, issue.Key)
@@ -59,12 +59,10 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 // ChildrenFirstCandidates' do.
 //
 // It is a judgement of its own beside ChildrenFirstCandidates rather than a widening of it, and it
-// reads no design gate: the children-first rule waits for an open gate because before it a root's
-// first phase is nothing the line would offer a slot to, while a started parent's next start is
-// held by an open child whatever its tree's gate reads (R9). Kept apart, a started parent is read
-// by no children-first notice (admit's tellChildrenFirst), no children_first held word and no wait
-// of a started issue on another issue (LineFacts.Waits, blockers.waitsOf), since all of those read
-// LineFacts.ChildWaits.
+// reads no design: a started parent's next start is held by an open child whatever stands of its
+// root's design (R9). Kept apart, a started parent is read by no children-first notice (admit's
+// tellChildrenFirst), no children_first held word and no wait of a started issue on another issue
+// (LineFacts.Waits, blockers.waitsOf), since all of those read LineFacts.ChildWaits.
 func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
@@ -108,8 +106,8 @@ func OpenChildHolds(p phase.Phase) bool {
 // on its own, from that parent's rows and its children's records alone, so one read split by
 // parent gives each judgement exactly what a read of its own parents would; an issue in more than
 // one set — one at admitted that owes a start — is judged in each. A parent with none has no entry
-// in any of the three maps. facts are the pass's own, which carry the gates each candidate is read
-// against and the starts the project owes (LineFacts.Owed), and pass the pass's own records
+// in any of the three maps. facts are the pass's own, which carry when each root's design was
+// complete and the starts the project owes (LineFacts.Owed), and pass the pass's own records
 // (passChain.issues) with the pass's one chain (passChain).
 //
 // It is two queries whatever the number of parents, and none where no issue can wait on its
@@ -127,7 +125,7 @@ func OpenChildHolds(p phase.Phase) bool {
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
 	pass *passChain,
 ) (childrenFirst, started, retroHeld map[string]ChildWait, err error) {
-	candidates := ChildrenFirstCandidates(pass.issues, facts.Gates)
+	candidates := ChildrenFirstCandidates(pass.issues, facts.Designed)
 	parents := StartedParents(pass.issues, facts.Owed)
 	all := slices.Concat(candidates, parents, held)
 	slices.Sort(all)
@@ -144,9 +142,9 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 }
 
 // RetroHeldParents is every issue of issues in the workflow held before its retro
-// (HoldForChildren), in key order: the parents whose open Dispatch children and resting roots
-// ReadLineFacts reads, and whose three holds it puts together (LineFacts.RetroHolds), which the
-// held word children_before_retro names (HeldReasonOf). A pass with none reads nothing for them.
+// (HoldForChildren), in key order: the parents whose open Dispatch children ReadLineFacts reads,
+// and whose two holds it puts together (LineFacts.RetroHolds), which the held word
+// children_before_retro names (HeldReasonOf). A pass with none reads nothing for them.
 func RetroHeldParents(issues []Issue) []string {
 	var keys []string
 	for _, issue := range issues {

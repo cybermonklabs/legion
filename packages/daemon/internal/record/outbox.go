@@ -40,7 +40,7 @@ const (
 	OutboxKindNotice           OutboxKind = "notice"
 	OutboxKindControllerNotice OutboxKind = "controller_notice"
 	OutboxKindSupervise        OutboxKind = "supervise"
-	OutboxKindGateSeed         OutboxKind = "gate_seed"
+	OutboxKindApprovalSeed     OutboxKind = "approval_seed"
 	OutboxKindLingerClose      OutboxKind = "linger_close"
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
@@ -76,21 +76,11 @@ const (
 	// OutboxKindProjectControllerPublish also uses the bare project key (ProjectControllerPublish).
 	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
 	OutboxKindClaimRelease             OutboxKind = "claim_release"
-	// OutboxKindDesignGatesPublish publishes one issue's design-gate documents onto its Dispatch
-	// row (DesignGatesPublish). Unlike the gated_steps_publish above it, this row's issue column
-	// is an issue key like every other kind's.
-	OutboxKindDesignGatesPublish OutboxKind = "design_gates_publish"
 	// OutboxKindMergeQueueRead reads a pull request once after GitHub reported that it left the
 	// merge queue (MergeQueueRead), and OutboxKindMergeQueueRemoval tells the issue's merger that it
 	// left (MergeQueueRemoval).
 	OutboxKindMergeQueueRead    OutboxKind = "merge_queue_read"
 	OutboxKindMergeQueueRemoval OutboxKind = "merge_queue_removal"
-	// OutboxKindPendingBasisSeed reads the ancestor's approval request a root's step waits on
-	// (PendingBasisSeed), and OutboxKindReparentSeed the new Dispatch parent of a root that ran as
-	// a tree of its own (ReparentSeed). Each applies what it read as a fact, as the gate seed
-	// does.
-	OutboxKindPendingBasisSeed OutboxKind = "pending_basis_seed"
-	OutboxKindReparentSeed     OutboxKind = "reparent_seed"
 	// OutboxKindDesignChanges reconciles one tree's news of its approved design
 	// (DesignNewsReconcile): it reads what changed between the versions its holders took and the
 	// versions approved now, and queues the starts that tell them. Its issue column is the tree's
@@ -181,7 +171,7 @@ const (
 // waiting on one issue's claim must delay no status write and no notice of that same issue, which
 // is what a place on the board lane would cost it.
 // The documents lane runs the reconcile of a tree's news of its approved design (design_changes),
-// which reads Dispatch for what changed between two versions of a gated document, on a lane of its
+// which reads Dispatch for what changed between two versions of a design document, on a lane of its
 // own: on the lifecycle lane that read would hold every start, stop and suspend of the tree's
 // root behind it, and on the board lane it would wait behind a notice that waits as long as its
 // architect holds no role, while the news it sends is owed to every holder of the tree. It also
@@ -224,12 +214,11 @@ const (
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
-// one lane (TestEveryOutboxKindIsInExactlyOneLane). The three seeds — the gate's, a pending
-// basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
-// run on the lifecycle lane together.
+// one lane (TestEveryOutboxKindIsInExactlyOneLane). The approval seed reads Dispatch and applies
+// what it reads as a fact, on the lifecycle lane.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindApprovalSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
@@ -285,14 +274,6 @@ type LaneKey struct {
 	Lane  OutboxLane
 }
 
-// SeedStep names the step of an issue one seed reads, and the seed's kind: OutboxKindGateSeed or
-// OutboxKindPendingBasisSeed (Store.QueuedSeedSteps).
-type SeedStep struct {
-	Issue string
-	Kind  OutboxKind
-	Step  DesignStep
-}
-
 // HeldRow is a due lifecycle row its lane cannot run yet: WaitsOn is the id of the row of its issue
 // under the live lease it waits behind (Store.HeldRows).
 type HeldRow struct {
@@ -320,7 +301,7 @@ type pauseHold struct {
 // any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
 // which ends a retro nobody reported and starts no turn), a supervise row that takes back a
 // stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
-// writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
+// writes of Dispatch (the approval seed among them), the reconcile of a
 // tree's news of its approved design (design_changes), which reads Dispatch and writes the news
 // record and tells a role only by a news-only start, which is a start this list holds, the
 // controller's notices (controller_notice), since the pause never holds the controller (spec
@@ -671,31 +652,26 @@ type Notice struct {
 	// controller notice carries it, as Silent is carried: the tick is the turn that posts the
 	// day's report, and the reading is read there from the same function the state reads it from.
 	Slots *SlotsReading `json:"slots,omitempty"`
-	// Actor is who made the spec decision a design-approved, design-changes-requested or
-	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
-	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
-	// gates.design off opened the gate. A basis notice (basisNoticeKinds) may carry the person
-	// whose act on the ancestor's document it reports.
+	// Actor is who made the spec decision a design-approved or design-changes-requested notice
+	// reports, or the decision a parked-decision notice relays: the Dispatch actor as
+	// `<kind>:<id>`, a person `user:<login>`.
 	Actor string `json:"actor,omitempty"`
-	// Ref is that decision's Dispatch reference: the document of the design-gate step a design
-	// decision is of (workflow's stepRef), `dispatch://<KEY>/spec` for the spec step,
+	// Ref is that decision's Dispatch reference: the design document a design decision is of
+	// (workflow's stepRef), `dispatch://<KEY>/spec` for the spec step,
 	// `dispatch://<KEY>/ask/<id>` for an answer or a resolution, `dispatch://<KEY>/comment/<id>`
-	// for a reply. A basis notice may carry the reference of the ancestor's document it is about.
+	// for a reply.
 	Ref string `json:"ref,omitempty"`
 	// Review is where Dispatch recorded the review a design-approved or design-changes-requested
 	// notice reports: its event's sequence and Dispatch's time of it, each zero when the event or
 	// the read gave none. The outbox keeps it with the decision when nobody in the tree hears the
 	// notice (the daemon's parkDecision, ParkedDecision.At and Seq), so the kept decision is later
-	// judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
+	// judged against the recorded approval by Dispatch's order, never by the daemon's clock. The
 	// parked-decision controller notice that relays one of those two carries it as the notice did,
 	// and the publish of a relayed changes request asks again of it whether the review stands (the
-	// daemon's controllerNotice). A basis-changes-requested notice carries it of the person's
-	// changes request on the ancestor's document it reports, which its delivery asks again as it
-	// asks a design-changes-requested notice (ChangesRequest). Every other kind carries none.
+	// daemon's controllerNotice). Every other kind carries none.
 	Review EventMark `json:"review,omitzero"`
 	// Artifact is the Dispatch artifact id of the document that review is of, carried by the same
-	// kinds: a step's gate can move to another document while its reference (Ref) stays the
-	// step's, and the person's approval of the new document answers no review of the old one
+	// kinds: the person's approval of one document answers no review of another
 	// (workflow.SupersedingApproval). A notice an earlier release queued carries none.
 	Artifact string `json:"artifact,omitempty"`
 	// Decision is what a parked-decision notice relays, and Root the root of the tree it was made
@@ -1075,7 +1051,7 @@ type SilentIssue struct {
 // (Store.ForgetKeptDecisions), a catch-up a newer one supersedes hands it over to a fresh catch-up
 // instead (workflow.Engine.HandOverKept), and one that finishes undelivered any other way leaves it all
 // for the architect's next ready to name again. Decided is written again at the delivery from
-// Kept, each decision asked again of the gates as the delivery reads them
+// Kept, each decision asked again of the recorded approvals as the delivery reads them
 // (workflow.SupersedingApproval), so it names no decision that stopped being the person's word
 // while the row waited.
 //
@@ -1099,76 +1075,23 @@ type CatchUp struct {
 // workflow.TreeCatchUp reads them, which the delivery replaces whole with its own read, so no part
 // of it reaches the architect as the row was queued. It is embedded in CatchUp, so its fields are
 // the payload's own keys: whether a hand-over created the root at this generation with its
-// child's phase and pull request (HandedOver) and whether its old root's gate came with them
-// (Carried), the design gate step by step (Gates), and every issue the architect owns — a root's
-// whole tree, a child's own issue and every issue under it. A child registers no gate and no
-// hand-over creates one, so a child's catch-up states no step and is neither handed over nor
-// carried. A handed-over root's workers already run their phases, so its architect decomposes
-// nothing anew; one that carried no gate registers its own spec.
+// child's phase and pull request (HandedOver), the design documents the project requires approved
+// with what a person approved of each (Approvals), and every issue the architect owns — a root's
+// whole tree, a child's own issue and every issue under it. A child's catch-up states no approval.
+// A handed-over root's workers already run their phases, so its architect decomposes nothing anew.
 type CatchUpTree struct {
-	HandedOver bool           `json:"handed_over,omitempty"`
-	Carried    bool           `json:"carried,omitempty"`
-	Gates      []CatchUpGate  `json:"gates"`
-	Issues     []CatchUpIssue `json:"issues"`
+	HandedOver bool              `json:"handed_over,omitempty"`
+	Approvals  []CatchUpApproval `json:"approvals,omitempty"`
+	Issues     []CatchUpIssue    `json:"issues"`
 }
 
-// CatchUpGate is one design-gate step as a catch-up states it: the step, whether a person must
-// approve its document (Gated) and, once the architect has registered it, the document, its
-// latest version, the version a person approved, if any, and whether the step is open.
-// Unregistered says the root holds no record of the step at all, which is the step its architect
-// has still to register.
-//
-// A step can also stand open on an ancestor's approval, or wait, closed, on an ancestor's open
-// approval request (dispatch://INFRA-3320, R1 and R2): Basis names that approval or that request,
-// and Pending says the step waits on the request. A step open on a basis reads Open with no
-// Approved, since no person approved the version the root registered, so a relaunched architect
-// reads the step as open and registered on its ancestor's approval rather than as one a person
-// approved, or as one it must ask a person to approve. A pending step reads Open false, Pending,
-// and the version a person approved of the root's own document, if any. A step whose basis has
-// ended carries neither, and reads as registered on the root's own document.
-//
-// A catch-up carries one entry for each step the root must hold open before its tree works
-// (TreeGate.Required: the steps the tree is gated on, or spec alone where none), so a deployment
-// that gates nothing carries the one spec entry with Gated false: that registration opens the
-// step at once and asks no person, which is what the policy word `off` said. The list replaced
-// that word, because one word cannot name a list and each entry now says its own step's part of
-// it. A criteria row the architect registered beside a deployment that gates spec alone of the two
-// is an entry with Gated true, since that row holds the tree as the spec's does.
-type CatchUpGate struct {
-	Step         DesignStep    `json:"step"`
-	Gated        bool          `json:"gated"`
-	Unregistered bool          `json:"unregistered,omitempty"`
-	Artifact     string        `json:"artifact,omitempty"`
-	Version      int           `json:"version,omitempty"`
-	Approved     int           `json:"approved,omitempty"`
-	Open         bool          `json:"open"`
-	Pending      bool          `json:"pending,omitempty"`
-	Basis        *CatchUpBasis `json:"basis,omitempty"`
-}
-
-// CatchUpBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
-// request it waits on, as a catch-up names it (GateBasis): the ancestor, its document and a
-// version of it, which for an approval is the ancestor's latest version whose approval by a
-// person Dispatch reported standing when the root registered, and so names no version a person
-// approved (GateBasis.Version), and for a request the version it asks a person to approve; for an
-// approval, who gave it and Dispatch's time of it; for a request, its ask id.
-type CatchUpBasis struct {
-	Issue      string    `json:"issue"`
-	Artifact   string    `json:"artifact"`
-	Version    int       `json:"version"`
-	Approver   string    `json:"approver,omitempty"`
-	ApprovedAt time.Time `json:"approved_at,omitzero"`
-	Ask        string    `json:"ask,omitempty"`
-}
-
-// CatchUpBasisOf is basis as a catch-up names it.
-func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
-	stated := &CatchUpBasis{Issue: basis.Issue, Artifact: basis.ArtifactID, Version: basis.Version,
-		Approver: basis.Approver, ApprovedAt: basis.Approval.At}
-	if basis.Pending != nil {
-		stated.Ask = basis.Pending.Ask
-	}
-	return stated
+// CatchUpApproval is one design document of the root that the project requires a person to
+// approve before implementation (RequiredSteps), as a catch-up states it: the step, the document
+// where the daemon has recorded it, and the newest version a person approved, 0 for none.
+type CatchUpApproval struct {
+	Step     DesignStep `json:"step"`
+	Artifact string     `json:"artifact,omitempty"`
+	Approved int        `json:"approved,omitempty"`
 }
 
 // CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
@@ -1412,8 +1335,8 @@ const (
 //     case no start of the root's run is the daemon's next move for it, which
 //     workflow.ArchitectRelaunchOf decides. A root waiting on a person is read as any root is,
 //     since the daemon queues the next start of its architect only when that wait is answered.
-//   - ArchitectSlowBeforeGate: the root stands at phase.Admitted with no design-gate step
-//     registered 90 minutes after it was admitted, or after its architect's entry was last
+//   - ArchitectSlowDesign: the root stands at phase.Admitted with its design not complete (no plan
+//     given at its generation) 90 minutes after it was admitted, or after its architect's entry was last
 //     raised, whichever is later, counted from no earlier than the moment the wake pacing let
 //     out the launch of the architect that the latest pause held, and, once a turn of the
 //     architect has confirmed a task of that entry, than the moment it first did. While no turn
@@ -1424,7 +1347,7 @@ type ArchitectStallArm string
 const (
 	ArchitectTookNothing      ArchitectStallArm = "took-nothing"
 	ArchitectClaimUnreachable ArchitectStallArm = "claim-unreachable"
-	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
+	ArchitectSlowDesign       ArchitectStallArm = "slow-design"
 )
 
 // Words is the arm in the words an architect-stalled notice's reason begins with, before what
@@ -1437,8 +1360,8 @@ func (a ArchitectStallArm) Words() string {
 		return "the architect took nothing"
 	case ArchitectClaimUnreachable:
 		return "the architect's claim cannot be reached"
-	case ArchitectSlowBeforeGate:
-		return "the root is slow before its gate"
+	case ArchitectSlowDesign:
+		return "the root is slow to complete its design"
 	}
 	return string(a)
 }
@@ -1936,140 +1859,40 @@ func (r SuperviseRequest) ClaimIssue(key string) string {
 	return cmp.Or(r.Issue, key)
 }
 
-// GateSeed records the design document version that starts a gate, and the step whose row it
-// starts: the seed reads that document from Dispatch and applies what it finds there.
-type GateSeed struct {
-	ArtifactID string `json:"artifactId"`
-	// Step is the design-gate step the registered document is that of. A row written before a
-	// deployment could name a list carries none, and the facts its seed builds name no step.
-	Step    DesignStep `json:"step,omitempty"`
-	Version int        `json:"version"`
-	// Generation is the issue generation that registered the gate; the seed's fact is that
-	// generation's.
+// ApprovalSeed is a read of a tree root's design documents from Dispatch: the root's primary
+// document and its Verification document, as its issue names them, and the newest version of each
+// a person approved. The row's issue is the root, and its executor (the daemon's seedApprovals)
+// applies what it read as one fact for each document (intake.DispatchArtifact, a read naming its
+// step). It is queued where the daemon must learn what Dispatch holds: when the root's design is
+// complete (workflow's planGiven), when an implementation step waits for approval (workflow's
+// waitForApproval), and when an event names a document of the root the record does not hold.
+// Generation is the root's generation the read is for; a read of an earlier generation applies
+// nothing.
+type ApprovalSeed struct {
 	Generation uint64 `json:"generation"`
 }
 
-func (GateSeed) OutboxKind() OutboxKind { return OutboxKindGateSeed }
+func (ApprovalSeed) OutboxKind() OutboxKind { return OutboxKindApprovalSeed }
 
-// EnqueueGateSeed queues seed, the gate seed of a step of issue, due at at, unless the outbox
-// holds a gate_seed row of issue with the same payload that no live lease holds: that row reads
-// Dispatch when it runs, the read this one would make, so it queues nothing. A row a lane holds
-// may have read Dispatch already, so a row is queued beside it. It answers whether it queued one.
-// Three queues of a seed go through it, each of which can repeat before the row runs: the
-// workflow's seed of a review of an older version in hash mode (dispatch://INFRA-6065 R3), the
-// read of Dispatch before a start the design gate holds, which a held start makes again at each
-// try (R4), and the boot's seeds of many steps (EnqueueGateSeeds: each closed step, and every
-// registered step after an earlier release's boot), which a restart loop makes again (R2). It
-// adds no kind and no field: the row is the gate seed every queue writes.
-func EnqueueGateSeed(ctx context.Context, tx pgx.Tx, store Store, issue string, seed GateSeed, at time.Time) (bool, error) {
-	row, err := NewOutboxRow(issue, seed, at)
+// EnqueueApprovalSeed queues the approval seed of root, due at at, unless the outbox holds one of
+// root with the same payload that no live lease holds: that row reads Dispatch when it runs, the
+// read this one would make. A row a lane holds may have read Dispatch already, so a row is queued
+// beside it. It answers whether it queued one.
+func EnqueueApprovalSeed(ctx context.Context, tx pgx.Tx, store Store, root string, seed ApprovalSeed, at time.Time) (bool, error) {
+	row, err := NewOutboxRow(root, seed, at)
 	if err != nil {
 		return false, err
 	}
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload = $3::jsonb
-		and (lease_until is null or lease_until <= $4))`, string(OutboxKindGateSeed), issue, string(row.Payload), at).Scan(&pending); err != nil {
-		return false, fmt.Errorf("read whether %s has the gate seed of %s pending: %w", issue, seed.Step, err)
+		and (lease_until is null or lease_until <= $4))`, string(OutboxKindApprovalSeed), root, string(row.Payload), at).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has its approval seed pending: %w", root, err)
 	}
 	if pending {
 		return false, nil
 	}
 	return true, store.Enqueue(ctx, tx, row)
 }
-
-// EnqueueGateSeeds queues, due at now, the gate seed (GateSeed) of each of gates whose step the
-// deployment takes (TakesStep, asked once for each gate) and whose issue is recorded in a tree
-// whose root is in the workflow (InWorkflow), each through EnqueueGateSeed, which queues none
-// beside a seed still pending, and answers how many it queued. issues is the records of the gates'
-// issues and of their trees' roots, by key, as ReadIssuesAndTreeRoots reads them: a gate whose
-// issue or root it lacks is one of an issue the record does not hold, and gets none. It is the one
-// rule of which steps a pass over many rows seeds: the boot's seed of each closed step (the
-// daemon's queueRecordedGatesPublish), and the seed of every registered step by the boot's reset
-// after an earlier release's boot (ResetGatesAfterEarlierRelease).
-func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []DesignStep, gates []DesignGate, issues map[string]Issue,
-	now time.Time) (int, error) {
-	seeded := 0
-	for _, gate := range gates {
-		step := gate.Step.OrSpec()
-		issue, recorded := issues[gate.Issue]
-		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
-			continue
-		}
-		added, err := EnqueueGateSeed(ctx, tx, store, gate.Issue,
-			GateSeed{ArtifactID: gate.ArtifactID, Step: step, Version: gate.LatestVersion, Generation: issue.Generation}, now)
-		if err != nil {
-			return 0, err
-		}
-		if added {
-			seeded++
-		}
-	}
-	return seeded, nil
-}
-
-// PendingBasisSeed reads, from Dispatch, the ancestor's document and issue a root's step waits on
-// through the ancestor's approval request (DesignGate.Basis.Pending) and applies what it finds, as
-// a fact of its own rather than the gate seed's: a person's approval of the version opens the
-// step, a changes request, a newer version, the request's close with no approval or the
-// ancestor's leave ends the wait, and a request still waiting changes nothing. The row's issue is
-// the root, and RegisteredAt names which registration of the step it reads for (normalized once,
-// by PendingBasisSeedOf, to UTC microsecond precision, matching the stored row), so a second wait
-// registered again on the same request is a fact of its own. Its read is the one that opens or
-// ends such a wait, and it is queued whenever the daemon must learn what Dispatch shows of it:
-// when the step is registered on the request, for every such step of the project at the daemon's
-// boot, whatever phase its root stands in, and on every event that is a cue for the step
-// (workflow's pendingBasisCue), which itself opens and ends nothing.
-type PendingBasisSeed struct {
-	// Step and ArtifactID are the root's step and its own document the step was registered on.
-	Step       DesignStep `json:"step"`
-	ArtifactID string     `json:"artifactId"`
-	// BasisArtifactID is the ancestor's document, and BasisVersion the version of it the request
-	// asks a person to approve.
-	BasisArtifactID string `json:"basisArtifactId"`
-	BasisVersion    int    `json:"basisVersion"`
-	// Ask is the approval request the step waits on (PendingBasis.Ask).
-	Ask string `json:"ask"`
-	// Generation is the root generation that registered the step; the seed's fact is that
-	// generation's.
-	Generation uint64 `json:"generation"`
-	// RegisteredAt is the daemon's own time of the registration the seed reads for
-	// (GateBasis.RegisteredAt, which PendingBasisSeedOf normalizes once to UTC microseconds as the
-	// store keeps it), so each registration of the step on the same request is a wait of its own.
-	RegisteredAt time.Time `json:"registeredAt"`
-}
-
-func (PendingBasisSeed) OutboxKind() OutboxKind { return OutboxKindPendingBasisSeed }
-
-// PendingBasisSeedOf is the seed of gate, a step that waits on an ancestor's approval request
-// (DesignGate.PendingOnBasis), for the root generation that registered it: the one row every
-// queue of such a read writes, so each reads the same ancestor, version, request and registration.
-// RegisteredAt is normalized here, and nowhere else, to UTC at microsecond precision, the precision
-// Postgres stores and reads back, so a seed queued from an in-memory gate names the same wait as
-// one queued from the stored row.
-func PendingBasisSeedOf(gate DesignGate, generation uint64) PendingBasisSeed {
-	return PendingBasisSeed{Step: gate.Step.OrSpec(), ArtifactID: gate.ArtifactID, BasisArtifactID: gate.Basis.ArtifactID,
-		BasisVersion: gate.Basis.Version, Ask: gate.Basis.Pending.Ask, Generation: generation,
-		RegisteredAt: gate.Basis.RegisteredAt.UTC().Truncate(time.Microsecond)}
-}
-
-// ReparentSeed reads the new Dispatch parent of a root that ran as a tree of its own and that a
-// person has made a child of a live tree (workflow's tellReparented), and applies what it finds
-// as a fact that posts the message on the row's issue, the re-parented root, and queues the
-// child-status notice to the architect of the parent's tree. The engine does no I/O, so the read
-// of whether the parent carries the legion label, whether a person's approval of its primary
-// document stands for that document's latest version (dispatch.Approval.Stands, whatever version
-// the person approved), and whether that latest version marks requirement blocks, which decides
-// whether the words name the path of a view on that parent, waits on this row.
-type ReparentSeed struct {
-	// Parent is the root's new Dispatch parent, whose labels and primary document the row reads.
-	Parent string `json:"parent"`
-	// Tree is the root of the live tree Parent belongs to, whose architect the notice goes to.
-	Tree string `json:"tree"`
-	// Ran is why the root stays a tree of its own (workflow's RanAsRoot), which the words name.
-	Ran string `json:"ran"`
-}
-
-func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 
 // LingerClose records the issue generation whose linger should close. RetrosEnded, set, makes it
 // the hour after the end of the tree's last retro after a close (at RetrosEnded) coming due: the
@@ -2287,10 +2110,10 @@ type ConflictDelivery struct {
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
 }
 
-// GatedStepsPublish is the design-gate steps the deployment gates, written onto the Dispatch
-// project row so a person reading Dispatch sees what holds a tree's work without reading the
-// deployment's configuration. Project is the Dispatch project key, and Steps the configured list
-// in the order the deployment gates it, empty for a deployment that gates nothing.
+// GatedStepsPublish is the design documents the project requires a person to approve before
+// implementation (`gates.design`), written onto the Dispatch project row so a person reading
+// Dispatch sees what waits on approval without reading the deployment's configuration. Project is
+// the Dispatch project key, and Steps the configured list, empty for a project that requires none.
 //
 // The row belongs to no issue: its issue column holds Project itself, the bare key, which the
 // generated project column used by the readers also holds. The daemon publishes at every boot and
@@ -2308,38 +2131,6 @@ func (GatedStepsPublish) OutboxKind() OutboxKind { return OutboxKindGatedStepsPu
 type ProjectControllerPublish struct{}
 
 func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProjectControllerPublish }
-
-// DesignGatesPublish is the document each of an issue's design-gate steps records, written onto
-// the issue's Dispatch row (PUT /api/v1/issues/{key}/design-gates) so Dispatch's write advice and
-// its CLI can name the document a step holds without reading the daemon's record. Issue is the
-// issue key, and Gates the steps it records a document for, empty for an issue whose gates record
-// none, which is the set that clears what Dispatch holds.
-//
-// The row belongs to its issue, unlike the gated_steps_publish beside it, so it waits on that
-// issue's board lane among the issue's other Dispatch writes. The write replaces the issue's
-// whole set and tells nobody, so a set Dispatch already holds costs an issue nothing.
-type DesignGatesPublish struct {
-	Issue string               `json:"issue"`
-	Gates []DesignGateDocument `json:"gates"`
-}
-
-// DesignGateDocument is one step of a publication, the document that step's gate recorded, and
-// Holds, whether the issue's tree is gated on that step (GateDocuments: TreeSteps over the
-// deployment's steps and the issue's own rows). Dispatch's advice reads Holds to name the gates a
-// new version of an approved document closes: a criteria row a root registered beside a
-// deployment that gates spec and not criteria holds that tree although the project's gated steps
-// do not name criteria, and a row kept under `gates.design: off` holds nothing although the row is
-// there.
-// Holds is nil only in a payload an older daemon queued, which carried no such field; it is sent
-// as null, which Dispatch reads as a row an older daemon published and answers by the project's
-// gated steps, as it answered every row before this field.
-type DesignGateDocument struct {
-	Step       DesignStep `json:"step"`
-	ArtifactID string     `json:"artifactId"`
-	Holds      *bool      `json:"holds"`
-}
-
-func (DesignGatesPublish) OutboxKind() OutboxKind { return OutboxKindDesignGatesPublish }
 
 // DesignNewsReconcile is the reconcile of one tree's news of its approved design: the row's issue
 // column is the tree's root, which is the whole of what it carries. Its executor (the daemon's

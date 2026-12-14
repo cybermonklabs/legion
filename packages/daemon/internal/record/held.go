@@ -20,7 +20,7 @@ type HeldReason string
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
 	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
-	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
+	// member of a tree whose re-admitted root waits in the line, its design complete, for the
 	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
 	// tree, and in that last case the root's promotion is what ends the hold.
 	HeldTreeClosed HeldReason = "tree_closed"
@@ -41,10 +41,6 @@ const (
 	// still open (Issue.Phase awaiting_children): the daemon runs no phase of the parent's own
 	// work and holds the start it had while a child of it is open.
 	HeldAwaitingChildren HeldReason = "awaiting_children"
-	// HeldDesignGate is an issue of a tree whose design gate stands shut at a step that holds the
-	// tree (TreeGate.Open over TreeSteps): a step the deployment gates, or a criteria step the root
-	// registered beside a deployment that gates spec and not criteria.
-	HeldDesignGate HeldReason = "design_gate"
 	// HeldDispatchBlocker is an issue an unfinished Dispatch issue holds where it stands
 	// (blockers.Holds, which fills LineFacts.Held).
 	HeldDispatchBlocker HeldReason = "dispatch_blocker"
@@ -56,9 +52,9 @@ const (
 	HeldAcceptedAncestor HeldReason = "accepted_ancestor"
 	// HeldChildrenBeforeRetro is a parent whose task's last step is not the owner's acceptance,
 	// held before its retro while a hold on its acceptance holds it (HoldForChildren,
-	// HeldForChildren): issues beneath it whose work has still to happen (WorkBeneath), roots that
-	// rest on its approval still in the workflow, or open Dispatch children of it. heldBy names
-	// each issue of the first of them that holds it, in R8's order (retroHeldBy), as the retro-held
+	// HeldForChildren): issues beneath it whose work has still to happen (WorkBeneath) or open
+	// Dispatch children of it. heldBy names each issue of the first of them that holds it, in R8's
+	// order (retroHeldBy), as the retro-held
 	// notice and the refusal of a retry name them. Once none of them holds it in a tree that runs,
 	// the hold ends and the daemon starts the retro itself (workflow's StartHeldRetro). It stands
 	// below every word that speaks of the issue's tree, a Dispatch link or an ancestor, because each
@@ -126,7 +122,6 @@ var HeldReasons = []HeldReason{
 	HeldAncestry,
 	HeldRootAwaitingPerson,
 	HeldAwaitingChildren,
-	HeldDesignGate,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
 	HeldAcceptedAncestor,
@@ -215,22 +210,15 @@ func liveAncestry(issue Issue, live map[string]struct{}) []string {
 }
 
 // reopensAtPromotion says whether root waits in the line for the promotion that opens its tree
-// while its design gate stands open: a re-admitted root whose tree's lifecycle is not open under
-// the workflow, which the gate leaves queued (ran, dispatch://INFRA-5471), or a root another tree
-// handed over carrying an open gate. Such a tree is closed until that promotion opens it, and its
-// members wait for it: Waiting's hold of an unopened tree's members (its unopened set, over
-// AwaitsPromotion) offers none of them a phase. It is written over QueuedRoot with no slot term,
-// and the two name the same roots wherever the gate is open: a queued root whose gate is open
-// holds no row the daemon granted it in this tree, since a promotion that granted one opened its
-// tree's lifecycle, after which an open gate makes the tree run, and the re-admission frees every
-// row of its tree from the generation before (admit's releaseTreeSlots); a root handed over
-// awaits its promotion whatever row it carries. Without this the ladder's gate word would pass
-// over them, the gate being open, and leave each at at_work or unclassified, which say that its
-// workers run or that no rule names its wait. A queued root whose gate is shut answers false, and
-// its members read design_gate as they always have.
+// while its design is complete: a re-admitted root whose tree's lifecycle is not open under the
+// workflow, which the design leaves queued (ran, dispatch://INFRA-5471), or a root another tree
+// handed over. Such a tree is closed until that promotion opens it, and its members wait for it:
+// Waiting's hold of an unopened tree's members (its unopened set, over AwaitsPromotion) offers
+// none of them a phase. Without this the ladder would leave each at at_work or unclassified,
+// which say that its workers run or that no rule names its wait.
 func reopensAtPromotion(root Issue, facts LineFacts) bool {
-	gate := facts.Gates[root.Key]
-	return gate.Open() && QueuedRoot(root, facts.Lifecycles[root.Key], gate)
+	designed := facts.IsDesigned(root.Key)
+	return designed && QueuedRoot(root, facts.Lifecycles[root.Key], designed)
 }
 
 // openChildren is the keys of the open Dispatch children of one wait on them — a children-first
@@ -266,54 +254,46 @@ func openBeneathIn(issue Issue, chain map[string]Issue) []string {
 	return nil
 }
 
-// RetroHolds is what a pass's facts show of the three holds on the acceptance of a parent held
+// RetroHolds is what a pass's facts show of the two holds on the acceptance of a parent held
 // before its retro (HoldForChildren), each by key: the issues beneath it whose work has still to
-// happen (Beneath, openBeneathIn), the roots still in the workflow that rest on its approval (Resting,
-// RestingRootsOn), and its open Dispatch children (Open, readChildWaits), the same three the
-// workflow reads to hold the parent and to release it (workflow's acceptanceHeld). ReadLineFacts
-// puts them together once for each such parent (LineFacts.RetroHolds, retroHoldsOf).
+// happen (Beneath, openBeneathIn) and its open Dispatch children (Open, readChildWaits), the same
+// two the workflow reads to hold the parent and to release it (workflow's acceptanceHeld).
+// ReadLineFacts puts them together once for each such parent (LineFacts.RetroHolds, retroHoldsOf).
 type RetroHolds struct {
-	Beneath, Resting, Open []string
+	Beneath, Open []string
 }
 
-// None says none of the three holds the parent.
+// None says neither hold holds the parent.
 func (h RetroHolds) None() bool {
-	return len(h.Beneath) == 0 && len(h.Resting) == 0 && len(h.Open) == 0
+	return len(h.Beneath) == 0 && len(h.Open) == 0
 }
 
 // retroHoldsOf is the RetroHolds of each parent of held, the parents among the pass's own records
 // held before their retro (RetroHeldParents), by key: the issues beneath each, read over the
 // records the pass walks its chains over (pass, passChain: the pass's own records and the records
-// above them its read leaves out, LineFacts.Parents), the roots that rest on each (resting,
-// RestingRootsOn) and its open Dispatch children (children, readChildWaits). It builds nothing
-// where no parent is held so.
-func retroHoldsOf(pass *passChain, held []string, children map[string]ChildWait, resting map[string][]RestingRoot) map[string]RetroHolds {
+// above them its read leaves out, LineFacts.Parents), and its open Dispatch children (children,
+// readChildWaits). It builds nothing where no parent is held so.
+func retroHoldsOf(pass *passChain, held []string, children map[string]ChildWait) map[string]RetroHolds {
 	if len(held) == 0 {
 		return nil
 	}
 	own, chain := pass.own(), pass.chain()
 	holds := make(map[string]RetroHolds, len(held))
 	for _, key := range held {
-		roots := make([]string, len(resting[key]))
-		for i, root := range resting[key] {
-			roots[i] = root.Key
-		}
-		holds[key] = RetroHolds{Beneath: openBeneathIn(own[key], chain), Resting: roots, Open: openChildren(children[key])}
+		holds[key] = RetroHolds{Beneath: openBeneathIn(own[key], chain), Open: openChildren(children[key])}
 	}
 	return holds
 }
 
 // retroHeldBy is what holds issue, a parent held before its retro (HoldForChildren), as heldBy
-// names it: the first of the three holds on its acceptance that holds it (LineFacts.RetroHolds),
-// in R8's order, as the workflow reads them (acceptanceHeld) — the issues beneath it, then the
-// roots that rest on its approval, then its open Dispatch children — each by key, and nothing
-// where none holds it, as in a tree that runs nothing yet.
+// names it: the first of the two holds on its acceptance that holds it (LineFacts.RetroHolds),
+// in R8's order, as the workflow reads them (acceptanceHeld) — the issues beneath it, then its
+// open Dispatch children — each by key, and nothing where none holds it, as in a tree that runs
+// nothing yet.
 func retroHeldBy(issue Issue, facts LineFacts) []string {
 	switch holds := facts.RetroHolds[issue.Key]; {
 	case len(holds.Beneath) > 0:
 		return holds.Beneath
-	case len(holds.Resting) > 0:
-		return holds.Resting
 	case len(holds.Open) > 0:
 		return holds.Open
 	}
@@ -323,7 +303,7 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // HeldReasonOf is the ladder of C1: the words read in one order, the first that is true of
 // the issue being its word, with the issues that clause names beside it and nothing where the
 // clause names none. The order is the whole of the rule — a member of a closed tree is
-// tree_closed and not design_gate, though its gate is shut too — and this body is the one
+// tree_closed and not dispatch_blocker, though a link may hold it too — and this body is the one
 // statement of it, so that the drop sites of the waiting line (Waiting) and the backstop that
 // answers for a candidate none of them saw (HeldList) cannot give one issue two words. A reader
 // that must walk the words in this order, or ask whether one word is read before another, reads
@@ -357,30 +337,19 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if ancestry := liveAncestry(issue, facts.Live); len(ancestry) > 0 {
 		return HeldAncestry, ancestry
 	}
-	// Both words speak of the issue's tree root's own record, so both ask that the record is
-	// held: a root the pass's issues leave out is read by ReadTreeRoots into LineFacts.Roots,
-	// and one neither map holds is a root nothing records at all. Unguarded, the gate word
-	// answered for such an issue whatever its tree says — the pass reads a gate for the roots
-	// among its own issues and for the roots it read beside them (ReadLineFacts), so a root
-	// nothing records has none, and TreeGate.Open() over no rows is false — so the issue read
-	// design_gate, held by a key no record holds, where C2 puts it under unclassified. Only
-	// these two are guarded: tree_closed and tree_parked ask the same of the record above, and
-	// every word below reads facts of the issue itself, so an issue with no recorded root that
-	// a Dispatch link holds still reads dispatch_blocker, which is C1's order (the architect's
-	// ruling of 2026-11-12T07:28Z on dispatch://INFRA-3107).
+	// The word speaks of the issue's tree root's own record, so it asks that the record is held: a
+	// root the pass's issues leave out is read by ReadTreeRoots into LineFacts.Roots, and one
+	// neither map holds is a root nothing records at all.
 	switch {
 	case recorded && root.AwaitingPerson():
 		return HeldRootAwaitingPerson, []string{issue.Tree}
 	// A parent that held a phase start because a child of it is still open stands here on its own
-	// phase (awaiting_children), not on its tree's: it reads before design_gate, since its wait is
-	// its open children and not its gate. The children that hold it are the started parents'
+	// phase (awaiting_children), not on its tree's. The children that hold it are the started parents'
 	// judgement (LineFacts.StartedParentWaits), the one the admission pass moves it and brings it
 	// back by; a parent whose last open child has gone since stands with no issue beside it until
 	// the pass takes it back to the step its return takes (ReturnStep).
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
-	case recorded && !facts.Facts.Gates[issue.Tree].Open():
-		return HeldDesignGate, []string{issue.Tree}
 	}
 	if blockedBy := facts.Facts.Held[issue.Key]; len(blockedBy) > 0 {
 		return HeldDispatchBlocker, blockedBy

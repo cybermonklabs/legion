@@ -21,22 +21,21 @@ const (
 )
 
 // DesignTold is what one audience took of its tree's approved design: the approved version of each
-// gated step's document it took, and whether the gate's opening is owed to it.
+// required design document it took.
 //
 // A holder row is the record of one agent (Agent), which rises only by a credit to that agent: a
 // confirmed delivery's, the copy of news its prompt carried, counted while the delivery holds that
 // confirmation and folded in once its turn's result says the turn ran, or a raise where what it
-// would be told changes nothing of the work (DesignChanges.WorkUnchanged: ask blocks alone,
-// or nothing at all), which tells nobody anything. A credit reaches only a row that took the
+// would be told changes nothing of its work (the daemon's settlementOf), which tells nobody
+// anything. A credit reaches only a row that took the
 // version it counts from, and its give-back ends it alone (Postgres.TreeTold reads the row as its
 // credits make it). So it says what that agent was given, never what the daemon meant to give it.
 // Its first value is written at the agent's entry by the fresh agent's rule
 // (Postgres.BaselineAgentTold): the record of the agent of its task's step that ran last before it,
-// or, where there is none, the issue's own record (Agent ""), or the approved versions its tree's
-// gate stands at then. A tree root's architect row is written from those its tree's first opening
-// released (workflow's putGateTold, Postgres.BaselineTold), or the gate a hand-over carried to it
-// (admit's readmit). The rows go with the issue's generation (Postgres.ClearGeneration), so the
-// next generation takes its own records.
+// or, where there is none, the issue's own record (Agent ""), or the approved versions of its
+// tree's design documents then. A tree root's architect row is written at the architect's entry
+// from those versions (Postgres.BaselineTold). The rows go with the issue's generation
+// (Postgres.ClearGeneration), so the next generation takes its own records.
 type DesignTold struct {
 	Issue    string
 	Audience DesignAudience
@@ -52,28 +51,10 @@ type DesignTold struct {
 	// of the agent in another session starts it fresh (Postgres.BaselineAgentTold).
 	Session string
 	// Versions is the version of each step's document the audience took. A step with no entry is
-	// one the record does not know: a holder of work already in flight when this record began, whose
-	// tree's gate a changes request had closed, or a step whose row was registered after the
-	// baseline. 0 is a step taken while no approved version of its document stood.
+	// one the record does not know: a holder of work already in flight when this record began, or
+	// a step whose document the daemon recorded after the baseline. 0 is a step taken while no
+	// approved version of its document stood.
 	Versions map[DesignStep]int
-	// OpeningOwed says the opening sentence of the gate is owed to the audience: the gate opened
-	// while it was owed news, so its news carries the opening in place of the role message.
-	OpeningOwed bool
-	// Opening is the number of the last settlement of the gate's opening on this row
-	// (Postgres.SettleOpening, CloseOpenings): each opening that became owed to the audience, each
-	// close of the gate and each opened role message the audience was sent takes the next one. An
-	// owed opening is named by it, and a delivery carries the number it rendered the opening under
-	// (DeliveryOpening.Seq), so its credit tells that opening and no later one.
-	Opening int
-	// OpeningMark orders the last write of the row's opening among every such write, as every reader
-	// reads the row (TreeTold): the number the last settlement of the gate's opening on it drew
-	// (Postgres.SettleOpening, CloseOpenings), or, where a standing credit cleared the opening it
-	// carried, the number its delivery drew when the news its prompt carried was first written, from
-	// when the credit stands until a take-back or a retirement ends it, and for good once it is final.
-	// A fresh agent's record holds the mark of the record it was copied from
-	// (Postgres.BaselineAgentTold). It is 0 where no write has set the opening, as on every row the
-	// release before wrote.
-	OpeningMark int64
 	// ToldAt is when a write of its versions last touched the row: the baseline or the fill that
 	// wrote it, or the last raise, which sets it whether or not a version rose. A fill of a row
 	// already there keeps it. It is zero for a row that only the owed opening wrote.
@@ -228,37 +209,35 @@ type BlockChange struct {
 	Change string `json:"change"`
 }
 
-// NewsFacts is what one tree's owed news is read from (OwedNews): the deployment's steps (Steps,
-// as `gates.design` names them), the tree root's gate rows by step (Gates), every member of the
-// tree with the root among them (Members), the tree's told rows (Told), the members whose pull
-// request has merged (Merged), which the caller reads from each pull request's own state
-// (PullRequestMerged) whatever phase the member stands in, and the open runs of the members
-// (Runs, Store.OpenRuns), which say whether a worker works a member's phase (Issue.RunWorkerAt).
+// NewsFacts is what one tree's owed news is read from (OwedNews): the design documents the
+// project requires approved (Steps, as `gates.design` names them), the tree root's records of
+// them by step (Approvals), every member of the tree with the root among them (Members), the
+// tree's told rows (Told), the members whose pull request has merged (Merged), which the caller
+// reads from each pull request's own state (PullRequestMerged) whatever phase the member stands
+// in, and the open runs of the members (Runs, Store.OpenRuns), which say whether a worker works a
+// member's phase (Issue.RunWorkerAt).
 type NewsFacts struct {
-	Steps   []DesignStep
-	Gates   map[DesignStep]DesignGate
-	Members []Issue
-	Told    []DesignTold
-	Merged  map[string]bool
-	Runs    []Run
+	Steps     []DesignStep
+	Approvals map[DesignStep]DesignApproval
+	Members   []Issue
+	Told      []DesignTold
+	Merged    map[string]bool
+	Runs      []Run
 }
 
 // TreeNews is what one tree owes of its approved design: one entry for each agent of a member owed
 // news, in the order the facts list the members and each member's running steps, what the tree
-// root's architect is owed for the tree (the items of Architect, and the opening where
-// ArchitectOpening says so), and why each member none of whose agents is owed anything is owed
-// nothing (Untold, by the member's key).
+// root's architect is owed for the tree (Architect), and why each member none of whose agents is
+// owed anything is owed nothing (Untold, by the member's key).
 type TreeNews struct {
-	Members          []MemberNews
-	Architect        []NewsItem
-	ArchitectOpening bool
-	Untold           map[string]UntoldReason
+	Members   []MemberNews
+	Architect []NewsItem
+	Untold    map[string]UntoldReason
 }
 
-// ArchitectOwed says whether the tree root's architect is owed anything: an item, or the opening
-// alone.
+// ArchitectOwed says whether the tree root's architect is owed anything.
 func (n TreeNews) ArchitectOwed() bool {
-	return len(n.Architect) > 0 || n.ArchitectOpening
+	return len(n.Architect) > 0
 }
 
 // Member is the first entry of issue's agents owed news, in the order of its running steps, and
@@ -286,16 +265,14 @@ func (n TreeNews) MemberOf(issue string, agent claim.Agent) (MemberNews, bool) {
 }
 
 // UntoldReason is why OwedNews owes a member nothing (TreeNews.Untold): the first of these that
-// holds, in the order they are declared. It is decided once, there, and read by each reader that
-// says why: the root architect's summary, which names it as the member's state (the daemon's
-// untoldReason), and the opened message, which adds that nothing the member's issue holds changed
-// only for a member whose holder took every approved version that concerns it (workflow's
-// openingDelivery). So a new phase with no holder, or a change to stepConcerns, is made here once.
+// holds, in the order they are declared. It is decided once, there, and read by the root
+// architect's summary, which names it as the member's state (the daemon's untoldReason). So a new
+// phase with no holder, or a change to stepConcerns, is made here once.
 type UntoldReason string
 
 const (
-	// UntoldTaken is a member whose holder took every approved version of every step the tree is
-	// gated on.
+	// UntoldTaken is a member whose holder took every approved version of every required design
+	// document of its tree.
 	UntoldTaken UntoldReason = "taken"
 	// UntoldNotConcerned is a member whose holder took every approved version that concerns it,
 	// and some it has not taken are of a step that does not: criteria, whose checks are the tree
@@ -324,14 +301,13 @@ const (
 	// then.
 	UntoldAwaitingChildren UntoldReason = "awaiting-children"
 	// UntoldHeldBack is a member none of the reasons above explains: its holder has not taken a
-	// version that concerns it, and OwedNews holds that news back, because the tree's standing gate
-	// is not open or the tree lingers.
+	// version that concerns it, and OwedNews holds that news back, because the tree lingers or no
+	// worker holds the member's phase.
 	UntoldHeldBack UntoldReason = "held-back"
 )
 
 // MemberNews is what one agent of a step of a member is owed (Agent, as newsAgent reads its run,
-// "" for the issue's own record): the items its record has not taken, none where its
-// record owes the opening alone (OwedNews).
+// "" for the issue's own record): the items its record has not taken (OwedNews).
 type MemberNews struct {
 	Issue string
 	Agent claim.Agent
@@ -342,7 +318,7 @@ type MemberNews struct {
 // NewsItem is one step whose approved version is news to its audience: the step's document, the
 // version the audience took (From, nil where the record does not know it, which the reconcile
 // reads from Dispatch's review history, and which stays nil while that history cannot be read),
-// and the version the gate stands approved at now (To).
+// and the version a person approved now (To).
 type NewsItem struct {
 	Step       DesignStep
 	ArtifactID string
@@ -368,10 +344,10 @@ func (i NewsItem) Question() DesignHistoryQuestion {
 }
 
 // stepConcerns says whether step concerns issue, a member of tree: spec concerns every member,
-// and criteria the tree root alone, since its checks are the root's to prove. It is
-// the one statement of that rule, read by what a member is owed and by why it is owed nothing
-// (OwedNews, UntoldNotConcerned), which the opened message's clause and the root architect's
-// summary read in turn, so a holder is never told that nothing changed while it is owed news.
+// and criteria the tree root alone, since its checks are the root's to prove. It is the one
+// statement of that rule, read by what a member is owed and by why it is owed nothing (OwedNews,
+// UntoldNotConcerned). Of what concerns a member, the reconcile tells its holder only the changes
+// that its task's `serves` cites (the daemon's settlementOf).
 func stepConcerns(step DesignStep, issue, tree string) bool {
 	return step != DesignStepCriteria || claim.IsTreeRoot(issue, tree)
 }
@@ -382,10 +358,8 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 // agents folded into one (foldedTold). An agent of a member is owed news of a step only when every
 // one of these holds:
 //
-//   - the tree is gated on the step (TreeSteps): the deployment gates it, or the root registered
-//     criteria beside a deployment that gates spec and not criteria;
-//   - the tree's standing gate is open (TreeGate.Open), so the first of two `artifact.approved`
-//     facts of one answer tells nothing and the second tells once;
+//   - the project requires approval of the step's document (RequiredSteps): `gates.design` names
+//     it, or it is the root's Verification document beside a project that requires the spec;
 //   - the step's approved version is above the version the agent's record took, or the record
 //     does not know that version (DesignTold.Took);
 //   - the step concerns the member (stepConcerns): spec concerns every member, and criteria the
@@ -407,26 +381,15 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 // member released after an approval is owed nothing, because its first entry's record is that
 // approved version.
 //
-// An agent whose record owes the opening (DesignTold.OpeningOwed) while the standing gate is open
-// and the tree does not linger is owed that opening, with no item where it is owed none, on the
-// same rule of its own record. The opening became owed because the agent was owed news when the
-// gate opened, and the task that carried that news can be confirmed without it. Either the prompt
-// whose turn confirms the task was rendered before the opening became owed (the turn after a
-// restart, or the late turn of a prompt whose resend Oh My Pi answered busy), or that prompt
-// carried an earlier opening, which a close and a reopening before its turn replaced. So no role
-// message told this opening, and a task of its own does (MemberNews with no Items).
-//
 // Every member none of whose agents is owed anything is named in Untold with the reason its first
 // agent's record gives, the first that holds of those UntoldReason lists: what the agent took, then
-// the member's own record, then the hold of the standing gate or the tree's linger. The hold is
-// read last, so only a member that would be owed news with the gate open and the tree running is
-// named for it (UntoldHeldBack).
+// the member's own record, then the tree's linger. The linger is read last, so only a member that
+// would be owed news with the tree running is named for it (UntoldHeldBack).
 //
-// The root architect's row is owed on its own rule: while the standing gate is open and the tree
-// does not linger, each step the tree is gated on whose approved version is above the version
-// that row took, or whose version that row does not know, whatever its members are owed, and the
-// opening where the row owes it (ArchitectOpening). So a change to the checks alone on a merged
-// root, which owes no member, still reaches the architect.
+// The root architect's row is owed on its own rule: while the tree does not linger, each required
+// step whose approved version is above the version that row took, or whose version that row does
+// not know, whatever its members are owed. So a change to the checks alone on a merged root, which
+// owes no member, still reaches the architect.
 //
 // It is pure, and lives here beside the other rules over the record (Waiting, AtWork), so that
 // the store's upgrade test can call it and the daemon, the outbox and the send all read the one
@@ -442,24 +405,23 @@ func OwedNews(facts NewsFacts) TreeNews {
 	if tree == "" {
 		return TreeNews{}
 	}
-	heldBack := lingers || !(TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
 	architect := ToldRow(facts.Told, tree, AudienceArchitect, "")
-	steps := TreeSteps(facts.Steps, facts.Gates)
+	steps := RequiredSteps(facts.Steps, facts.Approvals)
 	var news TreeNews
 	for _, member := range facts.Members {
 		var reason UntoldReason
 		owed := false
 		for _, weighed := range newsRecords(facts.Told, member, facts.Runs) {
 			told := weighed.told
-			untaken := owedItems(steps, facts.Gates, told)
+			untaken := owedItems(steps, facts.Approvals, told)
 			// DeleteFunc rewrites untaken's elements in place, so how many there were is read first.
 			owedAll := len(untaken)
 			items := slices.DeleteFunc(untaken, func(item NewsItem) bool {
 				return !stepConcerns(item.Step, member.Key, member.Tree)
 			})
 			other := len(items) < owedAll
-			owes := len(items) > 0 || (!heldBack && told.OpeningOwed)
-			if why := untold(member, facts.Runs, facts.Merged[member.Key], heldBack, owes, other); why != "" {
+			owes := len(items) > 0
+			if why := untold(member, facts.Runs, facts.Merged[member.Key], lingers, owes, other); why != "" {
 				if reason == "" {
 					reason = why
 				}
@@ -476,9 +438,8 @@ func OwedNews(facts NewsFacts) TreeNews {
 		}
 		news.Untold[member.Key] = reason
 	}
-	if !heldBack {
-		news.Architect = owedItems(steps, facts.Gates, architect)
-		news.ArchitectOpening = architect.OpeningOwed
+	if !lingers {
+		news.Architect = owedItems(steps, facts.Approvals, architect)
 	}
 	return news
 }
@@ -496,8 +457,7 @@ type newsRecord struct {
 // accepting is named by the record of the agent of the step it holds; and, for a member that runs
 // no step, every holder record of the issue folded into one (foldedTold), under the issue's own
 // record's agent (""), which says why it is owed nothing (untold): each credit raised the record of
-// the agent it went to, and each write of the opening reached the record of the agent it was
-// written for, so no one of them holds what the issue took.
+// the agent it went to, so no one of them holds what the issue took.
 func newsRecords(told []DesignTold, member Issue, runs []Run) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
@@ -514,11 +474,8 @@ func newsRecords(told []DesignTold, member Issue, runs []Run) []newsRecord {
 }
 
 // foldedTold is every holder record of issue among told folded into one: each step at the highest
-// version any of them took, and a step none of them knows unknown; and the opening of the record
-// with the highest mark (DesignTold.OpeningMark), since an opening settles only the records of the
-// agents of open steps. Records tied at the highest mark hold one opening, and owe it if any of
-// them owes it. An issue with no holder record folds to the zero row, which knows no version and
-// owes no opening.
+// version any of them took, and a step none of them knows unknown. An issue with no holder record
+// folds to the zero row, which knows no version.
 func foldedTold(told []DesignTold, issue string) DesignTold {
 	folded := DesignTold{Issue: issue, Audience: AudienceHolder}
 	for _, row := range told {
@@ -534,20 +491,14 @@ func foldedTold(told []DesignTold, issue string) DesignTold {
 			}
 			folded.Versions[step] = version
 		}
-		switch {
-		case row.OpeningMark > folded.OpeningMark:
-			folded.OpeningMark, folded.OpeningOwed = row.OpeningMark, row.OpeningOwed
-		case row.OpeningMark == folded.OpeningMark:
-			folded.OpeningOwed = folded.OpeningOwed || row.OpeningOwed
-		}
 	}
 	return folded
 }
 
 // untold is why OwedNews owes member nothing, the first of the reasons that holds (UntoldReason),
 // or "" where member is owed news: owes says its holder has not taken some approved version that
-// concerns it, or its row owes the opening while the gate stands open, and other that it has not
-// taken one that does not concern it. Every phase no holder works is named before the last case
+// concerns it, and other that it has not taken one that does not concern it. heldBack says the
+// tree lingers. Every phase no holder works is named before the last case
 // (done, admitted, awaiting_person, held, awaiting_children; admitted is the tree architect's,
 // which holds no member's phase), so the role check there, of the role that works the member's
 // phase (Issue.RunWorkerAt: the role of its open run there, else of the step its plan names), only
@@ -578,18 +529,18 @@ func untold(member Issue, runs []Run, merged, heldBack, owes, other bool) Untold
 	return ""
 }
 
-// owedItems is each of steps whose approved version in gates is news to the audience whose row is
-// told: above the version it took, or a version it took that the record does not know. A step the
-// gate holds no approval of names nothing. Which of them concern a member is its caller's to weigh
+// owedItems is each of steps whose approved version is news to the audience whose row is told:
+// above the version it took, or a version it took that the record does not know. A step with no
+// approved version names nothing. Which of them concern a member is its caller's to weigh
 // (stepConcerns); every one concerns the root architect.
-func owedItems(steps []DesignStep, gates map[DesignStep]DesignGate, told DesignTold) []NewsItem {
+func owedItems(steps []DesignStep, approvals map[DesignStep]DesignApproval, told DesignTold) []NewsItem {
 	var items []NewsItem
 	for _, step := range steps {
-		gate := gates[step]
-		if gate.ApprovedVersion == nil {
+		approval := approvals[step]
+		if approval.ApprovedVersion == nil {
 			continue
 		}
-		item := NewsItem{Step: step, ArtifactID: gate.ArtifactID, To: *gate.ApprovedVersion}
+		item := NewsItem{Step: step, ArtifactID: approval.ArtifactID, To: *approval.ApprovedVersion}
 		if took, known := told.Took(step); known {
 			if took >= item.To {
 				continue

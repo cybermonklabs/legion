@@ -6,17 +6,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// DeliveryNews is what one delivery carries of news of the approved design: the items it tells,
-// the gate's opening it carries to each audience it speaks to, and the start's own text the news
-// follows. It travels with the task as encoded JSON (supervise.Delivery.News, opaque to supervise
-// as Kept is) and is persisted with the delivery (pending_task_deliveries.design_news).
+// DeliveryNews is what one delivery carries of news of the approved design: the items it tells and
+// the start's own text the news follows. It travels with the task as encoded JSON
+// (supervise.Delivery.News, opaque to supervise as Kept is) and is persisted with the delivery
+// (pending_task_deliveries.design_news).
 //
 // Three readers take it, each for one thing. The daemon's send (supervise.Deps.DesignNews) reads
-// it at every send: it drops each item and opening that no longer stands, re-keys each item it
-// carries to the version its told row holds now, and renders the text again from the record, so
-// the text sent is always Task, a blank line, then the news as the record stands at that send, and
-// the news the delivery carries is exactly what that text names, each item and opening marked with
-// the run it was rendered in (DeliveryNewsItem.Generation and TreeGeneration). The claim store
+// it at every send: it drops each item that no longer stands, re-keys each item it carries to the
+// version its told row holds now, and renders the text again from the record, so the text sent is
+// always Task, a blank line, then the news as the record stands at that send, and the news the
+// delivery carries is exactly what that text names, each item marked with the run it was rendered
+// in (DeliveryNewsItem.Generation and TreeGeneration). The claim store
 // reads it in SQL, by these JSON names, from the copy the prompt a confirmed turn answers carried
 // (supervise.Delivery.Carried, persisted as pending_task_deliveries.carried_news): while the
 // delivery holds that confirmation, the copy is the delivery's credit, which every read of what an
@@ -34,15 +34,11 @@ type DeliveryNews struct {
 	Task string `json:"task"`
 	// Items is each step's approved version the delivery tells, each to one audience of one issue.
 	Items []DeliveryNewsItem `json:"items,omitempty"`
-	// Openings is each audience the delivery says the gate's state to in place of the opening's
-	// role message: one whose told row owed the opening when the delivery took it on
-	// (DesignTold.OpeningOwed), so its news leads with the gate sentence.
-	Openings []DeliveryOpening `json:"openings,omitempty"`
 }
 
-// Empty says whether the news tells nothing: no item and no opening. A delivery carries no such news.
+// Empty says whether the news tells nothing. A delivery carries no such news.
 func (n DeliveryNews) Empty() bool {
-	return len(n.Items) == 0 && len(n.Openings) == 0
+	return len(n.Items) == 0
 }
 
 // DeliveryNewsItem is one step whose approved version a delivery tells one audience of one issue:
@@ -113,28 +109,4 @@ func (i DeliveryNewsItem) Unread() *DesignHistoryUnread {
 	}
 	return &DesignHistoryUnread{DesignHistoryQuestion: DesignHistoryQuestion{ArtifactID: i.Artifact, To: i.To},
 		Reason: i.HistoryUnread.Reason, ReadAt: i.HistoryUnread.ReadAt}
-}
-
-// DeliveryOpening is one audience of one issue a delivery says the gate's state to: the opening the
-// record of its agent (Agent, as DeliveryNewsItem.Agent names it) owed when the send rendered it,
-// named by the number the record held for it then (Seq, DesignTold.Opening) and the run of its issue
-// then (Generation and TreeGeneration, as an item's), or, where the gate closed again after the
-// delivery took that opening on, that the gate is closed (Closed). The credit of a confirmed
-// delivery that carried it says the opening told only where it said opened, its issue still stands
-// in that run, and the record still holds that number, and so does the fold of that credit once its
-// turn's result says it ran (the claim store's settleDesignNews, through the SQL function
-// design_news_opening_told, in which a missing number matches no row). A close, a reopening and the
-// opened role message each give the record its next number (Postgres.SettleOpening, CloseOpenings,
-// through design_news_opening_settled), so no credit of an earlier opening tells a later one, and no
-// give-back owes again an opening that something else has told or ended since. A clear writes the
-// next run's records from number 0 again, so the run is what keeps an opening the last run carried
-// from telling one of the next run's.
-type DeliveryOpening struct {
-	Issue          string         `json:"issue"`
-	Audience       DesignAudience `json:"audience"`
-	Agent          claim.Agent    `json:"agent,omitempty"`
-	Seq            int            `json:"seq"`
-	Closed         bool           `json:"closed,omitempty"`
-	Generation     uint64         `json:"generation"`
-	TreeGeneration uint64         `json:"tree_generation"`
 }
