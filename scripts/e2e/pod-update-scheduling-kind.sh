@@ -234,12 +234,15 @@ run_case() {
   kind_k -n legion delete persistentvolumeclaims --all --wait=true --timeout=300s
 }
 
-run_case base main TestPodUpdateSchedulingLive
-run_case partial main TestPodUpdateSchedulingLive
+# The head cases run before the controls, head-main and then the others shortest first, so a setup
+# fault that every case shares shows in the first case's log; the controls' expected failures come
+# last.
 run_case head main TestPodUpdateSchedulingLive
-for variant in holding pause noprocess fallback split unread gone restart nearbound; do
+for variant in gone fallback restart nearbound holding noprocess unread split pause; do
   run_case head "$variant" TestPodUpdateSchedulingHoldsLive
 done
+run_case base main TestPodUpdateSchedulingLive
+run_case partial main TestPodUpdateSchedulingLive
 run_case holdgate holding TestPodUpdateSchedulingHoldsLive
 
 begin report-controls

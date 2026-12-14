@@ -273,10 +273,12 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 
 func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Time, row map[string]any) {
 	// B stays unanswered. Pause stops the agents and records the real pod hold. Its running
-	// bound moves; do not try to outwait it while the pause stands. Each role holds a turn open
-	// when the pause starts, so each stop waits for its turn and owes a launch: the resume lets
-	// those held launches out one a minute (WorkerWakesPerMinute), and the last let-out carries
-	// the pause clock past the pause's end, which the case must observe. No stop lands, and so no
+	// bound moves; do not try to outwait it while the pause stands. A pause stop owes a launch
+	// only for a claim that holds a task no turn has taken (supervise's holdsTask): B holds the
+	// round's ask, sent inside its open turn, and C is given an operator's task inside an open
+	// turn of its own. The resume lets those two held launches out one a minute
+	// (WorkerWakesPerMinute), so the first ends the hold and the second, let out after it, carries
+	// the pause clock past the hold's end, which the case must observe. No stop lands, and so no
 	// pod hold is recorded, until the roles end their turns, so the hold is read after that.
 	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.C} {
 		r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
@@ -290,6 +292,17 @@ func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Tim
 		return true
 	}) {
 		r.t.Fatal("setup: not every role held a turn open before the pause")
+	}
+	c := r.token(issue, schedulingRoles.C)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(c)+"/deliver",
+		map[string]any{"task": "fixture task held across the pause"}, true); status != http.StatusOK && status != http.StatusAccepted {
+		r.t.Fatalf("deliver %s: %d %s", c, status, body)
+	}
+	if !r.until(time.Now().Add(2*time.Minute), func() bool {
+		p := r.stored(c).Pending
+		return p != nil && p.ConfirmedAt.IsZero()
+	}) {
+		r.t.Fatalf("setup: %s holds no task its open turn has not taken", c)
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", map[string]any{"reason": "fixture pause across original wall-clock bound"}, true)
 	if status != http.StatusOK {
@@ -310,6 +323,15 @@ func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Tim
 	}
 	if !r.until(time.Now().Add(2*time.Minute), func() bool { h, err := r.st.OpenPausePodHolds(r.ctx, r.cfg.Project); return err == nil && len(h) > 0 }) {
 		r.t.Fatal("setup: actual pause recorded no pod hold")
+	}
+	owed := 0
+	for _, line := range r.logLines("pause: a role stopped", "") {
+		if line["launch_owed"] == true {
+			owed++
+		}
+	}
+	if owed < 2 {
+		r.t.Fatalf("setup: the pause owes %d held launches, want B's and C's so the resume paces the second", owed)
 	}
 	if wait := time.Until(original.Add(time.Second)); wait > 0 {
 		time.Sleep(wait)

@@ -137,12 +137,14 @@ The physical pod read and subsequent replacement remain real.
 The no-process case turns the idle release off (`idle_minutes: 0`).
 Both of its roles stay suspended with no process past the ten-minute idle period, and the release would otherwise delete the pod the case holds readable, ending the round as a gone pod.
 
-The pause case has every role hold a turn open when the pause starts, so each stop waits for its turn and owes a launch.
-The resume lets those held launches out one a minute, and the last let-out carries the pause clock past the pause's end, which the case requires as its paced let-out.
+A pause stop owes a launch only for a claim that holds a task no turn has taken.
+B holds the round's ask, sent inside its open turn, and the case gives C an operator's task inside an open turn of its own, so the pause holds two launches.
+The resume lets them out one a minute: the first ends the hold, and the second, let out after it, carries the pause clock past the hold's end, which the case requires as its paced let-out.
 
 ## Driver controls
 
 The script builds four static e2e-tagged test binaries, one at a time.
+The cases run head-main first, then the other head cases shortest first, then the base, partial and holdgate controls, so a setup fault every case shares shows in the first case's log.
 
 - `head`: the checkout's working source.
 
