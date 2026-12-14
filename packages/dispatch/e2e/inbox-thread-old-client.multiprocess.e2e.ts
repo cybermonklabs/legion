@@ -31,7 +31,13 @@ import {
 } from "./acceptance/inbox-thread-parity-compare";
 import { pollAgentListEvery, setLiveSessions } from "./agents";
 import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
-import { apiPinCookie, binaryB, pagePinCookie, processPinHeader } from "./harness-processes";
+import {
+  apiPinCookie,
+  binaryB,
+  pagePinCookie,
+  processPinHeader,
+  responseAttributionHeader,
+} from "./harness-processes";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
   observePairPage,
@@ -295,6 +301,20 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       const marks: Json[] = [];
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
+      // Which process answered each states read, and under which pin: the rename row asserts
+      // B's refusal, and a failure must show whether the read reached B at all.
+      const registryReads: Json[] = [];
+      page.on("response", (response) => {
+        const url = new URL(response.url());
+        if (url.pathname !== "/api/v1/agents/states") return;
+        registryReads.push({
+          path: `${url.pathname}${url.search}`,
+          status: response.status(),
+          attribution: response.headers()[responseAttributionHeader.toLowerCase()] ?? null,
+          apiPin: upstream,
+          at: Date.now(),
+        });
+      });
       page.on("request", (request) => {
         if (
           upstream === "b" &&
@@ -417,6 +437,28 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
             releaseRegistry.resolve();
           }
         );
+        await info.attach("registry-routing", {
+          body: JSON.stringify(
+            {
+              held: {
+                status: refreshed.status(),
+                attribution: refreshed.headers()[responseAttributionHeader.toLowerCase()] ?? null,
+                pinHeader:
+                  (await refreshed.request().allHeaders())[processPinHeader.toLowerCase()] ?? null,
+              },
+              pinCookies: (await context.cookies(baseUrl))
+                .filter((cookie) => cookie.name === pagePinCookie || cookie.name === apiPinCookie)
+                .map(({ name, value, domain, path }) => ({ name, value, domain, path })),
+              proxied: (await proxied()).filter((request) =>
+                request.path.startsWith("/api/v1/agents/states")
+              ),
+              reads: registryReads,
+            },
+            null,
+            2
+          ),
+          contentType: "application/json",
+        });
         expect(refreshed.status()).toBe(404);
         const refusal = await refreshed.json();
         expect(refusal.code).toBe("NOT_FOUND");
@@ -1408,6 +1450,71 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
   });
 }
 
+/** Records on `page`, until the returned read, each pane mutation that adds, removes or sets an
+ *  element carrying `elementtiming`, and the `elementtiming` elements the changed turn holds at
+ *  the read: whether the Inbox-open paint renewal ran on an update long after the open
+ *  completed. Neither build's verdict reads it. */
+async function installElementTimingCensus(page: Page, turn: string): Promise<() => Promise<Json>> {
+  await page.evaluate((turn) => {
+    const pane = document.querySelector('[data-testid="inbox-pane"]');
+    if (pane === null) throw new Error("the element-timing census found no Inbox pane");
+    const turnSelector = `[data-inbox-thread-turn="${CSS.escape(turn)}"]`;
+    const timed = (node: Node) =>
+      node instanceof Element
+        ? Number(node.hasAttribute("elementtiming")) +
+          node.querySelectorAll("[elementtiming]").length
+        : 0;
+    const records: Json[] = [];
+    const observer = new MutationObserver((mutations) => {
+      const at = performance.timeOrigin + performance.now();
+      for (const mutation of mutations) {
+        const added = [...mutation.addedNodes].reduce((sum, node) => sum + timed(node), 0);
+        const removed = [...mutation.removedNodes].reduce((sum, node) => sum + timed(node), 0);
+        if (mutation.type === "childList" && added === 0 && removed === 0) continue;
+        const target =
+          mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+        records.push({
+          at,
+          type: mutation.type,
+          added,
+          removed,
+          value:
+            mutation.type === "attributes" && mutation.target instanceof Element
+              ? mutation.target.getAttribute("elementtiming")
+              : null,
+          inTurn: target?.closest(turnSelector) != null,
+        });
+      }
+    });
+    observer.observe(pane, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["elementtiming"],
+    });
+    Reflect.set(window, "__elementTimingCensus", () => {
+      observer.disconnect();
+      const drawn = pane.querySelector(turnSelector);
+      return {
+        records,
+        turn: {
+          drawn: drawn !== null,
+          timed:
+            drawn === null
+              ? []
+              : [drawn, ...drawn.querySelectorAll("[elementtiming]")]
+                  .filter((element) => element.hasAttribute("elementtiming"))
+                  .map((element) => ({
+                    tag: element.tagName.toLowerCase(),
+                    value: element.getAttribute("elementtiming"),
+                  })),
+        },
+      };
+    });
+  }, turn);
+  return () => page.evaluate(() => (Reflect.get(window, "__elementTimingCensus") as () => Json)());
+}
+
 async function measureConversationUpdate(
   info: TestInfo,
   key: string,
@@ -1424,6 +1531,7 @@ async function measureConversationUpdate(
   receiptIds: readonly [string[], string[]],
   title?: string
 ): Promise<RelativeConversationUpdate> {
+  const censuses: (() => Promise<Json>)[] = [];
   for (const side of [0, 1] as const) {
     const turn = kind === "withdrawal" ? threads[side].members[7] : threads[side].members[6];
     const target =
@@ -1442,6 +1550,12 @@ async function measureConversationUpdate(
         title
       )
     );
+    if (process.env.DISPATCH_E2E_THREAD_PAINT_CENSUS === "1")
+      censuses.push(
+        await paint.stages.run(`${key}/${side}/census-install`, () =>
+          installElementTimingCensus(paint.pages[side], turn)
+        )
+      );
   }
   const measured = await paint.stages.run(
     `${key}/measure`,
@@ -1458,6 +1572,18 @@ async function measureConversationUpdate(
       }),
     30_000
   );
+  if (censuses.length > 0)
+    await info.attach(`${key.replaceAll("/", "-")}-element-timing-census`, {
+      body: JSON.stringify(
+        {
+          releasedAt: measured.releasedAt,
+          sides: await Promise.all(censuses.map((read) => read())),
+        },
+        null,
+        2
+      ),
+      contentType: "application/json",
+    });
   return {
     kind,
     reader: "alice",

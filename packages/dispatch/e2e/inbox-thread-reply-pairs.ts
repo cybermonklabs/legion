@@ -67,10 +67,13 @@ const READ_MARK_WRITES = [
   "**/api/v1/me/documents/*/read",
   "**/api/v1/me/agents/*/state",
 ];
-const EVENT_ACTIONS: Record<ReplyUpdate, string> = {
-  add: "created",
-  edit: "edited",
-  delete: "deleted",
+/** The live event each reply change appends. A message reply appends message.answered, never
+ *  message.created: an issue reply through createMessage with in_reply_to (api/messages.go) and an
+ *  agent's reply through POST /api/v1/messages/{id}/reply (api/message_delivery.go), in both
+ *  builds. */
+const REPLY_EVENTS: Record<"comment" | "message", Record<ReplyUpdate, string>> = {
+  comment: { add: "comment.created", edit: "comment.edited", delete: "comment.deleted" },
+  message: { add: "message.answered", edit: "message.edited", delete: "message.deleted" },
 };
 
 interface ReplyFixture {
@@ -426,7 +429,7 @@ async function measureReplyUpdate(
       15_000
     );
     const answeredAt = Date.now();
-    const type = `${thread.storage === "message" ? "message" : "comment"}.${EVENT_ACTIONS[update]}`;
+    const type = REPLY_EVENTS[thread.storage === "message" ? "message" : "comment"][update];
     const matching = (hold: EventHold, side: number) =>
       hold.events().filter((event) => event.type === type && event.message === ids[side]);
     const named = (hold: EventHold, side: number) =>
