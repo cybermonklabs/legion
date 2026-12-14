@@ -217,9 +217,10 @@ eligible to stage again immediately.
 
 Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
-or the window's recorded input has moved past that evaluation, the step makes no transition;
-the stall bounds still apply. Once the evaluation matches the recorded input, a failed read or
-a fact that is read and fails is not ready.
+or the window's recorded input has moved past that evaluation, the verdict waits; the stall
+bounds still apply. Outside-cancel recovery runs before this read and can restart the same
+staging without waiting for a judgement. Once the evaluation matches the recorded input, a
+failed read or a fact that is read and fails is not ready.
 
 A moved head keeps the staging's existing run-verdict rule; tree checks reject inactive heads.
 In stage mode, a member queued at its staged head, or absent because it merged, is treated the
@@ -397,7 +398,7 @@ staging departure. A stored notice claim likewise does not prove comment deliver
 
 ## Operator checks
 
-`merge-bot-check --help` lists its five subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
@@ -408,6 +409,7 @@ retains the collected evidence, including an unsuccessful check.
   It refuses the production repository. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal and bypass list.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
+- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.
