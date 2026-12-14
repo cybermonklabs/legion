@@ -80,7 +80,7 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 		return Committed
 	case replayed:
 		return Refused
-	case !storedKeyAnswer(status, code):
+	case !storedKeyAnswer(status):
 		return Unsettled
 	case code == IdempotencyKeyReused:
 		return Refused
@@ -92,25 +92,18 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 	}
 }
 
-// retriesUnderKey is the contracts' rule of the same name
-// (packages/contracts/src/dispatch-api-constants.ts): an answer Dispatch does not store, a 5xx but
-// 503 CheckStatesUnsettled, a 408 or a 429, or a key whose first request still runs.
+// retriesUnderKey reports answers the daemon's write routes do not store, or a key whose first
+// request is still running.
 func retriesUnderKey(status int, code string) bool {
-	if status == http.StatusServiceUnavailable && code == CheckStatesUnsettled {
-		return false
-	}
 	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
 		status == http.StatusConflict && code == IdempotencyKeyInFlight
 }
 
-// storedKeyAnswer is whether the keyed layer stores an answer of this status and code as the
-// key's answer on every route: a 4xx but a 401, a 408 and a 429, and 503 CheckStatesUnsettled
-// (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer). A route whose run keeps its
-// failure stores its other 5xx too (storedAnswer), which no write of the daemon's is.
-func storedKeyAnswer(status int, code string) bool {
+// storedKeyAnswer reports answers that every daemon write route stores under its key: a 4xx
+// other than 401, 408 and 429. No daemon write route stores a fresh 5xx.
+func storedKeyAnswer(status int) bool {
 	return status >= 400 && status < 500 && status != http.StatusUnauthorized &&
-		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests ||
-		status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
 }
 
 // VerdictOf is the verdict of err, the error a keyed write answered (HTTPClient.SetAcceptanceStatus):
