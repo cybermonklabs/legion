@@ -66,9 +66,9 @@ transcript_to "$evidence/transcript.log"
 # seconds above it. The bounds are .github/workflows/e2e.yaml's for the same two apt phases
 # (90 s for the index read, 120 s for a package download; its apt step says how they were
 # measured), and the download (-d) is the half that retries: the unpack after it takes no network.
-# An index read sends its own standard output to standard error inside the container, because a
-# 404's status line (`  404  Not Found [IP: ...]`) is on apt's standard output and retry_fetch
-# classifies the command's standard error; `exec` keeps the timeout's signal on apt-get.
+# An index read carries `-o Debug::pkgAcquire::Worker=1`, whose failure line for a Release file
+# holds its status on standard error, which retry_fetch classifies (.github/scripts/ci-retry.sh's
+# apt piece says why).
 # shellcheck source=.github/scripts/ci-retry.sh
 . "$root/.github/scripts/ci-retry.sh"
 
@@ -205,7 +205,7 @@ in_ubuntu cat /etc/apt/sources.list.d/ubuntu.sources > "$evidence/ubuntu.sources
   fail "ubuntu 26.04 holds no /etc/apt/sources.list.d/ubuntu.sources"
 indent "$evidence/ubuntu.sources"
 retry_fetch "ubuntu 26.04's package lists" 95 -- \
-  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" sh -c 'exec timeout 90 apt-get update --error-on=any >&2' \
+  docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" timeout 90 apt-get update --error-on=any -o Debug::pkgAcquire::Worker=1 \
   > "$evidence/ubuntu-apt.log" 2>&1 || {
   indent "$evidence/ubuntu-apt.log"
   fail "apt-get update failed in ubuntu 26.04; its log is above"
@@ -249,7 +249,7 @@ docker run -d --rm --cpus 2 --memory 2g --name "$debian" -v "$root:/repo:ro" -v 
 note "$(in_debian sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
 {
   retry_fetch "debian trixie-slim's package lists" 95 -- \
-    docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" sh -c 'exec timeout 90 apt-get update --error-on=any >&2' &&
+    docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" timeout 90 apt-get update --error-on=any -o Debug::pkgAcquire::Worker=1 &&
     retry_fetch "debian trixie-slim's upgrade of tar" 125 -- \
       docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" timeout 120 apt-get install -y --only-upgrade -d tar &&
     in_debian apt-get install -y --only-upgrade tar

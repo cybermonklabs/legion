@@ -1189,8 +1189,8 @@ esac
 exit 0
 SH
 chmod +x "$work/tmux-bin/tmux" "$work/tmux-bin/sudo" "$work/tmux-bin/apt-get"
-echo "case: install-tmux: apt's 404 is one index read, from a trusted or a signed source; its 503s, a Release 503 after an InRelease 404 among them, and its Hash Sum mismatch are five"
-for sample in apt-404.permanent apt-signed-404.permanent apt-503.transient apt-signed-release-503.transient apt-hash-sum-mismatch.transient; do
+echo "case: install-tmux: apt's 404 is one index read, from a trusted or a signed source, and so is a refused InRelease; a 503, an InRelease 503, a Release 503 after an InRelease 404, an index file's failure after a by-hash 404 (a 503, a 404, a Hash Sum mismatch or a short file) and a Hash Sum mismatch alone are five"
+for sample in apt-404.permanent apt-signed-404.permanent apt-signed-inrelease-403.permanent apt-503.transient apt-signed-503.transient apt-signed-release-503.transient apt-by-hash-404-503.transient apt-by-hash-404-404.transient apt-by-hash-404-mismatch.transient apt-by-hash-404-size.transient apt-hash-sum-mismatch.transient; do
   : > "$work/apt.count"
   set +e
   env APT_COUNT="$work/apt.count" APT_SAMPLE="$answers/$sample.stderr" \
@@ -1251,10 +1251,9 @@ files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dock
 with open(os.path.join(repository, ".github/scripts/ci-retry.sh")) as handle:
     pieces = [(tool.split()[0].lower(), pattern.removeprefix("|")) for tool, pattern in re.findall(
         r"^  # ([^\n]+)\n  permanent_default=(?:\$permanent_default)?'([^'\n]*)'", handle.read(), re.M)]
-# The tool of each retried command: its command word, the first that is no `env`, no assignment
-# and no `sh -c 'exec` wrapping it (apt-get update runs so, to send its stdout to stderr), by its
-# base name (corepack's shims, the loop's "$shim" among them, are corepack's), or Playwright where
-# any word of the command ends playwright-core/cli.js, the installer node runs.
+# The tool of each retried command: its command word, the first that is no `env` and no
+# assignment, by its base name (corepack's shims, the loop's "$shim" among them, are corepack's),
+# or Playwright where any word of the command ends playwright-core/cli.js, the installer node runs.
 tools = {"curl": "curl", "apt-get": "apt", "git": "git", "bun": "bun", "go": "go", "go-third-party-notices.sh": "go",
          "npm": "npm", "apk": "apk", "uv": "uv", '"$shim"': "corepack", "pnpm": "corepack",
          "pnpx": "corepack", "yarn": "corepack", "yarnpkg": "corepack", "install.sh": "gcloud"}
@@ -1284,8 +1283,7 @@ for name in files:
                     ran.add("playwright")
                     continue
                 for word in words:
-                    word = word.lstrip("'")
-                    if word in ("env", "sh", "-c", "exec") or re.match(r"^[A-Z_]+=", word):
+                    if word == "env" or re.match(r"^[A-Z_]+=", word):
                         continue
                     ran.add(tools.get(os.path.basename(word), "none"))
                     break

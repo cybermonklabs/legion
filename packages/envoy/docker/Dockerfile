@@ -224,18 +224,18 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # own: 120 s for the index read, a few megabytes from the Debian mirror, and 300 s for the package
 # set, the bounds this RUN sets for a set this small. The index read carries
 # `-o APT::Update::Error-Mode=any`, which makes a failed index read fail the command instead of
-# warning and exiting 0: without it the retry has nothing to retry. It also sends its stdout to
-# stderr, where retry() reads it, because the status of a signed source's Release file is on
-# apt's `Err:` detail line (packages/daemon/docker/worker.Dockerfile's paragraph on apt-get update
-# says why). groupadd, useradd, mkdir and chown fetch nothing and stay bare.
-RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '; \
+# warning and exiting 0: without it the retry has nothing to retry. It also carries
+# `-o Debug::pkgAcquire::Worker=1`, whose failure line for a Release file holds its status
+# (packages/daemon/docker/worker.Dockerfile's paragraph on apt-get update says why). groupadd,
+# useradd, mkdir and chown fetch nothing and stay bare.
+RUN permanent='^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \

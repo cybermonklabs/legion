@@ -220,15 +220,22 @@ fi
 #                  tarball: <name>`; and `error: lockfile had changes, but lockfile is frozen`.
 #   npm            `npm error code E404` and `npm error code EINTEGRITY` (npm 11.19.1), with npm
 #                  10's `npm ERR!` and E401, E403, E410.
-#   apt            `E: Failed to fetch <url>  404  Not Found [IP: …]`, and 401, 403, 410 (apt
-#                  3.0.3), and the detail line `  404  Not Found [IP: …]` under an `Err:` line.
-#                  A signed source whose InRelease and Release both answer 404 prints only
-#                  `E: The repository '<url> <suite> Release' does not have a Release file.` on
-#                  stderr, and so does one whose InRelease answers 404 and Release 503, so that
-#                  line decides nothing; the Release's own status is on the detail line, which
-#                  apt-get update prints on stdout, so each retried update sends its stdout to
-#                  stderr (`sh -c 'exec apt-get update … >&2'`). `Hash Sum mismatch` is not in it:
-#                  that is a mirror caught mid-sync, which a later attempt reads whole.
+#   apt            Only where apt has no other URL to try (apt 3.0.3 and 2.8.3): a package
+#                  download's `E: Failed to fetch <url>/pool/…  404  Not Found [IP: …]` (and
+#                  401, 403, 410); an InRelease file's `E: Failed to fetch <url>/InRelease  403
+#                  Forbidden` (and 401, 410; its 404 sends apt to Release); and the line
+#                  `-o Debug::pkgAcquire::Worker=1` prints on stderr for a failed Release file,
+#                  ` <- http:400%20URI%20Failure%0a…`, holding the file's `URI:` and
+#                  `FailReason: HttpError404` (or 401, 403, 410), in either order. A signed
+#                  source whose InRelease and Release both answer 404 prints only `E: The
+#                  repository '<url> <suite> Release' does not have a Release file.`, and so does
+#                  one whose Release answered 503, so each retried update carries that option;
+#                  apt asks for Release only after InRelease answers 404. An index file's failure
+#                  is never one: apt asks for an index at its by-hash URL and then at its plain
+#                  one, and apt 2.8.3 prints `E: Failed to fetch <plain url>  404` where the
+#                  by-hash URL answered 404 and the plain one 503, so neither the `E:` line nor
+#                  a 404 inside the attempt says the answer cannot change. `Hash Sum mismatch` is
+#                  not in it: that is a mirror caught mid-sync, which a later attempt reads whole.
 #   git            `fatal: repository '<url>' not found` (a 404), `fatal: unable to access
 #                  '<url>': The requested URL returned error: 403` (and 401, 404, 410), and the
 #                  two lines of a 401 git can offer no credential for or a refused one. And
@@ -354,7 +361,7 @@ retry_fetch() {
   # npm
   permanent_default=$permanent_default'|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'
   # apt
-  permanent_default=$permanent_default'|^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '
+  permanent_default=$permanent_default'|^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'
   # git
   permanent_default=$permanent_default'|^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'
   # sha256sum

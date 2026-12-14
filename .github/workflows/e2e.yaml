@@ -209,11 +209,11 @@ jobs:
           # green package rate of the same window, 186 kB/s, measured in job 127238648049, even
           # 10 MB needs 54 s. The index read carries `-o APT::Update::Error-Mode=any`, which
           # makes a failed index read fail the command instead of warning and exiting 0: without
-          # it retry_fetch has nothing to retry. It sends its stdout to stderr, which retry_fetch
-          # reads, for the status of a signed source's Release file (ci-retry.sh's apt piece says
-          # why); `exec` keeps the bound's signal on apt-get itself.
+          # it retry_fetch has nothing to retry. It also carries `-o Debug::pkgAcquire::Worker=1`,
+          # whose failure line for a Release file holds its status (ci-retry.sh's apt piece says
+          # why).
           retry_fetch "apt's package lists" 95 -- \
-            sudo timeout 90 sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' >&2
+            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 >&2
           # Each word is one package name of .github/e2e-scripts.json.
           # The download is the half that retries; the unpack after it takes no network, so an
           # attempt the bound kills never stops a dpkg run part way, which is why `-d` is here

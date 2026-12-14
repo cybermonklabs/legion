@@ -447,10 +447,11 @@ WORKDIR /repo
 # whose own RUN says why it gets 600 s. `rm -rf` fetches nothing and stays bare.
 # Each `apt-get update` in this file also carries `-o APT::Update::Error-Mode=any`, which makes a
 # failed index read fail the command instead of warning and exiting 0: without it the retry has
-# nothing to retry. Each one also runs as `sh -c 'exec apt-get update … >&2'`, because the status
-# of a signed source's Release file is on the `Err:` detail line apt prints on stdout, and
-# retry() reads stderr alone: a Release answered 404 and one answered 503 after an InRelease 404
-# print the same stderr line (.github/scripts/ci-retry.sh's apt piece says which).
+# nothing to retry. Each one also carries `-o Debug::pkgAcquire::Worker=1`, which prints on stderr
+# one line for each URL that fails, holding that URL and its status together: a signed source's
+# Release file answered 404 and one answered 503 after an InRelease 404 print the same `E:` line,
+# and only that debug line tells them apart (.github/scripts/ci-retry.sh's apt piece says which,
+# and why the failure of an index file is never an answer no retry changes).
 # THE INLINE retry(), the same text in every network RUN of this file and of
 # packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile,
 # .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
@@ -471,8 +472,9 @@ WORKDIR /repo
 # 5 failed with an answer no retry changes (exit <s>)` and returns that status. Each RUN's
 # `permanent` holds one piece for each tool its retried commands run, each piece that tool's text
 # in the default pattern of .github/scripts/ci-retry.sh's retry_fetch, whose header names the
-# stderr each rests on: apt-get's `E: Failed to fetch <url>  404  Not Found` and its `Err:` detail
-# line `  404  Not Found [IP: …]`, Bun's `error: GET
+# stderr each rests on: apt-get's `E: Failed to fetch` of a package (a `pool/` URL) or of a
+# refused InRelease file, and the debug line of a Release file's `URI Failure` with
+# `FailReason: HttpError404`, Bun's `error: GET
 # <url> - 404` and its integrity and frozen-lockfile lines, curl -f's `curl: (22) The requested
 # URL returned error: 404`, go's `404 Not Found`, `410 Gone`, `unknown revision <version>` after
 # `invalid version:` or `reading <path>/go.mod at revision <version>:` (a version that does not
@@ -484,14 +486,14 @@ WORKDIR /repo
 # Google Cloud SDK's `DEBUG: <url> "GET <path>/components-2.json HTTP/1.1" 404 <size>`, which its
 # install.sh writes under CLOUDSDK_CORE_VERBOSITY=debug (the gcloud RUN of the toolchain stage).
 # hadolint ignore=DL3008
-RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '; \
+RUN permanent='^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends jq \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
@@ -718,14 +720,14 @@ ARG GH_STACK_TOOL
 # Both fetches retry on this file's apt bounds, 120 s for the index read and 300 s for the set,
 # and the index read carries this file's error-mode option.
 # hadolint ignore=DL3008
-RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '; \
+RUN permanent='^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 # The one fetch here goes through the file's inline retry(), as the RUN after this one fetches:
@@ -1134,14 +1136,14 @@ ARG GO_SHA256
 # Both fetches retry on this file's apt bounds, 120 s for the index read and 300 s for the set,
 # and the index read carries this file's error-mode option.
 # hadolint ignore=DL3008
-RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '; \
+RUN permanent='^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
@@ -1417,7 +1419,7 @@ ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # Index reads, package sets and the signing key use runtime-base's 120 s, 300 s and 60 s bounds.
 # The checksum remains outside the retry, before any index signed by that key is read.
 # hadolint ignore=DL3008
-RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -1425,7 +1427,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && install -d -m 0755 /etc/apt/keyrings \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
     && retry 60 "pgdg key" curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
@@ -1436,7 +1438,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
       'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
     && rm -rf /var/lib/apt/lists/*
 
@@ -1899,7 +1901,7 @@ ARG PGDG_KEY_SHA256
 # checksum of the key included, is local and stays bare. Both index reads carry this file's
 # error-mode option.
 # hadolint ignore=DL3008
-RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
@@ -1907,7 +1909,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && install -d -m 0755 /etc/apt/keyrings \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
     && retry 60 "pgdg key" curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
@@ -1918,7 +1920,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
       'Package: postgresql* libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
-    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
     && retry 600 "apt-get install" apt-get install -y --no-install-recommends bind9-dnsutils busybox bzip2 ca-certificates curl fonts-liberation gcc \
       git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 \

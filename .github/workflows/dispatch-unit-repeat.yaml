@@ -206,8 +206,8 @@ jobs:
       # the other shell they run under, is Ubuntu's /bin/sh).
       # Both apt phases retry through .github/scripts/ci-retry.sh, in e2e.yaml's spelling; their
       # bounds, and why the index read carries `-o APT::Update::Error-Mode=any`: ci-budgets.md's
-      # Retries note. The index read sends its stdout to stderr, which retry_fetch reads, for the
-      # status of a signed source's Release file (ci-retry.sh's apt piece says why).
+      # Retries note. The index read carries `-o Debug::pkgAcquire::Worker=1`, whose failure line
+      # for a Release file holds its status (ci-retry.sh's apt piece says why).
       - name: Install zsh
         if: matrix.lane == 'harness'
         # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
@@ -218,7 +218,7 @@ jobs:
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "apt's package lists" 95 -- \
-            sudo timeout 90 sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' >&2
+            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 >&2
           retry_fetch "zsh" 125 -- \
             sudo timeout 120 apt-get install -y --no-install-recommends -d zsh >&2
           sudo apt-get install -y --no-install-recommends zsh

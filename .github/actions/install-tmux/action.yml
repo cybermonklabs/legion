@@ -2,10 +2,12 @@ name: Install tmux
 description: >-
   Installs tmux with apt only if the runner's tmux cannot report its version. Both apt phases
   retry through .github/scripts/ci-retry.sh: a transient fault five attempts each, the last
-  starting 150 s after the first, and an answer no retry changes, apt's `E: Failed to fetch <url>
-  404  Not Found` (or 401, 403, 410) in retry_fetch's default pattern, one attempt. apt's `Hash Sum
-  mismatch`, a mirror caught mid-sync, is retried. .github/scripts/ci-retry.test.sh drives this
-  action's run text against a stand-in apt-get.
+  starting 150 s after the first, and an answer no retry changes in retry_fetch's default
+  pattern, one attempt: a package's 404 (or 401, 403, 410), a refused InRelease, or a signed
+  source's missing Release file, read from the index read's `-o Debug::pkgAcquire::Worker=1`
+  line. An index file's failure and apt's `Hash Sum mismatch`, a mirror caught mid-sync, are
+  retried. .github/scripts/ci-retry.test.sh drives this action's run text against a stand-in
+  apt-get.
 runs:
   using: composite
   steps:
@@ -16,13 +18,13 @@ runs:
           # The bounds, the inner `sudo timeout` and `-o APT::Update::Error-Mode=any`: the Retries
           # note of .github/ci-budgets.md. The index read's 5 x (95 + 5) + 150 = 650 s and the package
           # download's 5 x (125 + 5) + 150 = 800 s, 1450 s in all; the unpack after the download takes no
-          # network and stays bare. The index read sends its stdout to stderr, which retry_fetch
-          # reads, for the status of a signed source's Release file (.github/scripts/ci-retry.sh's
-          # apt piece says why).
+          # network and stays bare. The index read carries `-o Debug::pkgAcquire::Worker=1`, whose
+          # failure line for a Release file holds its status (.github/scripts/ci-retry.sh's apt
+          # piece says why).
           # shellcheck source=.github/scripts/ci-retry.sh
           . "$GITHUB_ACTION_PATH/../../scripts/ci-retry.sh"
           retry_fetch "apt's package lists" 95 -- \
-            sudo timeout 90 sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' >&2
+            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 >&2
           retry_fetch "tmux" 125 -- \
             sudo timeout 120 apt-get install -y --no-install-recommends -d tmux >&2
           sudo apt-get install -y --no-install-recommends tmux

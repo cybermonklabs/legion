@@ -25,8 +25,7 @@ Each run below was against a local Python stand-in on `127.0.0.1` that answered 
 | `npm-e404.permanent.stderr` | npm 11.19.1 | `npm ci --registry http://127.0.0.1:<port>/` in the same project, the tarball answered 404, `npm error A complete log…` left out |
 | `npm-e504.transient.stderr` | npm 11.19.1 | the same, the tarball answered 504 |
 | `npm-eintegrity.permanent.stderr` | npm 11.19.1 | the same, the stand-in serving a tarball of other bytes than the lockfile's integrity |
-| `apt-404.permanent.stderr` | apt 3.0.3 | `apt-get update -o APT::Update::Error-Mode=any` with private `Dir::` options and one `deb [trusted=yes] http://127.0.0.1:<port>/debian bookworm main` source, its `E:` lines |
-| `apt-503.transient.stderr` | apt 3.0.3 | the same |
+| `apt-503.transient.stderr` | apt 3.0.3 | `apt-get update -o APT::Update::Error-Mode=any` with private `Dir::` options and one `deb [trusted=yes] http://127.0.0.1:<port>/debian bookworm main` source, its `E:` lines |
 | `apt-hash-sum-mismatch.transient.stderr` | apt 3.0.3 | the same, the stand-in's `Release` naming another SHA-256 for the `Packages` it serves: a mirror caught mid-sync looks so, and a later attempt reads it whole |
 | `git-401.permanent.stderr` | git 2.47.3 | `GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote http://127.0.0.1:<port>/o/r.git` |
 | `git-403.permanent.stderr` | git 2.47.3 | the same |
@@ -52,13 +51,27 @@ Each run below was against a local Python stand-in on `127.0.0.1` that answered 
 
 ## Captured on this issue's pod on 2026-12-14
 
-Both runs used apt 3.0.3 with the private `Dir::` options of `apt-404.permanent.stderr`, and one source without `[trusted=yes]`, `deb http://127.0.0.1:<port>/debian bookworm main`, as CI's sources are signed.
-Each file holds the run's standard output and error together, as each retried `apt-get update` sends them: `sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2'`.
+Each run used apt 3.0.3 with private `Dir::` options under `/tmp/apt-capture` and `Acquire::Languages "none"`.
+Each `apt-get update` ran as each retried one does, `apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1`; each `apt-install-` run first read the stand-in's index, then ran `apt-get install -y -d --no-install-recommends hello`.
+Each file is the run's standard error alone, the worker's debug lines among it, less the `rm: cannot remove '/var/cache/apt/…'` lines the pod's own `docker-clean` hook printed; apt's `Err:` blocks go to standard output, which no classifier reads.
+The `apt-signed-` runs used one source without `[trusted=yes]`, `deb http://127.0.0.1:<port>/debian bookworm main`, as CI's sources are signed.
+The others used `deb [trusted=yes] …`, since the stand-in signs no Release file; the `apt-by-hash-` runs served a Release that lists one `main/binary-amd64/Packages` under `Acquire-By-Hash: yes`, so apt asks for its by-hash URL first and falls back to the plain one, which is the same with a signed source.
+The same cases under apt 2.8.3 (Ubuntu 24.04, the browser image's base) gave the same debug lines, and one other `E:` line: where the by-hash URL answered 404 and the plain one 503, apt 2.8.3 prints `E: Failed to fetch <plain url>  404  Not Found`, which is why no index file's `E:` line is an answer no retry changes.
 
 | File | Tool | Command |
 | --- | --- | --- |
-| `apt-signed-404.permanent.stderr` | apt 3.0.3 | the stand-in answering 404 for every path: two requests, `InRelease` then `Release`; stderr alone holds only `E: The repository … Release' does not have a Release file.` |
-| `apt-signed-release-503.transient.stderr` | apt 3.0.3 | the stand-in answering 404 for `InRelease` and 503 for `Release`: two requests, and the same stderr line, so only the `Err:` detail line tells it from the 404 |
+| `apt-404.permanent.stderr` | apt 3.0.3 | the stand-in answering 404 for every path of a trusted source: its Release file's `URI Failure` line holds `FailReason: HttpError404` |
+| `apt-signed-404.permanent.stderr` | apt 3.0.3 | the stand-in answering 404 for every path: two requests, `InRelease` then `Release`; the `E:` line is only `The repository … Release' does not have a Release file.`, and the Release file's `URI Failure` line holds `HttpError404` |
+| `apt-signed-release-503.transient.stderr` | apt 3.0.3 | the stand-in answering 404 for `InRelease` and 503 for `Release`: two requests and the same `E:` line, while the Release file's `URI Failure` line holds `HttpError503` |
+| `apt-signed-503.transient.stderr` | apt 3.0.3 | `InRelease` answered 503: one request, since apt asks for no `Release` after a transient failure |
+| `apt-signed-inrelease-403.permanent.stderr` | apt 3.0.3 | `InRelease` answered 403: one request, and `E: Failed to fetch <url>/InRelease  403  Forbidden` |
+| `apt-by-hash-404-503.transient.stderr` | apt 3.0.3 | `InRelease`, `Release.gpg` and the index's by-hash URL answered 404, `Release` 200 and the plain index 503: five requests, and `E: Failed to fetch <plain url>  503  Service Unavailable` |
+| `apt-by-hash-404-mismatch.transient.stderr` | apt 3.0.3 | the same with the plain index served whole but altered: `E: Failed to fetch <plain url>  Hash Sum mismatch` |
+| `apt-by-hash-404-size.transient.stderr` | apt 3.0.3 | the same with the plain index ten bytes short: `File has unexpected size (98 != 108). Mirror sync in progress?` |
+| `apt-by-hash-404-404.transient.stderr` | apt 3.0.3 | the same with the plain index answering 404: an index file's failure, which apt 2.8.3 prints the same way after a plain 503 |
+| `apt-install-404.permanent.stderr` | apt 3.0.3 | the package's `pool/` URL answered 404: one request, and `E: Failed to fetch <url>/pool/…  404  Not Found` |
+| `apt-install-403.permanent.stderr` | apt 3.0.3 | the same, answered 403 |
+| `apt-install-503.transient.stderr` | apt 3.0.3 | the same, answered 503 |
 
 ## Captured on this issue's pod on 2026-12-06
 
