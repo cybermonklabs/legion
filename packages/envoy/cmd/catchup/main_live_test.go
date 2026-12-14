@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -259,7 +260,8 @@ func TestTheFirstSignalDrainsWithinTheLimitAndASecondEndsAtOnce(t *testing.T) {
 					t.Errorf("the stored read in flight failed: %v", got.err)
 				case got.answer.Result == nil || !got.answer.Result.BoundEnded || len(got.answer.Result.Messages) != 0 ||
 					got.answer.Result.NextSeq != read.afterSeq || got.answer.Result.StreamID != read.streamID:
-					t.Errorf("the stored read in flight was answered %s, want a page with no message whose bound ended, next_seq %d under %s", encoded(got.answer), read.afterSeq, read.streamID)
+					t.Errorf("the stored read in flight was answered %s, want a page with no message whose bound ended, next_seq %d under %s; envoy-catchup logged:\n%s",
+						encoded(got.answer), read.afterSeq, read.streamID, p.Output.String())
 				case got.at.Sub(signalled) >= drainedLimit:
 					t.Errorf("the stored read in flight was answered %s after the %s, want within the drain limit %s", got.at.Sub(signalled), signal.name, drainedLimit)
 				}
@@ -487,7 +489,8 @@ type drainRig struct {
 func (r *drainRig) redeliveryFloor() time.Duration { return r.ackWait - r.ackWait/3 }
 
 // drainRow is one signal row on the rig: its own writer and operator connection, and the proxy its
-// program reaches NATS through, which holds back every pull of a reader (readerPull).
+// program reaches NATS through, which holds back every pull of a reader (readerPull) and hands each
+// operation to recordWait.
 type drainRow struct {
 	t        *testing.T
 	rig      *drainRig
@@ -495,6 +498,10 @@ type drainRow struct {
 	operator *natsgo.Conn
 	js       jetstream.JetStream
 	proxy    *testnats.Proxy
+	// mu guards waits: by subject, the channel a stored read in flight waits on until the program
+	// subscribes to that subject (recordWait).
+	mu    sync.Mutex
+	waits map[string]chan struct{}
 }
 
 // row is a fresh row of r for t, its proxy holding back every pull of a reader from the start.
@@ -505,10 +512,24 @@ func (r *drainRig) row(t *testing.T) *drainRow {
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
-	row := &drainRow{t: t, rig: r, writer: catchuptest.NewWriter(t, r.cluster), operator: operator, js: js,
-		proxy: testnats.StartProxy(t, r.cluster.Servers[0].URL())}
+	row := &drainRow{t: t, rig: r, writer: catchuptest.NewWriter(t, r.cluster), operator: operator, js: js, waits: map[string]chan struct{}{}}
+	row.proxy = testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.WithOperationRecorder(row.recordWait))
 	row.proxy.Withhold("", readerPull)
 	return row
+}
+
+// recordWait closes the channel of waits that op's subject names when op is the program's
+// subscription of that subject.
+func (row *drainRow) recordWait(op testnats.ProxyOperation) {
+	if op.Direction != testnats.FromClient || op.Verb != "SUB" {
+		return
+	}
+	row.mu.Lock()
+	defer row.mu.Unlock()
+	if waiting, ok := row.waits[op.Subject]; ok {
+		close(waiting)
+		delete(row.waits, op.Subject)
+	}
 }
 
 // start starts the program on the row's proxy with the drain limit limit, and returns once it is
@@ -633,8 +654,10 @@ type storedReadAnswer struct {
 
 // storedReadInFlight registers a fresh context of drainSession and sends, as that context, a stored
 // read of a team subject that holds nothing with the longest wait, and returns once the program
-// waits on it: once the subject has interest in the store account, which only a waiting read's
-// subscription gives it.
+// waits on it: once the program subscribes to the subject, which only the read's wait for a
+// publication does, after the read's checks and its first read of the store. Interest in the
+// subject in the store account would not show it: ENVOY_NOTIFICATIONS' own subscription of
+// notifications.team.> gives every team subject that interest on every member.
 func (row *drainRow) storedReadInFlight() inFlightRead {
 	row.t.Helper()
 	ctx := id.New() + id.New()
@@ -652,6 +675,10 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 	})
 	read := inFlightRead{streamID: row.writer.NotificationsIdentity()}
 	topic := "notifications.team.drain-" + id.New()
+	waiting := make(chan struct{})
+	row.mu.Lock()
+	row.waits[topic] = waiting
+	row.mu.Unlock()
 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupStoredReadRequest{
 		RequestID: id.New(), Subject: topic, StreamID: read.streamID, AfterSeq: &read.afterSeq,
 		WaitMs: native.StoredReadMaxWaitMs, Max: 10,
@@ -675,7 +702,7 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupStoredReadAnswer](msg.Data)
 		answers <- storedReadAnswer{answer: answer, err: err, at: time.Now()}
 	}()
-	row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, topic)
+	testwait.Receive(row.t, name+" to subscribe to "+topic+" for the stored read's wait", waiting)
 	read.answer = answers
 	return read
 }
