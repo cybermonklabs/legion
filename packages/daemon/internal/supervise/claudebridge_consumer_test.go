@@ -459,9 +459,142 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 	t.Log("consumer: interrupted deferred finish withdrew dispatch-next, refused unrun prompt busy without false prompt_result, and resent task completed cleanly")
 }
 
+// Through the real bridge, stream and Machine: the daemon's prompt runs its own clean step, a
+// queued person's Send continues the same turn, and another turn's result (clean, a provider's
+// 529, or interrupted under a person's Stop) comes before the Send's own final row. The prompt is
+// never refused busy or sent again. Without the Stop the turn's end completes it from its own
+// result and Machine retires it once; under the Stop the turn ends aborted, as on main, with no
+// error object. The other turn's result is judged once, unprompted.
+func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testing.T) {
+	for _, foreign := range []string{"clean", "529", "stop"} {
+		t.Run(foreign, func(t *testing.T) {
+			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-"+foreign)
+			h := r.h
+			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
+				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+			var input bridgeConsumerInput
+			if err := r.inputs.Decode(&input); err != nil {
+				t.Fatal(err)
+			}
+			if input.UUID == "" || input.Inbox == "" {
+				t.Fatalf("first native input missing uuid or inbox: %+v", input)
+			}
+			watchConn, watchReader := dialBridgeInbox(t, input.Inbox)
+			writeInboxJSON(t, watchConn, map[string]string{"id": "watch", "kind": "turns"})
+			watchLine, err := watchReader.ReadBytes('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			var turnState struct {
+				Running bool   `json:"running"`
+				Turn    string `json:"turn"`
+			}
+			if err := json.Unmarshal(watchLine, &turnState); err != nil || !turnState.Running || turnState.Turn == "" {
+				t.Fatalf("watch turn state %q: %v", watchLine, err)
+			}
+			personConn, personReader := dialBridgeInbox(t, input.Inbox)
+			writeInboxJSON(t, personConn, claudebridge.InboxDelivery{ID: "next", Message: "dispatch-next", Content: "say next"})
+			r.waitLogged(t, "Envoy delivery next waits")
+			r.release(t)
+			var queued bridgeConsumerInput
+			if err := r.inputs.Decode(&queued); err != nil {
+				t.Fatalf("queued Send was not written after the prompt's own step: %v", err)
+			}
+			if !strings.Contains(string(queued.Message), "say next") || queued.UUID == input.UUID {
+				t.Fatalf("queued Send native input: %+v", queued)
+			}
+			var stopReader *bufio.Reader
+			if foreign == "stop" {
+				var stopConn net.Conn
+				stopConn, stopReader = dialBridgeInbox(t, input.Inbox)
+				writeInboxJSON(t, stopConn, map[string]string{"id": "stop", "kind": "stop", "turn": turnState.Turn})
+			}
+			report := testwait.ReceiveWithin(t, helperWait(t), "foreign report", "no report for the foreign turn", r.reports)
+			wantOutcome, wantStatus, wantRun := claim.TurnClean, 0, 0
+			if foreign == "529" {
+				wantOutcome, wantStatus, wantRun = claim.TurnRefused, 529, 1
+			}
+			if !report.Unprompted || report.Outcome != wantOutcome || report.HTTPStatus != wantStatus {
+				t.Fatalf("foreign report: %+v", report)
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != wantRun || stored != wantRun {
+				t.Fatalf("after the foreign report: provider-error run live=%d stored=%d, want %d", live, stored, wantRun)
+			}
+			r.release(t)
+			seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
+			wantPrompt := shimwire.PromptStatusCompleted
+			if foreign == "stop" {
+				wantPrompt = "aborted"
+			}
+			if seen.lateRefusal || seen.promptResults != 1 || seen.promptStatus != wantPrompt || seen.promptError != "" {
+				t.Fatalf("the prompt that ran: %+v, want no late refusal and one %s prompt_result with no error", seen, wantPrompt)
+			}
+			turnReport := testwait.ReceiveWithin(t, helperWait(t), "the prompt's turn report", "no report for the prompt's turn", r.reports)
+			if turnReport.Unprompted || turnReport.Outcome != claim.TurnClean || turnReport.HTTPStatus != 0 {
+				t.Fatalf("the prompt's turn report: %+v, want prompted clean", turnReport)
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
+				t.Fatalf("after the prompt's clean turn: provider-error run live=%d stored=%d, want 0", live, stored)
+			}
+			personLine, err := personReader.ReadBytes('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			var personAnswer claudebridge.InboxAnswer
+			if err := json.Unmarshal(personLine, &personAnswer); err != nil {
+				t.Fatal(err)
+			}
+			if foreign == "stop" {
+				stopLine, err := stopReader.ReadBytes('\n')
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stopAnswer claudebridge.InboxAnswer
+				if err := json.Unmarshal(stopLine, &stopAnswer); err != nil {
+					t.Fatal(err)
+				}
+				if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
+					t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
+				}
+				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
+					t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
+				}
+				// Machine retires an aborted turn without certifying the phase assignment as completed.
+				c, stored := h.claim(), h.store.load(h.token)
+				if c.Pending != nil || c.ServingGeneration != 7 {
+					t.Fatalf("the aborted prompt's task: pending=%+v serving=%d, want retired as ran", c.Pending, c.ServingGeneration)
+				}
+				if c.CompletedPhase != (PhaseCompletion{}) || stored.CompletedPhase != (PhaseCompletion{}) {
+					t.Fatalf("aborted stop certified phase completion: live=%+v stored=%+v, want empty", c.CompletedPhase, stored.CompletedPhase)
+				}
+				h.wantBudgets(Budgets{})
+				t.Log("consumer: stop ended the turn aborted with empty live/stored CompletedPhase and exact withdrawal [dispatch-next]")
+				return
+			}
+			if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "" || personAnswer.Error == "" {
+				t.Fatalf("person delivery answer: %+v, want not taken", personAnswer)
+			}
+			c, stored := h.claim(), h.store.load(h.token)
+			if c.Pending != nil || c.ServingGeneration != 7 {
+				t.Fatalf("the prompt that ran was not retired once: pending=%+v serving=%d", c.Pending, c.ServingGeneration)
+			}
+			if !c.CompletedPhase.Matches(c.Session, 7, "testing", "", 4, c.WorkRevision) ||
+				!stored.CompletedPhase.Matches(stored.Session, 7, "testing", "", 4, stored.WorkRevision) {
+				t.Fatalf("completed prompt did not record phase completion: live=%+v stored=%+v (session=%q rev=%d)",
+					c.CompletedPhase, stored.CompletedPhase, c.Session, c.WorkRevision)
+			}
+			h.wantBudgets(Budgets{})
+			t.Log("consumer: prompt that ran answered completed once from its own result, retired with live/stored CompletedPhase, no late refusal or resend; foreign result judged once")
+		})
+	}
+}
+
 type consumerSeen struct {
-	lateRefusal  bool
-	promptResult bool
+	lateRefusal   bool
+	promptResult  bool
+	promptResults int
+	promptStatus  string
+	promptError   string
 }
 
 func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Listener, boundary string) consumerSeen {
@@ -477,6 +610,8 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 			h.mustQuiet(StreamTurnEnd{Claim: ev.Claim})
 		case stream.PromptResult:
 			seen.promptResult = true
+			seen.promptResults++
+			seen.promptStatus, seen.promptError = ev.Status, ev.Error
 			h.mustQuiet(StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, AgentInvoked: ev.AgentInvoked,
 				Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable, HTTPStatus: ev.HTTPStatus,
 				Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome})
@@ -660,6 +795,65 @@ func runBridgeConsumerNative() error {
 				if err := runClean("consumer-boundary-2"); err != nil {
 					return err
 				}
+			}
+		case strings.HasPrefix(mode, "prompt-ran-foreign-"):
+			if turn == 1 {
+				if !waitGate() {
+					return nil
+				}
+				if err := lifecycle("started"); err != nil {
+					return err
+				}
+				for _, line := range []map[string]any{
+					{"type": "system", "subtype": "init", "session_id": "consumer", "user_message_uuids": []string{input.UUID}},
+					{"type": "user", "isReplay": true, "uuid": input.UUID, "message": input.Message},
+					{"type": "result", "subtype": "success", "num_turns": 1, "user_message_uuids": []string{input.UUID}},
+				} {
+					if err := out.Encode(line); err != nil {
+						return err
+					}
+				}
+				if err := lifecycle("completed"); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := out.Encode(map[string]any{"type": "system", "subtype": "init", "session_id": "consumer"}); err != nil {
+				return err
+			}
+			foreign := map[string]any{"type": "result", "subtype": "success", "num_turns": 1,
+				"origin": map[string]any{"kind": "task-notification"}}
+			switch strings.TrimPrefix(mode, "prompt-ran-foreign-") {
+			case "529":
+				foreign = map[string]any{"type": "result", "subtype": "success", "is_error": true,
+					"terminal_reason": "api_error", "api_error_status": 529, "errors": []string{"background-provider-failure"},
+					"user_message_uuids": []string{"background-input"}}
+			case "stop":
+				if !rows.Scan() {
+					return rows.Err()
+				}
+				var interrupt bridgeConsumerInput
+				if err := json.Unmarshal(rows.Bytes(), &interrupt); err != nil || interrupt.Type != "control_request" {
+					return fmt.Errorf("expected interrupt control_request, got %s", rows.Text())
+				}
+				if err := out.Encode(map[string]any{"type": "control_response", "response": map[string]any{"request_id": interrupt.RequestID, "subtype": "success"}}); err != nil {
+					return err
+				}
+				foreign = map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+					"num_turns": 1, "terminal_reason": "aborted_streaming", "errors": []string{"background-interrupted"},
+					"origin": map[string]any{"kind": "task-notification"}}
+			}
+			if err := out.Encode(foreign); err != nil {
+				return err
+			}
+			if !waitGate() {
+				return nil
+			}
+			if err := lifecycle("cancelled"); err != nil {
+				return err
+			}
+			if err := boundary("consumer-boundary-1"); err != nil {
+				return err
 			}
 		default:
 			if turn == 1 {

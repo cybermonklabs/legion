@@ -806,6 +806,94 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 	}
 }
 
+// Through Run: the daemon's prompt ends its own step (clean, or failed by the provider), a queued
+// person's Send continues the same turn, and another turn's result comes before the Send's own
+// final row. The prompt is never refused busy: the turn's end answers it and reports the turn
+// from the prompt's own result, while the other turn's result stays reported once as unprompted.
+// A Stop that ends the turn on a held interrupted result keeps the turn aborted, with no error.
+func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt, foreign string
+		stop                  bool
+		status                string
+		outcome               string
+		httpStatus            int
+	}{
+		{"own_clean_foreign_clean", "wait p-own", "success", false, shimwire.PromptStatusCompleted, claim.TurnClean, 0},
+		{"own_clean_foreign_529", "wait p-own", "failure", false, shimwire.PromptStatusCompleted, claim.TurnClean, 0},
+		{"own_529_foreign_clean", "fail-when p-own", "success", false, "error", claim.TurnRefused, 529},
+		{"own_clean_stop_foreign_interrupted", "wait p-own", "aborted", true, "aborted", claim.TurnClean, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+			watch := r.idleWatch()
+			r.prompt("p1", tc.prompt)
+			turn := watch.turnState("watch", true)
+			r.expect("agent_start", nil)
+			d := r.dialInbox()
+			body := "background-first " + tc.foreign + " queued cancelled"
+			if tc.stop {
+				body += " stop"
+			}
+			d.person("next", "dispatch-next", body)
+			r.logged("Envoy delivery next waits")
+			r.release("p-own")
+			if tc.httpStatus != 0 {
+				own := r.expect("message_end", nil)
+				if message, _ := own["message"].(map[string]any); message["stopReason"] != "error" {
+					t.Fatalf("the prompt's own failure frame: %v", own)
+				}
+			}
+			r.sawInput("background-first")
+			var stop *inboxClient
+			if tc.stop {
+				stop = r.requestStop("stop", turn)
+				r.waitInterrupts(1)
+			}
+			r.release("background")
+			foreignOutcome, foreignStatus := claim.TurnClean, 0
+			switch tc.foreign {
+			case "failure":
+				frame := r.expect("message_end", nil)
+				message, _ := frame["message"].(map[string]any)
+				if errorMessage, _ := message["errorMessage"].(string); message["stopReason"] != "error" || !strings.Contains(errorMessage, "background-provider-failure") {
+					t.Fatalf("foreign failure frame: %v", frame)
+				}
+				foreignOutcome, foreignStatus = claim.TurnRefused, 529
+			case "aborted":
+				expectAbortedFrame(t, r.rig)
+			}
+			if report := r.reported(); !report.Unprompted || report.Outcome != foreignOutcome || report.HTTPStatus != foreignStatus || report.Sequence != 1 {
+				t.Fatalf("foreign report: %+v", report)
+			}
+			r.release("own")
+			r.expect("agent_end", nil)
+			result := r.expect("prompt_result", map[string]any{"id": "p1", "status": tc.status})
+			if tc.httpStatus == 0 && result["error"] != nil {
+				t.Fatalf("prompt result carries an error: %v", result)
+			}
+			if tc.httpStatus != 0 {
+				failure, _ := result["error"].(map[string]any)
+				if failure == nil || failure["httpStatus"] != float64(tc.httpStatus) {
+					t.Fatalf("prompt result error = %v, want the prompt's own %d", result["error"], tc.httpStatus)
+				}
+			}
+			if report := r.reported(); report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.httpStatus || report.Sequence != 2 {
+				t.Fatalf("the prompt's turn report: %+v", report)
+			}
+			if tc.stop {
+				stop.stopAnswer("stop", "stopped", "dispatch-next")
+				d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
+			} else {
+				d.deliveryAnswer("next", errNotTaken.Error(), "")
+			}
+			expectNoExtraReport(t, r)
+			r.quiet()
+		})
+	}
+}
+
 func expectAbortedFrame(t *testing.T, r *rig) {
 	t.Helper()
 	frame := r.expect("message_end", nil)
