@@ -1086,10 +1086,10 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}},
 	})
 	if emptied.Code != http.StatusOK {
-		t.Fatalf("empty Done: status=%d body=%s, want 200", emptied.Code, emptied.Body.String())
+		t.Errorf("empty Done: status=%d body=%s, want 200", emptied.Code, emptied.Body.String())
 	}
 	if stored, want := documentMarkdown(t, handler, unchecked.PrimaryArtifactID), "- [ ] <!-- -->\n\nBody.\n"; stored != want {
-		t.Fatalf("empty Done stored %q, want %q", stored, want)
+		t.Errorf("empty Done stored %q, want %q", stored, want)
 	}
 	for index, test := range []acceptCase{
 		{name: "a list before a list", spec: "Intro.\n\nBody.\n\n- y\n", quote: "Body.", with: "- x", want: "Intro.\n\n- x\n\n* y\n"},
