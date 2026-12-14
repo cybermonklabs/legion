@@ -32,10 +32,8 @@ Agent messages  --/       |
 
 ## Runtime shape
 
-- one listener container per machine
-- one GitHub receiver container on the public EC2 host
-- one Slack receiver container on the public EC2 host
-- NATS cluster across all machines via Tailscale mesh, with JetStream for durable notifications and core NATS for live role routing
+- one listener per machine, which also serves the GitHub and Slack webhook receivers (`internal/webhook`)
+- a NATS cluster with JetStream for durable notifications and core NATS for live role routing, which the components of `packages/envoy/infra` deploy
 - JetStream stream `ENVOY_NOTIFICATIONS`, whose retention is `bus.streamDuplicateWindow`, for non-role notification replay on listener restart, and an optional byte limit (`ENVOY_STREAM_MAX_BYTES`) past which it refuses new publishes (`DiscardNew`; the sender gets the retryable `bus.ErrStreamFull`, which the webhook answers 503) and keeps every stored message for that retention, so the limit is sized above the stream's volume over it; per-machine durable consumers carry the inactive threshold `consumerInactiveThreshold` (`cmd/listener/durable.go`) so the server garbage-collects consumers of decommissioned listeners. A restart resumes the machine's durable at its cursor. A durable the listener creates (under a new machine id, or after its durable was deleted) starts at deliver policy new, so it replays nothing stored before the create: it reports no wake and forwards no role message for an older message, and a deleted durable's unacknowledged messages are skipped (`packages/envoy/deploy/README.md`, "Recreating a listener's durable")
 - Role lanes and delivery-exception lanes for role topics use core NATS; they have no durable consumer, retention, or replay. Stream reconciliation excludes role subjects and purges any role message captured while that configuration is updated. The listener forwards a role message to its holder's agent subject, which the stream stores, so a holder on consumer delivery gets the forward through its session consumer also after a restart.
 - Session consumers: a session that asks at registration (`delivery`) gets a durable pull consumer `s-<session id>` on the stream, filtered on its agent subject and its stored followed topics; the listener that owns the session relays it in stream order on `notifications.envoy.deliver.<session id>` (core NATS, not stored) and acks a message only on the session's `done`.
@@ -74,7 +72,7 @@ Agent messages  --/       |
   Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket and reads no `ENVOY_STREAM_MAX_BYTES`.
 - JetStream KV bucket `envoy_interests` for session subscriptions (a subscription too large for one NATS message: `internal/kvchunk`)
 - JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them).
-  The operator's `envoy-infra buckets create` provisions it with the `MaxAge` `session.BucketMaxAge`, the default gone horizon plus one hour.
+  The operator's `envoy-infra buckets create` provisions it with the `MaxAge` `session.BucketMaxAge`, whose doc comment says how it relates to the gone horizon.
   At start, the listener applies `ENVOY_SESSION_MAX_AGE` to an existing bucket's `MaxAge`; unset, the listener leaves an existing bucket as it is.
   That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>` and the same entry under `issue.<ISSUE>.<id>` and `role.<role_token>.<id>` (`project.*` is the daemon's own and no listener read reaches it)
