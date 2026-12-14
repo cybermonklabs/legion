@@ -399,12 +399,13 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 
 // A task that carries news whose first prompt's turn starts late is confirmed by that turn, as
 // every task is (Machine.outstanding): Oh My Pi acknowledges the prompt, the wait for its turn
-// runs out (noTurn), the next sweep sends the task again and renders its news again, and Oh My Pi
-// answers that send busy, since it is preparing the first prompt's turn. The busy answer records
-// the claim working and nothing more is sent. The first prompt's turn, when it starts, confirms the
-// task under the id it holds now, and the store's write of that confirmation carries the news the
-// task holds, which is what raises it as taken; the first prompt's result retires the task. The
-// worker is prompted twice in all and the news is told by the one confirmation.
+// runs out (noTurn), the next sweep sends the task again and renders its news again, and the shim
+// answers that send from its record of the first prompt while the agent, preparing that prompt's
+// turn, says it is streaming. That answer records the claim working (acked) and nothing more is
+// sent. The first prompt's turn, when it starts, confirms the task, and the store's write of that
+// confirmation carries the news the task holds, which is what raises it as taken; the first
+// prompt's result retires the task. The worker is prompted twice in all and the news is told by
+// the one confirmation.
 func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T) {
 	for _, tc := range newsCarryingStarts() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -415,12 +416,12 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 			h.must(tc.start)
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(testRPC)
+			h.conn.SetStreaming(true)
 			h.observe(runtime.Alive) // the next sweep sends the task again, as a silent prompt's bound has it
-			resend := h.wantPrompts(2)[1].DeliveryID
+			h.wantPrompts(2)
 			if len(answer.asked) != 2 {
 				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
 			}
-			h.must(StreamPromptResult{Claim: testToken, DeliveryID: resend, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 			h.wantState(StateWorking)
 			task := h.pending().ID
 

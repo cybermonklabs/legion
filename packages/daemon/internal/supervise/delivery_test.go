@@ -1473,7 +1473,6 @@ func TestANewerTaskTakesTheLateTurnsTaskPlace(t *testing.T) {
 	first := h.wantPrompts(1)[0].DeliveryID
 	h.advance(testRPC)
 	h.observe(runtime.Alive)
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.wantPrompts(2)[1].DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	h.must(StreamTurnStart{Claim: testToken}) // the first prompt's turn, late
 
 	if err := h.handle(RequestDeliver{Claim: testToken, Task: "the next task", ID: "outbox:2", Generation: 8}); err != nil {

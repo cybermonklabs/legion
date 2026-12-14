@@ -360,6 +360,7 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
+	"markedThrough":         built,
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
@@ -1080,18 +1081,18 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 
 // A decision whose settle meets a refusal ends there, as one whose repair does (handle): the
 // settle's write of a delivery a failed write left unsaved is the decision's first claim write, and
-// once the store refuses it nothing more of the decision is made. Here the turn a prompt asked for
-// does not start in time, and the store does not take the take-back's write, so the task is left
-// unsaved under its id (takeBackPending); an observation of the live process, whose row would send
-// that task again, then meets the refusal of the settle's write. No prompt goes to the agent, no
-// other claim write is asked for, and memory is the row.
+// once the store refuses it nothing more of the decision is made. Here the agent refuses the
+// prompt after its acknowledgement, and the store does not take the take-back's write, so the task
+// is left unsaved under its id (takeBackPending); an observation of the live process, whose row
+// would send that task again, then meets the refusal of the settle's write. No prompt goes to the
+// agent, no other claim write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.store.fail("PutDelivery", brokenConnection())
-	h.advance(2 * testRPC)
+	_ = h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "the model provider refused the request"})
 	h.store.fail("PutDelivery", nil)
 	h.m.mu.Lock()
 	unsaved := h.m.unsaved

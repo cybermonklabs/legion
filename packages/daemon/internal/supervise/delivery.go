@@ -3414,11 +3414,12 @@ const (
 const ordinaryEnd = false
 
 // markRead and clearReadMark are the only writers of the pending task's read mark: its
-// acknowledgement time (DeliveredAt) and the delivery id the acknowledged prompt carried
-// (MarkedBy) are set together and cleared together, so the prompt a late refusal is judged against
-// is always the one whose acknowledgement set the mark standing now. Each also records that a
-// prompt of this task went out (Delivery.Prompted), as the send itself does: an outcome of either
-// kind is proof that the agent was put to it.
+// acknowledgement time (DeliveredAt), the delivery id the acknowledged prompt carried (MarkedBy)
+// and the connection that acknowledgement came on (Machine.markedThrough, the connection the send
+// went through) are set together and cleared together, so the prompt a late refusal is judged
+// against is always the one whose acknowledgement set the mark standing now. Each also records
+// that a prompt of this task went out (Delivery.Prompted), as the send itself does: an outcome of
+// either kind is proof that the agent was put to it.
 //
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
@@ -3426,10 +3427,12 @@ const ordinaryEnd = false
 // confirmation credited, which only that confirmation's own take-back moves.
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
+	m.markedThrough = m.sentThrough
 }
 
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
+	m.markedThrough = 0
 	m.copyTurnNews(p)
 }
 
