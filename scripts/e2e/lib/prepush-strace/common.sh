@@ -4,7 +4,6 @@
 # ps_lib, ps_kind, ps_timeout and ps_outcome, sources lib/run-verdict.sh and lib/print-log.sh, and
 # traps EXIT to ps_cleanup.
 
-ps_tag=refs/tags/preserve/INFRA-8089/base-strace-recorder-r6
 ps_case=TestPushStepTrustsNoUnlistedDestination/jj_git_push/a_served_repository_the_role_lists_itself
 ps_pattern='^TestPushStepTrustsNoUnlistedDestination$/^jj_git_push$/^a_served_repository_the_role_lists_itself$'
 ps_work=''
@@ -26,14 +25,11 @@ ps_begin() {
 
 ps_end() { printf 'ok %s (%ss)\n' "$ps_stage" "$((SECONDS - ps_stage_started))"; }
 
-# ps_cleanup removes BASE_DIR's worktree and the scratch, keeps the evidence, and prints the
-# run's last line through lib/run-verdict.sh.
+# ps_cleanup removes the scratch, BASE_DIR with it, keeps the evidence, and prints the run's last
+# line through lib/run-verdict.sh.
 ps_cleanup() {
   local status=$1
   trap - EXIT
-  if [ -n "$ps_base_dir" ] && [ -d "$ps_base_dir" ]; then
-    git -C "$root" worktree remove --force "$ps_base_dir" || status=1
-  fi
   if [ -n "$ps_work" ]; then rm -rf -- "$ps_work"; fi
   local failed="prepush strace $ps_kind: FAIL at $ps_stage after $((SECONDS - ps_started))s (evidence: $evidence)"
   if [ "$ps_kind" = experiment ]; then failed="$failed; the stop gate holds Stage 2 back"; fi
@@ -43,10 +39,10 @@ ps_cleanup() {
 }
 
 # ps_setup readies everything both stages run before their first test: it checks the tools,
-# fetches the preserve tag by name and refuses a BASE that is more than HEAD with the recorder
-# correction taken out, builds each arm's recorder with its own tree's install.sh, compiles the
-# three helpers with this runner's gcc, writes the control-only overlay of prepushCheck and fixes
-# the environment every go test runs with.
+# derives the base recipe from the checkout's with only the recorder correction taken out, builds
+# each arm's recorder with its own recipe's install.sh, compiles the three helpers with this
+# runner's gcc, writes the control-only overlay of prepushCheck and fixes the environment every go
+# test runs with.
 ps_setup() {
   ps_begin prerequisites
   local tool
@@ -59,37 +55,25 @@ ps_setup() {
   ps_work=$(cd "$ps_work" && pwd -P)
   mkdir "$evidence/recorders" "$evidence/native" "$evidence/native/records" "$evidence/arms" "$evidence/runs" "$ps_work/tmp"
   ps_head=$(git -C "$root" rev-parse HEAD) || ps_fail 'could not read HEAD'
-  printf 'HEAD=%s\nGITHUB_SHA=%s\nGITHUB_REF=%s\nGITHUB_RUN_ID=%s\nGITHUB_RUN_ATTEMPT=%s\nBASE_TAG=%s\n' \
-    "$ps_head" "${GITHUB_SHA:-}" "${GITHUB_REF:-}" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ATTEMPT:-}" "$ps_tag" >"$evidence/revisions.env"
+  printf 'HEAD=%s\nGITHUB_SHA=%s\nGITHUB_REF=%s\nGITHUB_RUN_ID=%s\nGITHUB_RUN_ATTEMPT=%s\n' \
+    "$ps_head" "${GITHUB_SHA:-}" "${GITHUB_REF:-}" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ATTEMPT:-}" >"$evidence/revisions.env"
   ps_end
 
   ps_begin base
-  git -C "$root" fetch --no-tags --depth=1 origin "$ps_tag" >"$evidence/base-fetch.log" 2>&1 ||
-    ps_fail "could not fetch $ps_tag from origin by name (base-fetch.log)"
-  ps_base=$(git -C "$root" rev-parse --verify "FETCH_HEAD^{commit}") || ps_fail "$ps_tag names no commit"
-  git -C "$root" diff --no-ext-diff --no-renames "$ps_base" "$ps_head" >"$evidence/base-to-head.diff"
+  # Derived at run time, so the two arms are one change apart at whatever head the run is at.
   local recipe=.github/actions/install-strace file
-  git -C "$root" diff --name-only --no-renames "$ps_base" "$ps_head" >"$ps_work/base-names" ||
-    ps_fail 'could not list what git diff BASE HEAD changes'
-  printf '%s\n' "$recipe/install.sh" "$recipe/next-event.patch" "$recipe/source.json" |
-    cmp -s - "$ps_work/base-names" ||
-    ps_fail "git diff BASE HEAD changes $(paste -sd' ' "$ps_work/base-names"), not just the recorder correction's three recipe files"
-  [ -z "$(git -C "$root" ls-tree --name-only "$ps_base" "$recipe/next-event.patch")" ] ||
-    ps_fail 'BASE still holds next-event.patch'
-  for file in install.sh source.json; do
-    git -C "$root" show "$ps_head:$recipe/$file" >"$ps_work/head-$file" &&
-      git -C "$root" show "$ps_base:$recipe/$file" >"$ps_work/base-$file" ||
-      ps_fail "could not read $recipe/$file at HEAD and BASE"
-    awk '!/next[-_]event/' "$ps_work/head-$file" >"$ps_work/removed-$file"
-    ! cmp -s "$ps_work/removed-$file" "$ps_work/head-$file" && cmp -s "$ps_work/removed-$file" "$ps_work/base-$file" ||
-      ps_fail "BASE's $file is not HEAD's with exactly its lines that name next-event taken out"
-  done
-  jq -e . "$ps_work/base-source.json" >/dev/null || ps_fail "BASE's source.json is no JSON"
-  echo 'git diff BASE HEAD is exactly the recorder correction: next-event.patch, its source.json hash, its place in the inputs hash and its apply step'
-  git -C "$root" worktree add --detach "$ps_work/base" "$ps_base" >"$evidence/base-worktree.log" 2>&1 ||
-    ps_fail 'could not make the worktree of BASE (base-worktree.log)'
   ps_base_dir=$ps_work/base
-  printf 'BASE=%s\nBASE_DIR=%s\n' "$ps_base" "$ps_base_dir" >>"$evidence/revisions.env"
+  mkdir -p "$ps_base_dir/$recipe" "$ps_base_dir/.github/scripts"
+  cp "$root/.github/scripts/ci-tools.sh" "$ps_base_dir/.github/scripts/"
+  for file in install.sh source.json; do
+    awk '!/next[-_]event/' "$root/$recipe/$file" >"$ps_base_dir/$recipe/$file"
+    ! cmp -s "$ps_base_dir/$recipe/$file" "$root/$recipe/$file" ||
+      ps_fail "the checkout's $recipe/$file has no line that names next-event"
+    diff -u "$ps_base_dir/$recipe/$file" "$root/$recipe/$file" >>"$evidence/base-to-head.diff" || :
+  done
+  jq -e . "$ps_base_dir/$recipe/source.json" >/dev/null || ps_fail "the base's source.json is no JSON"
+  echo "the base recipe is the checkout's without next-event.patch, its source.json hash, its place in the inputs hash and its apply step"
+  printf 'BASE_DIR=%s\n' "$ps_base_dir" >>"$evidence/revisions.env"
   ps_end
 
   ps_begin recorders

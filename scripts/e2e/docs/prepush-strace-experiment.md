@@ -10,18 +10,18 @@ gh workflow run e2e.yaml --ref <branch> -f script=prepush-strace-experiment     
 The leak guard's push tests record every program a push starts with a pinned strace 6.8 that carries upstream's `next_event` correction, which `.github/actions/install-strace/install.sh` builds and `LEGION_PREPUSH_STRACE` names.
 This proof asks whether a native control can tell that recorder from the same build without the correction, on the real consumer, before any counted run.
 It needs native `ptrace` and seccomp user notification, which a Legion issue pod's gVisor kernel lacks, so it runs on a GitHub-hosted `ubuntu-24.04` runner.
-`.github/e2e-scripts.json` lists it as a hosted proof with `dispatch_only: true`: it proves the branch's head against the base tag made from that head, and a label's merge commit or the nightly's `main` differs from the tag in more than the recorder correction, which the script refuses.
+`.github/e2e-scripts.json` lists it as a hosted proof with `dispatch_only: true`: it proves the recorder's recipe, so the author of a change to `.github/actions/install-strace/` starts it at that change's branch, and no other change needs its two strace builds and its push runs.
 Its 45-minute limit is a first-run ceiling, not a measurement.
 
 The two arms differ in the inner recorder alone.
 The corrected recorder is the checkout's `install.sh` build.
-The base recorder is the build of the `install.sh` in the worktree (`BASE_DIR`) of `BASE`, the commit `refs/tags/preserve/INFRA-8089/base-strace-recorder-r6` names: the head with only the recorder correction taken out of the recipe, a constructed arm and not an untouched `main`.
+The base recorder is the build of the base recipe (`BASE_DIR`) that `ps_setup` derives from the checkout's: the same recipe with only the recorder correction taken out, a constructed arm and not an untouched `main`.
 Both arms run the same head tree, helper, overlay, launcher, supervisor, outer tracer and `LEGION_PREPUSH_STRACE` interface; [the helpers' document](./prepush-strace-helpers.md) gives the process tree, the filter, the selected query and its witness.
 
 |step|what it runs|
 |:---|:---|
 |`prerequisites`|the tools, on native Linux, and a fresh evidence directory|
-|`base`|the tag fetched by name, `git diff BASE HEAD` held to the correction's removal, and `BASE_DIR`|
+|`base`|the base recipe derived from the checkout's with only the correction taken out, in `BASE_DIR`, and its difference in `base-to-head.diff`|
 |`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s; for each, a second run that reuses the build unchanged, `install.sh --check` accepting it, and `--check` refusing a copy whose binary gained one byte|
 |`helpers`|the three C helpers, compiled with the runner's gcc, the overlay, and the frozen test environment|
 |`mechanics`|the mechanics-only arm: the corrected recorder in the fault mode on the disposable helper alone, with no legion kit, under the launcher, supervisor and outer tracer|
@@ -46,5 +46,5 @@ strace 6.8 exits `1` after the failed `PTRACE_LISTEN`, as [strace/strace#433](ht
 So the base arm's push exit counts as either, and the run records the code it observed (dispatch://INFRA-8089/comment/7b1bff32-ed9b-490b-b45a-8edba05a0e22).
 A failed gate is never retried with the same inputs: the method changes first, on a new head.
 
-`PREPUSH_STRACE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, `revisions.env` (`HEAD`, the hosted run's head, `BASE` and `BASE_DIR`), `base-to-head.diff`, both recorders with their commands, logs, standard output, `install-identity.json` and `sha256.txt`, the helpers with their build commands and SHA-256, the overlay and its one-line diff, `test-environment.env`, `frozen.sha256` and its check, and under `runs/<name>/` each command, native `go test -json` stream (`events.jsonl`), standard error, exit status and time, each launch's `launcher.log`, `supervisor.log` and `outer.trace`, and the helper's wait status, with the gate's own `stage1-result.json`.
+`PREPUSH_STRACE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, `revisions.env` (`HEAD`, the hosted run's head and `BASE_DIR`), `base-to-head.diff`, both recorders with their commands, logs, standard output, `install-identity.json` and `sha256.txt`, the helpers with their build commands and SHA-256, the overlay and its one-line diff, `test-environment.env`, `frozen.sha256` and its check, and under `runs/<name>/` each command, native `go test -json` stream (`events.jsonl`), standard error, exit status and time, each launch's `launcher.log`, `supervisor.log` and `outer.trace`, and the helper's wait status, with the gate's own `stage1-result.json`.
 The inner recorder's diagnostics are the push's own output, which the rig logs into each stream; the mechanics-only arm keeps them in `runs/mechanics/inner.stderr`.

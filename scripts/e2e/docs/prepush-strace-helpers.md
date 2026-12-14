@@ -75,7 +75,8 @@ If no kill comes within 60 s it kills the child itself, records that, and exits 
 
 ## The shared shell
 
-`common.sh`'s `ps_setup` checks the tools, fetches `refs/tags/preserve/INFRA-8089/base-strace-recorder-r6` from origin by name, since a hosted checkout holds no tag, and refuses a `BASE` for which `git diff BASE HEAD` names any file but `.github/actions/install-strace/install.sh`, `source.json` and `next-event.patch`, or whose `install.sh` and `source.json` are not `HEAD`'s with exactly their lines that match `next[-_]event` taken out.
-It builds the corrected recorder with the checkout's `install.sh` and the base recorder with the `install.sh` of `BASE`'s worktree (`BASE_DIR`), each into the evidence, refuses two recorders with one binary or one identity, compiles the helpers, writes the overlay, and fixes the environment every `go test` runs with (`env -i` and the variables `test-environment.env` lists).
+`common.sh`'s `ps_setup` checks the tools and derives the base recipe in the scratch (`BASE_DIR`): the checkout's `.github/actions/install-strace/install.sh` and `source.json` with exactly their lines that match `next[-_]event` taken out, no `next-event.patch`, and the `.github/scripts/ci-tools.sh` the installer sources.
+It refuses a recipe file with no such line, keeps the difference in `base-to-head.diff`, and so holds the two arms one change apart at any head.
+It builds the corrected recorder with the checkout's `install.sh` and the base recorder with `BASE_DIR`'s, each into the evidence, refuses two recorders with one binary or one identity, compiles the helpers, writes the overlay, and fixes the environment every `go test` runs with (`env -i` and the variables `test-environment.env` lists).
 `ps_freeze` hashes every input the runs share before the first run, and each entry script checks the hashes again after the last.
 `ps_go` runs one `go test -json` from `packages/daemon` and keeps its command, native stream, standard error, exit status and time under `runs/<name>/`; `ps_collect` moves the launches and the helper's wait status of that run beside them.
