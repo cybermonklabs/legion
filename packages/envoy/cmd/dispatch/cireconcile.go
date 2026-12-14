@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -140,18 +141,19 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
-// windowCIRecords reads one head's record from the listener's CI record bucket, bound as
-// ciReconciler's writer is: through the client's own connection and JetStream context, so a read
-// after a reconnect binds the connection the client now holds. It binds once per connection rather
-// than once per read. A bus that is down answers the read an error and does not stop the boot.
-type windowCIRecords struct {
+// busCIRecords reads one head's record from the listener's CI record bucket, for the merge
+// window (Head) and for the API's CI verification read (Stamp). It binds as ciReconciler's writer
+// does: through the client's own connection and JetStream context, so a read after a reconnect
+// binds the connection the client now holds. It binds once per connection rather than once per
+// read. A bus that is down answers the read an error and does not stop the boot.
+type busCIRecords struct {
 	client *bus.Client
 	mu     sync.Mutex
 	conn   *nats.Conn
 	reader *cistore.Reader
 }
 
-func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r *busCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
 	reader, err := r.bind()
 	if err != nil {
 		return cistore.State{}, false, err
@@ -159,8 +161,18 @@ func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha str
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
+// Stamp is the verification stamp of Head's record: the API's own type, so Dispatch's API reaches
+// the listener's record through this composition alone.
+func (r *busCIRecords) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
+	state, found, err := r.Head(ctx, owner, repo, number, sha)
+	if err != nil || !found {
+		return api.CIStamp{}, false, err
+	}
+	return api.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
+}
+
 // bind is the reader of the client's current connection.
-func (r *windowCIRecords) bind() (*cistore.Reader, error) {
+func (r *busCIRecords) bind() (*cistore.Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
 	}

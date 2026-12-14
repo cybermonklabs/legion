@@ -21,7 +21,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -97,7 +96,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		agentStream:     agentStream,
 		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets: holdingSourceMap(tourSourceMap),
-		ciRecords:       tourCIRecords{},
+		ciRecords:       stampedCIRecords{},
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -115,12 +114,12 @@ func newRouteTour(t *testing.T) *routeTour {
 	}
 }
 
-// tourCIRecords is the listener's CI bucket as the tour reads it: every head it is asked for holds
-// one verification stamp.
-type tourCIRecords struct{}
+// stampedCIRecords is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIRecords struct{}
 
-func (tourCIRecords) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
-	return cistore.State{Owner: owner, Repo: repo, Number: number, SHA: sha, VerifiedRev: 7, VerifiedStream: 11}, true, nil
+func (stampedCIRecords) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for

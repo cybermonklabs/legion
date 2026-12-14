@@ -21,14 +21,20 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// countedCIRecords reads a CI bucket's records through a cistore.Reader and answers their stamps,
+// as cmd/dispatch's busCIRecords does, counting each read.
 type countedCIRecords struct {
-	CIRecords
-	calls atomic.Int64
+	reader *cistore.Reader
+	calls  atomic.Int64
 }
 
-func (reader *countedCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
-	reader.calls.Add(1)
-	return reader.CIRecords.Head(ctx, owner, repo, number, sha)
+func (records *countedCIRecords) Stamp(ctx context.Context, owner, repo, number, sha string) (CIStamp, bool, error) {
+	records.calls.Add(1)
+	state, found, err := records.reader.Head(ctx, owner, repo, number, sha)
+	if err != nil || !found {
+		return CIStamp{}, false, err
+	}
+	return CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
 }
 
 type ciVerificationRig struct {
@@ -51,7 +57,7 @@ func newCIVerificationRig(t *testing.T, serving testServerOptions) *ciVerificati
 	if err != nil {
 		t.Fatalf("open the CI head reader: %v", err)
 	}
-	counted := &countedCIRecords{CIRecords: reader}
+	counted := &countedCIRecords{reader: reader}
 	serving.ciRecords = counted
 	rig := &ciVerificationRig{
 		privateProjectRig: newPrivateProjectRig(t, serving), client: client, bucket: bucket, reader: counted,
@@ -115,15 +121,17 @@ func requireCIStamp(t *testing.T, response *httptest.ResponseRecorder, revision,
 	}
 }
 
-func requireCIFailedRead(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+// requireNoCIStamp requires the read named what to answer status and code with no stamp: a refusal
+// that hides the head (404) or a read that failed (500).
+func requireNoCIStamp(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	answer := decodeBody[map[string]json.RawMessage](t, response)
 	var gotCode string
 	if err := json.Unmarshal(answer["code"], &gotCode); err != nil {
-		t.Fatalf("decode CI read refusal: status=%d body=%s: %v", response.Code, response.Body.String(), err)
+		t.Fatalf("%s: decode the CI verification refusal: status=%d body=%s: %v", what, response.Code, response.Body.String(), err)
 	}
 	if response.Code != status || gotCode != code || answer["verified_rev"] != nil || answer["verified_stream"] != nil {
-		t.Fatalf("CI verification: status=%d body=%s, want %d %s with no stamp", response.Code, response.Body.String(), status, code)
+		t.Fatalf("%s: status=%d body=%s, want %d %s with no stamp", what, response.Code, response.Body.String(), status, code)
 	}
 }
 
@@ -151,7 +159,7 @@ func TestCIVerificationReturnsExactDecimalStamps(t *testing.T) {
 	head := ciVerificationHead()
 	head.Owner, head.Repo = strings.ToLower(head.Owner), strings.ToLower(head.Repo)
 	for _, version := range []string{"v1", "v2"} {
-		requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusNotFound, "NOT_FOUND")
+		requireNoCIStamp(t, version+" another casing of the repository", rig.read(t, version, rig.issue, head), http.StatusNotFound, "NOT_FOUND")
 	}
 }
 
@@ -170,7 +178,7 @@ func TestCIVerificationAuthorizesBeforeReadingCI(t *testing.T) {
 		for _, issue := range []string{missingIssue, hidden, other} {
 			before := rig.reader.calls.Load()
 			response := rig.read(t, version, issue, head)
-			requireCIFailedRead(t, response, http.StatusNotFound, "NOT_FOUND")
+			requireNoCIStamp(t, version+" issue "+issue, response, http.StatusNotFound, "NOT_FOUND")
 			if rig.reader.calls.Load() != before {
 				t.Errorf("%s read the CI backend before refusing issue %s", version, issue)
 			}
@@ -197,15 +205,12 @@ func TestCIVerificationWithoutReaderStillAuthorizesBeforeFailing(t *testing.T) {
 	setDefaultRepository(t, rig.handler, brokerTestProject, "acme/widgets")
 	issue := rig.issue(t, brokerTestProject, "Read CI verification without NATS", nil)
 	hidden := rig.issue(t, privateTestProject, "A private CI repository", map[string]any{"repo": "acme/widgets"})
-	other := rig.issue(t, brokerTestProject, "Another CI repository", map[string]any{"repo": "acme/other"})
 	rig.makePrivate(t)
 	for _, version := range []string{"v1", "v2"} {
-		for _, denied := range []string{missingIssue, hidden, other} {
-			response := rig.send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, denied, ciVerificationHead()), nil)
-			requireCIFailedRead(t, response, http.StatusNotFound, "NOT_FOUND")
-		}
-		response := rig.send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, issue, ciVerificationHead()), nil)
-		requireCIFailedRead(t, response, http.StatusInternalServerError, "INTERNAL")
+		response := rig.send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, hidden, ciVerificationHead()), nil)
+		requireNoCIStamp(t, version+" a hidden issue", response, http.StatusNotFound, "NOT_FOUND")
+		response = rig.send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, issue, ciVerificationHead()), nil)
+		requireNoCIStamp(t, version+" a visible issue", response, http.StatusInternalServerError, "INTERNAL")
 	}
 }
 
@@ -222,7 +227,7 @@ func TestCIVerificationUsesTheIssuesNearestRepository(t *testing.T) {
 		before := rig.reader.calls.Load()
 		projectDefault := head
 		projectDefault.Repo = "other"
-		requireCIFailedRead(t, rig.read(t, version, child, projectDefault), http.StatusNotFound, "NOT_FOUND")
+		requireNoCIStamp(t, version+" the project's default repository", rig.read(t, version, child, projectDefault), http.StatusNotFound, "NOT_FOUND")
 		if rig.reader.calls.Load() != before {
 			t.Fatalf("%s read CI under the project's default in place of the issue's nearest repository", version)
 		}
@@ -240,7 +245,7 @@ func TestCIVerificationDistinguishesMissingAndFailedReads(t *testing.T) {
 	}
 	rig.putRaw(t, "verify."+key, encoded)
 	for _, version := range []string{"v1", "v2"} {
-		requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusNotFound, "NOT_FOUND")
+		requireNoCIStamp(t, version+" a verify request alone", rig.read(t, version, rig.issue, head), http.StatusNotFound, "NOT_FOUND")
 	}
 	wrong := head
 	wrong.SHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -266,15 +271,14 @@ func TestCIVerificationDistinguishesMissingAndFailedReads(t *testing.T) {
 	} {
 		rig.putRaw(t, key, row.body)
 		for _, version := range []string{"v1", "v2"} {
-			t.Logf("%s: %s", version, row.name)
-			requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
+			requireNoCIStamp(t, version+" "+row.name, rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
 		}
 	}
 	rig.put(t, head)
 	requireCIStamp(t, rig.read(t, "v1", rig.issue, head), "18446744073709551615", "9007199254740993")
 	bustest.Close(t, rig.client)
 	for _, version := range []string{"v1", "v2"} {
-		requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
+		requireNoCIStamp(t, version+" a closed bus", rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
 	}
 }
 
@@ -294,7 +298,7 @@ func TestCIVerificationFailsClosedOnAuthorizationReadErrors(t *testing.T) {
 				fmt.Sprintf("alter table %s rename column %s to ci_verification_unread", column.table, column.name))
 			for _, version := range []string{"v1", "v2"} {
 				before := rig.reader.calls.Load()
-				requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
+				requireNoCIStamp(t, version+" "+column.table+"."+column.name+" unreadable", rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
 				if rig.reader.calls.Load() != before {
 					t.Fatalf("%s read CI after authorization failed", version)
 				}

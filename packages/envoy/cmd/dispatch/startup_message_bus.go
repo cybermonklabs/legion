@@ -97,7 +97,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}
 	state.natsClient = natsClient
 	if natsClient != nil {
-		state.ciRecords = &windowCIRecords{client: natsClient}
+		state.ciRecords = &busCIRecords{client: natsClient}
 	}
 	state.presence = presence
 	state.agentStream = agentStream

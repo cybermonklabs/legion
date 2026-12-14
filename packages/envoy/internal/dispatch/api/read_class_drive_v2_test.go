@@ -115,12 +115,16 @@ func init() {
 	readRowDrives["GET /api/v2/openapi"] = rowDrive{
 		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
-	// The reads of a person's definitions and of a reader's words are rows served at both versions
-	// by one declaration, so each version's mount takes the same drive.
+	// The reads of a person's definitions, of a reader's words and of a head's CI verification
+	// stamp are rows served at both versions by one declaration, so each version's mount takes the
+	// same drive. The stamp's head is of driveRepo, the drive issue's repository by its project's
+	// default, and the drive's CI reader stamps every head (stampedCIRecords); the read resolves
+	// that repository through the walk of the issue's chain (refs.IssueRepoTerms).
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
+		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}

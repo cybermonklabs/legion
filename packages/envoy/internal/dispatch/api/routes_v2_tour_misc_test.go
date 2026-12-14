@@ -273,7 +273,7 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			// A head of the repository the toured issue's project defaults to, which the tour's CI
-			// reader stamps (tourCIRecords).
+			// reader stamps (stampedCIRecords).
 			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)

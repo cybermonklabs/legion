@@ -8,17 +8,25 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// CIStamp is the verification stamp of one pull-request head's record in the listener's CI
+// record bucket: the newest revision of the head's verify request that Dispatch's CI reconcile
+// answered, and the identity of the bucket's stream that revision is of. Both are zero on a record
+// no answer stamped.
+type CIStamp struct {
+	VerifiedRev    uint64
+	VerifiedStream int64
+}
+
 // CIRecords is the read of the listener's CI record bucket that the CI verification read asks
-// (Deps.CIRecords): one head's record, whether the bucket holds it, and an error for a read that
-// failed. cmd/dispatch builds it on the process's NATS client.
+// (Deps.CIRecords): one head's stamp, whether the bucket holds a record of the head, and an error
+// for a read that failed. cmd/dispatch builds it on the process's NATS client.
 type CIRecords interface {
-	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+	Stamp(ctx context.Context, owner, repo, number, sha string) (CIStamp, bool, error)
 }
 
 type ciVerificationQuery struct {
@@ -37,6 +45,17 @@ type ciVerificationResponse struct {
 var ciVerificationIssueVisible = `select ` + access.IssueProjectClause("$1::text", "$2")
 
 func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
+	// No wrapper authenticates an authAny row (routes_table.go), so the caller is authenticated
+	// here, before the query's own checks could answer an anonymous caller 400.
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return
+	}
 	query := v2Query[ciVerificationQuery](r)
 	owner, repo, err := refs.SplitGitHubRepo(query.Owner + "/" + query.Repo)
 	// The decoder holds a given number to min but leaves an absent one 0: `required` only documents
@@ -49,15 +68,6 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	// One answer for a hidden issue, an issue of another repository and a head with no record, so
 	// the answer says nothing of which issues or records exist.
 	notFound := func() { s.writeHandlerError(w, r, errorf(apicode.NotFound, "not found")) }
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	_, viewer, ok := s.actingViewer(w, r)
-	if !ok {
-		return
-	}
 	var visible bool
 	if err := pool.QueryRow(r.Context(), ciVerificationIssueVisible, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the visibility of a CI verification issue: %w", err))
@@ -67,9 +77,9 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	repository, answered := checkIssueRepository(r.Context(), pool, query.Issue)
-	if !answered {
-		s.writeHandlerError(w, r, errors.New("the repository of the CI verification issue could not be read"))
+	repository, err := refs.IssueRepository(r.Context(), pool, query.Issue)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the repository of a CI verification issue: %w", err))
 		return
 	}
 	if repository == nil || !strings.EqualFold(*repository, owner+"/"+repo) {
@@ -80,7 +90,7 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errors.New("the CI record reader is unavailable"))
 		return
 	}
-	state, found, err := s.deps.CIRecords.Head(r.Context(), owner, repo, strconv.FormatInt(query.Number, 10), query.SHA)
+	stamp, found, err := s.deps.CIRecords.Stamp(r.Context(), owner, repo, strconv.FormatInt(query.Number, 10), query.SHA)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read CI verification: %w", err))
 		return
@@ -90,7 +100,7 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, ciVerificationResponse{
-		VerifiedRev:    strconv.FormatUint(state.VerifiedRev, 10),
-		VerifiedStream: strconv.FormatInt(state.VerifiedStream, 10),
+		VerifiedRev:    strconv.FormatUint(stamp.VerifiedRev, 10),
+		VerifiedStream: strconv.FormatInt(stamp.VerifiedStream, 10),
 	})
 }

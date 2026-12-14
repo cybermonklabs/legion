@@ -71,7 +71,7 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	return r.own, r.resolved, nil
 }
 
-// checkIssueRepository is the repository an issue resolves to: its own, the nearest one
+// checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
 // above it, or its project's default (refs.IssueRepository). It answers three
 // states, and every caller says which it has: a repository; nil answered, the issue that
 // resolves to none; and nil unanswered, the read having failed, where Dispatch cannot say which
@@ -84,9 +84,9 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 // Dispatch's own that did not answer is model.ReasonReadFailed, and a database hiccup must not
 // make a reviewer refuse an approval.
 //
-// The results read, the record route and the CI verification read all resolve through this one
-// function: two hand-kept copies of this resolve are how a refusal and a result's answer come to
-// name different repositories.
+// The results read and the record route both resolve through this one function: two hand-kept
+// copies of this resolve are how a refusal and a result's answer come to name different
+// repositories.
 //
 // It answers a repository whether or not Dispatch can read it — the deployment holding no App
 // key, the App having lost the repository — because the results read needs it for an answer
@@ -107,7 +107,7 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) (*string, bool) {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: resolve an issue's repository", "issue", issueKey, "error", err)
+		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
 		return nil, false
 	}
 	return repo, true

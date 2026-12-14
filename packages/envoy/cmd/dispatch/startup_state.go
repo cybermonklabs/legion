@@ -53,7 +53,10 @@ type startupState struct {
 	natsClient *bus.Client
 	// ciRecords is the one read of the listener's CI record bucket that the merge window and the
 	// API's CI verification read share; nil where the process has no NATS client.
-	ciRecords      *windowCIRecords
+	ciRecords interface {
+		delivery.CIRecords
+		api.CIRecords
+	}
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
