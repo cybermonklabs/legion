@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The session driver (README.md, "The session driver"): Sessions is the one interface through which
@@ -24,8 +25,9 @@ import (
 const SlowRecipientInterval = 10 * time.Second
 
 // DefaultRegistrationInterval is how often a session registers again when its spec names no
-// interval: the pi plugin's heartbeat.
-const DefaultRegistrationInterval = 90 * time.Second
+// interval: the plugin's heartbeat. The plugin reads SESSION_HEARTBEAT_MS of packages/contracts,
+// outside this module, and contracts.SessionHeartbeat is the Go constant generated from it.
+const DefaultRegistrationInterval = contracts.SessionHeartbeat
 
 // AnswerPolicy is how a simulated session answers each relay frame. Each frame draws one word at
 // the shares, which sum to 1: bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone
@@ -193,6 +195,10 @@ type RegistrationTranscript struct {
 	PluginVersion    string
 	ClientInstanceID string
 	ResumePresent    bool
+	// KeepAlive marks the session's own registration (registerEvery), and KeepAliveLagMS is how
+	// long after it came due its request was sent; every other registration has neither.
+	KeepAlive      bool    `json:",omitempty"`
+	KeepAliveLagMS float64 `json:",omitempty"`
 }
 
 // GapTracker counts one session's gap notices as its client reads them

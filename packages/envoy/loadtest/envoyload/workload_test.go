@@ -2632,6 +2632,178 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	}
 }
 
+// A session carried into a step keeps registering inside the listener's live window with a plugin
+// heartbeat to spare: carried at the one-times interval it keeps 1.5 intervals, and carried into the
+// two-times or the ten-times live_sessions interval, where 1.5 intervals pass that bound, it sends
+// the plugin's heartbeat, as a real session does.
+func TestACarriedSessionKeepsRegisteringInsideTheListenersLiveWindow(t *testing.T) {
+	t.Parallel()
+	one := registrationInterval(2169, 21.9)
+	for _, tc := range []struct {
+		name  string
+		times float64
+		want  time.Duration
+	}{
+		{"one times", 1, one * 3 / 2},
+		{"two times", 2, contracts.SessionHeartbeat},
+		{"ten times", 10, contracts.SessionHeartbeat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const id = "load-session-00001444"
+			sess := &listenerSession{id: id, listener: "m0a", interval: keepAliveInterval(one), wake: make(chan struct{}, 1)}
+			current := SessionSpec{ID: id, Listener: "m0a", RegistrationInterval: one}
+			s := &workloadSessions{ListenerSessions: &ListenerSessions{sessions: map[string]*listenerSession{id: sess}},
+				work: &loadWorkload{ledger: NewRecipientLedger()}, specs: map[string]SessionSpec{id: current}}
+			next := current
+			next.RegistrationInterval = registrationInterval(tc.times*2169, 21.9)
+			if err := s.carrySession(t.Context(), current, next); err != nil {
+				t.Fatal(err)
+			}
+			sess.mu.Lock()
+			got := sess.interval
+			sess.mu.Unlock()
+			if got != tc.want || got > contracts.SessionLiveWindow-contracts.SessionHeartbeat {
+				t.Errorf("carried into a schedule that registers it every %s, the session registers on its own after %s, want %s, at most the listener's %s live window less one %s heartbeat",
+					next.RegistrationInterval, got, tc.want, contracts.SessionLiveWindow, contracts.SessionHeartbeat)
+			}
+		})
+	}
+}
+
+// The keep-alive is 1.5 scheduled intervals up to the listener's live window less one plugin
+// heartbeat, and the plugin's heartbeat past it; a spec that names no interval keeps 0, the
+// driver's default.
+func TestTheKeepAliveSwitchesToThePluginHeartbeatPastTheLiveWindowLessOneHeartbeat(t *testing.T) {
+	t.Parallel()
+	bound := contracts.SessionLiveWindow - contracts.SessionHeartbeat
+	at := bound * 2 / 3
+	for _, tc := range []struct {
+		interval, want time.Duration
+	}{
+		{at, bound},
+		{at + time.Millisecond, contracts.SessionHeartbeat},
+		{0, 0},
+	} {
+		if got := keepAliveInterval(tc.interval); got != tc.want {
+			t.Errorf("a session its schedule registers every %s registers on its own after %s, want %s", tc.interval, got, tc.want)
+		}
+	}
+}
+
+// keepAliveTestRecord is the parts of a phase record the keep-alive tests read.
+type keepAliveTestRecord struct {
+	RampEndAt time.Time `json:"ramp_end_at"`
+	EndedAt   time.Time `json:"ended_at"`
+	Offered   struct {
+		RegistrationsPerS float64  `json:"registrations_per_s"`
+		KeepAlivesPerS    *float64 `json:"keep_alives_per_s"`
+	} `json:"offered"`
+	Registrations []struct {
+		SessionID      string
+		At             time.Time
+		Topics         []string
+		KeepAlive      bool
+		KeepAliveLagMS *float64
+	} `json:"registration_transcripts"`
+}
+
+// keepAliveTestRun runs one phase whose schedule starts session 0 with one topic, every 200 ms as
+// its interval, and registers it once, at 50 ms, with three topics, so the session registers on its
+// own every 300 ms after that; it answers the run and its one phase record.
+func keepAliveTestRun(t *testing.T, name string) (*workloadTestRun, keepAliveTestRecord) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	run := newWorkloadTestRun(ctx, t, nil)
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: 1300 * time.Millisecond,
+			Sessions:      []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 200 * time.Millisecond}},
+			Roles:         []ProfileRole{{ID: 0, Session: 0}},
+			Registrations: []ProfileRegistration{{At: 50 * time.Millisecond, Session: 0, Topics: 3}},
+		}, nil
+	}
+	end := run.run(ctx, t, name)
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	requireStoredRecordSchema(t, run.store, resultsObject)
+	var phases []keepAliveTestRecord
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+	}
+	return run, phases[0]
+}
+
+// A keep-alive names the topics its session follows when it is sent, those of the session's last
+// other registration, as the plugin's heartbeat does, so it changes no consumer filter. Its
+// transcript marks it a keep-alive and gives how late it was sent against when it came due.
+func TestAKeepAliveNamesTheSessionsCurrentTopics(t *testing.T) {
+	t.Parallel()
+	run, phase := keepAliveTestRun(t, "load-keep-alive-topics")
+	const id = "load-session-00000000"
+	followed := scheduleTopics(3)
+	var current []string
+	followedKeepAlives := 0
+	for _, r := range phase.Registrations {
+		if r.SessionID != id {
+			continue
+		}
+		if !r.KeepAlive {
+			current = r.Topics
+			continue
+		}
+		if current == nil || !slices.Equal(r.Topics, current) {
+			t.Errorf("a keep-alive at %s names topics %v, want the session's current %v", r.At, r.Topics, current)
+		}
+		if r.KeepAliveLagMS == nil || *r.KeepAliveLagMS < 0 {
+			t.Errorf("the keep-alive at %s records a lag of %v, want how many milliseconds after it came due it was sent", r.At, r.KeepAliveLagMS)
+		}
+		if slices.Equal(r.Topics, followed) {
+			followedKeepAlives++
+		}
+	}
+	if followedKeepAlives == 0 {
+		t.Fatalf("no keep-alive of %s names the topics its schedule's registration followed, %v: %+v", id, followed, phase.Registrations)
+	}
+	run.rig.mu.Lock()
+	last := run.rig.registrations[id]
+	run.rig.mu.Unlock()
+	if !slices.Equal(last.Topics, followed) {
+		t.Errorf("the session's last registration, a keep-alive in the settle, sent topics %v, want %v", last.Topics, followed)
+	}
+}
+
+// The phase's offered load counts the keep-alives answered in its steady window apart from the
+// other registrations: keep_alives_per_s is the keep-alives a second, and registrations_per_s the
+// window's other registrations a second, the schedule's among them, so it still measures the
+// profile's axis while the two together are every registration the listeners took.
+func TestTheRecordCountsKeepAlivesApartFromTheOtherRegistrations(t *testing.T) {
+	t.Parallel()
+	_, phase := keepAliveTestRun(t, "load-keep-alive-count")
+	seconds := phase.EndedAt.Sub(phase.RampEndAt).Seconds()
+	keepAlives, others := 0, 0
+	for _, r := range phase.Registrations {
+		if r.At.Before(phase.RampEndAt) || !r.At.Before(phase.EndedAt) {
+			continue
+		}
+		if r.KeepAlive {
+			keepAlives++
+		} else {
+			others++
+		}
+	}
+	if keepAlives == 0 || others == 0 {
+		t.Fatalf("the window [%s, %s) holds %d keep-alives and %d other registrations, want some of each: %+v", phase.RampEndAt, phase.EndedAt, keepAlives, others, phase.Registrations)
+	}
+	if got := phase.Offered.KeepAlivesPerS; got == nil || math.Abs(*got-float64(keepAlives)/seconds) > 1e-9 {
+		t.Errorf("offered keep_alives_per_s is %v, want the window's %d keep-alives over %.3f s", got, keepAlives, seconds)
+	}
+	if got := phase.Offered.RegistrationsPerS; math.Abs(got-float64(others)/seconds) > 1e-9 {
+		t.Errorf("offered registrations_per_s is %v, want the window's %d other registrations over %.3f s, no keep-alive among them", got, others, seconds)
+	}
+}
+
 // TestThePhaseWindowIsItsSchedulesWindow runs a phase whose sessions take 200 ms each to register,
 // and requires its record's window to be its schedule's: it starts once every initial session has
 // registered, and lasts the schedule's duration, so neither the preparation nor the settle dilutes

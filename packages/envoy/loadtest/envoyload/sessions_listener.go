@@ -397,29 +397,43 @@ func (s *ListenerSessions) connectionGapRecords() ([]ConnectionGap, []Subscripti
 // often enough sends none of its own. It reads the interval at each wait, and a wake from
 // SetRegistrationInterval has it wait anew, so a shorter interval takes effect at once. After its
 // own registration it waits a whole interval, an answered one or not, so a listener that does not
-// answer is not asked again at once.
+// answer is not asked again at once. Each of its own registrations is recorded as a keep-alive,
+// with how long after it came due it was sent: when its wait ended, or at the wake whose shorter
+// interval made it due already.
 func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSession) {
 	defer close(sess.done)
 	sess.mu.Lock()
 	timer := time.NewTimer(sess.interval)
 	sess.mu.Unlock()
 	defer timer.Stop()
+	// again is a whole interval after the loop's own last registration, which dates the next
+	// keep-alive when that one got no answer and so moved no lastRegistered.
+	var again time.Time
 	for {
+		var woke time.Time
 		select {
 		case <-ctx.Done():
 			return
 		case <-sess.wake:
+			woke, again = time.Now(), time.Time{}
 		case <-timer.C:
 		}
 		sess.mu.Lock()
 		interval, due := sess.interval, sess.lastRegistered.Add(sess.interval)
 		sess.mu.Unlock()
+		if again.After(due) {
+			due = again
+		}
 		if wait := time.Until(due); wait > 0 {
 			timer.Reset(wait)
 			continue
 		}
+		if woke.After(due) {
+			due = woke
+		}
 		// The transcript holds a failed registration; the session runs on, as the plugin does.
-		_ = s.register(ctx, sess)
+		_ = s.sendRegistration(ctx, sess, due)
+		again = time.Now().Add(interval)
 		timer.Reset(interval)
 	}
 }
@@ -430,6 +444,13 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 // refusing one, is sess's last registration. A call ctx cut short is recorded as one with no
 // answer, since the listener may have counted and admitted it before the cut.
 func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) error {
+	return s.sendRegistration(ctx, sess, time.Time{})
+}
+
+// sendRegistration is register, and sess's keep-alive (registerEvery) where keepAliveDue, when the
+// keep-alive came due, is not zero: its transcript then marks it a keep-alive, with how long after
+// keepAliveDue its request was sent, a registration pause it waited out included.
+func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerSession, keepAliveDue time.Time) error {
 	s.registrationGate.RLock()
 	defer s.registrationGate.RUnlock()
 	sess.mu.Lock()
@@ -457,6 +478,9 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 	}
 	rec.RequestRecorded, rec.Plugin, rec.PluginVersion, rec.ClientInstanceID = true, request.Plugin, request.PluginVersion, request.ClientInstanceID
 	rec.ResumePresent = request.Delivery != nil && request.Delivery.Resume != nil
+	if !keepAliveDue.IsZero() {
+		rec.KeepAlive, rec.KeepAliveLagMS = true, float64(time.Since(keepAliveDue))/float64(time.Millisecond)
+	}
 	rec.SentAt = s.now()
 	answer, err := sess.client.Subscribe(ctx, request)
 	sess.mu.Lock()
