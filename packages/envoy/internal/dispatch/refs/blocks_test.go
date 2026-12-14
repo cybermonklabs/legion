@@ -512,7 +512,7 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	// at line starts and read alone as their texts now, and the blocks whose texts did not move.
 	for _, block := range blocks {
 		body := markdown[block.From:block.To]
-		if (block.ID == list || block.ID == quote) && body == recorded[block.ID] {
+		if (block.ID == list || block.ID == quote || block.ID == quotedList) && body == recorded[block.ID] {
 			t.Fatalf("this build writes block %s as version 1 recorded it, %q; the test needs a spelling no build writes", block.ID, body)
 		}
 		wantVersion, wantAt := 1, versionOneAt
@@ -650,18 +650,16 @@ var typedDocumentBlocks = []struct{ nodeType, text string }{
 // Each such block that no list item or quote encloses keeps changed version 1 and its time, and
 // takes the new text's sum with no text recorded at version 2, since its text recorded at version
 // 1 started a line there and reads alone as its text now: the top-level list, the two top-level
-// callouts and the lists that stand directly in them, the second list in the first callout too,
-// which this build writes with the other marker, the list whose item holds a callout, and the
+// callouts and the lists that stand directly in them, the list whose item holds a callout, and the
 // quote. Each such block that a list item or a quote encloses takes version 2, as does the
 // reworded paragraph, and each has its text recorded at version 2: the list in the item of the
 // second callout's list, the callout in the list item and the list in that callout, and the list
 // in the quote, the callout in the quote and the list in that callout.
 func TestABlockInsideATypedBlockKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
-	// Block 7 is the second list in the first callout, with the marker this build writes it with;
-	// blocks 13, 18, 19, 23, 26 and 27 are the lists and callouts a list item or a quote encloses,
+	// Blocks 13, 18, 19, 23, 26 and 27 are the lists and callouts a list item or a quote encloses,
 	// and block 30 is the reworded paragraph.
-	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 13, 18, 19, 23, 26, 27, 30)
+	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, nil, 13, 18, 19, 23, 26, 27, 30)
 }
 
 // footnotedDocument is version 1 of a document that defines the footnote 1, as another renderer
@@ -1069,33 +1067,63 @@ func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 }
 
 // A version that changes a block's text, a mark, an attribute, the id of a typed block it holds,
-// or its nesting changes the block's reading in place, and the block takes that version.
+// or its nesting changes the block's reading in place, and the block takes that version. So does
+// a block a quote or a list item encloses, whose text holds its container's prefix on its later
+// lines and which a reading in place compares as it compares a top-level block: block names it
+// by its index in version 1's blocks.
 func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
 	t.Parallel()
+	inQuote := func(change func(*pmdoc.Node)) func(*pmdoc.Node) {
+		return func(tree *pmdoc.Node) { change(tree.Children[0]) }
+	}
 	for _, row := range []struct {
 		name, markdown string
+		block          int
 		change         func(tree *pmdoc.Node)
 	}{
-		{"text", "Alpha beta.\n", func(tree *pmdoc.Node) {
+		{"text", "Alpha beta.\n", 0, func(tree *pmdoc.Node) {
 			tree.Children[0].Children[0].Text = "Alpha gamma."
 		}},
-		{"mark", "Alpha beta.\n", func(tree *pmdoc.Node) {
+		{"mark", "Alpha beta.\n", 0, func(tree *pmdoc.Node) {
 			tree.Children[0].Children = []*pmdoc.Node{
 				{Type: "text", Text: "Alpha "}, {Type: "text", Text: "beta", Marks: []pmdoc.Mark{{Type: "strong"}}}, {Type: "text", Text: "."},
 			}
 		}},
-		{"attribute", "# Title\n", func(tree *pmdoc.Node) {
+		{"attribute", "# Title\n", 0, func(tree *pmdoc.Node) {
 			tree.Children[0].Attrs.Core = pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0)}
 		}},
-		{"id of a typed block it holds", "> :::callout{#c1 kind=\"note\" title=\"T\"}\n> Body.\n> :::\n", func(tree *pmdoc.Node) {
+		{"id of a typed block it holds", "> :::callout{#c1 kind=\"note\" title=\"T\"}\n> Body.\n> :::\n", 0, func(tree *pmdoc.Node) {
 			tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c2")
 		}},
-		{"nesting", "* a\n* b\n", func(tree *pmdoc.Node) {
+		{"nesting", "* a\n* b\n", 0, func(tree *pmdoc.Node) {
 			list := tree.Children[0]
 			itemA, itemB := list.Children[0], list.Children[1]
 			itemA.Children = append(itemA.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemB}})
 			list.Children = []*pmdoc.Node{itemA}
 		}},
+		{"text of a list in a quote", "> - a\n> - b\n", 1, inQuote(func(quote *pmdoc.Node) {
+			quote.Children[0].Children[1].Children[0].Children[0].Text = "c"
+		})},
+		{"text of a list in a quote that a paragraph follows", "> - a\n> - b\n>\n> Para.\n", 1, inQuote(func(quote *pmdoc.Node) {
+			quote.Children[0].Children[1].Children[0].Children[0].Text = "c"
+		})},
+		{"mark of a list in a quote", "> - alpha beta\n> - gamma\n", 1, inQuote(func(quote *pmdoc.Node) {
+			quote.Children[0].Children[0].Children[0].Children = []*pmdoc.Node{
+				{Type: "text", Text: "alpha "}, {Type: "text", Text: "beta", Marks: []pmdoc.Mark{{Type: "strong"}}},
+			}
+		})},
+		{"attribute of a heading in a quote", "> # Title\n>\n> Body.\n", 1, inQuote(func(quote *pmdoc.Node) {
+			quote.Children[0].Attrs.Core = pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0)}
+		})},
+		{"id of a typed block a quote in a list item holds", "- item\n\n  > :::callout{#c1 kind=\"note\" title=\"T\"}\n  > Body.\n  > :::\n", 2, func(tree *pmdoc.Node) {
+			tree.Children[0].Children[0].Children[1].Children[0].Attrs.BlockID = pmdoc.Some("c2")
+		}},
+		{"nesting of a list in a quote", "> - a\n> - b\n", 1, inQuote(func(quote *pmdoc.Node) {
+			list := quote.Children[0]
+			itemA, itemB := list.Children[0], list.Children[1]
+			itemA.Children = append(itemA.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemB}})
+			list.Children = []*pmdoc.Node{itemA}
+		})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -1110,7 +1138,7 @@ func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
 			if _, won, _, err := IndexBlocks(ctx, tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
 				t.Fatalf("index version 1: won %t, %v", won, err)
 			}
-			block := blocks[0]
+			block := blocks[row.block]
 			row.change(tree)
 			pmdoc.EnsureBlockIDs(tree)
 			later, laterBlocks := renderedBlocks(t, tree)

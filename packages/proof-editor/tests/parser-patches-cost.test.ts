@@ -2,6 +2,7 @@
  * The rows that hold the markdown parsers' patches (packages/proof-editor/docs/upstream.md,
  * "Editor and parser patches"): `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
  * `patches/mdast-util-from-markdown@2.0.3.patch`, `patches/micromark@4.0.2.patch`,
+ * `patches/micromark-util-subtokenize@2.1.0.patch`,
  * `patches/micromark-extension-gfm-autolink-literal@2.1.0.patch` and
  * `patches/mdast-util-gfm-autolink-literal@2.0.1.patch`.
  *
@@ -731,6 +732,110 @@ test("micromark: a deep list reuses one continuation attempt across blank lines"
     expect(deepest?.children?.length).toBe(2);
   } finally {
     continuation.tokenize = tokenize;
+  }
+});
+
+/** `depth` list markers on one line, then `lines` blank lines: `depth` items open over every line. */
+function markersThenBlankLines(depth: number, lines: number): string {
+  return `${"- ".repeat(depth)}x\n${"\n".repeat(lines)}`;
+}
+
+/**
+ * Holds `root` to `depth` lists nested on its first line around the paragraph `x`, each list and
+ * item ending where that line ends, before the blank lines below it, as the unpatched packages
+ * read it.
+ */
+function expectMarkersOnOneLine(root: MdastNode, depth: number): void {
+  const lineEnd = 2 * depth + 1;
+  let node: MdastNode | undefined = root;
+  for (let level = 0; level < depth; level++) {
+    const list: MdastNode | undefined = node?.children?.[0];
+    expect(node?.children?.length).toBe(1);
+    expect(list).toMatchObject({ type: "list", position: { end: { offset: lineEnd } } });
+    expect(list?.children?.length).toBe(1);
+    node = list?.children?.[0];
+    expect(node).toMatchObject({ type: "listItem", position: { end: { offset: lineEnd } } });
+  }
+  expect(node?.children).toMatchObject([
+    { type: "paragraph", children: [{ type: "text", value: "x" }] },
+  ]);
+}
+
+/** How many array elements the `Array.from` calls of `run` copy out of arrays. */
+function arrayElementsCopiedOf(run: () => unknown): number {
+  const from = Array.from;
+  let copied = 0;
+  Array.from = ((items: ArrayLike<unknown>, ...rest: unknown[]) => {
+    if (Array.isArray(items)) copied += items.length;
+    return Reflect.apply(from, Array, [items, ...rest]);
+  }) as typeof from;
+  try {
+    run();
+  } finally {
+    Array.from = from;
+  }
+  return copied;
+}
+
+test("micromark-util-subtokenize: the exits of items open together cross the blank lines below them once", () => {
+  // The end of the document exits every open item at once. Unpatched, each exit walked back over
+  // the blank lines before it and moved them: 16.6 times the elements at a depth of 40 as at 1.
+  const processor = unified().use(remarkParse);
+  const lines = 4_000;
+  const shallow = splicedElementsOf(() => processor.parse(markersThenBlankLines(1, lines)));
+  let root: MdastNode | undefined;
+  const deep = splicedElementsOf(() => {
+    root = processor.parse(markersThenBlankLines(40, lines)) as unknown as MdastNode;
+  });
+  console.log(
+    `[splice-moves] 1 and 40 open items over ${lines} blank lines: ${shallow} and ${deep}`
+  );
+  expect(deep).toBeLessThan(2 * shallow);
+  if (root === undefined) throw new Error("the deep body read no tree");
+  expectMarkersOnOneLine(root, 40);
+});
+
+test("micromark: an attempt keeps the open tokens without copying them", () => {
+  // The document tokenizer holds the token of every open item, and tries every item's
+  // continuation on every line. Unpatched, each attempt copied all those tokens: at a depth of
+  // 40, 545 times the elements copied at a depth of 1.
+  const processor = unified().use(remarkParse);
+  const lines = 4_000;
+  const shallow = arrayElementsCopiedOf(() => processor.parse(markersThenBlankLines(1, lines)));
+  let root: MdastNode | undefined;
+  const deep = arrayElementsCopiedOf(() => {
+    root = processor.parse(markersThenBlankLines(40, lines)) as unknown as MdastNode;
+  });
+  console.log(
+    `[array-copies] 1 and 40 open items over ${lines} blank lines: ${shallow} and ${deep}`
+  );
+  expect(deep).toBeLessThan(2 * shallow);
+  if (root === undefined) throw new Error("the deep body read no tree");
+  expectMarkersOnOneLine(root, 40);
+});
+
+test("micromark: an open item goes on through a blank line outside any attempt", () => {
+  // Each attempt that succeeds hands its construct's resolvers its events (`resolveTo` among
+  // them), so the reads of that field count the continuation's attempts. Unpatched, every open
+  // item went on through every blank line inside one, whose store of the state guarded a failure
+  // that cannot come there.
+  const continuation = list.continuation;
+  if (continuation === undefined) throw new Error("native list construct has no continuation");
+  let attempts = 0;
+  Object.defineProperty(continuation, "resolveTo", {
+    configurable: true,
+    get() {
+      attempts++;
+      return undefined;
+    },
+  });
+  try {
+    const lines = 200;
+    const root = unified().use(remarkParse).parse(markersThenBlankLines(10, lines));
+    expect(attempts).toBeLessThan(lines);
+    expectMarkersOnOneLine(root as unknown as MdastNode, 10);
+  } finally {
+    Reflect.deleteProperty(continuation, "resolveTo");
   }
 });
 
