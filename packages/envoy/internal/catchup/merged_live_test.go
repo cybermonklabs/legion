@@ -738,22 +738,31 @@ func TestAByteLimitedEligibleCopyRemainsWhenTheReaderLandsOnALaggingFollower(t *
 		answerPub, storePub, writerPub)
 	cluster := testnats.StartClusterConfig(t, 3, auth)
 	admin := cluster.JetStream(t)
+	cc := &testnats.CatchupCluster{
+		Cluster:  cluster,
+		Answerer: testnats.CatchupUser{Seed: answerSeed, Public: answerPub},
+		Storage:  testnats.CatchupUser{Seed: storeSeed, Public: storePub},
+		Operator: testnats.CatchupUser{Seed: writerSeed, Public: writerPub},
+		Writer:   testnats.CatchupUser{Seed: writerSeed, Public: writerPub},
+	}
+	// The stores are made as catchuptest.Create makes them, in the global account that
+	// HoldMemberBehind reads, which Create's wait for the store account cannot name.
 	for _, store := range catchuptest.Stores() {
 		if store.Stream != nil && store.Stream.Name == native.MailboxStream {
 			store.Stream.AllowDirect = true
 		}
 		cfg := store.Config()
-		testwait.Until(t, "the meta leader to place "+cfg.Name, func() (error, bool) {
+		testwait.Eventually(t, "the meta leader to place "+cfg.Name, func() bool {
 			cluster.AwaitStatistics(t)
 			_, err := admin.AddStream(&cfg, natsgo.Context(testnats.Context(t)))
 			var refusal *natsgo.APIError
 			if errors.As(err, &refusal) && refusal.ErrorCode == 10005 && strings.Contains(refusal.Description, "peer offline") {
-				return err, false
+				return false
 			}
 			if err != nil {
 				t.Fatalf("make %s: %v", cfg.Name, err)
 			}
-			return nil, true
+			return true
 		})
 		cluster.AwaitStreamApplied(t, "$G", cfg.Name)
 		for _, consumer := range store.Consumers {
@@ -761,6 +770,9 @@ func TestAByteLimitedEligibleCopyRemainsWhenTheReaderLandsOnALaggingFollower(t *
 			if _, err := admin.AddConsumer(cfg.Name, &durable, natsgo.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("make the durable %s of %s: %v", durable.Durable, cfg.Name, err)
 			}
+		}
+		if cfg.Name == catchuptest.ContextRecordsStream {
+			catchuptest.AttachHeadSource(t, cc, 1, 1)
 		}
 	}
 
@@ -809,13 +821,6 @@ func TestAByteLimitedEligibleCopyRemainsWhenTheReaderLandsOnALaggingFollower(t *
 		return last
 	}
 
-	cc := &testnats.CatchupCluster{
-		Cluster:  cluster,
-		Answerer: testnats.CatchupUser{Seed: answerSeed, Public: answerPub},
-		Storage:  testnats.CatchupUser{Seed: storeSeed, Public: storePub},
-		Operator: testnats.CatchupUser{Seed: writerSeed, Public: writerPub},
-		Writer:   testnats.CatchupUser{Seed: writerSeed, Public: writerPub},
-	}
 	service := catchuptest.NewWith(t, cc, nil, catchup.NATSURLsSetting+"="+proxy.URL())
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the catch-up service: %v", err)
@@ -823,7 +828,7 @@ func TestAByteLimitedEligibleCopyRemainsWhenTheReaderLandsOnALaggingFollower(t *
 
 	writer := catchuptest.NewWriter(t, cc)
 	identity := writer.MailboxIdentity()
-	n, x := newContext(), newContext()
+	n, x := catchuptest.ContextID(t, rigSession, catchuptest.CopyProject), newContext()
 	register := func(ctx string) uint64 {
 		return writer.ContextRecord(listenerwire.CatchupContextRecord{
 			SessionID:       rigSession,
@@ -901,7 +906,7 @@ func TestAByteLimitedEligibleCopyRemainsWhenTheReaderLandsOnALaggingFollower(t *
 	queueSubject := topology.CatchupRequestsSubjectPrefix + rigSession + "." + n
 	readMerged := func(readSeq uint64) (listenerwire.CatchupFramesResult, []native.Frame, string) {
 		t.Helper()
-		testwait.Until(t, "the context's earlier request to leave the queue", func() (uint64, bool) {
+		testwait.Eventually(t, "the context's earlier request to leave the queue", func() bool {
 			stream, err := js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
 			if err != nil {
 				t.Fatalf("read %s: %v", topology.CatchupRequestsStream, err)
@@ -910,8 +915,7 @@ func TestAByteLimitedEligibleCopyRemainsWhenTheReaderLandsOnALaggingFollower(t *
 			if err != nil {
 				t.Fatalf("read %s's information: %v", topology.CatchupRequestsStream, err)
 			}
-			queued := info.State.Subjects[queueSubject]
-			return queued, queued == 0
+			return info.State.Subjects[queueSubject] == 0
 		})
 		id := newRequestID()
 		c.send(merged(id, identity, readSeq))

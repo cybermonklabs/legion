@@ -219,17 +219,22 @@ func sourcedRevision(header map[string][]string) (uint64, bool) {
 }
 
 // Landed waits until the record of revision of session sid's context ctx's head key has landed on
-// its head subject, and returns its sequence there.
+// its head subject, and returns its sequence there. A running source stores the record moments
+// after its write, so the wait is Eventually's minute: a record no source stores fails the test
+// that wrote it, not, at the binary's deadline, every test after it.
 func (w *Writer) Landed(sid, ctx string, revision uint64) uint64 {
 	w.t.Helper()
-	return testwait.Until(w.t, "the head record of revision "+strconv.FormatUint(revision, 10)+" to land", func() (uint64, bool) {
+	var seq uint64
+	testwait.Eventually(w.t, "the head record of revision "+strconv.FormatUint(revision, 10)+" to land", func() bool {
 		for _, record := range w.Records(sid, ctx) {
 			if record.Revision == revision {
-				return record.Seq, true
+				seq = record.Seq
+				return true
 			}
 		}
-		return 0, false
+		return false
 	})
+	return seq
 }
 
 // WriteKey stores value under key of envoy_context_records conditional on the key's revision, as
