@@ -28,6 +28,10 @@ import (
 // the runner keeps, the tasks still owed and the last effect id minted. Applied is left empty: the
 // runner answers every spent key before the step, so the key of the event it loads for is never one
 // the issue applied.
+//
+// State has one generation and its tasks have no generation field. The plan
+// read below must therefore contain only plan_tasks of issue.Generation:
+// task IDs are unique within a generation, not across generations.
 func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Event, kept corerun.Kept[workflow.Effect]) (workflow.State, error) {
 	issue, err := c.store.Issue(ctx, tx, subject)
 	if err != nil {
