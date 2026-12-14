@@ -521,7 +521,7 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, to
 	var pr *record.PullRequest
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = w.reviewedPullRequest(ctx, tx, issue, token)
+		pr, err = w.engine.ReviewedPullRequest(ctx, tx, issue, token)
 		return err
 	})
 	if err != nil {
@@ -549,23 +549,6 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, token
 	}
 	base, err = w.readReviewBase(ctx, *pr)
 	return pr.HeadSHA, base, err
-}
-
-// reviewedPullRequest reads the pull request of the claim's stored run. An issue with no run
-// for the claim retains its merge pull request; a task with a run never borrows a sibling's.
-func (w *workflowRuntime) reviewedPullRequest(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (*record.PullRequest, error) {
-	held, err := w.records.Issue(ctx, tx, issue)
-	if err != nil || held == nil {
-		return nil, err
-	}
-	run, ran, err := w.records.RunOfClaim(ctx, tx, issue, held.Generation, token)
-	if err != nil {
-		return nil, err
-	}
-	if ran {
-		return w.records.PullRequestRowOfRun(ctx, tx, run.Ref)
-	}
-	return w.records.MergePullRequestRow(ctx, tx, issue)
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries

@@ -1656,6 +1656,47 @@ func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *
 	return pulls, nil
 }
 
+// ReviewedPullRequest is the pull request a reviewer's launch reads its head and base from, and
+// whose head a send to that reviewer is fenced to (internal/daemon's reviewCommits and reviewHead):
+// the one the review round of the claim's task judges (roundPulls), so the reviewer of one task
+// never reads a sibling's, and a task that works the issue's links with no pull request of its own
+// is reviewed on a linked one, on whatever branch it stands.
+func (e *Engine) ReviewedPullRequest(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (*record.PullRequest, error) {
+	held, err := e.store.Issue(ctx, tx, issue)
+	if err != nil || held == nil {
+		return nil, err
+	}
+	run, ran, err := e.store.RunOfClaim(ctx, tx, issue, held.Generation, token)
+	if err != nil {
+		return nil, err
+	}
+	var own *record.PullRequest
+	if ran {
+		own, err = e.store.PullRequestRowOfRun(ctx, tx, run.Ref)
+	} else {
+		own, err = e.store.MergePullRequestRow(ctx, tx, issue)
+	}
+	if err != nil || own != nil {
+		return own, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue, held.Generation)
+	if err != nil {
+		return nil, err
+	}
+	task := run.Ref.Task().String()
+	if !ran && stored != nil {
+		task, _ = stored.MergingTask()
+	}
+	if s, ok := scopeOrNoPlan(*held, stored, task); !ok || !worksLinks(s) {
+		return nil, nil
+	}
+	linked, err := e.issuePullRequests(ctx, tx, *held, nil)
+	if err != nil || len(linked.scoped) == 0 {
+		return nil, err
+	}
+	return &linked.scoped[0], nil
+}
+
 // roundPullsAt is roundPullsOn for a fact of pr, a pull request of s's issue as the fact's handler
 // read it: pr is the round's own pull request where it is the own pull request of s's task
 // (roundsOwn; the same pointer, so a write of the handler's is the round's), and takes the place

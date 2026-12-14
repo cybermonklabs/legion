@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -233,8 +234,8 @@ func TestAReviewersLaunchReadsTheHeadOfItsOwnTask(t *testing.T) {
 //
 // The fault it catches is the reviewer of one task relaunched at the merging task's head, or an
 // ended run late-bound to a pull request recorded after it ended.
-// The control is reviewedPullRequest taking its MergePullRequestRow fallback when RunOfClaim
-// found an ended run (gate its run branch on run.Mark == record.RunOpen):
+// The control is workflow's Engine.ReviewedPullRequest taking its MergePullRequestRow fallback
+// when RunOfClaim found an ended run (gate its run branch on run.Mark == record.RunOpen):
 // reviewer-2 then reads a's head-a in both cases instead of none and head-b.
 func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 	t.Parallel()
@@ -331,6 +332,127 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 			t.Fatalf("%s, which runs no step and ran b's review while #43 was recorded, reviews %q, %v; want b's head-b, not the merge's head-a", token, head, err)
 		}
 	})
+}
+
+// A reviewer's launch reads its commits from the pull request its task's round judges, which an
+// issue may open on any branch and link, not only from a pull request on the task's own branch.
+// CAPTURE-1 links acme/widgets#9118, open on legion/LINUX-3694, another issue's branch, and has no
+// pull request on legion/CAPTURE-1, so the run of its one task's review names none. That task
+// works the issue's links (workflow's worksLinks), so its reviewer launches at #9118's head over
+// the base tip GitHub answers for #9118, both while its review runs and before that run starts,
+// and a send to it is fenced to that head. A launch stays refused where the #9118 the issue links
+// is closed, and for the reviewer of task b of a plan whose task a needs b: b does not merge, and
+// its round judges its own pull request alone.
+//
+// The fault it catches is a launch that reads only the pull request on its task's branch, refused
+// as having no pull request while the issue's open pull request is linked on another branch.
+func TestAReviewersLaunchReadsThePullRequestItsIssueLinksOnAnotherBranch(t *testing.T) {
+	t.Parallel()
+	const (
+		linkedHead = "9118000000000000000000000000000000009118"
+		linkedBase = "ba5e000000000000000000000000000000009118"
+		reviewerB  = claim.Token("legion-capture-capture-1-reviewer-2")
+	)
+	issueAt := func(at phase.Phase) record.Issue {
+		return record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
+			Project: "CAPTURE", Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U"}
+	}
+	seededAt := func(at phase.Phase) func(*testing.T, *store.Pool) {
+		return func(t *testing.T, pool *store.Pool) {
+			t.Helper()
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, record.NewStore(), issueAt(at), at)
+				return err
+			}); err != nil {
+				t.Fatalf("seed CAPTURE-1 at %s: %v", at, err)
+			}
+		}
+	}
+	bNeededByA := func(t *testing.T, pool *store.Pool) {
+		t.Helper()
+		records := record.NewStore()
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := records.PutStanding(ctx, tx, issueAt(phase.Reviewing), record.PhaseCopy{Phase: phase.Reviewing}); err != nil {
+				return err
+			}
+			v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+				GivenAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)}
+			tasks := []record.PlanTask{
+				{Issue: "CAPTURE-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", Needs: []string{"b"}, State: record.TaskWaiting},
+				{Issue: "CAPTURE-1", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+			}
+			steps := []record.PlanStep{
+				{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+				{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+				{Issue: "CAPTURE-1", Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+				{Issue: "CAPTURE-1", Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
+			}
+			if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+				return err
+			}
+			for _, task := range []string{"b", "a"} {
+				if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, task)); err != nil {
+					return err
+				}
+			}
+			b, review := storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+			if err := records.MoveTask(ctx, tx, b, review, record.TaskRunning); err != nil {
+				return err
+			}
+			_, err := records.StartRun(ctx, tx, b, review, record.RunStart{Claim: reviewerB, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: 1},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleReviewer), Agent: string(reviewerB),
+						Generation: 1, StartedAt: &v.GivenAt}
+				}})
+			return err
+		}); err != nil {
+			t.Fatalf("seed CAPTURE-1's task a, which needs b, with b at its review: %v", err)
+		}
+	}
+	open := linkedPullRow("CAPTURE-1", "acme/widgets", 9118, "legion/LINUX-3694", linkedHead)
+	closed := open
+	closed.State = record.PullRequestClosed
+	for _, tc := range []struct {
+		name   string
+		seed   func(*testing.T, *store.Pool)
+		linked record.PullRequest
+		token  claim.Token
+		reads  bool
+	}{
+		{name: "the reviewer of the issue's one task", seed: seededAt(phase.Reviewing), linked: open, token: captureReviewClaim, reads: true},
+		{name: "the reviewer before its first run", seed: seededAt(phase.Implementing), linked: open, token: captureReviewClaim, reads: true},
+		{name: "a linked pull request that closed", seed: seededAt(phase.Reviewing), linked: closed, token: captureReviewClaim},
+		{name: "the reviewer of a task that does not merge", seed: bNeededByA, linked: open, token: reviewerB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/9118" {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				fmt.Fprintf(w, `{"number":9118,"head":{"sha":%q},"base":{"sha":%q}}`, linkedHead, linkedBase)
+			}})
+			pool := isolatedOutboxPool(t)
+			tc.seed(t, pool)
+			seedLinks(t, pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 9118}}, tc.linked)
+			w := readRuntime(pool, github, quietLogger())
+			head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", tc.token)
+			fenced, fenceErr := w.reviewHead(t.Context(), "CAPTURE-1", tc.token)
+			if !tc.reads {
+				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" || fenceErr != nil || fenced != "" {
+					t.Fatalf("%s's launch reads %q..%q, %v, fenced to %q, %v; want a refusal that is no wait, and no head", tc.token, base, head, err, fenced, fenceErr)
+				}
+				return
+			}
+			if err != nil || head != linkedHead || base != linkedBase {
+				t.Fatalf("%s's launch reads %q..%q, %v; want linked #9118's %s..%s", tc.token, base, head, err, linkedBase, linkedHead)
+			}
+			if fenceErr != nil || fenced != linkedHead {
+				t.Fatalf("a send to %s is fenced to %q, %v; want the head its launch read, %s", tc.token, fenced, fenceErr, linkedHead)
+			}
+		})
+	}
 }
 
 // The base comes from the same answer as the head, and only where that answer names the recorded
