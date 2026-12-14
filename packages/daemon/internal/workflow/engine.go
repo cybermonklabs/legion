@@ -4399,12 +4399,19 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
 	}
 	// A move with no pull request into verifying in place of the merge leaves its task done where
-	// it stands (enterUnmerged); a merge whose close waits stands the issue in verifying, where no
-	// role works and nothing starts (enterVerifying). Only the task that merges walks the merge
-	// (plan.Line), so s is that task, done at the row's own place (Row.ToPlace).
+	// it stands (Row.ToPlace). Only the issue's last merge (plan.MergeStep) takes its close there
+	// (enterUnmerged); an earlier one ends its task alone, into done, as an earlier merge does. The
+	// row turns to done only here, after the heads above read it as a move into verifying: read as
+	// done, the last step of a task that implements nothing would be asked for a passed head it has
+	// no commit for, which SetPassedHead refuses.
 	if row.closesUnmerged() {
-		return e.enterUnmerged(ctx, tx, s, trigger, row.ToPlace, handoff)
+		if takenMerge(s).Last {
+			return e.enterUnmerged(ctx, tx, s, trigger, row.ToPlace, handoff)
+		}
+		row.To = phase.Done
 	}
+	// A merge whose close waits stands the issue in verifying, where no role works and nothing
+	// starts (enterVerifying).
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}

@@ -1,12 +1,16 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -93,4 +97,120 @@ func TestEachOfTwoTopLevelTasksMergesByItselfAndTheIssueClosesAfterBoth(t *testi
 			t.Fatalf("after both merges the check of #%d = %+v, want it open and recording task %s, whose own merge it is", check.Number, check, task)
 		}
 	}
+}
+
+// A plan of a task with a pull request and a task with none, neither needed by the other, merges
+// each by itself, and the issue's close is taken at whichever of the two ends last. Task a of
+// LEGION-208 (implementer, pull request #42 on the issue's branch) and task o (acceptance:owner
+// alone, so no pull request) each stand at their retro, and a moves into its merge first.
+//
+//   - o ends before #42 merges: o is done at its retro and nothing of the close happens while a
+//     still merges, neither the status testing, a merge snapshot nor an entered wait, nor the read,
+//     the publish or the notice of the wait. The merge of #42 then closes the issue on #42.
+//   - #42 merges before o ends: the merge ends a alone, and o's end closes the issue on #42, whose
+//     notice names #42 and does not say that nothing merges.
+//
+// Either way the read of the checks opens the check of #42, and register_plan takes the plan. The
+// faults it catches: o's end taken as the issue's last merge whatever a still runs (its control:
+// transition entering verifying on every move with no pull request, under which the first subtest
+// finds the wait entered), and an end with no pull request that reads no merge of the run (its
+// control: enterUnmerged keeping no merge, under which the second subtest finds no snapshot of #42).
+func TestATaskWithNoPullRequestBesideATaskThatMergesClosesAtTheLastOfTheTwo(t *testing.T) {
+	t.Parallel()
+	given := plan.Plan{Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}}, {ID: "o", Steps: []plan.Step{{Role: "acceptance", Key: "owner"}}}}}
+	if refusals := plan.Refusals(given, record.BuiltinDeployment); len(refusals) != 0 {
+		t.Fatalf("register_plan refuses the plan of a and o: %+v", refusals)
+	}
+	const key = "LEGION-208"
+	retro, merge := record.TaskPlace{Kind: record.PlaceRetro}, record.TaskPlace{Kind: record.PlaceMerge}
+	merge42 := record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-a"}
+	type rig struct {
+		pool   *pgxpool.Pool
+		engine *Engine
+		clock  *checkClock
+		apply  func(string, intake.Fact) intake.Result
+	}
+	start := func(t *testing.T) rig {
+		t.Helper()
+		r := rig{pool: migratedPool(t), engine: returnEngine(), clock: &checkClock{now: stepClock}}
+		r.engine.cfg.Clock, r.engine.cfg.ProductionCheckRole, r.engine.cfg.ProductionCheckBound = r.clock.Now, claim.RoleTester, checkBound
+		root := stepRoot(t, r.pool, phase.Retro)
+		seedTasks(t, r.pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: retro},
+			planTask{id: "o", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, state: record.TaskRunning, place: retro})
+		seedTaskBranch(t, r.pool, key, "a", claim.IssueBranch(key))
+		seedTaskBranch(t, r.pool, key, "o", "legion/LEGION-208.o")
+		r.apply = applyFacts(t, r.pool, r.engine)
+		taskMoves(t, r.pool, r.engine, key, "a", TriggerRetroCompleted, "")
+		assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskRunning, merge)
+		return r
+	}
+	merges42 := func(t *testing.T, r rig) {
+		t.Helper()
+		r.clock.now = r.clock.now.Add(time.Minute)
+		mustSpend(t, "the merge of #42", r.apply("merged-42", intake.PullRequestMerged{Repo: merge42.Repo, Number: merge42.Number, MergeSHA: merge42.SHA,
+			HeadSHA: "head", MergedAt: r.clock.now}))
+		assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskDone, merge)
+	}
+	oEnds := func(t *testing.T, r rig) {
+		t.Helper()
+		r.clock.now = r.clock.now.Add(time.Minute)
+		taskMoves(t, r.pool, r.engine, key, "o", TriggerRetroCompleted, "")
+		assertTask(t, tasksOf(t, r.pool, r.engine, key), "o", record.TaskDone, retro)
+	}
+	notEntered := func(t *testing.T, r rig, after string) {
+		t.Helper()
+		issue := storedIssue(t, r.pool, key)
+		wait, err := storedWaitOf(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issue.Status == "testing" || issue.Merge.Merged() || !wait.Entered.IsZero() {
+			t.Fatalf("after %s %s holds status %s, merge snapshot %+v and a wait entered at %v, want none of them: a task of the issue still merges",
+				after, key, issue.Status, issue.Merge, wait.Entered)
+		}
+		for _, kind := range []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindCloseWaitPublish} {
+			if rows := issueOutboxOf(t, r.pool, key, string(kind)); len(rows) != 0 {
+				t.Fatalf("after %s %s queued %d %s row(s), want none: its close is not taken yet", after, key, len(rows), kind)
+			}
+		}
+		if notices := noticesOf(t, r.pool, key, "close-waits"); len(notices) != 0 {
+			t.Fatalf("after %s %s sent the close-waits notices %+v, want none", after, key, notices)
+		}
+	}
+	closesOn42 := func(t *testing.T, r rig, after string) {
+		t.Helper()
+		closedDone(t, r.pool, key, after)
+		if got := storedIssue(t, r.pool, key).Merge; got.Number != merge42.Number || got.SHA != merge42.SHA {
+			t.Fatalf("after %s the merge snapshot of %s = %+v, want #42's merge %s", after, key, got, merge42.SHA)
+		}
+		notices := noticesOf(t, r.pool, key, "close-waits")
+		if len(notices) != 1 || !strings.Contains(notices[0].Reason, "#42") || strings.Contains(notices[0].Reason, "nothing merges") {
+			t.Fatalf("after %s the close-waits notices of %s = %+v, want one that names #42 and does not say that nothing merges", after, key, notices)
+		}
+		readTheChecks(t, r.pool, r.apply, key)
+		if check := checkOfEachMerge(t, r.pool, key, "the read of the checks after "+after, merge42)[0]; !check.Open() || check.Task != "a" {
+			t.Fatalf("after %s the check of #42 = %+v, want it open and recording task a", after, check)
+		}
+	}
+
+	t.Run("o ends before a's merge", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		oEnds(t, r)
+		assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskRunning, merge)
+		stillOpen(t, r.pool, key, phase.Merging, "o's end, a's merge still to come")
+		notEntered(t, r, "o's end")
+		merges42(t, r)
+		closesOn42(t, r, "the merge of #42, the issue's last")
+	})
+	t.Run("o ends after a's merge", func(t *testing.T) {
+		t.Parallel()
+		r := start(t)
+		merges42(t, r)
+		stillOpen(t, r.pool, key, phase.Retro, "the merge of #42, o still to end")
+		notEntered(t, r, "the merge of #42")
+		oEnds(t, r)
+		closesOn42(t, r, "o's end, the issue's last")
+	})
 }

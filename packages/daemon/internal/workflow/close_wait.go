@@ -515,16 +515,28 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	return e.waitEntered(ctx, tx, issue, view, pr)
 }
 
-// enterUnmerged is the move of s's task, the task that merges, with no pull request into verifying
-// on trigger in place of its merge (Row.closesUnmerged), its task done at place, where it stands.
-// Nothing merged, so the open change of the issue, where one is, ends at this move as a merge ends
+// enterUnmerged is the move of s's task, the issue's last merge (plan.MergeStep), with no pull
+// request into verifying on trigger in place of its merge (Row.closesUnmerged), its task done at
+// place, where it stands. Another task may have merged by itself before it: the newest merge of
+// the run (newestMergeOfRun) is then the issue's merge, whose checks the close reads
+// (keepMergeOfRun), and the wait is entered against it (waitEntered). Where none is, nothing
+// merged. Either way the open change of the issue, where one is, ends at this move as a merge ends
 // it (changeMerged), and no merger's completion is owed. The retro of the run goes to its agent
 // beside the wait on the line of the retro beside the merge, as a merge's move into merging gives
 // it (giveRetroBesideMerge). The rest is an entry into verifying: the stored wait, the row that
 // writes close-wait.md, the first read of the checks, and the close-waits notice.
 func (e *Engine) enterUnmerged(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, place record.TaskPlace, handoff record.PhaseRow) error {
 	now := e.now()
-	issue, ended, err := e.changeMerged(ctx, tx, s.issue, nil, now)
+	merge, err := e.newestMergeOfRun(ctx, tx, s.issue, nil)
+	if err != nil {
+		return err
+	}
+	if merge != nil {
+		if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
+			return err
+		}
+	}
+	issue, ended, err := e.changeMerged(ctx, tx, s.issue, merge, now)
 	if err != nil {
 		return err
 	}
@@ -540,6 +552,9 @@ func (e *Engine) enterUnmerged(ctx context.Context, tx pgx.Tx, s TaskScope, trig
 		if err := e.giveRetroBesideMerge(ctx, tx, s, nil, false); err != nil {
 			return err
 		}
+	}
+	if merge != nil {
+		return e.waitEntered(ctx, tx, issue, view, nil)
 	}
 	if err := e.publishWait(ctx, tx, issue); err != nil {
 		return err
@@ -632,8 +647,8 @@ func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait)
 	return reason + waitsBeneath(wait)
 }
 
-// unmergedWaitsReason is the close-waits notice of the move of task, the task of issue that
-// merges, with no pull request into verifying (enterUnmerged).
+// unmergedWaitsReason is the close-waits notice of the move of task, the last merge of issue, with
+// no pull request into verifying where nothing of its run merged (enterUnmerged).
 func unmergedWaitsReason(issue record.Issue, task string, wait record.CloseWait) string {
 	return fmt.Sprintf("Task %s of %s passed its last step with no pull request, so nothing merges. %s now waits in verifying for the checks of its goal, with the status testing.",
 		task, issue.Key, issue.Key) + waitsBeneath(wait)
