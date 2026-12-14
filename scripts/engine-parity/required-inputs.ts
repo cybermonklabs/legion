@@ -227,4 +227,7 @@ export const REQUIRED_TEXTS = [
   { name: "crlf-in-inline-html-in-alt-text", md: "![a <b\r\nc> d](u)" },
   { name: "crlf-in-a-paragraph", md: "a\r\nb" },
   { name: "lone-cr-in-a-paragraph", md: "a\rb" },
+  // A lone CR main's code reader and measure do not take for a line ending: main reads this fence
+  // as inline code, the head as a code block.
+  { name: "lone-cr-in-a-fenced-code-block", md: "```\ra\rb\r```\r" },
 ];

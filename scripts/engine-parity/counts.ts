@@ -14,7 +14,14 @@ import {
 } from "./autolink-ends.ts";
 import { BLOCK_CUT_CLASS, type BlockCuts, TRAILING_CODE_LINES_CLASS } from "./block-cuts.ts";
 import { CLOSING_TAG_ITEM_CLASS, type ClosingTagItem } from "./closing-tag-item.ts";
-import { CRLF_CLASS, CRLF_POSITIONS, type CrlfPosition } from "./crlf-positions.ts";
+import {
+  CRLF_CLASS,
+  CRLF_POSITIONS,
+  type CrlfPosition,
+  LONE_CR_FACTS,
+  LONE_CR_LABEL,
+  type LoneCrFact,
+} from "./crlf-positions.ts";
 import {
   DATA_DISPATCH_CLASS,
   DATA_PROOF_CLASS,
@@ -82,6 +89,9 @@ export interface RecordResult {
   /** The positions where pmdoc's read at the base, and where the base engine's tree, keeps a CR
    *  the candidate reads as its LF form (crlf-positions.ts, crlfPresence). */
   crlf?: { pmdoc: CrlfPosition[]; engine: CrlfPosition[] };
+  /** A text with a lone CR whose LF form both sides answered: the facts of it in the lone-CR
+   *  class (crlf-positions.ts, loneCrFact). */
+  loneCr?: LoneCrFact[];
   /** Each class main refuses by its own words: [class, field, main's answer, the head's]. */
   mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
   /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
@@ -167,6 +177,7 @@ export class Counts {
   htmlSlashOutcomes: Record<string, number> = {};
   crlf: Record<string, Presence> = {};
   crlfOutcomes: Record<string, number> = {};
+  loneCr: Record<string, { texts: number; inClass: number }> = {};
   mainRefusalTexts: Record<string, number> = {};
   mainRefusalFields: Record<string, number> = {};
   rendering: Record<
@@ -226,9 +237,13 @@ export class Counts {
         this.htmlSlashOutcomes[outcome] = (this.htmlSlashOutcomes[outcome] ?? 0) + 1;
       }
     }
-    // Every class of texts gets a row in each position, so a position that holds none prints 0.
+    // Every class of texts gets a row in each position and each lone-CR fact, so one that holds
+    // none prints 0.
     if (result.text && !result.operation) {
       for (const position of CRLF_POSITIONS) this.crlf[`${group}\t${position}`] ??= presence();
+      for (const fact of LONE_CR_FACTS) {
+        this.loneCr[`${group}\t${fact}`] ??= { texts: 0, inClass: 0 };
+      }
     }
     for (const position of CRLF_POSITIONS) {
       const inPmdoc = result.crlf?.pmdoc.includes(position) ?? false;
@@ -241,6 +256,12 @@ export class Counts {
         const outcome = `${key}\t${field}\t${kind}`;
         this.crlfOutcomes[outcome] = (this.crlfOutcomes[outcome] ?? 0) + 1;
       }
+    }
+    for (const fact of result.loneCr ? LONE_CR_FACTS : []) {
+      const key = `${group}\t${fact}`;
+      this.loneCr[key] ??= { texts: 0, inClass: 0 };
+      this.loneCr[key].texts++;
+      if (result.loneCr?.includes(fact)) this.loneCr[key].inClass++;
     }
     if (result.blockCuts) {
       this.blockCuts[group] ??= {
@@ -570,6 +591,12 @@ export class Counts {
       );
       for (const [key, texts] of byKey(this.crlfOutcomes)) lines.push(`${key}\t${texts}`);
     }
+    lines.push(
+      "",
+      `${CRLF_CLASS}: ${LONE_CR_LABEL}, texts by fact`,
+      "input class\tfact\ttexts with a lone CR\tin the class"
+    );
+    for (const [key, row] of byKey(this.loneCr)) lines.push(`${key}\t${row.texts}\t${row.inClass}`);
     if (!this.browser) return lines;
     const presenceRow = (group: string, counts: Presence) =>
       `${group}\t${counts.texts}\t${counts.pmdocOnly}\t${counts.engineOnly}\t${counts.both}`;

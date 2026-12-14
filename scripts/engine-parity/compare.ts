@@ -49,6 +49,10 @@ import {
   crlfClass,
   crlfPlaces,
   crlfPresence,
+  holdsLoneCR,
+  LONE_CR_CLASS,
+  LONE_CR_FACTS,
+  loneCrFact,
 } from "./crlf-positions.ts";
 import { tagClasses } from "./data-proof.ts";
 import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts";
@@ -162,9 +166,9 @@ interface ControlledDocsRecord {
   rebuild_markdown?: Fact;
   approval_carry?: Fact;
 }
-/** Facts a class finds its texts by (html-slash.ts, LITERAL_DISPLAY), not a caller's answer:
- *  never compared. */
-const CLASS_FACTS = new Set(["html_ranges", "display_blocks_alone"]);
+/** Facts a class finds its texts by (html-slash.ts, LITERAL_DISPLAY, LONE_CR_CLASS), not a
+ *  caller's answer: never compared. */
+const CLASS_FACTS = new Set(["html_ranges", "display_blocks_alone", "lone_cr_lf_form"]);
 interface Input {
   id: string;
   source: string;
@@ -1080,6 +1084,17 @@ function compareRecord(
           outcome = { kind: "c", class: REFERENCE_FENCE };
         }
       }
+      if (
+        "kind" in outcome &&
+        loneCrFact(
+          input.md,
+          name,
+          reference.facts?.lone_cr_lf_form?.value,
+          candidate.facts?.lone_cr_lf_form?.value
+        )
+      ) {
+        outcome = { kind: "c", class: LONE_CR_CLASS };
+      }
       outcomes.push([field, outcome]);
     }
   }
@@ -1406,6 +1421,21 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
       }
     }
     const outcomes = compareRecord(input, reference, candidate);
+    // The lone-CR census: a text with a lone CR whose LF form both sides answered, and the facts
+    // of it in the class.
+    if (
+      input.md !== undefined &&
+      holdsLoneCR(input.md) &&
+      reference.facts?.lone_cr_lf_form?.value &&
+      candidate.facts?.lone_cr_lf_form?.value
+    ) {
+      result.loneCr = LONE_CR_FACTS.filter((name) =>
+        outcomes.some(
+          ([field, outcome]) =>
+            field === `fact:${name}` && "class" in outcome && outcome.class === LONE_CR_CLASS
+        )
+      );
+    }
     if (input.md !== undefined && specReference) {
       outcomes.push([
         "fact:spec_extract",

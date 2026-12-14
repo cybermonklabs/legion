@@ -4,7 +4,8 @@
 // main's Go reader keeps the CR of a CR LF in a code span, a code block (with a stray CR after its
 // last line), inline HTML and a link's or picture's title, and so in a picture's alt text that
 // holds such a code span or HTML; main's browser engine also keeps a CR in a paragraph's words.
-// Each class is recognized on two trees alone.
+// Each class is recognized on two trees alone. A seventh class is a source fact's: a lone CR that
+// main's code reader and an upload's measure do not take for a line ending, where the head does.
 import { stableJSON } from "./canonical.ts";
 import type { JSONMark, JSONNode } from "./engine.ts";
 
@@ -256,4 +257,37 @@ export function crlfPresence(base: JSONNode, candidate: JSONNode): CrlfPosition[
     if (others.some((other) => readsAsLineFeeds(value, other, position))) found.add(position);
   }
   return CRLF_POSITIONS.filter((position) => found.has(position));
+}
+
+/** The facts of the lone-CR class: main's code reader (`text.CodeRanges`, `fact:code_ranges`) and
+ *  an upload's measure (`MeasureDocument`, `fact:measure`). */
+export const LONE_CR_FACTS = ["code_ranges", "measure"] as const;
+export type LoneCrFact = (typeof LONE_CR_FACTS)[number];
+
+export const LONE_CR_CLASS =
+  "line ending: a lone CR main's code reader and measure do not take for a line ending, the LF form answered alike";
+/** The printed name of LONE_CR_CLASS in a counts-only report (closed.ts). */
+export const LONE_CR_LABEL =
+  "lone CR that main's code reader and measure do not take for a line ending";
+
+/** Whether `markdown` holds a carriage return no line feed follows. */
+export function holdsLoneCR(markdown: string): boolean {
+  return /\r(?!\n)/.test(markdown);
+}
+
+/** Whether the fact `name`, whose two answers for `markdown` differ, is in the lone-CR class: the
+ *  text holds a lone CR, and the fact of its LF form (each side's class fact `lone_cr_lf_form`,
+ *  api/lone_cr_lf_form_test.go) answers the same at both, so the lone CR alone makes the
+ *  difference. */
+export function loneCrFact(
+  markdown: string | undefined,
+  name: string,
+  reference: unknown,
+  candidate: unknown
+): boolean {
+  if (markdown === undefined || !holdsLoneCR(markdown)) return false;
+  if (!(LONE_CR_FACTS as readonly string[]).includes(name)) return false;
+  const left = (reference as Record<string, unknown> | null | undefined)?.[name];
+  const right = (candidate as Record<string, unknown> | null | undefined)?.[name];
+  return left !== undefined && right !== undefined && stableJSON(left) === stableJSON(right);
 }
