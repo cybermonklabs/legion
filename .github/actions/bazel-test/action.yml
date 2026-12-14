@@ -22,7 +22,9 @@ description: >-
   file named. Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
-  (--nozip_undeclared_test_outputs). test-results.jsonl records each BEP test result as executed,
+  (--nozip_undeclared_test_outputs). The BEP file names each test.log by its file:// path on the
+  runner (--nobuild_event_json_file_path_conversion), which the copy and the Go events read.
+  test-results.jsonl records each BEP test result as executed,
   local reuse or remote reuse. Only executed Go results are converted with `go tool test2json`
   into `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, whether or not CPU sampling is enabled,
   and the leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each one's file by
@@ -132,6 +134,9 @@ runs:
         DOWNLOAD: ${{ steps.download.outcome }}
       run: |
         set -euo pipefail
+        # No OIDC request variable in this step's Bazel commands, its queries among them: Bazel
+        # writes its client's whole environment into the build events the job uploads.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         if [ ! -f "$WORKFLOW_FILE" ] || [ ! -s "$WORKFLOW_FILE" ]; then
           echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
           exit 1
@@ -228,8 +233,10 @@ runs:
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
+        # The steps below read each test.log the BEP file names from the runner's disk. With the
+        # remote cache, Bazel's default names it by a bytestream:// URI, not a file:// path.
         bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
-          --build_event_json_file="$out/bep.json" \
+          --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
           --target_pattern_file="$out/targets.txt"
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the

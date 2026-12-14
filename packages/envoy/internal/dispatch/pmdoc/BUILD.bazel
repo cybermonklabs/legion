@@ -222,6 +222,7 @@ go_test(
         "scattered_replace_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
+        "span_escape_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -398,8 +399,8 @@ filegroup(
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
-# tests/directive-like-text.test.ts, and the paragraph line verdicts table for
-# tests/paragraph-line-verdicts.test.ts.
+# tests/directive-like-text.test.ts, the paragraph line verdicts table for
+# tests/paragraph-line-verdicts.test.ts, and the span escape table for tests/span-escape.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -408,20 +409,25 @@ filegroup(
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
+        "testdata/span-escape.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
 # The files the Bun tests of //packages/dispatch read by relative path or import, named in their
 # data: the block schema the web app imports, the fixture table, and the display corpus
-# e2e/stored-text-reading.e2e.ts reads when the harness lane's Playwright listing loads it.
+# e2e/stored-text-reading.e2e.ts and the span escape table e2e/span-escape.e2e.ts read when the
+# harness lane's Playwright listing loads them.
 # keep
 filegroup(
     name = "reads_dispatch",
     srcs = glob([
         "schema/**",
         "testdata/corpus-display/**",
-    ]) + ["testdata/fixtures.json"],
+    ]) + [
+        "testdata/fixtures.json",
+        "testdata/span-escape.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

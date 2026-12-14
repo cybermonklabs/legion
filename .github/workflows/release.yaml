@@ -125,7 +125,7 @@ env:
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
-    packages/envoy/internal/dispatch/text/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
+    packages/envoy/internal/dispatch/text/ packages/envoy/internal/dispatch/text/nuljson/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
     packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
     packages/envoy/internal/nettimeout/ packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
     packages/envoy/internal/redirects/ packages/envoy/internal/serverwait/ packages/envoy/internal/tlsalert/
@@ -743,7 +743,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Only the npm publishes use node.
       - if: (needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true') || (needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true') || (needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1247,7 +1246,8 @@ jobs:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
       # why: .github/ci-notes/release.md#why-the-attest-call-is-handed-the-image-repository
       image: ${{ needs.worker_image.outputs.image }}
-      skip_attest: ${{ github.ref == 'refs/heads/main' && needs.publish.outputs.pair_ok != 'true' }}
+      # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
+      skip_attest: ${{ (github.ref == 'refs/heads/main' && needs.publish.outputs.pair_ok != 'true') || needs.worker_image.outputs.kept == 'true' }}
 
   # why: .github/ci-notes/release.md#what-names-the-worker-image-on-the-legion-release
   worker_image_release:
@@ -1255,7 +1255,7 @@ jobs:
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
-      needs.worker_image_attest.result == 'success' &&
+      (needs.worker_image_attest.result == 'success' || (needs.worker_image_attest.result == 'skipped' && needs.worker_image.outputs.kept == 'true')) &&
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
       needs.publish.outputs.tag != ''
     runs-on: ubuntu-24.04
@@ -1301,7 +1301,7 @@ jobs:
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed"
+            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
             exit 1
           fi
           echo "$IMAGE:$VERSION names $DIGEST"

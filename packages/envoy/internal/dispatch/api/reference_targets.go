@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -215,7 +216,7 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
 // id is written short, by the rules that GET /api/v1/references and GET /api/v2/references read
 // one ?to= by (wholeReference). The owner that the prefix is resolved within is read from the
-// reference (refs.PrefixScope), and only an id that text.IsIDPrefix accepts is resolved. The one
+// reference (refs.PrefixScope), and only an id that mentions.IsIDPrefix accepts is resolved. The one
 // item that carries the prefix gives the reference its whole id, and a prefix that nothing
 // carries leaves the reference as written. A prefix that two items or more carry leaves the
 // reference as written too, and ambiguous is true at that reference's index, so that the caller
@@ -232,8 +233,8 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	var asked []refs.ShortID
 	for index, ref := range references {
 		block := ref.Kind == "block" && ref.Item == ""
-		kind, scope, written, ok := refs.PrefixScope(text.Prefix{Ref: ref, Block: block})
-		if ok && text.IsIDPrefix(written) {
+		kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
+		if ok && mentions.IsIDPrefix(written) {
 			short[index] = refs.ShortID{Kind: kind, Scope: scope, Prefix: written}
 			asked = append(asked, short[index])
 		}

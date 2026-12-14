@@ -2,19 +2,19 @@
 # Builds the worker image of an e2e.yaml run's head before a kind proof reads it, or waits on a
 # build of that head already started: reads worker-image.yaml's dispatched runs of SHA, every
 # page, and waits on one completed with success, else on the oldest queued or in progress; when
-# there is none, dispatches .github/workflows/worker-image.yaml on REF, which builds REF's head,
-# probes it and pushes its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> tag. It prints which
-# run it took, the reused or the dispatched one, with its id and URL, reads that run once to hold it
-# to SHA, then reads the run's jobs until its build job completes, and exits 0 when that job
-# succeeded, printing the job's URL and the run's: that job builds the image, probes it and pushes
-# its tag, and the proof does not wait for the run's attest job, which gives it nothing it reads.
+# there is none, dispatches .github/workflows/worker-image.yaml on REF. Its build job builds,
+# probes and pushes REF's head, or keeps the image its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex>
+# tag already names. It prints which run it took, the reused or the dispatched one, with its id
+# and URL, reads that run once to hold it to SHA, then reads the run's jobs until its build job
+# completes, and exits 0 when that job succeeded, printing the job's URL and the run's.
+# The proof does not wait for the run's attest job, which gives it nothing it reads.
 # A commit's builds share one group, so a build job that has not started can wait there behind
 # another run's build of SHA past the step's limit, and that run completes only after its attest
 # job. So once the run's jobs list a build job that has not started, it reads the list again, and
 # a run there completed with success ends the wait with exit 0, naming that run; else the list
 # names the holder, the oldest run there queued or in progress that it has not waited on, and
-# later rounds read the holder's jobs instead of the list, since a build job of any run of SHA
-# that succeeded built the image. The holder's build need not hold the group: a build job queued
+# later rounds read the holder's jobs instead of the list, since a successful build job of SHA
+# built or kept its image. The holder's build need not hold the group: a build job queued
 # for a runner holds its commit's group, so while this job's own build waits for a runner, the
 # holder's can wait behind it. The holder's build job's success ends the wait with exit 0,
 # whatever the holder's own status, naming the holder and that job, and its end without success,
@@ -107,8 +107,8 @@ followed=()
 # The holder: the oldest run of SHA the list names queued or in progress that the script has not
 # waited on, taken while the build job of run run_id has not started, as "<id> <html_url>", or
 # nothing while the script knows none. Its build need not hold the commit's group, which run
-# run_id's own build holds while it waits for a runner; a build job of any run of SHA that
-# succeeded built the image.
+# run_id's own build holds while it waits for a runner; a successful build job of SHA built or
+# kept its image.
 holder=''
 
 # read_run <var> <reads> <what> <command>...: sets <var> to what gh_read <command>... printed and
@@ -192,19 +192,19 @@ take_run() {
 }
 
 # take_success <how run run_id stands>: prints that run success_run, a dispatched run of SHA this
-# script has not waited on, completed with success, so its build job built the image of SHA, and
-# exits 0.
+# script has not waited on, completed with success, so its build job built or kept SHA's image,
+# and exits 0.
 take_success() {
   local id html_url
   read -r id html_url <<<"$success_run"
-  echo "worker-image.yaml run $id is a successful build of $SHA in another run: it completed with success, so its build job built, probed and pushed the image of $SHA, and this job waits no more on run $run_id, $1: $html_url"
+  echo "worker-image.yaml run $id is a successful build of $SHA in another run: it completed with success, so its build job built, probed and pushed the image of $SHA, or kept the image its tag already names, and this job waits no more on run $run_id, $1: $html_url"
   exit 0
 }
 
-# read_holder: reads the jobs of run holder once, through gh_read. A build job of that run that
-# completed with success built the image of SHA, whatever the run's own status, so it then prints
-# that run and job and exits 0; one that completed otherwise, or jobs that list none, forget the
-# holder, so the next round reads the list again; one not completed is added to waiting.
+# read_holder: reads the jobs of run holder once, through gh_read. A successful build job of
+# that run built or kept SHA's image, whatever the run's own status, so it then prints that run
+# and job and exits 0; one that completed otherwise, or jobs that list none, forget the holder,
+# so the next round reads the list again; one not completed is added to waiting.
 read_holder() {
   local id html_url build status conclusion job_id job_url
   read -r id html_url <<<"$holder"
@@ -220,7 +220,7 @@ read_holder() {
   fi
   read -r status conclusion job_id job_url <<<"$build"
   if [ "$status $conclusion" = "completed success" ]; then
-    echo "worker-image.yaml run $id's build job $job_id built, probed and pushed the image of $SHA: $job_url"
+    echo "worker-image.yaml run $id's build job $job_id built, probed and pushed the image of $SHA, or kept the image its tag already names: $job_url"
     echo "run $id is a run of $SHA whose build job succeeded, so this job waits no more on run $run_id, whose build job has not started, nor on run $id's attest job, which gives the proof nothing it reads; the run: $html_url"
     exit 0
   fi
@@ -257,8 +257,8 @@ fi
 followed=("$run_id")
 take_run
 
-# The build job builds the image, probes it and pushes its tag; the attest job gives the proof
-# nothing it reads, so the wait ends at the build job's result.
+# The build job builds, probes and pushes the image or keeps the image its tag already names;
+# the attest job gives the proof nothing it reads, so the wait ends at the build job's result.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 while :; do
   if ! read_run build "$new_run_reads" "the jobs of worker-image.yaml run $run_id ($url), which this job dispatched" \
@@ -308,7 +308,7 @@ while :; do
         echo "::error::The build job of worker-image.yaml run $run_id of $SHA completed with conclusion $conclusion, not success: $job_url. The kind proof does not start."
         exit 1
       fi
-      echo "worker-image.yaml run $run_id's build job built, probed and pushed the image of $SHA: $job_url"
+      echo "worker-image.yaml run $run_id's build job built, probed and pushed the image of $SHA, or kept the image its tag already names: $job_url"
       echo "the kind proof does not wait for the run's attest job, which gives it nothing it reads; the run: $url"
       exit 0
     fi
@@ -345,7 +345,7 @@ while :; do
       holder=$live_run
       if [ -n "$holder" ]; then
         read -r holder_id holder_url <<<"$holder"
-        echo "worker-image.yaml run $holder_id is the oldest dispatched build of $SHA listed that is queued or in progress and that this job has not waited on, while run $run_id's build job has not started; a build job of any run of $SHA that succeeded built its image, so this job reads that run's jobs from the next round on: $holder_url"
+        echo "worker-image.yaml run $holder_id is the oldest dispatched build of $SHA listed that is queued or in progress and that this job has not waited on, while run $run_id's build job has not started; a build job of any run of $SHA that succeeded built or kept its image, so this job reads that run's jobs from the next round on: $holder_url"
       fi
     fi
   fi

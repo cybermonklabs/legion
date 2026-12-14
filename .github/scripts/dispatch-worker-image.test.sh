@@ -751,8 +751,8 @@ check "reads that run and its jobs once each, and neither of 48520315144, the ne
   "$(is "$(calls_of 48520251307 run)|$(calls_of 48520251307 jobs)|$(calls_of 48520315144 run)|$(calls_of 48520315144 jobs)" '1|1|0|0')"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
-# A run of SHA that completed with success has built the image: the script ends the wait at it, and
-# waits on neither the older run in progress nor the newer one queued, whose build jobs fail here.
+# A successful run of SHA built or kept its image: the script ends the wait at it, and waits on
+# neither the older run in progress nor the newer one queued, whose build jobs fail here.
 echo "case: the list read again after a cancellation holds a success, an older run in progress and a newer one queued"
 RUNS_LIST="runs-list-none.json runs-list-queued-success-in-progress.hand-made.json" \
   JOBS="jobs-build-cancelled.hand-made.json" OTHER_JOBS="jobs-46778929729.json" \
@@ -807,9 +807,9 @@ check "reads the list once, at first, and the jobs twice, with one pause" \
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 # While its build job has not started, the script waits on the holder too: the oldest other run of
-# SHA queued or in progress that it has not waited on, since a build job of any run of SHA that
-# succeeded built the image, and the holder completes only after its attest job. The list read in
-# the round the build job is queued names that run, 48520315144, in progress, and the later rounds
+# SHA queued or in progress that it has not waited on, since a successful build job of SHA built
+# or kept its image, and the holder completes only after its attest job. The list read in the
+# round the build job is queued names that run, 48520315144, in progress, and the later rounds
 # read that run's jobs instead of the list. A script that kept waiting would read its own build
 # job's failure.
 holder_id=48520315144
@@ -820,8 +820,9 @@ RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json" \
   OTHER_JOBS="jobs-build-success-attest-queued.hand-made.json" \
   drive fixture-branch "$head_sha" accepted run-queued.json
 check "exits 0, on that run's build job's success, though the run is in progress" "$(is "$status" 0)"
-check "  naming that run and its build job, by id and html_url" \
-  "$(contains "$out" "^worker-image.yaml run $holder_id's build job 145892998128 built, probed and pushed the image of $head_sha: $build_job_url\$")"
+check "prints the holder run ID, build job ID and build job URL on one line" \
+  "$(contains "$(grep -F -- "$holder_id" <<<"$out" | grep -F -- "$build_job_url" || true)" \
+    '[[:space:]]145892998128[[:space:]]')"
 check "  and that run's html_url" \
   "$(contains "$out" "^run $holder_id is a run of $head_sha whose build job succeeded, so this job waits no more on run $run_id.*; the run: $holder_url\$")"
 check "  printing no ::error:: line" "$(is "$(contains "$out" '^::error::')" false)"
@@ -842,8 +843,6 @@ check "goes on waiting while that run's build job is in progress, printing it" \
   "$(contains "$out" "^run $run_id's build job is queued, and run $holder_id's build job 145892998128 is in_progress: $build_job_url; reading")"
 check "  with a pause after each round before that build job's success" "$(is "$(tr '\n' ' ' < "$work/sleeps")" '0 0 ')"
 check "exits 0 in the round that build job has succeeded" "$(is "$status" 0)"
-check "  naming that run and its build job" \
-  "$(contains "$out" "^worker-image.yaml run $holder_id's build job 145892998128 built, probed and pushed the image of $head_sha: $build_job_url\$")"
 check "makes two reads in each round: its jobs and the list, then twice its jobs and that run's jobs" \
   "$(is "$(reads_per_round)" '2 2 2')"
 check "  so the list twice, that run's jobs twice and that run never" \

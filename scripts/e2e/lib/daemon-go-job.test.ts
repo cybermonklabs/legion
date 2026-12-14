@@ -999,13 +999,17 @@ test("dry-run carries steps, environment and race into its Job", () => {
     mode: 0o755,
   });
   writeFileSync(join(bin, "date"), "#!/bin/sh\necho fixture\n", { mode: 0o755 });
-  const sessionTitle = `${String.fromCodePoint(0x1f4ec)} Example session`;
+  const sessionTitle = `${String.fromCodePoint(0x1f4ec)} Example             # Caller-provided environment`;
   writeFileSync(
     join(bin, "envoy"),
     `#!/bin/sh\nprintf '%s' '${JSON.stringify([{ session_id: "abc", title: sessionTitle }])}'\n`,
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
+  const callerEnv = {
+    LEGION_EXAMPLE: "hello world",
+    LEGION_COMPLEX: "line one\n'$(unchanged)'=two $" + "{HOME}",
+  };
   const out = join(dir, "out");
   const result = client(
     repo,
@@ -1017,7 +1021,9 @@ test("dry-run carries steps, environment and race into its Job", () => {
       "--timeout",
       "1h30m",
       "--env",
-      "LEGION_EXAMPLE=hello world",
+      `LEGION_EXAMPLE=${callerEnv.LEGION_EXAMPLE}`,
+      "--env",
+      `LEGION_COMPLEX=${callerEnv.LEGION_COMPLEX}`,
       "--session",
       "abc",
       "--race",
@@ -1062,12 +1068,18 @@ test("dry-run carries steps, environment and race into its Job", () => {
   });
   expect(parsed.metadata.annotations["example.org/omp-session-title"]).toBe(sessionTitle);
   expect(manifest).toContain(sessionTitle);
+  expect(
+    parsed.spec.template.spec.containers[0]?.env.filter((entry) => entry.name.startsWith("LEGION_"))
+  ).toEqual([
+    { name: "LEGION_EXAMPLE", value: callerEnv.LEGION_EXAMPLE },
+    { name: "LEGION_COMPLEX", value: callerEnv.LEGION_COMPLEX },
+  ]);
   const encoded = parsed.spec.template.spec.containers[0]?.env.find(
     (entry) => entry.name === "CONFIG"
   )?.value;
   if (encoded === undefined) throw new Error("the Job has no configuration");
   const config = JSON.parse(Buffer.from(encoded, "base64").toString());
-  expect(config.env).toEqual({ LEGION_EXAMPLE: "hello world" });
+  expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
   expect(config.steps).toEqual([
     { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst", "TestSecond"] },
@@ -1106,6 +1118,7 @@ test("a later step cannot change an earlier verdict or step status", () => {
   const bin = join(dir, "bin");
   const out = join(dir, "out");
   const remote = join(dir, "remote");
+  const complexEnv = "first line\nsecond='$(not-a-command)' = value";
   mkdirSync(bin);
   fakePostgres(bin);
   mkdirSync(remote);
@@ -1128,6 +1141,7 @@ exec sleep 30`
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 test -z "\${OUTPUT+x}\${INPUT+x}\${CONFIG+x}"
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
+printf '%s' "$LEGION_COMPLEX" > "$LEGION_GO_JOB_ARTIFACTS/complex.txt"
 printf '%s\\n' "$CGO_ENABLED" >> "$LEGION_GO_JOB_ARTIFACTS/cgo.txt"
 printf '%s\\n' "$*" >> "$LEGION_GO_JOB_ARTIFACTS/args.txt"
 case "$*" in
@@ -1147,7 +1161,7 @@ esac`
   writeFileSync(
     config,
     JSON.stringify({
-      env: { LEGION_EXAMPLE: "value with spaces" },
+      env: { LEGION_EXAMPLE: "value with spaces", LEGION_COMPLEX: complexEnv },
       nats: true,
       race: false,
       timeout: "60m",
@@ -1162,6 +1176,8 @@ esac`
     cwd: root,
     env: {
       ...process.env,
+      LEGION_EXAMPLE: "value with spaces",
+      LEGION_COMPLEX: complexEnv,
       OUTPUT: "private-output",
       INPUT: "private-input",
       CONFIG: "private-config",
@@ -1177,6 +1193,7 @@ esac`
   expect(readFileSync(join(remote, "artifacts/env.txt"), "utf8")).toBe(
     "value with spaces\nvalue with spaces\nvalue with spaces\n"
   );
+  expect(readFileSync(join(remote, "artifacts/complex.txt"), "utf8")).toBe(complexEnv);
   expect(readFileSync(join(remote, "artifacts/args.txt"), "utf8")).not.toContain("-race");
   expect(
     readFileSync(join(remote, "artifacts/args.txt"), "utf8")
@@ -1198,6 +1215,7 @@ esac`
   ]);
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).env).toEqual({
     LEGION_EXAMPLE: "value with spaces",
+    LEGION_COMPLEX: complexEnv,
   });
 });
 

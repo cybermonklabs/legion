@@ -83,6 +83,7 @@ go_test(
         "imported_ask_drives_test.go",
         "imported_drives_test.go",
         "issue_resolved_test.go",
+        "misnamed_absent_test.go",
         "object_pass_owed_test.go",
         "orphans_test.go",
         "priority_members_deploy_stops_test.go",

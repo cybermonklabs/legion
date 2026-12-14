@@ -976,7 +976,7 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * against the server origin `https://dispatch.test`, or the row's `origin` where it names one.
  * Three readers are tested against it - the dashboard's one reader and resolver for text (what
  * its composer's reference pills, its rendered markdown, its unfurl cards and its document
- * editors share), those renderers (what they link), and the Go reader `text.Mentions`,
+ * editors share), those renderers (what they link), and the Go reader `mentions.Mentions`,
  * which writes the reference graph, through its JSON copy in
  * `packages/envoy/internal/dispatch/text/testdata` - so neither where a reference ends nor what
  * it names can change on one side only.

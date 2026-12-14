@@ -8,6 +8,7 @@
 // the base's file is or names. A base file whose version the head has no file for is refused.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
+//	CI_COMPARISON_KIND=none ./edited-migrations
 //
 // The base is the commit the change is merged onto: its merge base with main, or, in CI, the first
 // parent of the commit the run checked out, or the bypass run's migration-base. The command reads
@@ -15,6 +16,12 @@
 // exits 0 when both stores compared at least one file and refused none, 1 when a file was refused
 // or a store compared nothing, and 2 when the check could not be taken. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
+//
+// With the no-base fact CI_COMPARISON_KIND=none
+// (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) no migration can be compared
+// and none is invented: it loads this tree's set of each store, as a comparison does, prints that
+// the store has no base to compare with and exits 0, or 2 where a set does not load. Each refusal
+// of the fact exits 2, and so does a blank --base without the fact, as ever.
 package main
 
 import (
@@ -50,16 +57,40 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>")
+	comparison, comparisonSet := os.LookupEnv("CI_COMPARISON_KIND")
+	baseGiven := false
+	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
+	switch {
+	case comparisonSet && comparison != "none":
+		fmt.Fprintf(stderr, "edited-migrations: CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n", comparison)
+		return 2
+	case comparisonSet && baseGiven:
+		fmt.Fprintf(stderr, "edited-migrations: --base %q names a base, and CI_COMPARISON_KIND=none says this run has none\n", *base)
+		return 2
+	case flags.NArg() != 0 || (!comparisonSet && strings.TrimSpace(*base) == ""):
+		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations")
 		return 2
 	}
+	// The switch refused every value of a set CI_COMPARISON_KIND but none.
+	noBase := comparisonSet
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
 		fmt.Fprintf(stderr, "edited-migrations: find the repository: %v\n", err)
 		return 2
 	}
 	repository := strings.TrimSpace(string(root))
+	if noBase {
+		for _, store := range stores {
+			head, err := loadHead(repository, store.dir)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
+				return 2
+			}
+			fmt.Fprintf(stdout, "edited-migrations: %s: NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's %d migrations is compared\n", store.name, len(head))
+		}
+		fmt.Fprintln(stdout, "edited-migrations: no base: nothing compared")
+		return 0
+	}
 	failed := false
 	for _, store := range stores {
 		check, err := checkStore(repository, *base, store.name, store.dir, store.former)
@@ -110,11 +141,21 @@ func checkStore(repository, base, store, dir, former string) (*pgmigrate.EditChe
 	if err != nil {
 		return nil, fmt.Errorf("load the base's %s: %w", dir, err)
 	}
+	head, err := loadHead(repository, dir)
+	if err != nil {
+		return nil, err
+	}
+	return pgmigrate.CheckEdits(store, baseSet, head), nil
+}
+
+// loadHead loads this tree's set of dir, as the repository's working tree holds it, with
+// pgmigrate.Load.
+func loadHead(repository, dir string) ([]pgmigrate.Migration, error) {
 	head, err := pgmigrate.Load(os.DirFS(repository), dir)
 	if err != nil {
 		return nil, fmt.Errorf("load this tree's %s: %w", dir, err)
 	}
-	return pgmigrate.CheckEdits(store, baseSet, head), nil
+	return head, nil
 }
 
 // git runs git with args and answers its standard output, or an error carrying its standard error.

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -74,7 +75,7 @@ func privateNodeReader() model.Actor { return model.Actor{Kind: "user", ID: "bob
 const privateBlockID = "private"
 
 // sharedCommentLength is how many characters of the public comment's id the private comment's id
-// starts with too: eight hex digits, a hyphen and four more, a short id text.IsIDPrefix reads.
+// starts with too: eight hex digits, a hyphen and four more, a short id mentions.IsIDPrefix reads.
 const sharedCommentLength = len("01234567-89ab")
 
 // sharedCommentPrefix is the short id the public comment's id and the private comment's start
@@ -645,7 +646,9 @@ var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|gr
 //     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read; and a
 //     column a statement projects under its own name (`p.visibility as visibility`, the project's
 //     own visibility as the projects shadow of a search at a cut selects it, asof's
-//     projectsShadow) tests nothing either.
+//     projectsShadow) tests nothing either; and a statement that is a project access read whole
+//     (access.Marker opens it: VisibleProjectsSQL, which resolves what the caller's credential may
+//     read, a search's first read) tests projects' visibility, which no node rule states.
 func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 	t.Helper()
 	if len(reads) == 0 {
@@ -668,6 +671,9 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 			}
 			rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker) -
 				strings.Count(statement.SQL, ".visibility as visibility")
+			if strings.HasPrefix(strings.TrimSpace(statement.SQL), access.Marker) {
+				rules = 0
+			}
 			if markers != rules {
 				t.Errorf("%s states %d visibility rule and the registry rendered %d of them:\n%s",
 					read.name, rules, markers, statement.SQL)

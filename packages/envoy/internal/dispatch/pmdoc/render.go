@@ -15,15 +15,23 @@ import (
 // RenderWithBlockOffsets) and the token a read answers beside it (EncodeTokenJSON). A stored
 // rendering is served in place of rendering the document again only while the version that stored
 // it was written by a build standing at this number (docs' TextWithToken), so a change to either
-// raises it and every stored rendering made before it is rendered again. The golden
-// testdata/renderer-version.json holds it beside a hash of the corpus's renderings and one of the
-// corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
+// raises it and every stored rendering made before it is rendered again. The stamp does not
+// rewrite numbered historical versions. The golden testdata/renderer-version.json holds it beside
+// a hash of the corpus's renderings and one of the corpus's document tokens, and
+// TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
 // change to what the renderer writes of a document raises it, whether or not the corpus holds such
 // a document, and a change to the parser can be one: the writer keeps a run's spelling only where
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
+// title and in an image alt, where earlier versions wrote the character, which a reader that
+// normalizes line endings (LineFeeds) reads as a line feed. It writes a literal backslash as `\\`
+// right before a carriage return in text, right before any control character in a destination and
+// right before white space in a footnote label, each written as a reference, so that the backslash
+// does not escape the reference's `&`.
 //
 // Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
@@ -39,7 +47,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 7
+const RendererVersion = 8
 
 type renderer struct {
 	b                bytes.Buffer
@@ -459,9 +467,9 @@ func (r *renderer) block(n *Node, prefix string) {
 		label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label)
 		if r.definitionOpensOnALaterLine() {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]:\n" + prefix + definitionIndent)
+			r.writeSyntax("[^" + r.footnoteLabel + "]:\n" + prefix + definitionIndent)
 		} else {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]: ")
+			r.writeSyntax("[^" + r.footnoteLabel + "]: ")
 		}
 		// The browser editor's parser reads the lines of a definition a list item holds as the
 		// item's, so in a tight item a blank line between two of its blocks would spread the item.
@@ -949,13 +957,13 @@ func escapeImageSource(src string, escapePipes bool) string {
 }
 
 // escapeDestination writes href as a destination that both readers, which decode a destination's
-// escapes and character references, read back as href: a backslash before ASCII punctuation or
-// ending href, which would escape what follows it, is escaped, an ampersand where it would open a
-// character reference (characterReferenceAt) is written as ampersand, an ASCII control character
-// (asciiControl), which ends a destination or is none to the engine's parser, is written as its
-// numeric reference, and a pipe in a table cell is escaped. An href holding a space or a
-// parenthesis is written between angle brackets, a `<` or `>` in it escaped; any other is written
-// bare, a `<` opening it escaped.
+// escapes and character references, read back as href: a backslash before ASCII punctuation,
+// before a character written as a reference or ending href, which would escape what follows it
+// (a reference by its `&`), is escaped, an ampersand where it would open a character reference
+// (characterReferenceAt) is written as ampersand, an ASCII control character (asciiControl), which
+// ends a destination or is none to the engine's parser, is written as its numeric reference, and
+// a pipe in a table cell is escaped. An href holding a space or a parenthesis is written between
+// angle brackets, a `<` or `>` in it escaped; any other is written bare, a `<` opening it escaped.
 func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
@@ -966,7 +974,7 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	for index := range len(href) {
 		char := href[index]
 		switch {
-		case char == '\\' && (index+1 == len(href) || isASCIIPunctuation(href[index+1])),
+		case char == '\\' && (index+1 == len(href) || isASCIIPunctuation(href[index+1]) || asciiControl(rune(href[index+1]))),
 			char == '|' && escapePipes,
 			char == '<' && (angle || index == 0),
 			char == '>' && angle:
@@ -995,7 +1003,8 @@ func asciiControl(char rune) bool {
 // titleSuffix writes a link or image title, quoted, so that the browser editor's parser, which
 // decodes a title's escapes and character references, reads it back: a backslash and a quote are
 // escaped, an ampersand only where it would open a character reference (characterReferenceAt),
-// and in a table a pipe as well.
+// and in a table a pipe as well. A carriage return, which a reader that normalizes line endings
+// (LineFeeds) reads as a line feed, is written as its reference `&#13;`.
 func titleSuffix(title string, escapePipes bool) string {
 	if title == "" {
 		return ""
@@ -1012,6 +1021,9 @@ func titleSuffix(title string, escapePipes bool) string {
 			if _, _, ok := characterReferenceAt(title, index); ok {
 				written.WriteByte('\\')
 			}
+		case char == '\r':
+			written.WriteString("&#13;")
+			continue
 		}
 		written.WriteByte(char)
 	}
@@ -1035,9 +1047,10 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 
 // escapeFootnoteLabel writes label so that the browser editor's parser, which decodes a label's
 // escapes and character references, reads it back: a bracket, a pipe, and a backslash before ASCII
-// punctuation or at the label's end are escaped, an ampersand only where it opens a run shaped as a
-// character reference (characterReferenceLength), and white space, which no label holds as written,
-// is a numeric character reference.
+// punctuation, before white space or at the label's end are escaped, an ampersand only where it
+// opens a run shaped as a character reference (characterReferenceLength), and white space, which
+// no label holds as written, is a numeric character reference, whose `&` a backslash right before
+// it would escape.
 // A label that reads back as written stays as it is.
 func escapeFootnoteLabel(label string) string {
 	var written strings.Builder
@@ -1046,7 +1059,7 @@ func escapeFootnoteLabel(label string) string {
 		switch {
 		case char == '[' || char == ']' || char == '|':
 			written.WriteByte('\\')
-		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1])):
+		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
 			written.WriteByte('\\')
 		case char == '&' && characterReferenceLength(label, index) > 0:
 			written.WriteByte('\\')

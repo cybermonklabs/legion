@@ -20,6 +20,7 @@
  *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
  */
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
 import {
@@ -32,10 +33,10 @@ import {
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
-/** Three listings read one config: the pull-request rows, the default selection for the stubbed
- *  rows, and the full lane's actual projects. Start them here so collection runs concurrently.
- *  The three stubbed projects are in the default selection. The full listing also holds the rows
- *  that the full lane runs instead of a second copy of the pull-request lane. */
+/** Four listings read one config: the pull-request rows, the default selection for the stubbed
+ *  rows, the full lane's actual projects, and the native ask-card command's selection.
+ *  Start them here so collection runs concurrently. The full listing must cover both selections
+ *  that the full lane replaces on a pull-request head. */
 const lane = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, [
     ...projectArguments(pullRequestLaneProjects),
@@ -54,6 +55,15 @@ const fullProjects = laneProjects(fullArm);
 const fullSelection = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
 );
+const manifest = JSON.parse(
+  readFileSync(new URL("../../package.json", import.meta.url), "utf8")
+) as { scripts: Record<string, string> };
+const askCardCommand = manifest.scripts["e2e:ask-card:run"].split(/\s+/u);
+const askCardSelection = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {}, askCardCommand.slice(4))
+);
+const rowKey = (row: Pick<ListedRow, "project" | "file" | "title">) =>
+  JSON.stringify([row.project, row.file, row.title]);
 
 test(
   "the full lane includes every row of the pull-request lane it replaces",
@@ -64,12 +74,45 @@ test(
     expect(laneValue(pullRequestArm, "lane_files")).toBe("");
     expect(laneValue(fullArm, "lane_grep")).toBe("");
     expect(laneValue(fullArm, "lane_files")).toBe("");
-    const key = (row: Pick<ListedRow, "project" | "file" | "title">) =>
-      JSON.stringify([row.project, row.file, row.title]);
     const subset = rowsOfListing(await lane);
-    const full = new Set(rowsOfListing(await fullSelection).map(key));
+    const full = new Set(rowsOfListing(await fullSelection).map(rowKey));
     expect(subset.length).toBeGreaterThan(0);
-    expect(subset.filter((row) => !full.has(key(row))).map(key)).toEqual([]);
+    expect(subset.filter((row) => !full.has(rowKey(row))).map(rowKey)).toEqual([]);
+  },
+  rowLimit("listing")
+);
+
+test(
+  "the full lane covers all four ask-card specs across Chromium and iPhone",
+  async () => {
+    expect(askCardCommand.slice(0, 4)).toEqual([
+      "playwright",
+      "test",
+      "--config",
+      "e2e/playwright.config.ts",
+    ]);
+    const files = [
+      "ask-card-rewrite.e2e.ts",
+      "ask-card-define.e2e.ts",
+      "ask-card-menu.e2e.ts",
+      "ask-card-quote.e2e.ts",
+    ];
+    const projects = ["chromium", "iphone"];
+    const askCard = rowsOfListing(await askCardSelection);
+    expect([...new Set(askCard.map((row) => row.project))].sort()).toEqual([...projects].sort());
+    expect([...new Set(askCard.map((row) => row.file))].sort()).toEqual([...files].sort());
+    const full = rowsOfListing(await fullSelection);
+    for (const project of projects) {
+      for (const file of files) {
+        const expected = askCard.filter((row) => row.project === project && row.file === file);
+        expect(
+          full
+            .filter((row) => row.project === project && row.file === file)
+            .map(rowKey)
+            .sort()
+        ).toEqual(expected.map(rowKey).sort());
+      }
+    }
   },
   rowLimit("listing")
 );
