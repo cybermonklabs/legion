@@ -318,6 +318,8 @@ func r4PreparedDeclareBroadcastFacts(cfg *r4ComparisonConfig, left, right *r4Obs
 	return nil
 }
 
+var r4PreparedLeaseRewindAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
 // r4PreparedLeaseRewound declares a rewound key's stored leased_at as the fixed instant the case
 // rewound it to, on both programs.
 func r4PreparedLeaseRewound(cfg *r4ComparisonConfig, table, rowKey string) {
@@ -325,7 +327,7 @@ func r4PreparedLeaseRewound(cfg *r4ComparisonConfig, table, rowKey string) {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	}
 	cfg.TableTimestamps[fmt.Sprintf("table:%s[%s].leased_at", table, rowKey)] = identifierTimestampBinding{
-		SourceColumn: "lease rewind", LeftExpected: r4PreparedClaimedAt, RightExpected: r4PreparedClaimedAt, Preexisting: true,
+		SourceColumn: "lease rewind", LeftExpected: r4PreparedLeaseRewindAt, RightExpected: r4PreparedLeaseRewindAt, Preexisting: true,
 	}
 }
 
@@ -415,7 +417,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				// copy the send owed has settled on this program.
 				broadcastID, _ := r4PreparedDecodeMember(answer.body, "id").(string)
 				r4PreparedAwaitBroadcastSettled(t, s, role.Name+" broadcast "+prefix, broadcastID)
-				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedClaimedAt); err != nil {
+				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedLeaseRewindAt); err != nil {
 					t.Fatal(err)
 				}
 				// The resume reads the listener for the owed recipients, so a changed title is what
@@ -467,6 +469,12 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			if ans.status != http.StatusBadRequest || ans.code() != "BROADCAST_INPUT" {
 				t.Errorf("invalid session_ids must be refused before claim: status=%d code=%s", ans.status, ans.code())
 			}
+			r4NativeAssertNoLeakOnH(t, "broadcast-title/invalid-session-id", ans.body, ans.header,
+				strings.Split(s.Process.Output.String(), "\n"),
+				[]identifierSideTokenPair{{FieldID: "session_ids[]", Left: "R4BCIDA", Right: "R4BCIDB"}}, nil)
+			if ans.header.Get("Idempotency-Key") != "" {
+				t.Error("invalid session_ids refusal echoed a key before its claim")
+			}
 			var count int
 			if err := s.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key=$1`, key).Scan(&count); err != nil {
 				t.Fatal(err)
@@ -475,6 +483,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				t.Errorf("invalid session_ids claimed %d request-key rows", count)
 			}
 		}
+		r4PreparedObserveSources(t, obs, s)
 		return obs
 	}
 
@@ -552,93 +561,121 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	r4PreparedCompare(t, "broadcast-title/"+version+"/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
-// r4PreparedBroadcastHistorical has B store two identical broadcasts whose excluded session's
-// title holds a lone CR, then answers one key on B itself and the other on H over the same
-// database, so B's own replay is the baseline H's replay of B-stored bytes is compared with.
-// historical-recovery first rewinds both keys to their recovery point.
 func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, version, name string) {
 	roles := r4PreparedRolesOf(h)
-	if roles.Base == nil {
-		t.Fatal("historical broadcast fixture requires an actual B producer (complete mode)")
-	}
-	bObs := r4PreparedNewObservation(roles.Base.Name)
-	hObs := r4PreparedNewObservation(roles.Head.Name)
-	base := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Listener: true, Label: name})
-	r4PreparedRegister(t, base, "r4p-bc-ok", nil)
-	r4PreparedRegister(t, base, "r4p-bc-no", map[string]any{"title": "R4HISTA\rR4HISTB", "capabilities": []string{"btw"}})
-	body := r4PreparedJSON(t, map[string]any{"body": "R4 historical broadcast", "delivery": "aside", "session_ids": []string{"r4p-bc-ok", "r4p-bc-no"}})
-	keys := map[*r4Observation]string{bObs: "r4p-broadcast-" + name + "-b", hObs: "r4p-broadcast-" + name + "-h"}
-	recoveries := map[*r4Observation]string{}
-	broadcastIDs := map[*r4Observation]string{}
-	for obs, key := range keys {
-		first := base.call(t, credPersonalPerson, http.MethodPost, "/api/"+version+"/broadcasts", body, http.Header{"Idempotency-Key": {key}})
-		if first.status != http.StatusCreated {
-			t.Fatalf("B broadcast status=%d code=%s", first.status, first.code())
-		}
-		var created struct {
-			Excluded []struct {
-				Title string `json:"title"`
-			} `json:"excluded"`
-		}
-		if err := json.Unmarshal(first.body, &created); err != nil || len(created.Excluded) != 1 || !r4PreparedHoldsLoneCR(created.Excluded[0].Title) {
-			t.Fatal("B historical broadcast exclusion title fixture holds no lone CR")
-		}
-		if name == "historical-recovery" {
-			if _, err := base.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedClaimedAt); err != nil {
+	baseSeed, _ := r4PreparedHistoricalSeedRoles(h)
+	for index, title := range []string{
+		"R4HISTA\rR4HISTB", "R4HIST ordinary", "R4HISTLF\ntitle", "R4HISTCRLF\r\ntitle",
+		"R4HISTMIXA\r\r\nR4HISTMIXB", `R4HISTLIT\rtitle`,
+	} {
+		t.Run(fmt.Sprintf("title-%d", index), func(t *testing.T) {
+			bObs := r4PreparedNewObservation(baseSeed.Name)
+			hObs := r4PreparedNewObservation(roles.Head.Name)
+			base := r4PreparedStartHistorical(t, h, baseSeed, r4PreparedStackOptions{Listener: true, Label: name})
+			defer base.stop(t)
+			r4PreparedRegister(t, base, "r4p-bc-ok", nil)
+			r4PreparedRegister(t, base, "r4p-bc-no", map[string]any{"title": title, "capabilities": []string{"btw"}})
+			body := r4PreparedJSON(t, map[string]any{"body": "R4 historical broadcast", "delivery": "aside", "session_ids": []string{"r4p-bc-ok", "r4p-bc-no"}})
+			keys := map[*r4Observation]string{bObs: "r4p-broadcast-" + name + "-b", hObs: "r4p-broadcast-" + name + "-h"}
+			recoveries := map[*r4Observation]string{}
+			broadcastIDs := map[*r4Observation]string{}
+			for _, obs := range []*r4Observation{bObs, hObs} {
+				key := keys[obs]
+				first := base.call(t, credPersonalPerson, http.MethodPost, "/api/"+version+"/broadcasts", body, http.Header{"Idempotency-Key": {key}})
+				if first.status != http.StatusCreated {
+					t.Fatalf("historical producer broadcast status=%d code=%s", first.status, first.code())
+				}
+				if got, ok := r4PreparedExcludedTitle(first.body); !ok || got != title {
+					t.Fatalf("historical producer changed native exclusion title (got %s want %s)", r4PreparedShape(got), r4PreparedShape(title))
+				}
+				broadcastID, _ := r4PreparedDecodeMember(first.body, "id").(string)
+				r4PreparedAwaitBroadcastSettled(t, base, "historical broadcast", broadcastID)
+				if name == "historical-recovery" {
+					if _, err := base.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedLeaseRewindAt); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var recovery string
+				if err := base.Pool.QueryRow(context.Background(), `select recovery::text from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
+					t.Fatal(err)
+				}
+				if got, ok := r4PreparedExcludedTitle([]byte(recovery)); !ok || got != title {
+					t.Fatal("historical recovery did not retain its producer's exact exclusion title")
+				}
+				recoveries[obs], broadcastIDs[obs] = recovery, broadcastID
+			}
+			replay := func(obs *r4Observation, stack *r4PreparedStack) {
+				key := keys[obs]
+				before := r4PreparedKeySnapshot(t, stack, key)
+				stateBefore := r4PreparedBroadcastStorage(t, stack, broadcastIDs[obs])
+				for _, prefer := range []string{"", "return=representation"} {
+					answer := r4PreparedSendBroadcast(t, obs, "replay|prefer="+prefer, stack, version, body, key, prefer)
+					if answer.status != http.StatusCreated {
+						t.Errorf("%s historical broadcast replay status=%d code=%s", obs.Role, answer.status, answer.code())
+					}
+					if got, ok := r4PreparedExcludedTitle(answer.body); !ok || got != title {
+						t.Errorf("%s historical replay changed stored exclusion title (got %s want %s)", obs.Role, r4PreparedShape(got), r4PreparedShape(title))
+					}
+				}
+				stack.quiesce(t, obs.Role+" after historical replays")
+				if !r4PreparedObserveRequestKey(t, obs, "request_keys", "historical", stack, key) {
+					t.Errorf("%s historical broadcast: the key's row is gone", obs.Role)
+				}
+				var recovery string
+				if err := stack.Pool.QueryRow(context.Background(), `select recovery::text from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
+					t.Fatal(err)
+				}
+				if recovery != recoveries[obs] {
+					t.Errorf("%s %s: the stored recovery point changed during replay", obs.Role, name)
+				}
+				if name == "historical-answer" && r4PreparedKeySnapshot(t, stack, key) != before {
+					t.Errorf("%s historical-answer: the kept request-key row changed during replay", obs.Role)
+				}
+				if after := r4PreparedBroadcastStorage(t, stack, broadcastIDs[obs]); after != stateBefore {
+					t.Errorf("%s historical replay changed broadcast/message/attempt storage", obs.Role)
+				}
+				r4PreparedObserveListenerTitle(t, obs, "listener", stack, "r4p-bc-no")
+				r4PreparedObserveSources(t, obs, stack)
+			}
+			replay(bObs, base)
+			base.Process.Terminate(t)
+			base.Process.WaitExit(t, "stop historical broadcast producer before upgrade")
+			head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Label: name + "-head"})
+			defer head.stop(t)
+			replay(hObs, head)
+			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+			if err := bToH.IDBinder.BindPair(keys[bObs], keys[hObs], "idempotency key"); err != nil {
 				t.Fatal(err)
 			}
-		}
-		var recovery string
-		if err := base.Pool.QueryRow(context.Background(), `select recovery::text from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
-			t.Fatal(err)
-		}
-		recoveries[obs] = recovery
-		broadcastIDs[obs], _ = r4PreparedDecodeMember(first.body, "id").(string)
-	}
-	head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Label: name + "-head"})
-	for _, side := range []struct {
-		obs   *r4Observation
-		stack *r4PreparedStack
-	}{{bObs, base}, {hObs, head}} {
-		key := keys[side.obs]
-		before := r4PreparedKeySnapshot(t, base, key)
-		for _, prefer := range []string{"", "return=representation"} {
-			answer := r4PreparedSendBroadcast(t, side.obs, "replay|prefer="+prefer, side.stack, version, body, key, prefer)
-			if answer.status != http.StatusCreated {
-				t.Errorf("%s historical broadcast replay status=%d code=%s", side.obs.Role, answer.status, answer.code())
+			storedFacts := map[*r4Observation]r4PreparedBroadcastFacts{}
+			for obs, id := range broadcastIDs {
+				storedFacts[obs] = r4PreparedReadBroadcastFacts(t, base, id)
 			}
-		}
-		side.stack.quiesce(t, side.obs.Role+" after historical replays")
-		if !r4PreparedObserveRequestKey(t, side.obs, "request_keys", "historical", base, key) {
-			t.Errorf("%s historical broadcast: the key's row is gone", side.obs.Role)
-		}
-		var recovery string
-		if err := base.Pool.QueryRow(context.Background(), `select recovery::text from request_keys where idempotency_key=$1`, key).Scan(&recovery); err != nil {
-			t.Fatal(err)
-		}
-		if recovery != recoveries[side.obs] {
-			t.Errorf("%s %s: the stored recovery point changed during replay", side.obs.Role, name)
-		}
-		if name == "historical-answer" && r4PreparedKeySnapshot(t, base, key) != before {
-			t.Errorf("%s historical-answer: the kept request-key row changed during replay", side.obs.Role)
-		}
+			factsOf := func(obs *r4Observation) func(string) (r4PreparedBroadcastFacts, bool) {
+				return func(string) (r4PreparedBroadcastFacts, bool) { return storedFacts[obs], true }
+			}
+			if err := r4PreparedDeclareBroadcastFacts(&bToH, bObs, hObs, factsOf(bObs), factsOf(hObs)); err != nil {
+				t.Errorf("broadcast-title/%s/%s: stored facts: %v", version, name, err)
+			}
+			if name == "historical-recovery" {
+				r4PreparedLeaseRewound(&bToH, "request_keys", "historical")
+			}
+			r4PreparedCompare(t, "broadcast-title/"+version+"/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+		})
 	}
-	bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
-	if err := bToH.IDBinder.BindPair(keys[bObs], keys[hObs], "idempotency key"); err != nil {
+}
+
+func r4PreparedBroadcastStorage(t *testing.T, stack *r4PreparedStack, id string) string {
+	t.Helper()
+	var snapshot string
+	if err := stack.Pool.QueryRow(context.Background(), `
+		select jsonb_build_object(
+			'broadcasts', (select jsonb_agg(to_jsonb(b) order by b.id) from broadcasts b where b.id = $1),
+			'messages', (select jsonb_agg(to_jsonb(m) order by m.id) from messages m where m.broadcast_id = $1),
+			'message_deliveries', (select jsonb_agg(to_jsonb(d) order by d.message_id, d.attempt)
+				from message_deliveries d join messages m on m.id = d.message_id where m.broadcast_id = $1)
+		)::text`, id).Scan(&snapshot); err != nil {
 		t.Fatal(err)
 	}
-	storedFacts := map[*r4Observation]r4PreparedBroadcastFacts{}
-	for obs, id := range broadcastIDs {
-		storedFacts[obs] = r4PreparedReadBroadcastFacts(t, base, id)
-	}
-	factsOf := func(obs *r4Observation) func(string) (r4PreparedBroadcastFacts, bool) {
-		return func(string) (r4PreparedBroadcastFacts, bool) { return storedFacts[obs], true }
-	}
-	if err := r4PreparedDeclareBroadcastFacts(&bToH, bObs, hObs, factsOf(bObs), factsOf(hObs)); err != nil {
-		t.Errorf("broadcast-title/%s/%s: stored facts: %v", version, name, err)
-	}
-	if name == "historical-recovery" {
-		r4PreparedLeaseRewound(&bToH, "request_keys", "historical")
-	}
-	r4PreparedCompare(t, "broadcast-title/"+version+"/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+	return snapshot
 }
