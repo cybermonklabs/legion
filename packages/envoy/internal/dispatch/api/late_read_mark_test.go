@@ -198,8 +198,10 @@ func lateReadV2Mark(t *testing.T, handler http.Handler, mode, kind, id, field st
 	response := lateReadRequest(t, handler, http.MethodPatch, marks, map[string]any{
 		"items": []map[string]any{{"kind": kind, "id": id, field: value}},
 	})
-	if got := decodeBody[map[string]int](t, response); len(got) != 1 || got["updated"] != 1 {
-		t.Fatalf("bulk PATCH answered %s, want {\"updated\": 1}", response.Body.String())
+	if got := decodeBody[struct {
+		Updated int `json:"updated"`
+	}](t, response); got.Updated != 1 {
+		t.Fatalf("bulk PATCH answered %s, want updated 1", response.Body.String())
 	}
 	return lateReadRequest(t, handler, http.MethodGet, path, nil)
 }

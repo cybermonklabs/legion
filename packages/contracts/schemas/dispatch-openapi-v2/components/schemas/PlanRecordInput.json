@@ -1,0 +1,58 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "generation": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "source": {
+      "enum": [
+        "default",
+        "owner",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskInput"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "generation",
+    "source",
+    "tasks"
+  ],
+  "type": "object"
+}

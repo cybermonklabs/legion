@@ -13,13 +13,15 @@
  * not for now.
  */
 
+import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
+
+import type { InboxThreadType } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
 import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
 import { NO_FILTER_VALUE } from "../refs/routes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
-  INBOX_ROW_TYPES,
   type InboxListRow,
   rowAssignee,
   rowId,
@@ -88,21 +90,23 @@ export function dimensionValue(
 }
 
 /** The plural name of each row type, as a Type band is headed. */
-const TYPE_GROUP_LABELS: Record<(typeof INBOX_ROW_TYPES)[number], string> = {
+const TYPE_GROUP_LABELS: Record<InboxThreadType, string> = {
   agent: "Agent messages",
   approval: "Approvals",
+  comment: "Comments",
   decision: "Decisions",
+  message: "Messages",
   question: "Questions",
-  reply: "Replies",
 };
 
 /** The singular name of each row type, as the Filter control and a row's own icon name it. */
-export const TYPE_LABELS: Record<(typeof INBOX_ROW_TYPES)[number], string> = {
+export const TYPE_LABELS: Record<InboxThreadType, string> = {
   agent: "Agent message",
   approval: "Approval",
+  comment: "Comment",
   decision: "Decision",
+  message: "Message",
   question: "Question",
-  reply: "Reply",
 };
 
 /** What a value of one dimension is called where the reader reads it: a Filter row, a filter
@@ -140,7 +144,7 @@ function valueRank(dimension: InboxDimension, value: string): number {
     const ascending = (ASK_URGENCIES_ASCENDING as readonly string[]).indexOf(value);
     return ascending < 0 ? -1 : ASK_URGENCIES_ASCENDING.length - 1 - ascending;
   }
-  if (dimension === "type") return (INBOX_ROW_TYPES as readonly string[]).indexOf(value);
+  if (dimension === "type") return (INBOX_THREAD_TYPES as readonly string[]).indexOf(value);
   return 0;
 }
 
@@ -275,16 +279,21 @@ export function filterCounts(
  *  narrowing rather than ids sends it (`mark-all.ts`, `useInboxDismiss.ts`). */
 export type InboxFilters = Partial<Record<InboxFilterField, readonly string[]>>;
 
-/** Whether a row survives one filter field's chosen values; nothing chosen keeps every row. */
+/** Whether one filter field's chosen values narrow the list at all: nothing chosen - no list, or
+ *  an empty one - admits every value, and otherwise only a chosen one is admitted. */
+export function fieldNarrows(
+  chosen: readonly string[] | undefined
+): chosen is readonly [string, ...string[]] {
+  return chosen !== undefined && chosen.length > 0;
+}
+
+/** Whether a row survives one filter field's chosen values: nothing chosen keeps every row
+ *  (`fieldNarrows`), and otherwise the field's word for the row must be chosen. */
 export function inFieldFilter(
   row: InboxListRow,
   field: InboxFilterField,
   chosen: readonly string[] | undefined,
   viewer: string
 ): boolean {
-  return (
-    chosen === undefined ||
-    chosen.length === 0 ||
-    chosen.includes(dimensionValue(row, field, viewer))
-  );
+  return !fieldNarrows(chosen) || chosen.includes(dimensionValue(row, field, viewer));
 }

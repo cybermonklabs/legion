@@ -3,7 +3,7 @@ import { useRef } from "react";
 
 import { api } from "../../api/client";
 import type { Subscriber } from "../../api/types";
-import { useAgentText } from "../refs/AgentName";
+import { useCachedAgentText } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
@@ -36,7 +36,7 @@ export interface IssueSubscribers {
 
 export function useIssueSubscribers(issueKey: string): IssueSubscribers {
   const queryClient = useQueryClient();
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issueKey],
     queryFn: () => api.getIssueSubscribers(issueKey),

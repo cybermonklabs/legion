@@ -1,3 +1,4 @@
+/** @stack real the server's similar-issue search answers the typed title */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";

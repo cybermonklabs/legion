@@ -41,7 +41,7 @@ func walkTargetTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	firstStep(t, pool, engine, key)
 	switch at {
 	case phase.Accepting:
-		move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	case phase.Held:
 		holdFrom(t, pool, key, phase.Implementing)
 	}
@@ -86,22 +86,24 @@ type architectsRequest struct {
 	name string
 	at   phase.Phase
 	fact func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
-	// moved says whether the request moved the issue from where it stood: the sign-off to retro,
-	// the move back to implementing, the retry out of its hold.
-	moved func(record.Issue) bool
+	// moved says whether the request moved the issue from where it stood, on w, the walk of its run
+	// after the request: the sign-off to the phase the pass of the last step enters (Walk.afterSteps:
+	// merging, with the retro beside it, or the retro of a run with no plan rows), the move back to
+	// implementing, the retry out of its hold.
+	moved func(after record.Issue, w Walk) bool
 }
 
 var architectsRequests = []architectsRequest{
 	{"sign_off", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
 		return intake.SignOff{Issue: read.Key, By: by, Generation: read.Generation, Entry: entry}
-	}, func(issue record.Issue) bool { return issue.Phase == phase.Retro }},
+	}, func(issue record.Issue, w Walk) bool { return issue.Phase == w.afterSteps() }},
 	{"request_backward_move", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
 		return intake.BackwardMove{Issue: read.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the evidence does not cover the migration",
 			By: by, Generation: read.Generation, Entry: entry}
-	}, func(issue record.Issue) bool { return issue.Phase == phase.Implementing }},
+	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
 	{"retry_or_escalate", phase.Held, func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
 		return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}
-	}, func(issue record.Issue) bool { return issue.Phase == phase.Implementing }},
+	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
 }
 
 // requestWindow is what commits between an architect's route's read and its fact (between; nil
@@ -142,8 +144,8 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 		}
 		if request.at == phase.Accepting {
 			windows = append(windows, requestWindow{"a move back sent the work back and accepting started again", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-				move(t, pool, engine, "LEGION-211", TriggerBackward, phase.Implementing, record.PhaseRow{})
-				move(t, pool, engine, "LEGION-211", TriggerImplementationReady, "", record.PhaseRow{})
+				move(t, pool, engine, "LEGION-211", TriggerBackward, stepPlace(1), record.PhaseRow{})
+				move(t, pool, engine, "LEGION-211", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			}, func(_, _ record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal {
 				return fact.(intake.EnteredRequest).StaleEntry(nowEntry)
 			}})
@@ -172,7 +174,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				result := applyFacts(t, pool, engine)("request", fact)
 				after := issueOf(t, pool, engine, read.Key)
 				if window.between == nil {
-					if result.Refusal != nil || !request.moved(after) {
+					if result.Refusal != nil || !request.moved(after, readOnlyWalk(t, pool, engine, read.Key)) {
 						t.Fatalf("the %s = %+v, and %s stands in %s; want it taken", request.name, result.Refusal, read.Key, after.Phase)
 					}
 					return

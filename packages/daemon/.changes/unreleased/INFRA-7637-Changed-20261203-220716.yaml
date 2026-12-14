@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    Every phase worker's prompt starts by telling it to read the worker skill's reference on
+    repository guides. The planner lists the matched guides and agent files in each task's
+    `Skills:` and `Docs:` lines or its `skills` and `docs` attributes. The reviewer reads the
+    guides, agent files and review checks from the pull request's base branch and lists their
+    paths on one line of its review. Before, workers read the `<skills>` list and the root
+    `AGENTS.md`. The prompts did not tell them to read agent files below the root or use the
+    base branch's copies.
+time: 2026-12-03T22:07:16Z
+custom:
+    Issue: INFRA-7637

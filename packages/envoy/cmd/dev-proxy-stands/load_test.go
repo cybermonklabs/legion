@@ -21,6 +21,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // connectProxy is a CONNECT proxy that tunnels every CONNECT to target, whatever host it named,
@@ -94,6 +99,78 @@ func fixtureProxy(addr string) string {
 	return (&url.URL{Scheme: "http", User: url.UserPassword("agent-secrets", fixturePassword), Host: addr}).String()
 }
 
+// fakeLoadTiming drives the load driver's dials, connection deadlines and gap sleeps off a
+// clocktest.Fake so tests never depend on real socket deadlines or wall-clock sleeps.
+type fakeLoadTiming struct {
+	clk       *clocktest.Fake
+	mu        sync.Mutex
+	deadlines map[net.Conn]*connDeadline
+}
+
+type connDeadline struct {
+	timer clock.Timer
+	gen   uint64
+}
+
+var pastDeadline = time.Unix(1, 0)
+
+func newFakeLoadTiming(clk *clocktest.Fake) *fakeLoadTiming {
+	return &fakeLoadTiming{clk: clk, deadlines: map[net.Conn]*connDeadline{}}
+}
+
+// unwrapConn walks wrapper connections such as *tls.Conn to the underlying net.Conn, so a
+// deadline set on a TLS connection replaces the one set on its raw socket during the handshake.
+func unwrapConn(conn net.Conn) net.Conn {
+	for {
+		u, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return conn
+		}
+		conn = u.NetConn()
+	}
+}
+
+func (f *fakeLoadTiming) dial(addr string, d time.Duration) (net.Conn, error) {
+	ctx, cancel := f.clk.WithTimeout(context.Background(), d)
+	defer cancel()
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, "tcp", addr)
+}
+
+func (f *fakeLoadTiming) deadline(conn net.Conn, d time.Duration) {
+	raw := unwrapConn(conn)
+	f.mu.Lock()
+	state := f.deadlines[raw]
+	if state == nil {
+		state = &connDeadline{}
+		f.deadlines[raw] = state
+	}
+	if state.timer != nil {
+		state.timer.Stop()
+		state.timer = nil
+	}
+	state.gen++
+	gen := state.gen
+	if d <= 0 {
+		_ = raw.SetDeadline(pastDeadline)
+		f.mu.Unlock()
+		return
+	}
+	_ = raw.SetDeadline(time.Time{})
+	state.timer = f.clk.AfterFunc(d, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if state.gen == gen {
+			_ = raw.SetDeadline(pastDeadline)
+		}
+	})
+	f.mu.Unlock()
+}
+
+func (f *fakeLoadTiming) sleep(d time.Duration) {
+	_ = f.clk.Sleep(context.Background(), d)
+}
+
 // TestTheLoadDriverReadsTheProxyAndTheHeaderFromFiles drives the gap mode through a CONNECT proxy
 // to a TLS service, with the proxy URL and the bearer each in a file as the check writes them,
 // newline and all: the CONNECT carries the URL's user and password as its Basic credential, and
@@ -113,10 +190,16 @@ func TestTheLoadDriverReadsTheProxyAndTheHeaderFromFiles(t *testing.T) {
 	proxyFile := writeFile(t, dir, "proxy", fixtureProxy(proxyAddr)+"\n")
 	headerFile := writeFile(t, dir, "header", fixturePlaceholder+"\n")
 
+	clk := clocktest.New(time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC))
+	timing := newFakeLoadTiming(clk)
 	var stdout, stderr strings.Builder
-	// The run's context is never cancelled: runLoad ends the process when it is.
-	code := run(context.Background(), []string{"load", "gap", "--proxy-file", proxyFile, "--header-file", headerFile,
-		"--host", "example.com", "--ca", ca, "--gap", "0"}, &stdout, &stderr)
+	done := make(chan int, 1)
+	go func() {
+		// The run's context is never cancelled: runLoad ends the process when it is.
+		done <- runOn(context.Background(), timing, []string{"load", "gap", "--proxy-file", proxyFile, "--header-file", headerFile,
+			"--host", "example.com", "--ca", ca, "--gap", "0"}, &stdout, &stderr)
+	}()
+	code := testwait.Receive(t, "dev-airlock-stands load gap to exit", done)
 	if code != 0 {
 		t.Fatalf("dev-airlock-stands load gap exited %d; stderr: %s", code, stderr.String())
 	}
@@ -132,6 +215,52 @@ func TestTheLoadDriverReadsTheProxyAndTheHeaderFromFiles(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{"Bearer " + fixturePlaceholder, "Bearer " + fixturePlaceholder}; !slices.Equal(bearers, want) {
 		t.Errorf("the service was sent Authorization %q; want %q, the bearer in --header-file", bearers, want)
+	}
+}
+
+// TestTheLoadDriverGivesUpOnAnAnswerAtItsDeadline verifies that gap mode replaces the handshake's
+// 30 s deadline with its own gap + 120 s answers' deadline and reports an i/o timeout naming the
+// first event when that deadline expires on the fake clock.
+func TestTheLoadDriverGivesUpOnAnAnswerAtItsDeadline(t *testing.T) {
+	hold := make(chan struct{})
+	service := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-hold
+	}))
+	t.Cleanup(service.Close)
+	t.Cleanup(func() { close(hold) })
+	proxyAddr, _ := connectProxy(t, service.Listener.Addr().String())
+	dir := t.TempDir()
+	ca := writeFile(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: service.Certificate().Raw})))
+	proxyFile := writeFile(t, dir, "proxy", fixtureProxy(proxyAddr)+"\n")
+	headerFile := writeFile(t, dir, "header", fixturePlaceholder+"\n")
+
+	start := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	clk := clocktest.New(start)
+	timing := newFakeLoadTiming(clk)
+	var stdout, stderr strings.Builder
+	done := make(chan int, 1)
+	go func() {
+		// The run's context is never cancelled: runLoad ends the process when it is.
+		done <- runOn(context.Background(), timing, []string{"load", "gap", "--proxy-file", proxyFile, "--header-file", headerFile,
+			"--host", "example.com", "--ca", ca, "--gap", "0"}, &stdout, &stderr)
+	}()
+
+	answersDeadline := start.Add(120 * time.Second)
+	clk.AwaitArmedAt(t, "the answers' deadline at start+gap+120s", answersDeadline)
+	if slices.ContainsFunc(clk.Armed(), start.Add(30*time.Second).Equal) {
+		t.Fatalf("the fake still holds a 30s deadline beside the answers' deadline: %v", clk.Armed())
+	}
+	clk.Set(answersDeadline)
+
+	if code := testwait.Receive(t, "dev-airlock-stands load gap to exit at the answers' deadline", done); code != 0 {
+		t.Fatalf("dev-airlock-stands load gap exited %d; stderr: %s", code, stderr.String())
+	}
+	var result struct{ Error string }
+	if err := json.Unmarshal([]byte(stdout.String()), &result); err != nil {
+		t.Fatalf("load gap answered no JSON %q: %v", stdout.String(), err)
+	}
+	if !strings.Contains(result.Error, "the first event") || !strings.Contains(result.Error, "i/o timeout") {
+		t.Fatalf("load gap error is %q; want it to name %q and %q", result.Error, "the first event", "i/o timeout")
 	}
 }
 

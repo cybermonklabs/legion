@@ -1,14 +1,25 @@
-// Command calloutd runs the NATS auth service (internal/cipher/natscallout) for the server
-// natsd -callout-keys runs, deciding a session's token by what a broker's introspection route
-// answers over HTTP. The secrets broker runs the same service in its replicas (cmd/cipherd) with
-// its own introspection in process; this stands in for it where a client's test holds the
-// broker's answers itself: packages/envoy-client's src/__tests__/nats-credential.test.ts serves
-// the token exchange and the introspection route, and so decides which token the service admits
-// and when.
+// Command calloutd runs the NATS auth service (internal/cipher/natscallout) for a server with the
+// auth callout, the one natsd -callout-keys runs or a test's testnats.StartWithCallout, deciding a
+// session's token by what a broker's introspection route answers over HTTP. The secrets broker
+// runs the same service in its replicas (cmd/cipherd) with its own introspection in process; this
+// stands in for it where a client's test holds the broker's answers itself:
+// packages/envoy-client's src/__tests__/nats-credential.test.ts serves the token exchange and the
+// introspection route, and so decides which token the service admits and when.
 //
-// It is a test fixture, not a product. It admits sessions alone and no service, reads the three
-// seeds natsd wrote in the -keys directory, and lives under internal/testnats so nothing outside
-// this module can import it.
+// It also admits the services -services lists, in the form BROKER_NATS_SERVICES writes them
+// (config.ParseNATSServices), each by the token a file holds: every file of the -service-tokens
+// directory is named by an account as the setting writes one, such as
+// system:serviceaccount:envoy:topology, and holds that account's token. A service that presents a
+// file's token as its CONNECT password is answered as that account's caller, live at the request,
+// and so with its entry's kind's grant, as the broker answers a platform token it verified. So a
+// test drives a service through the auth callout, the path a deployed hub admits it by, rather
+// than through a static user. -refuse-services-for refuses every service for that long after the
+// ready line, for a test of a client's wait for its admission. With -services, -introspect may be
+// left out, and every session is then refused.
+//
+// It is a test fixture, not a product. It verifies no platform token, reads the three seeds natsd
+// -callout-keys writes from the -keys directory, and lives under internal/testnats so nothing
+// outside this module can import it.
 package main
 
 import (
@@ -25,9 +36,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -48,19 +63,37 @@ func main() {
 	}
 }
 
-// run starts the service on the server -nats names with the keys in -keys, prints
-// "calloutd: ready" once its subscription has reached the server, and returns once a signal has
-// stopped it.
+// run starts the service on the server -nats names with the keys in -keys, admitting the services
+// -services lists by the tokens of -service-tokens, prints "calloutd: ready" once its subscription
+// has reached the server, and returns once a signal has stopped it.
 func run(args []string) error {
 	flags := flag.NewFlagSet("calloutd", flag.ContinueOnError)
 	keys := flags.String("keys", "", "the directory natsd -callout-keys keeps service.seed, issuer.seed and xkey.seed in")
 	server := flags.String("nats", "", "the server's client URL")
-	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of")
+	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of; without it every session is refused")
+	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
+	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
+	refuseFor := flags.Duration("refuse-services-for", 0, "how long after the ready line every service is refused")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *keys == "" || *server == "" || *introspect == "" {
-		return errors.New("-keys, -nats and -introspect are each required")
+	// The broker behind this service is told about no Kubernetes issuer, so a listed account names
+	// none (boot.Settings{}), as testnatscallout's hub lists its services.
+	services, err := config.ParseNATSServices(*listed, boot.Settings{})
+	if err != nil {
+		return fmt.Errorf("-services: %w", err)
+	}
+	if *keys == "" || *server == "" || (*introspect == "" && len(services) == 0) {
+		return errors.New("-keys and -nats are each required, and -introspect unless -services is given")
+	}
+	accounts, err := readServiceTokens(*tokenDir)
+	if err != nil {
+		return err
+	}
+	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor}
+	sessions := noIntrospection
+	if *introspect != "" {
+		sessions = introspector(*introspect)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -69,12 +102,11 @@ func run(args []string) error {
 		SeedFile:       filepath.Join(*keys, "service.seed"),
 		IssuerSeedFile: filepath.Join(*keys, "issuer.seed"),
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
+		Services:       services,
 	}, natscallout.Deps{
-		Introspect: introspector(*introspect),
-		ServiceToken: func(context.Context, string) (identity.Caller, error) {
-			return identity.Caller{}, errors.New("calloutd admits no service")
-		},
-		Log: slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		Introspect:   sessions,
+		ServiceToken: tokens.caller,
+		Log:          slog.New(slog.NewTextHandler(os.Stdout, nil)),
 	})
 	if err != nil {
 		return err
@@ -84,9 +116,100 @@ func run(args []string) error {
 		// Only the signal ends Ready before the subscription reaches the server.
 		return fmt.Errorf("stopped before the service reached %s: %w", *server, err)
 	}
+	tokens.readyNow()
 	fmt.Println("calloutd: ready")
 	<-ctx.Done()
 	return nil
+}
+
+// serviceTokenLife is how long the caller of a service's token lives from the moment calloutd
+// answers it: within natscallout's longestServiceToken, a token login's hour beside the proof
+// clock skew, past which the service refuses a token as too long-lived, so a listed account's
+// caller is live at its request and admitted.
+const serviceTokenLife = 50 * time.Minute
+
+// serviceTokens answers a service's token (natscallout.Deps.ServiceToken): accounts is the account
+// each token of the -service-tokens directory names, read once at the start, and refuseFor how long
+// after the ready line every service is refused (-refuse-services-for).
+type serviceTokens struct {
+	accounts  map[string]identity.Account
+	refuseFor time.Duration
+	// readyAt holds the moment of the ready line, or nil before the service is ready.
+	readyAt atomic.Pointer[time.Time]
+}
+
+// readServiceTokens reads dir, whose every file is named by an account, written as
+// BROKER_NATS_SERVICES writes one (config.ParseAccount), and holds that account's token, less a
+// trailing newline, and answers each token's account. It refuses a file whose name is no account,
+// and two files that hold one token, which would be no one account's. With no -service-tokens, dir
+// is empty and holds no token.
+func readServiceTokens(dir string) (map[string]identity.Account, error) {
+	accounts := map[string]identity.Account{}
+	if dir == "" {
+		return accounts, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("-service-tokens: %w", err)
+	}
+	holders := map[string]string{}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		account, err := config.ParseAccount("-service-tokens", path, entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("-service-tokens: %s is named by no account: %w", path, err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("-service-tokens: %w", err)
+		}
+		token := strings.TrimSuffix(string(raw), "\n")
+		if other, twice := holders[token]; twice {
+			return nil, fmt.Errorf("-service-tokens: %s and %s hold one token", other, path)
+		}
+		holders[token] = path
+		accounts[token] = account
+	}
+	return accounts, nil
+}
+
+// caller answers raw: refused while -refuse-services-for has not passed since the ready line,
+// refused when no file holds it, and otherwise the caller of the account whose file holds it,
+// issued now and expiring serviceTokenLife on. No refusal names the token, since the service logs
+// each refusal's cause.
+func (s *serviceTokens) caller(_ context.Context, raw string) (identity.Caller, error) {
+	if s.refusing() {
+		return identity.Caller{}, fmt.Errorf("calloutd refuses every service for -refuse-services-for %s after its ready line", s.refuseFor)
+	}
+	account, held := s.accounts[raw]
+	if !held {
+		return identity.Caller{}, errors.New("no file of -service-tokens holds the token")
+	}
+	now := time.Now()
+	return identity.Caller{Account: account, IssuedAt: now, Expiry: now.Add(serviceTokenLife)}, nil
+}
+
+// refusing is whether refuseFor has not yet passed since the ready line, which before that line it
+// has not.
+func (s *serviceTokens) refusing() bool {
+	if s.refuseFor <= 0 {
+		return false
+	}
+	readyAt := s.readyAt.Load()
+	return readyAt == nil || time.Since(*readyAt) < s.refuseFor
+}
+
+// readyNow records now as the moment of the ready line, which run prints right after, so the
+// line a caller reads comes no earlier than the moment refuseFor counts from.
+func (s *serviceTokens) readyNow() {
+	now := time.Now()
+	s.readyAt.Store(&now)
+}
+
+// noIntrospection is the introspection of a calloutd started with no -introspect: an error, over
+// which the service refuses every session as it refuses one whose broker it cannot reach.
+func noIntrospection(context.Context, string) (oauthwire.Introspection, error) {
+	return oauthwire.Introspection{}, errors.New("calloutd was started with no -introspect, so it refuses every session")
 }
 
 // introspector asks route what the broker knows of a token: an RFC 7662 form POST, answered by

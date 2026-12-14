@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The generic block attribute kind `minutes` stores a non-negative safe integer minute count.
+  Its written forms include `45m`, `2h` and `1h30m`; writers normalize them to total minutes
+  followed by `m`. Numeric defaults include zero. This adds no deployed block attribute and
+  changes no block-schema version.
+time: 2026-12-09T05:50:11Z
+custom:
+  Issue: pr8364

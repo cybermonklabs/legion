@@ -66,7 +66,7 @@ func personPodSchemas() []personPodSchema {
 func newPersonPodRig(t *testing.T, schema personPodSchema) podRig {
 	t.Helper()
 	r := schema.rig(t)
-	r.svc.ServiceLogins[adaPodAccount] = adaLoginService
+	r.svc.ServiceLogins[adaPodAccount] = ServiceLogin{Service: adaLoginService}
 	r.svc.PodOperators = map[string]string{adaPodAccount: adaPerson}
 	return r
 }
@@ -362,7 +362,7 @@ func TestAPersonPodLoginEndsItsOwnPodAlone(t *testing.T) {
 		t.Run(schema.name, func(t *testing.T) {
 			r := newPersonPodRig(t, schema)
 			ctx := context.Background()
-			r.svc.ServiceLogins[adaBatchAccount] = adaBatchLoginService
+			r.svc.ServiceLogins[adaBatchAccount] = ServiceLogin{Service: adaBatchLoginService}
 			r.svc.PodOperators[adaBatchAccount] = adaPerson
 
 			first := personLogin(t, r, adaPodAccount, "pod-uid-ada-one", adaPerson)

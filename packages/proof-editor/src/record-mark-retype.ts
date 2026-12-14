@@ -394,7 +394,8 @@ function positionIn(blocks: readonly TextBlock[], at: number): number {
   return block.base + Math.min(at - block.at, block.length);
 }
 
-function blockWithId(
+/** The textblock whose block id is `blockId`, with the position its content starts at. */
+export function blockWithId(
   doc: ProseMirrorNode,
   blockId: string
 ): { base: number; block: ProseMirrorNode } | null {

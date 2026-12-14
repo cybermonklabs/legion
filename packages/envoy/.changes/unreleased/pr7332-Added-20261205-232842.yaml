@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's step records take and answer profile, the role profile the launch of the run's
+  agent ran, which the Legion daemon writes at the run's end as it writes the model. A record
+  written before the field, or by an older daemon, answers null: it names no profile.
+time: 2026-12-05T23:28:42Z
+custom:
+  Issue: pr7332

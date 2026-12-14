@@ -24,6 +24,7 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
+import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";
 import { issuePriorityLabel, leadTimeMinutes } from "./lib/prList";
 import { storedSessionTitle } from "./lib/sessionTitles";
@@ -33,6 +34,18 @@ const sectionLabel = `mt-2 text-xs uppercase ${textMutedOnSurface}`;
 
 function fmt(iso: string | null): string {
   return iso === null ? "\u2014" : new Date(iso).toLocaleString();
+}
+
+/** The drill-down's "Lead time (merge→prod)": the duration, written as the PR list's Lead time
+ *  cell writes it (`formatMinutes`), else why there is none. A pull request the server says is
+ *  not lead-timed reads deployed but counts no lead time (`leadTimeMinutes`). */
+function leadTimeText(pr: DeliveryPR): string {
+  const leadTime = leadTimeMinutes(pr);
+  if (leadTime !== undefined) return formatMinutes(leadTime);
+  if (pr.deployed_at !== null && pr.lead_timed === false) {
+    return "not measured: merged before the first recorded deploy";
+  }
+  return "not yet deployed";
 }
 
 function jobDurationMs(job: DeliveryRunJobDetail): number | null {
@@ -51,7 +64,6 @@ function PRDetail({
   sessionGroups: readonly DeliverySessionGroup[];
   sessionTitles: Readonly<Record<string, string>>;
 }): ReactNode {
-  const leadTime = leadTimeMinutes(pr);
   let componentText = PLACEHOLDER_LABELS[NO_ISSUE];
   if (pr.issue !== null) {
     componentText =
@@ -118,7 +130,7 @@ function PRDetail({
         <dt className={textMutedOnSurface}>Deployed</dt>
         <dd>{fmt(pr.deployed_at)}</dd>
         <dt className={textMutedOnSurface}>Lead time (merge→prod)</dt>
-        <dd>{leadTime === undefined ? "not yet deployed" : `${Math.round(leadTime)} min`}</dd>
+        <dd>{leadTimeText(pr)}</dd>
       </dl>
       {pr.partial ? (
         <p className={`text-sm ${textMutedOnSurface}`}>
@@ -148,7 +160,7 @@ function RunJobs({ runId, durations }: { runId: number; durations: boolean }): R
         <span className={textPrimaryOnSurface}>{job.name}</span>
         <span className={job.conclusion === "failure" ? dangerText : textSecondaryOnSurface}>
           {job.conclusion}
-          {durations && durationMs !== null ? ` (${Math.round(durationMs / 1000)}s)` : ""}
+          {durations && durationMs !== null ? ` (${formatMinutes(durationMs / 60_000)})` : ""}
         </span>
       </div>
     );

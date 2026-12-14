@@ -16,23 +16,28 @@ const answerWhat =
 const expected: ReadonlyMap<string, string | null> = new Map([
   ["app.tsx#signOut", null], // Sign-out is not kept, so it has no what.
   ["features/agent-view/AgentConversationPage.tsx#switchWrite", '"the switch"'],
-  ["features/agents/AgentsPage.tsx#AgentExchangeReply.retry", fallback],
-  ["features/agents/AgentsPage.tsx#AgentTargetedMessage.retry", fallback],
+  ["features/agent-view/AgentConversationPage.tsx#stopWrite", "STOPPED_TURN_STOP_WORDS.what"],
+  ["features/agents/AgentsPage.tsx#useAgentDeliveryRetry", fallback],
   ["features/agents/AgentsPage.tsx#clear", fallback],
   ["features/agents/BroadcastPage.tsx#retry", fallback],
   ["features/agents/broadcast-queue.ts#enqueueBroadcast", fallback],
   ["features/agents/pins.ts#{ mutateAsync }", fallback],
   ["features/architecture/ArchitecturePage.tsx#refresh", fallback],
-  ["features/artifacts/ArtifactUpload.tsx#useDraftUpload.upload", "STOPPED_UPLOAD_WORDS.what"],
+  [
+    "features/artifacts/ArtifactUpload.tsx#useDraftUploadWithCounter.upload",
+    "STOPPED_UPLOAD_WORDS.what",
+  ],
   ["features/artifacts/ArtifactUpload.tsx#useArtifactUpload.upload", '"the upload"'],
   ["features/artifacts/CreateDocument.tsx#create", "(title) => `the document “${title}”`"],
   ["features/artifacts/DocumentWayBack.tsx#rename", "({ name }) => `the title “${name}”`"],
-  ["features/artifacts/DocumentWayBack.tsx#remove", "({ name }) => `the removal of “${name}”`"],
+  ["features/artifacts/DocumentWayBack.tsx#remove", "({ name }) => `the delete of “${name}”`"],
+  ["features/artifacts/DocumentWayBack.tsx#restore", "({ name }) => `the restore of “${name}”`"],
   ["features/ask-body/DeclineControl.tsx#inbox", "ASK_DECLINE_WORDS.stopped.what"],
   ["features/ask-body/DeclineControl.tsx#OwnDeclineControl", "options"],
-  ["features/conversation/ConversationTab.tsx#ConversationReply.retry", fallback],
-  ["features/conversation/ConversationTab.tsx#CommentTurn.retry", fallback],
-  ["features/conversation/ConversationTab.tsx#TargetedMessageTurn.retry", fallback],
+  ["features/ask-body/useAskRewrite.ts#rewriting", fallback],
+  ["features/conversation/ConversationCards.tsx#ConversationReply.retry", fallback],
+  ["features/conversation/ConversationCards.tsx#CommentTurn.retry", fallback],
+  ["features/conversation/ConversationCards.tsx#TargetedMessageTurn.retry", fallback],
   [
     "features/conversation/held-sends.ts#send",
     'owner.kind === "session" || request.replyTo?.parentKind === "message" ? "your message" : request.replyTo !== null ? "your reply" : "your comment"',
@@ -49,19 +54,25 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/decision-card/useDecisionWrites.ts#send", "stopped.change"],
   ["features/delivery/DeliverySettingsForm.tsx#save", '"the delivery settings"'],
   ["features/delivery/SessionGroupsEditor.tsx#save", "(change) => change.what"],
-  ["features/doc/ApprovalChip.tsx#review", '"your review"'],
+  ["features/doc/ApprovalChip.tsx#review", "REVIEW_WORDS.what"],
   ["features/doc/ProofDocument.tsx#nameVersion", '"the new version"'],
   ["features/doc/ProofDocument.tsx#rebuild", "`the rebuild of ${artifact.name}`"],
   [
     "features/document/DocumentPage.tsx#unsubscribe",
     "({ name }) => `this agent's unsubscribe from “${name}”`",
   ],
-  ["features/inbox/ApprovalRequestReview.tsx#approve", '"your approval"'],
+  ["features/inbox/ApprovalRequestReview.tsx#approve", "APPROVAL_REQUEST_WORDS.what"],
   ["features/inbox/AskRecipients.tsx#unfollow", '"the unfollow"'],
   ["features/inbox/AskRecipients.tsx#unsubscribe", '"the unsubscribe"'],
-  ["features/inbox/AskThread.tsx#inbox", '"your reply"'],
+  ["features/inbox/AskThread.tsx#inbox", "REPLY_WORDS.what"],
   ["features/inbox/AskThread.tsx#own", "options.what"],
-  ["features/inbox/ask-writes.ts#{ again, mutate, stopped }", "options"],
+  ["features/inbox/ComposeDialog.tsx#ComposeDialog.sendBroadcast", "SEND_KIND_WORDS.message.what"],
+  [
+    "features/inbox/ComposeDialog.tsx#ComposeDialog.sendIssueComment",
+    "SEND_KIND_WORDS[sendKind(request)].what",
+  ],
+  ["features/inbox/ask-writes.ts#{ again, mutate, owns, stopped }", "options"],
+  ["features/inbox/define-write.ts#runningDefine", fallback],
   ["features/inbox/ThreadRowCard.tsx#markRead", `"this thread's read mark"`],
   ["features/inbox/mark-all.ts#write", '"the read mark"'],
   // These forwarding calls are exempt from supplying their own words, not from forwarding them.
@@ -69,13 +80,13 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/inbox/outstanding-answers.ts#useOutstandingAnswerWrite", "options"],
   ["features/inbox/outstanding-answers.ts#useOwnAnswerWrite", answerWhat],
   ["features/inbox/outstanding-answers.ts#writes", answerWhat],
-  ["features/inbox/useAskAnswerForm.ts#mutation", '"your answer"'],
+  ["features/inbox/useAskAnswerForm.ts#mutation", "ASK_FORM_WORDS.stopped.answer"],
   ["features/inbox/useAskAnswerForm.ts#clarification", "ASK_FORM_WORDS.stopped.clarification"],
-  ["features/inbox/useAskHandOn.ts#mutation", '"the hand-on of this question"'],
-  ["features/inbox/useAskHandOn.ts#writes", '"the hand-on of this question"'],
+  ["features/inbox/useAskHandOn.ts#mutation", "HAND_ON_STOPPED_WORDS.what"],
+  ["features/inbox/useAskHandOn.ts#writes", "HAND_ON_STOPPED_WORDS.what"],
   [
     "features/inbox/useAskSnooze.tsx#writes",
-    '({ until }) => (until === null ? "the un-snooze" : "the snooze")',
+    "({ until }: AskSnoozePress) => until === null ? SNOOZE_STOPPED_WORDS.unsnooze : SNOOZE_STOPPED_WORDS.snooze",
   ],
   [
     "features/inbox/useAskSnooze.tsx#useAskSnoozeMany",
@@ -155,6 +166,8 @@ const expected: ReadonlyMap<string, string | null> = new Map([
 
 // Every other .run call must be accounted for, so a new Writes receiver cannot slip past the test.
 const otherRuns: Readonly<Record<string, true>> = {
+  "components/SelectionBar.tsx#overflowAction": true,
+  "components/SplitButton.tsx#item": true,
   "features/agent-view/AgentConversationPage.tsx#sessionSwitch": true,
   "features/delivery/SessionGroupsEditor.tsx#change": true,
   "features/issue-page/IssueActionsMenu.tsx#action": true,
@@ -173,6 +186,20 @@ function ownerOf(node: ts.Node): string | undefined {
   return undefined;
 }
 
+/** The local function an unbound call is made in, such as one of a component's two sends. */
+function helperOf(node: ts.Node): string | undefined {
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+    if (ts.isFunctionDeclaration(parent) || ts.isMethodDeclaration(parent)) return undefined;
+    if (
+      (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) &&
+      ts.isVariableDeclaration(parent.parent)
+    ) {
+      return text(parent.parent.name);
+    }
+  }
+  return undefined;
+}
+
 function bindingOf(call: ts.CallExpression): string | undefined {
   // A chained .then/.catch or an await still belongs to the call's assigned result.
   let node: ts.Node = call;
@@ -182,6 +209,19 @@ function bindingOf(call: ts.CallExpression): string | undefined {
     if (ts.isConditionalExpression(parent)) {
       if (node === parent.whenTrue) return "request";
       if (node === parent.whenFalse) return "write";
+    }
+    // An assignment in one arm of an `if` is named by its arm, as a conditional's arms are.
+    if (
+      ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      parent.right === node
+    ) {
+      const arm = parent.parent.parent;
+      const branch = arm.parent;
+      if (ts.isExpressionStatement(parent.parent) && ts.isBlock(arm) && ts.isIfStatement(branch)) {
+        if (arm === branch.thenStatement) return "request";
+        if (arm === branch.elseStatement) return "write";
+      }
     }
     if (
       (ts.isPropertyAccessExpression(parent) || ts.isCallExpression(parent)) &&
@@ -232,6 +272,14 @@ function whatOf(options: ts.Expression | undefined): ts.Expression | undefined {
     return whatOf(returned?.expression);
   }
   if (ts.isAsExpression(options)) return whatOf(options.expression);
+  if (ts.isConditionalExpression(options)) {
+    // Either arm may be passed, so the call forwards words only where both arms forward the same.
+    const whenTrue = whatOf(options.whenTrue);
+    const whenFalse = whatOf(options.whenFalse);
+    return whenTrue !== undefined && whenFalse !== undefined && text(whenTrue) === text(whenFalse)
+      ? whenTrue
+      : undefined;
+  }
   if (!ts.isObjectLiteralExpression(options)) return undefined;
   // Later options win over earlier spreads.
   for (let i = options.properties.length - 1; i >= 0; i--) {
@@ -288,7 +336,7 @@ test("every write of the app names the words of its own surface", () => {
           count++;
           const owner = ownerOf(node);
           const binding = bindingOf(node);
-          const qualified = `${rel}#${owner}.${binding}`;
+          const qualified = `${rel}#${owner}.${binding ?? helperOf(node)}`;
           const key = expected.has(qualified) ? qualified : `${rel}#${binding ?? owner}`;
           const wanted = unseen.get(key);
           const what = whatOf(node.arguments[optionsIndex]);

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +47,7 @@ func newParkRig(t testing.TB, capacity int) *parkRig {
 	t.Helper()
 	lifetime, stop := context.WithCancel(context.Background())
 	rig := &parkRig{written: map[mentionKey]int{}, parked: make(chan struct{}, 1)}
-	rig.sender = newMentionSender(lifetime, 100*time.Millisecond,
+	rig.sender = newMentionSender(lifetime, nil, 100*time.Millisecond,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.mention.Target == "session:parked" && !rig.open.Load() {
 				rig.mu.Lock()
@@ -99,7 +100,7 @@ func newParkRig(t testing.TB, capacity int) *parkRig {
 		}
 	}
 	rig.sender.mu.Unlock()
-	t.Cleanup(func() { stopMentionSender(t, stop, rig.sender) })
+	testcleanup.Add(t, func() { stopMentionSender(t, stop, rig.sender) })
 	return rig
 }
 

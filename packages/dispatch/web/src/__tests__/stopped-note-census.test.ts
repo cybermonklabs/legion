@@ -36,6 +36,14 @@ const offerTitles = [
 ] as const;
 
 const holders: Readonly<Record<string, Holder>> = {
+  stopTurn: {
+    module: "features/agent-view/AgentConversationPage.tsx",
+    test: "features/agent-view/AgentConversationPage.test.tsx",
+    titles: [
+      "a stopped write stays kept and Discard in Pending changes ends the live view's stop note",
+      "a stopped write stays kept and a Retry in Pending changes ends the live view's stop note before its answer arrives",
+    ],
+  },
   dismiss: {
     module: "features/inbox/useInboxDismiss.ts",
     test: "features/inbox/dismiss.test.tsx",
@@ -59,6 +67,14 @@ const holders: Readonly<Record<string, Holder>> = {
     titles: [
       "Retry in Pending changes clears the row snooze's stopped note",
       "Discard in Pending changes clears the row snooze's stopped note",
+    ],
+  },
+  compose: {
+    module: "features/inbox/ComposeDialog.tsx",
+    test: "features/inbox/ComposeDialog.test.tsx",
+    titles: [
+      "a stopped write stays kept and Discard in Pending changes ends the compose dialog's note",
+      "a stopped write stays kept and a Retry in Pending changes ends the compose dialog's note before its answer arrives",
     ],
   },
   picker: {
@@ -146,6 +162,15 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
         'stoppedWriteNote("the switch", "sent", { anew: "Picking a model or thinking level again sends a new switch.", })',
       ],
     ],
+    [
+      "onStop",
+      "held",
+      [
+        "stoppedWriteNote( what, made, error instanceof SendStoppedError ? { anew, stopped: error } : { anew } )",
+        "error instanceof SendStoppedError",
+      ],
+      "stopTurn",
+    ],
   ],
   "features/agents/BroadcastSends.tsx": [
     [
@@ -153,7 +178,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "store-row",
       ["error instanceof SendExpiredError", "error instanceof SendStoppedError"],
     ],
-    ["BroadcastSends", "store-row", ["row.error instanceof SendExpiredError"]],
+    ["BroadcastSends", "store-row", ["row.error instanceof SendStoppedError"]],
   ],
   "features/artifacts/ArtifactUpload.tsx": [
     [
@@ -177,7 +202,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
         'stoppedWriteNote(`the document “${title}”`, "made", { anew: "Press Create again: if it was, Dispatch says that title is taken and the list shows the document.", })',
       ],
     ],
-    ["CreateDocument", "hook-render", ["create.error instanceof SendStoppedError"]],
+    ["useDocumentCreate", "hook-render", ["create.error instanceof SendStoppedError"]],
   ],
   "features/artifacts/DocumentWayBack.tsx": [
     [
@@ -198,7 +223,14 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "RemoveDocument",
       "hook-render",
       [
-        'stoppedWriteNote(`the removal of “${(remove.variables ?? artifact).name}”`, "made", { again: "Remove", method: remove.method, stopped: remove.error, })',
+        'stoppedWriteNote(`the delete of “${(remove.variables ?? artifact).name}”`, "made", { again: "Delete", method: remove.method, stopped: remove.error, })',
+      ],
+    ],
+    [
+      "RestoreDocument",
+      "hook-render",
+      [
+        'stoppedWriteNote(`the restore of “${(restore.variables ?? artifact).name}”`, "made", { again: "Restore", method: restore.method, stopped: restore.error, })',
       ],
     ],
   ],
@@ -208,7 +240,14 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "hook-render",
       [
         "mutation.error instanceof SendStoppedError",
-        "stoppedWriteNote( ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done, { anew: ASK_FORM_WORDS.stopped.closed, } )",
+        "stoppedWriteNote( ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done, { anew: ASK_FORM_WORDS.stopped.closed, stopped: mutation.error, } )",
+      ],
+    ],
+    [
+      "AskBody",
+      "store-row",
+      [
+        "stoppedWriteNote( ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done, { anew: ASK_FORM_WORDS.stopped.closed, stopped: mutation.kept.refusal, } )",
       ],
     ],
   ],
@@ -223,17 +262,19 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
     ],
   ],
   "features/conversation/KeptDraftOffers.tsx": [
-    [
-      "KeptReplyToDeleted",
-      "store-row",
-      [
-        "refused?.refusal instanceof SendStoppedError",
-        "refused?.refusal instanceof SendStoppedError",
-      ],
-    ],
+    ["KeptReplyOffer", "store-row", ["refused?.refusal instanceof SendStoppedError"]],
   ],
   "features/conversation/MentionComposer.tsx": [
-    ["refusalMessage", "store-row", ["refusal instanceof SendStoppedError"]],
+    [
+      "refusalMessage",
+      "store-row",
+      [
+        "refusal instanceof SendStoppedError",
+        "refusal instanceof SendMovedError",
+        "stoppedWriteNote(words.what, words.made, { method: sendMethod(request), stopped: refusal, })",
+        "refusal instanceof SendMovedError",
+      ],
+    ],
     [
       "outlineRefusalMessage",
       "store-row",
@@ -244,16 +285,16 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       ],
     ],
     [
-      "MentionComposer",
+      "outlineUploadRefusal",
       "hook-render",
-      [
-        "stoppedNote( upload, COMPOSER_WORDS.stoppedUpload.what, COMPOSER_WORDS.stoppedUpload.made )",
-      ],
+      ["stoppedNote(upload, COMPOSER_WORDS.stoppedUpload.what, COMPOSER_WORDS.stoppedUpload.made)"],
     ],
-    ["MentionComposer", "store-row", ["refusal instanceof SendStoppedError"]],
   ],
   "features/conversation/PendingSendTurn.tsx": [
-    ["PendingSendTurn", "store-row", ["held.refusal instanceof SendStoppedError"]],
+    ["PendingSendStatus", "store-row", ["held.refusal instanceof SendStoppedError"]],
+  ],
+  "features/conversation/composer-send-reason.ts": [
+    ["composerDiscardLabel", "not-shown", ["refusal instanceof SendStoppedError"]],
   ],
   "features/conversation/held-sends.ts": [
     ["carriedTo", "not-shown", ["refusal instanceof SendStoppedError"]],
@@ -262,8 +303,11 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
     [
       "movedSendNote",
       "store-row",
-      ['stoppedWriteNote(`${what}${addressWords(stopped, "to")}`, made, { anew, })'],
+      [
+        'stoppedWriteNote(`${what(kind.noun)}${addressWords(stopped, "to")}`, made(kind.made), { anew, })',
+      ],
     ],
+    ["sameAddressSendNote", "store-row", ["refusal instanceof SendExpiredError"]],
   ],
   "features/credentials/CredentialDecisionButtons.tsx": [
     [
@@ -317,11 +361,18 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       ],
     ],
     [
+      "DecisionActs",
+      "store-row",
+      [
+        "stoppedWriteNote(stopped.change, stopped.change_done, { anew: stopped.change_anew, stopped: change.kept.refusal, })",
+      ],
+    ],
+    [
       "ChangeForm",
       "hook-render",
       [
         "change.error instanceof SendStoppedError",
-        "stoppedWriteNote(stopped.change, stopped.change_done, { anew: stopped.change_anew })",
+        "stoppedWriteNote(stopped.change, stopped.change_done, { anew: stopped.change_anew, stopped: change.error, })",
       ],
     ],
   ],
@@ -351,9 +402,10 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "hook-render",
       [
         "error instanceof SendStoppedError",
-        'stoppedWriteNote("your review", "made", { anew: "Request changes sends a new review.", })',
+        "stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, { anew: REVIEW_WORDS.request_changes_anew, stopped: error, })",
       ],
     ],
+    ["reviewNotice", "hook-render", ["stoppedNote(review, REVIEW_WORDS.what, REVIEW_WORDS.made)"]],
   ],
   "features/doc/NameVersionDialog.tsx": [
     [
@@ -386,12 +438,9 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
   ],
   "features/inbox/ApprovalRequestReview.tsx": [
     [
-      "approvalFailureMessage",
+      "ApprovalRequestReview",
       "hook-render",
-      [
-        "error instanceof SendStoppedError",
-        'stoppedWriteNote("your approval", "recorded", { anew: "Pressing Approve again sends a new approval.", })',
-      ],
+      ["stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made)"],
     ],
   ],
   "features/inbox/AskRecipients.tsx": [
@@ -405,13 +454,42 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
     ],
   ],
   "features/inbox/AskThread.tsx": [
-    ["replyRefusal", "hook-render", ['stoppedNote(reply, "your reply", "posted")']],
+    ["replyRefusal", "hook-render", ["stoppedNote(reply, REPLY_WORDS.what, REPLY_WORDS.made)"]],
+  ],
+  "features/inbox/ComposeDialog.tsx": [
+    [
+      "refusalWords",
+      "held",
+      [
+        "refusal instanceof SendStoppedError",
+        "stoppedWriteNote(what, made, { method, stopped: refusal })",
+      ],
+      "compose",
+    ],
   ],
   "features/inbox/ThreadRowCard.tsx": [
     [
       "ThreadRowCard",
       "hook-render",
       ['stoppedNote(markRead, "this thread\'s read mark", "saved")'],
+    ],
+  ],
+  "features/inbox/answer-failure.ts": [
+    ["answerFailure", "hook-render", ['stoppedNote(answer, "your answer", "saved")']],
+    [
+      "clarificationFailure",
+      "hook-render",
+      [
+        "stoppedNote( clarification, ASK_FORM_WORDS.stopped.clarification, ASK_FORM_WORDS.stopped.clarification_done )",
+      ],
+    ],
+  ],
+  "features/inbox/ask-writes.ts": [
+    [
+      "<module>",
+      "not-shown",
+      ["outcome.refusal instanceof SendStoppedError"],
+      "Keeps a stopped Retry out of the hold of Dispatch's refusals; the kept note reads the store's row.",
     ],
   ],
   "features/inbox/mark-all.ts": [
@@ -433,22 +511,18 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
   "features/inbox/outstanding-answers.ts": [
     ["of", "held", ["failure instanceof SendStoppedError"], "askWrites"],
   ],
-  "features/inbox/useAskAnswerForm.ts": [
-    ["answerFailure", "hook-render", ['stoppedNote(answer, "your answer", "saved")']],
-    [
-      "clarificationFailure",
-      "hook-render",
-      [
-        "stoppedNote( clarification, ASK_FORM_WORDS.stopped.clarification, ASK_FORM_WORDS.stopped.clarification_done )",
-      ],
-    ],
-  ],
   "features/inbox/useAskHandOn.ts": [
-    ["useAskHandOn", "hook-render", ['stoppedNote(mutation, STOPPED_HAND_ON, "made")']],
+    [
+      "useAskHandOn",
+      "hook-render",
+      ["stoppedNote(mutation, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made)"],
+    ],
     [
       "of",
       "held",
-      ['stoppedNote( { error: entry.failure, method: HAND_ON_METHOD }, STOPPED_HAND_ON, "made" )'],
+      [
+        "stoppedNote( { error: entry.failure, method: HAND_ON_METHOD }, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made )",
+      ],
       "askWrites",
     ],
   ],
@@ -457,7 +531,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "of",
       "held",
       [
-        'stoppedNote( { error: entry.failure, method: snoozeMethod(entry.press) }, entry.press.until === null ? "the un-snooze" : "the snooze", "saved" )',
+        "stoppedNote( { error: entry.failure, method: snoozeMethod(entry.press) }, entry.press.until === null ? SNOOZE_STOPPED_WORDS.unsnooze : SNOOZE_STOPPED_WORDS.snooze, SNOOZE_STOPPED_WORDS.made )",
       ],
       "askWrites",
     ],
@@ -468,7 +542,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "dismissStoppedText",
       "held",
       [
-        'stoppedWriteNote(dismissWhat(input), "made", { anew: input.restore === true ? `Moving ${them} back again sends a new write.` : `Dismissing ${them} again sends a new write.`, })',
+        "stoppedWriteNote(dismissWhat(input), DISMISS_MADE, { anew: input.restore === true ? `Moving ${them} back again sends a new write.` : `Dismissing ${them} again sends a new write.`, stopped, })",
       ],
       "dismiss",
     ],
@@ -546,6 +620,9 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
     ["join", "held", ["row.refusal instanceof SendStoppedError"], "picker"],
     ["make", "held", ["again.refusal instanceof SendStoppedError"], "picker"],
     ["note", "held", ["current.refusal instanceof SendStoppedError"], "picker"],
+  ],
+  "features/issue-page/DecisionActions.tsx": [
+    ["ChangeComposer", "hook-render", ["error instanceof SendStoppedError"]],
   ],
   "features/issue-page/IssueClaimControl.tsx": [
     [
@@ -753,6 +830,19 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "useKeyedWrite",
       "not-shown",
       ["mutation.error instanceof SendStoppedError", "mutation.error instanceof SendStoppedError"],
+    ],
+    ["isStoppedRow", "store-row", ["row.refusal instanceof SendStoppedError"]],
+    ["keptRefusal", "store-row", ["row.refusal instanceof SendStoppedError"]],
+    [
+      "keptNote",
+      "store-row",
+      ["stoppedWriteNote(what, made, { method: kept.method, stopped: kept.refusal })"],
+    ],
+    [
+      "useSubjectWrites",
+      "store-row",
+      ["outcome.refusal instanceof SendStoppedError"],
+      "Makes the kept note, which reads the store's row, an alert on the surface that retried it.",
     ],
   ],
 };

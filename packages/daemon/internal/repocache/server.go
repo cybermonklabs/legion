@@ -70,7 +70,9 @@ const BucketEnv = "LEGION_REPOSITORY_CACHE_BUCKET"
 // the cache's start: a bucket that cannot be opened or written is logged at each sync, and the
 // cache serves /tar and /healthz as it would with none.
 type Options struct {
-	Repo           ghrepo.Repository
+	Repo ghrepo.Repository
+	// Origin is where each fetch reaches Repo (workspace.GitOrigin): the zero Origin is GitHub.
+	Origin         workspace.GitOrigin
 	Root           string
 	TokenFile      string
 	CacheTokenFile string
@@ -637,7 +639,7 @@ func (c *cache) fetch(ctx context.Context) (time.Time, bool, error) {
 		}
 	}
 	fetchErr := workspace.Fetch(ctx, c.opts.Run, workspace.FetchRequest{
-		Repo: c.opts.Repo, CredentialDir: c.opts.CredentialDir, Root: c.opts.Root,
+		Repo: c.opts.Repo, Origin: c.opts.Origin, CredentialDir: c.opts.CredentialDir, Root: c.opts.Root,
 		Token: func() (string, error) { return config.ReadSecretPointer(tokenFileEnv, c.opts.TokenFile) },
 		Log:   c.opts.Log, Clock: clock.Real(), Bound: bound,
 	})

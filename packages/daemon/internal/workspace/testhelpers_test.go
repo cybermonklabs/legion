@@ -45,6 +45,20 @@ func writeExecutable(t *testing.T, path, body string) {
 	}
 }
 
+// writeFiles writes each file of files, by its path under dir, making its directory.
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 const testInstallationToken = "test-installation-token"
 
 // fetchRequest is the repository cache's fetch request: the cache's volume and the credential
@@ -60,4 +74,28 @@ func fetchRequest(t *testing.T) FetchRequest {
 
 func isSharedCloneStep(argv []string) bool {
 	return commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
+}
+
+var literalRootCases = []struct{ name, root, sibling string }{
+	{"unmatched bracket", "r[case", ""},
+	{"backslash character", `r\case`, ""},
+	{"bracket beside sibling", "r[x]", "rx"},
+	{"backslash beside sibling", `r\case`, "rcase"},
+	{"ordinary", "root", ""},
+}
+
+func literalRootDirs(t *testing.T, root, sibling string) (string, string) {
+	t.Helper()
+	parent := t.TempDir()
+	root = filepath.Join(parent, root)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if sibling != "" {
+		sibling = filepath.Join(parent, sibling)
+		if err := os.MkdirAll(sibling, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, sibling
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -228,7 +229,7 @@ func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 					words = fmt.Sprint(*row.wordsMoved)
 				}
 				t.Run(fmt.Sprintf("commit=%s/moved=%s/retracted=%t/%s", row.commit, words, retracted, verdict), func(t *testing.T) {
-					result := model.CheckResult{Verdict: verdict, Role: "tester", CheckWordsMoved: row.wordsMoved}
+					result := displaymodel.CheckResult{Verdict: verdict, Role: "tester", CheckWordsMoved: row.wordsMoved}
 					if row.commit != "absent" {
 						result.CommitStands = &model.ResultCommitStands{Answer: row.commit}
 					}
@@ -244,7 +245,7 @@ func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 					if currency != wantCurrency {
 						t.Errorf("currency=%q, want %q", currency, wantCurrency)
 					}
-					gate := passStandsOf(model.CheckBlock{Results: []model.CheckResult{result}}, comparison{})
+					gate := passStandsOf(displaymodel.CheckBlock{Results: []displaymodel.CheckResult{result}}, comparison{})
 					if gate.Answer != wantPass {
 						t.Errorf("pass_stands=%q, want %q", gate.Answer, wantPass)
 					}

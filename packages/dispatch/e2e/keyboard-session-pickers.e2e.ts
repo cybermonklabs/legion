@@ -1,3 +1,4 @@
+/** @stack real the switch is sent to the live session and its answer read */
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import { listAgentMessages, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
@@ -25,9 +26,7 @@ import { asUser } from "./users";
 const MODELS = ["anthropic/model-a", "anthropic/model-b", "openai/model-c"];
 const LEVELS = ["auto", "low", "medium", "high"];
 
-/** A live session of the row's own: the relay's replay and responder are process-global, so a
- *  session another row seeded would carry that row's frames into this one. The numbers follow
- *  `agent-view-settings.e2e.ts`'s rows, which use 1 to 10. */
+/** The numbers follow `agent-view-settings.e2e.ts`'s rows, which use 1 to 10. */
 function liveSession(row: number): FakeSession {
   return {
     capabilities: ["aside", "btw", "steer"],

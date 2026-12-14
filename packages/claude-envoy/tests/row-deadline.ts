@@ -54,11 +54,6 @@ export function untilTheGuard(guardMs: number = ROW_GUARD_MS): number {
   return Math.max(0, rowStartedAt + guardMs - NAMED_BEFORE_GUARD_MS - performance.now())
 }
 
-/**
- * `promise`, or a failure naming `what` and what `state` reports once the row's time up to
- * `NAMED_BEFORE_GUARD_MS` before its guard has passed; `onLate` runs first, to end the child the
- * row is waiting on.
- */
 export async function beforeTheGuard<T>(
   promise: Promise<T>,
   what: string,
@@ -80,8 +75,6 @@ export async function beforeTheGuard<T>(
   }
 }
 
-/** `child`'s exit code once it exits, or a failure naming it (`what`) and what it wrote, with the
- *  child ended, when it has not exited by the time `beforeTheGuard` gives up. */
 export function exitBeforeTheGuard(
   child: Subprocess,
   what: string,

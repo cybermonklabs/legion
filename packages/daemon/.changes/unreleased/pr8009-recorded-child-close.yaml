@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A parent no longer waits for a child that the daemon closed while the daemon's copy of Dispatch still shows an active status for that child. This includes a child in the parent's own tree. A reopen that Dispatch shows before the daemon applies it still holds the parent, unless the child runs as a tree of its own.
+time: 2026-12-08T08:20:01Z
+custom:
+    Issue: pr8009

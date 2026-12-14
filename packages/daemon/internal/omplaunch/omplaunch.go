@@ -25,15 +25,17 @@ var miseInvocation = regexp.MustCompile(`^mise x (\S+) -- omp$`)
 
 // keepPathHead is what `mise x` starts in OMP's place, OMP's path and arguments after it: a shell
 // that puts the first entry of the PATH the launch ran under back in front and then execs OMP.
-// Every launch runs the fragment under a PATH led by its launcher directory (workerbin.Path): a
-// pane's shell exports it, the boot gate runs under tmux.PaneEnvironment, and `legion controller
-// start` under controllerEnvironment. `mise x` puts the tool's directories and each `_.path` entry
-// of the mise config it reads ahead of that, and such an entry, a dotfiles shims directory say,
-// can hold a gh, git or jj that is not Legion's. The launch's shell expands "${PATH%%:*}" before
-// mise runs; the shell mise starts is /bin/sh by its absolute path, since a lookup would read
-// mise's PATH; and its exec leaves OMP in the process the launch started, as mise's own exec does,
-// so a pane's process, its marker and a search of /proc by name still find OMP. The rest of the
-// PATH stays as mise made it, the launcher directory in it again where mise left the launch's.
+// Every launch runs the fragment under a PATH led by its launcher directory: a pane's shell
+// exports the PATH the daemon's boot held to that rule (tmux.CheckLauncherFirst), the boot gate
+// runs under the same PATH, and `legion controller start` under controllerEnvironment, which
+// leads with its own launcher directory (workerbin.Path). `mise x` puts the tool's directories
+// and each `_.path` entry of the mise config it reads ahead of that, and such an entry, a
+// dotfiles shims directory say, can hold a gh, git or jj that is not Legion's. The launch's
+// shell expands "${PATH%%:*}" before mise runs; the shell mise starts is /bin/sh by its absolute
+// path, since a lookup would read mise's PATH; and its exec leaves OMP in the process the launch
+// started, as mise's own exec does, so a pane's process, its marker and a search of /proc by
+// name still find OMP. The rest of the PATH stays as mise made it, the launcher directory in it
+// again where mise left the launch's.
 const keepPathHead = `/bin/sh -c 'PATH=$1:$PATH && shift && exec "$@"' sh "${PATH%%:*}"`
 
 // ResolveInvocation is the OMP launch fragment every pane and boot probe runs, resolved from

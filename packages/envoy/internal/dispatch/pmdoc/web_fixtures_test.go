@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // checkWebFixture is the `--check` of pmdoc/gen, for the fixture Go writes rather than the ones
@@ -30,7 +32,7 @@ func pmdocSourceDir(t *testing.T) string {
 	if !ok {
 		t.Fatal("this test binary carries no path for web_fixtures_test.go")
 	}
-	return filepath.Dir(file)
+	return filepath.Dir(testcheckout.Runfile(file))
 }
 
 // webFixturePath is where the fixture lands: inside the web app, beside the tests that import
@@ -45,9 +47,10 @@ func webFixturePath(t *testing.T) string {
 	)
 }
 
-// webSnippetSentinels are the private-use characters ts_headline writes around what a search
-// matched, which api/search.go hands to DisplaySnippetJSON (markStart, markEnd there). A case
-// whose markdown holds them gains a snippet tree with the highlight mark over those runs.
+// webSnippetSentinels are U+E000 and U+E001, the first sentinel pair ts_headline writes around
+// what a search matched (searchSentinelLateralSQL in internal/dispatch/api/search.go), which the
+// search hands to DisplaySnippetJSON where the hit's text holds neither. A case whose markdown
+// holds them gains a snippet tree with the highlight mark over those runs.
 const (
 	webSnippetStart = "\uE000"
 	webSnippetStop  = "\uE001"
@@ -343,7 +346,7 @@ func webDisplayJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMes
 func webSnippetJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
 	source := strings.NewReplacer(webSnippetStart, "", webSnippetStop, "").Replace(markdown)
-	snippet := SearchSnippet(markdown, source, webSnippetStart, webSnippetStop)
+	snippet := SearchSnippet(markdown, source, webSnippetStart, webSnippetStop, mode)
 	tree := DisplaySnippetJSON(snippet, webSnippetStart, webSnippetStop, mode)
 	if tree == nil {
 		t.Fatalf("the snippet of %q read into no tree", markdown)

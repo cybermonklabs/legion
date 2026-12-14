@@ -14,6 +14,8 @@
 -- A daemon still on 0043 or 0044 may enqueue the same READY merge while this runs, and its row,
 -- not committed yet, is one the check for an existing row cannot see. The insert then meets it at
 -- 0044's unique index, waits for it, and keeps it (do nothing), so the upgrade never fails on it.
+--
+-- It carries no way back.
 insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
 select 'ready_merge', issue.key, jsonb_build_object('number', pr.number, 'head', merger.handoff_commit), 0, now(), '', ''
 from issues issue

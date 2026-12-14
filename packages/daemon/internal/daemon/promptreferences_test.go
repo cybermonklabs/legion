@@ -12,15 +12,19 @@ import (
 )
 
 // testPlugin lays out a pi-legion under dir as the image unpacks one: a manifest declaring
-// contract 3 and a skills directory, the legion.ts load marker naming interface 1, and files,
-// each named relative to the plugin's root.
+// contract 3 and the skills directory it ships (`legion.skills`, which the plugin's own extension
+// gives each role its row of, so no `omp.skills` names it), the legion.ts load marker naming
+// interface 1 and handing the probe the collection of every skill it ships (`everyRowSkills`,
+// here that directory itself), and files, each named relative to the plugin's root.
 func testPlugin(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	root := filepath.Join(dir, "pi-legion")
 	all := map[string]string{
-		"package.json": `{"name":"@sjawhar/pi-legion","version":"0.0.0-test","legion":{"daemonApiVersion":3},` +
-			`"omp":{"extensions":["dist/legion.js"],"skills":["dist/skills"]}}`,
-		filepath.Join("dist", "legion.js"): "globalThis[Symbol.for(\"legion.pi-legion.loaded\")] = { from: import.meta.url, envoyInterface: 1 };\n" +
+		"package.json": `{"name":"@sjawhar/pi-legion","version":"0.0.0-test",` +
+			`"legion":{"daemonApiVersion":3,"skills":["dist/skills"]},` +
+			`"omp":{"extensions":["dist/legion.js"]}}`,
+		filepath.Join("dist", "legion.js"): "globalThis[Symbol.for(\"legion.pi-legion.loaded\")] = { from: import.meta.url, envoyInterface: 1, " +
+			"everyRowSkills: () => new URL(\"./skills\", import.meta.url).pathname };\n" +
 			"export default function () {}\n",
 	}
 	maps.Copy(all, files)
@@ -141,26 +145,24 @@ func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
 	}
 }
 
-// The manifest's `omp.skills` names the directories whose skills dispatch agents, so a manifest the
-// gate cannot read them from is refused rather than checked as shipping none; absent or null, it
-// ships none.
+// The manifest's `legion.skills` names the directories whose skills dispatch agents, so a manifest
+// the gate cannot read them from is refused rather than checked as shipping none; absent or null,
+// it ships none.
 func TestReadPluginManifestRefusesSkillsItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
-		name, omp, want string
-		skills          []string
+		name, field, want string
+		skills            []string
 	}{
-		{name: "skills listed", omp: `,"omp":{"skills":["dist/skills"]}`, skills: []string{"dist/skills"}},
-		{name: "no omp", omp: ""},
-		{name: "a null omp", omp: `,"omp":null`},
-		{name: "null skills", omp: `,"omp":{"skills":null}`},
-		{name: "an omp that is not an object", omp: `,"omp":"dist/skills"`, want: "has an `omp` that is not an object"},
-		{name: "skills that are not a list", omp: `,"omp":{"skills":"dist/skills"}`, want: "has an `omp.skills` that is not a list of directories"},
-		{name: "an entry that is not a directory name", omp: `,"omp":{"skills":[3]}`, want: "lists a skills entry 3 that is not a directory name"},
+		{name: "skills listed", field: `,"skills":["dist/skills"]`, skills: []string{"dist/skills"}},
+		{name: "no skills", field: ""},
+		{name: "null skills", field: `,"skills":null`},
+		{name: "skills that are not a list", field: `,"skills":"dist/skills"`, want: "has a `legion.skills` that is not a list of directories"},
+		{name: "an entry that is not a directory name", field: `,"skills":[3]`, want: "lists a skills entry 3 that is not a directory name"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			manifest := filepath.Join(t.TempDir(), "package.json")
-			if err := os.WriteFile(manifest, []byte(`{"version":"1.0.0","legion":{"daemonApiVersion":3}`+testCase.omp+`}`), 0o644); err != nil {
+			if err := os.WriteFile(manifest, []byte(`{"version":"1.0.0","legion":{"daemonApiVersion":3`+testCase.field+`}}`), 0o644); err != nil {
 				t.Fatal(err)
 			}
 

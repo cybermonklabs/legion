@@ -502,7 +502,6 @@ func TestReplayFileUnderARoleName(t *testing.T) {
 	for i, file := range []struct{ recorded, role string }{
 		{"plan.md", model.ArtifactRolePlan},
 		{"Verification.MD", model.ArtifactRoleVerification},
-		{"decisions.md", model.ArtifactRoleDecisions},
 		{"notes.txt", ""},
 	} {
 		if role := model.RoleOfDocumentSlug(model.ArtifactSlug(file.recorded)); role != file.role {

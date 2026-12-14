@@ -1,3 +1,4 @@
+/** @stack real grouping and the window's counts are the server's aggregation */
 import { seedSessionGroupsFixture } from "./delivery-seed";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { expect, type Page, test } from "./test";

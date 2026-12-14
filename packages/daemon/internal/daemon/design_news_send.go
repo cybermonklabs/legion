@@ -162,12 +162,16 @@ type renderedNews struct {
 // news it encoded again under the narrowed text (narrowedNews, through designNews), so news it
 // keeps as it was is answered as those bytes, under that text.
 //
-// A reviewer's task that ends with the daemon's two sentences of its review round says so by a
-// fact (roundNamed: record.SuperviseRequest.RoundNamed at a start, supervise.Delivery.RoundNamed at
-// a send), and those two stay the last two of the text the reviewer is sent, which is where its
-// prompt reads them: the text is carried's Task cut before them (reviewround.Split), a blank line,
-// the news, and then the two sentences. A task that does not end with them as Sentences writes
-// them is rendered whole, as any other.
+// A task that ends with the daemon's sentences of a review round (workflow's namingTheReviewRound)
+// says so by a fact (roundNamed: record.SuperviseRequest.RoundNamed at a start,
+// supervise.Delivery.RoundNamed at a send): a reviewer's task its two, the commit its newest
+// deciding review read and the entry of its round, and a task of a review step of a role of the
+// deployment its one, the commit that step's newest run read. Those sentences stay the last of the
+// text the worker is sent, which is where its prompt reads them: the text is carried's Task cut
+// before them (reviewround.Split), a blank line and the news after the cut text where it leaves
+// any, the news alone where it leaves none (a start queued for news alone), and then the
+// sentences. A task that does not end with either form as reviewround writes it is rendered whole,
+// as any other.
 func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, reader claim.Token,
 	carried record.DeliveryNews, encoded []byte, roundNamed bool, now func() time.Time) (renderedNews, error) {
 	sent, err := readNewsAtSend(ctx, tx, records, steps, reader, carried, now)
@@ -331,7 +335,8 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			if !itemStands(item, tree.gates, heard.told) {
 				continue
 			}
-			items[i] = inRun(rekeyed(item, heard.told), issue.Generation, tree.root.Generation)
+			generation, treeGeneration := newsRun(listener.audience, *issue, tree.root)
+			items[i] = inRun(rekeyed(item, heard.told), generation, treeGeneration)
 			heard.items = append(heard.items, i)
 			// An item told by the unread history it carries asks the record nothing of it.
 			if items[i].From != nil || items[i].HistoryUnread == nil {
@@ -423,7 +428,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 //     told it, or the gate is closed and the delivery carried none.
 func (heard *newsListened) openingAtSend() *record.DeliveryOpening {
 	listener, open := heard.listener, heard.tree.open
-	generation, treeGeneration := heard.issue.Generation, heard.tree.root.Generation
+	generation, treeGeneration := newsRun(listener.audience, heard.issue, heard.tree.root)
 	switch {
 	case open && heard.told.OpeningOwed:
 		return &record.DeliveryOpening{Issue: listener.issue, Audience: listener.audience, Agent: listener.agent, Seq: heard.told.Opening,
@@ -516,8 +521,8 @@ func rekeyed(item record.DeliveryNewsItem, told record.DesignTold) record.Delive
 	return item
 }
 
-// inRun is item marked with the run the send renders it in: generation, the generation of the
-// item's issue, and treeGeneration, that of the root of the tree the issue stands in
+// inRun is item marked with the run the send renders it in (newsRun): generation, the run of the
+// item's audience on its issue, and treeGeneration, the run of the tree the issue stands in
 // (record.DeliveryNewsItem.Generation and TreeGeneration), as the transaction reads them. The
 // credit of the prompt that carries it counts only while the record still holds that run (the SQL
 // function design_news_current), so a send after a clear of a generation marks the item with the
@@ -525,6 +530,20 @@ func rekeyed(item record.DeliveryNewsItem, told record.DesignTold) record.Delive
 func inRun(item record.DeliveryNewsItem, generation, treeGeneration uint64) record.DeliveryNewsItem {
 	item.Generation, item.TreeGeneration = generation, treeGeneration
 	return item
+}
+
+// newsRun is the run news told to audience on issue is rendered in, as design_news_current reads
+// it back: the tree's generation of root for the tree's architect, told on its root, and the
+// issue's own generation for every other audience and issue, beside the tree's generation of the
+// root of the tree the issue stands in. A root's next change raises the root's own generation
+// alone, so news its architect took counts on, and news its holders took of the run that ended
+// counts nothing.
+func newsRun(audience record.DesignAudience, issue, root record.Issue) (generation, treeGeneration uint64) {
+	generation = issue.Generation
+	if audience == record.AudienceArchitect && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		generation = issue.TreeRun()
+	}
+	return generation, root.TreeRun()
 }
 
 // carriedChange is what a send tells of item, a carried item as re-keyed against its told row
@@ -572,12 +591,12 @@ type memberDraft struct {
 // change sets, or with the review history that could not say which version its agent took, or
 // told nothing, for that reason, where the reconcile raises what its agent took and sends nothing
 // (settlementOf's settleRaise): every item it is owed is recorded as changing nothing of the work
-// (record.DesignChanges.WorkUnchanged: decision blocks alone, or nothing at all), and its record
+// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all), and its record
 // owes no opening. A record that owes the opening is sent a task with it, so the member is named
 // with its items and how its agent is told. An owed item the record cannot tell yet
 // (newsRecorded.change) is named by none.
 func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
-	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, State: m.state, Architect: m.architect, Back: m.back}
+	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, Role: m.issue.WorkerAt(m.issue.Phase), State: m.state, Architect: m.architect, Back: m.back}
 	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.openingOwed) == settleRaise {
 		member.State = workflow.NewsWorkUnchanged
 		return member
@@ -666,8 +685,8 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 	return drafts, nil
 }
 
-// moveBackOf is the phases a move back of issue, standing in accepting, reaches: the phases of
-// the steps of its task before the acceptance (workflow.MoveBackTargets over workflow.LineOf),
+// moveBackOf is the phases a move back of issue, standing in accepting, reaches, read from the
+// steps of its task before the acceptance (workflow.MoveBackTargets over workflow.LineOf),
 // which the answer of its news names. It is the one reader of them for both forms that name that
 // answer, the holder form and the root architect's line for a member it answers itself. A task
 // whose line holds no step before an acceptance is an error, so no news goes out with an answer

@@ -836,33 +836,60 @@ func TestAstraDuplicateObservations(t *testing.T) {
 
 // The daemon sent the task, the agent acknowledged it and started the turn, and the daemon went
 // down before it recorded the turn. After the restart the delivery reads as sent and unconfirmed;
-// the agent reporting a turn in flight confirms it, and nothing is sent twice.
+// the agent reporting a turn in flight confirms it, and nothing is sent twice. That confirmation
+// rests on the agent's word alone, and the turn may be another input's, so its end retires the
+// delivery only once the task's own result came; with none, after the bound a prompt of the task
+// goes out again.
 func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	sent := h.wantPrompts(1)[0]
-	if stored, ok := h.store.delivery(testToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("stored delivery %+v, want it acknowledged and unconfirmed", stored)
+	crash := func(t *testing.T) (*harness, fake.Prompt) {
+		t.Helper()
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
+		sent := h.wantPrompts(1)[0]
+		if stored, ok := h.store.delivery(testToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
+			t.Fatalf("stored delivery %+v, want it acknowledged and unconfirmed", stored)
+		}
+
+		h.restart()
+		h.conn.SetStreaming(true)
+		h.connect()
+
+		h.wantState(StateWorking)
+		h.wantPrompts(1)
+		if p := h.pending(); p.ID != sent.DeliveryID || p.ConfirmedAt.IsZero() {
+			t.Errorf("pending %+v, want the sent delivery confirmed", p)
+		}
+		if stored, _ := h.store.delivery(testToken); stored.ConfirmedAt.IsZero() {
+			t.Error("the confirmation was not persisted")
+		}
+		h.conn.SetStreaming(false)
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.wantState(StateIdle)
+		if _, ok := h.store.delivery(testToken); !ok {
+			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result")
+		}
+		return h, sent
 	}
 
-	h.restart()
-	h.conn.SetStreaming(true)
-	h.connect()
+	t.Run("its result retires the delivery", func(t *testing.T) {
+		h, sent := crash(t)
+		h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: sent.DeliveryID, AgentInvoked: true})
+		if _, ok := h.store.delivery(testToken); ok {
+			t.Error("the delivery outlived its result")
+		}
+		h.advance(pastARestartsBound)
+		h.wantPrompts(1)
+	})
 
-	h.wantState(StateWorking)
-	h.wantPrompts(1)
-	if p := h.pending(); p.ID != sent.DeliveryID || p.ConfirmedAt.IsZero() {
-		t.Errorf("pending %+v, want the sent delivery confirmed", p)
-	}
-	if stored, _ := h.store.delivery(testToken); stored.ConfirmedAt.IsZero() {
-		t.Error("the confirmation was not persisted")
-	}
-	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantState(StateIdle)
-	if _, ok := h.store.delivery(testToken); ok {
-		t.Error("the delivery outlived its turn")
-	}
+	t.Run("with no result a prompt of the task goes out after the bound", func(t *testing.T) {
+		h, sent := crash(t)
+		h.advance(pastARestartsBound)
+		again := h.wantPrompts(2)[1]
+		if stored, ok := h.store.delivery(testToken); again.DeliveryID == sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
+			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under the new id it is stored under", again, stored, ok)
+		}
+	})
 }
 
 // The same crash with an agent that is not streaming: the delivery is sent again under the same

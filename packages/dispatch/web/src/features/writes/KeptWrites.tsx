@@ -5,6 +5,8 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { discardWrite } from "./discard-write";
+import { endedUnconfirmedWithoutReload } from "./keyed-write";
 import { shownWhenUnsent } from "./shown-writes";
 import {
   type UnreadableWrite,
@@ -13,7 +15,12 @@ import {
   type Write,
   type Writes,
 } from "./write-store";
-import { storageRefusedNote, UNREADABLE_KEEP_LABEL } from "./write-words";
+import {
+  DISCARD_LABEL,
+  notConfirmedRowText,
+  storageRefusedNote,
+  UNREADABLE_KEEP_LABEL,
+} from "./write-words";
 
 /** The writes a signed-out page still shows. A read mark appears only if storage refused it. */
 function keptWrites(rows: readonly Write[]): readonly Write[] {
@@ -59,8 +66,11 @@ export function UnreadableWriteContents({
 }
 
 /**
- * The sign-in page of a lapse names the writes by login, with no login or original label shown
- * for an unreadable entry whose owner is unknown. It is empty on a fresh signed-out page.
+ * What a lapsed session keeps, on the sign-in page: the person's writes by name, under the login
+ * whose sign-in takes them up again (`Writes.signedIn`), so they see what waits for them; one
+ * Dispatch refused, or one that ended without its verdict, says so and offers Discard, since only
+ * they can drop it. An unreadable entry whose owner is unknown shows no login or original label.
+ * Nothing while the page keeps none, as on a fresh signed-out page or after a sign-out.
  */
 export function KeptWrites(): ReactNode {
   const writes = useWrites();
@@ -92,19 +102,34 @@ export function KeptWrites(): ReactNode {
                   key={row.id}
                 >
                   <span className={`min-w-0 flex-1 ${row.status === "refused" ? dangerText : ""}`}>
-                    {row.label}
-                    {row.status === "refused" ? " — Not saved" : null}
+                    {/* One that ended without Dispatch's verdict after a request of it went
+                        out, or may have - stopped, interrupted by a reload after its request
+                        went out, or its key run out - may have landed: the sign-in page offers
+                        Discard and no Retry, so the row shows `notConfirmedRowText` alone,
+                        with no retry sentence. Dispatch's refusal, an error, and a write a
+                        reload interrupted before anything of it went out were not saved. */}
+                    {row.status !== "refused"
+                      ? row.label
+                      : endedUnconfirmedWithoutReload(row.refusal)
+                        ? notConfirmedRowText(row.label, row.made)
+                        : `${row.label} — Not saved`}
                     {row.storageRefused
-                      ? `${row.status === "refused" ? ". " : " — "}${storageRefusedNote(row.what, false)}`
+                      ? `${
+                          row.status !== "refused"
+                            ? " — "
+                            : endedUnconfirmedWithoutReload(row.refusal)
+                              ? " "
+                              : ". "
+                        }${storageRefusedNote(row.what, false)}`
                       : null}
                   </span>
                   {row.status === "refused" ? (
                     <button
                       className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
+                      onClick={() => discardWrite(writes, row)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   ) : null}
                 </li>

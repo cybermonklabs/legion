@@ -71,22 +71,30 @@ func (b *holdingBroker) seen() ([]string, string) {
 	return slices.Clone(b.events), b.row
 }
 
-// renewalTimers is the clock the registrations renew by, fired by hand: the machine's own clock
-// moves nothing here, so only the renewal the test fires runs.
+// renewalTimers is the clock the registrations renew by, fired by hand: firing a timer advances
+// the shared machine clock to that timer's due moment without firing unrelated machine timers,
+// so the client's limiter sees the elapsed wait.
 type renewalTimers struct {
+	clock   *fakeClock
 	mu      sync.Mutex
 	pending []*renewalTimer
 }
 
 type renewalTimer struct {
-	f    func()
-	done bool
+	at    time.Time
+	order int
+	f     func()
+	done  bool
 }
 
-func (r *renewalTimers) after(_ time.Duration, f func()) func() bool {
+func (r *renewalTimers) now() time.Time {
+	return r.clock.Now()
+}
+
+func (r *renewalTimers) after(d time.Duration, f func()) func() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	timer := &renewalTimer{f: f}
+	timer := &renewalTimer{at: r.now().Add(d), order: len(r.pending), f: f}
 	r.pending = append(r.pending, timer)
 	return func() bool {
 		r.mu.Lock()
@@ -97,23 +105,44 @@ func (r *renewalTimers) after(_ time.Duration, f func()) func() bool {
 	}
 }
 
-// fire runs the oldest timer neither fired nor stopped.
+// fire runs the earliest timer neither fired nor stopped.
 func (r *renewalTimers) fire() {
+	_ = r.fireNextBefore(time.Time{})
+}
+
+func (r *renewalTimers) fireNextBefore(cutoff time.Time) bool {
 	r.mu.Lock()
 	var next *renewalTimer
 	for _, timer := range r.pending {
-		if !timer.done {
+		if timer.done || !cutoff.IsZero() && !timer.at.Before(cutoff) {
+			continue
+		}
+		if next == nil || timer.at.Before(next.at) || (timer.at.Equal(next.at) && timer.order < next.order) {
 			next = timer
-			break
 		}
 	}
-	if next != nil {
-		next.done = true
+	if next == nil {
+		r.mu.Unlock()
+		return false
 	}
+	next.done = true
+	at := next.at
 	r.mu.Unlock()
-	if next != nil {
-		next.f()
+	r.clock.setNow(at)
+	next.f()
+	return true
+}
+
+func (r *renewalTimers) armedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, timer := range r.pending {
+		if !timer.done {
+			n++
+		}
 	}
+	return n
 }
 
 // clientRegistrar is the daemon's Registrar over the agent-secrets client's own renewer, as the
@@ -124,8 +153,13 @@ type clientRegistrar struct {
 }
 
 func (c clientRegistrar) KeepPodSession(ctx context.Context, s PodSession) (func(), error) {
+	var latest func() int64
+	if s.Latest != nil {
+		latest = func() int64 { return int64(s.Latest()) }
+	}
 	return c.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
-		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Token: s.Token, After: c.timers.after, Bound: s.Bound,
+		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Latest: latest,
+		Binding: s.Binding, Taken: s.Taken, Token: s.Token, After: c.timers.after, Now: s.Now, Bound: s.Bound,
 	})
 }
 
@@ -158,7 +192,7 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 
 	h := newHarness(t)
 	h.withSecrets()
-	timers := &renewalTimers{}
+	timers := &renewalTimers{clock: h.clock}
 	h.deps.Registrar = clientRegistrar{client: &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile}, timers: timers}
 	h.start(h.store.load(h.token))
 	h.conn.SetAgentSecretsToken(testIdentity.PodToken)

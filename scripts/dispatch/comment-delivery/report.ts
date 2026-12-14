@@ -53,7 +53,6 @@ function parseArguments(argv: readonly string[]): Options {
   };
 }
 
-/** Each file's name and text, in the order given. A file that cannot be read rejects. */
 function readNamed(paths: readonly string[]): Promise<NamedText[]> {
   return Promise.all(
     paths.map(async (path) => ({ name: basename(path), text: await readFile(path, "utf8") }))
@@ -73,8 +72,6 @@ async function writeWhole(path: string, text: string): Promise<void> {
   }
 }
 
-/** Judges the files, writes the pairs file, and gives the document. Writes nothing when it
- *  refuses. */
 async function run(argv: readonly string[]): Promise<string> {
   const options = parseArguments(argv);
   const [[comments, receipts, counts], findings, traces] = await Promise.all([

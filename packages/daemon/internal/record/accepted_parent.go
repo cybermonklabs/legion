@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // Beneath is the members of issue's tree that lie under it. For a tree root that is every other
@@ -35,9 +36,10 @@ func Beneath(issue Issue, members []Issue) []Issue {
 // a gap in the chain is handled here exactly as every other reader of "above" handles it.
 //
 // It is what a departure reads to find whose wait it may have ended: a merged issue stands in
-// merging until the last issue beneath it leaves (OpenBeneath, workflow's closeMerged),
-// and that wait is no longer a tree root's alone, so the leave of one issue re-reads the wait of
-// every merged ancestor it stood beneath (workflow's leave).
+// verifying, its close waiting for the issues beneath it (OpenBeneath, CloseFacts.Beneath), and
+// that wait is no longer a tree root's alone, so the leave of one issue reads every ancestor it
+// stood beneath again, and for each that stands in verifying queues a read of its checks and
+// judges its close (workflow's leave).
 func Above(issue Issue, members []Issue) []Issue {
 	return Ancestors(issue, byKey(members))
 }
@@ -58,24 +60,28 @@ func byKey(members []Issue) map[string]Issue {
 }
 
 // OpenBeneath is the sorted keys of the issues Beneath issue that are still in the workflow
-// (InWorkflow), and nothing at all when none is. It is the one set the two acceptance rules read:
-// an architect's sign-off, its acceptance of the step before it (signOff), and its close of a
-// tree that never started a phase (closeRoot) are both refused while it is not empty, and a root
-// whose pull request merged waits in merging until it empties (closeMerged). A parent is accepted
-// once its checks pass on a base commit that carries its children's merges, so a parent that is
-// accepted or closed first would merge with no check of it run on its children's work.
+// (InWorkflow), and nothing at all when none is. The close of a tree that never started a phase
+// (workflow's closeRootRefusal) is refused while it is not empty, and the close of an issue whose
+// pull request merged waits in verifying until it empties (CloseFacts.Beneath, through workflow's
+// closeMerged and the close wait). An architect's sign-off, its acceptance of the step before it
+// (workflow's signOff), reads WorkBeneath instead: this set less each issue in verifying, whose
+// work has merged (D10). A parent is accepted once its checks pass on a base commit that carries
+// its children's merges, so a parent accepted first would merge with no check of it run on its
+// children's work.
 //
 // One kind of issue beneath is left out: one the daemon is itself holding at phase.Admitted,
-// because an ancestor of it has already been accepted (HeldUnderAccepted). Without that
-// exclusion the three rules deadlock. A child held at admitted under a root in merging is
-// InWorkflow — a recorded member at admitted with status todo is — so it keeps that root open
-// through this set for ever, while the child itself is pinned at admitted while the root is merging;
-// a child held under an ancestor above an issue in accepting deadlocks that issue's sign-off the
-// same way. Neither moves, and no act of a person short of parking the child breaks it.
-// Excluding exactly the issues the daemon's own hold has stopped costs nothing else: every other
-// issue beneath still refuses the sign-off and still holds the merged root open, and the held
-// issue still holds every ancestor that has not been accepted, because the hold is what the
-// exclusion is read from.
+// because an ancestor of it has already been accepted (HeldUnderAccepted). The exclusion was made
+// while a root whose pull request merged waited in merging until this set emptied: a child held at
+// admitted under that root is InWorkflow — a recorded member at admitted with status todo is — so
+// it kept that root open through this set for ever, while the child itself stayed pinned at
+// admitted while the root was merging, and a child held under an ancestor above an issue in
+// accepting deadlocked that issue's sign-off the same way. A merged issue now waits in verifying
+// (workflow's closeMerged), which is no accepted phase (AcceptedPhase), so it holds nothing beneath
+// it at admitted (HeldUnderAccepted, D10). Excluding exactly the issues the daemon's own hold has
+// stopped costs nothing else: every other issue beneath still holds the close of a merged issue
+// above it open (CloseFacts.Beneath), each of them not in verifying still refuses the sign-off
+// (WorkBeneath), and the held issue still holds every ancestor that has not been accepted, because
+// the hold is what the exclusion is read from.
 //
 // The close this exclusion allows does not strand the issue it excluded: the expiry of the
 // closed tree's linger hands every member that is in the workflow and never started to Legion
@@ -94,6 +100,24 @@ func OpenBeneath(issue Issue, members []Issue) []string {
 	}
 	slices.Sort(open)
 	return open
+}
+
+// WorkBeneath is the issues beneath issue whose work has still to happen: OpenBeneath less the
+// issues whose close waits in verifying, whose work merged and is on the base already (D10). It
+// is what the acceptance of an issue waits for — the architect's sign-off (workflow's
+// acceptanceHeldOver) and a parent's hold before its retro (openBeneathIn, and acceptanceHeldOver
+// in the workflow) — where its close waits for OpenBeneath whole, a child in verifying included:
+// the parent's head should carry that child's fix, and its own close waits until the child closes.
+func WorkBeneath(issue Issue, members []Issue) []string {
+	work := []string{}
+	byKey := byKey(members)
+	for _, key := range OpenBeneath(issue, members) {
+		if byKey[key].Phase == phase.Verifying {
+			continue
+		}
+		work = append(work, key)
+	}
+	return work
 }
 
 // AcceptedAncestorOf is the issue above key, in key's own tree, that the daemon has already

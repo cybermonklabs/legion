@@ -26,14 +26,15 @@
 //     slot holder for a root: a card's tree is the daemon's own `tree` where a read carried one
 //     (dispatch://INFRA-980 adds it) and the parent chain otherwise.
 //   - The columns are the spec's, with Waiting on children for the phase dispatch://INFRA-3320
-//     added, in one ordered list (legion.Columns), and a phase maps to exactly one of them. The
-//     board and the Legion facts both read legion.Columns: the board draws the columns in its
-//     order and places a card through the waiting line's column rule (legion.WaitingLine,
-//     legion.ColumnOf), which reads legion.PhaseColumns, itself read off it. The ids and that
-//     table are the legion package's, since the per-issue facts read them with no card to hand;
-//     the labels here are the view's. `awaiting_children`, `awaiting_person` and
+//     added and Verifying for the phase a merged issue waits in for its checks, in one ordered
+//     list (legion.Columns), and a phase maps to exactly one of them. The board and the Legion
+//     facts both read legion.Columns: the board draws the columns in its order and places a card
+//     through the waiting line's column rule (legion.WaitingLine, legion.ColumnOf), which reads
+//     legion.PhaseColumns, itself read off it. The ids and that table are the legion package's,
+//     since the per-issue facts read them with no card to hand; the labels here are the view's.
+//     `verifying`, `awaiting_children`, `awaiting_person` and
 //     `held` each have a column of their own here, and metric 2's "no role" bar holds those same
-//     three phases (legion/metrics' bars, which list them themselves; the plan's D11).
+//     four phases (legion/metrics' bars, which list them themselves; the plan's D11).
 package api
 
 import (
@@ -54,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -72,6 +74,7 @@ var legionBoardColumnLabels = map[string]string{
 	legion.ColumnAccepting:        "Accepting",
 	legion.ColumnRetro:            "Retro",
 	legion.ColumnMerging:          "Merging",
+	legion.ColumnVerifying:        "Verifying",
 	legion.ColumnAwaitingChildren: "Waiting on children",
 	legion.ColumnAwaiting:         "Waiting on a person",
 	legion.ColumnHeld:             "Held",
@@ -90,7 +93,8 @@ func legionNotConfigured(version apiVersion) string {
 // /api/v2/projects/{key}/legion/board, one row served in both versions (OfINFRA979): the
 // project the board shows, its header, its columns, the stored facts of its issues, the settings
 // its daemon reports, and when it was computed.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
+// The contracts package generates LegionBoardResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type legionBoardResponse struct {
 	Project string              `json:"project"`
 	Header  legionBoardHeader   `json:"header"`
@@ -368,10 +372,10 @@ type legionBoardHeader struct {
 }
 
 // legionBoardColumn is one column: its id, the label the view shows, and its cards in the order
-// the view draws them. ID is one of the thirteen columns, in the order legion.Columns lists them;
+// the view draws them. ID is one of the fourteen columns, in the order legion.Columns lists them;
 // the enum is what makes the generated type carry that set rather than a bare string.
 type legionBoardColumn struct {
-	ID    string            `json:"id" enum:"queue,design,planning,implementing,testing,reviewing,step,accepting,retro,merging,awaiting_children,awaiting_person,held"`
+	ID    string            `json:"id" enum:"queue,design,planning,implementing,testing,reviewing,step,accepting,retro,merging,verifying,awaiting_children,awaiting_person,held"`
 	Label string            `json:"label"`
 	Cards []legionBoardCard `json:"cards"`
 }
@@ -402,6 +406,7 @@ type legionBoardCard struct {
 	WaitingPlace *int             `json:"waiting_place"`
 	Roles        []string         `json:"roles"`
 	BlockedBy    []string         `json:"blocked_by"`
+	Needs        []string         `json:"needs"`
 	WaitingOn    *legionBoardWait `json:"waiting_on"`
 	// SlotUse is what the slot this issue holds of its own is used for (legion.SlotUse); null for
 	// an issue holding no slot of its own.
@@ -432,6 +437,7 @@ type legionBoardWaiting struct {
 	Reason    string     `json:"reason"`
 	Since     *time.Time `json:"since"`
 	BlockedBy []string   `json:"blocked_by"`
+	Needs     []string   `json:"needs"`
 }
 
 // getLegionBoard answers GET /api/v1/projects/{key}/legion/board and GET
@@ -1169,9 +1175,7 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
-	if card.BlockedBy == nil {
-		card.BlockedBy = []string{}
-	}
+	model.NormalizeIssueDependencies(&card.BlockedBy, &card.Needs)
 	if !issue.state.PhaseSince.IsZero() {
 		since := issue.state.PhaseSince.UTC()
 		card.PhaseSince = &since
@@ -1184,10 +1188,17 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 // to hand (legion.CardWaiting); this is its one wire mapping. The wait it reads is the one the
 // card was made from, never a second read of the issue.
 func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
-	return (*legionBoardWaiting)(legion.CardWaiting(legion.WaitingInput{
+	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
 		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
-	}))
+	})
+	if waiting == nil {
+		return nil
+	}
+	return &legionBoardWaiting{
+		Reason: waiting.Reason, Since: waiting.Since,
+		BlockedBy: waiting.BlockedBy, Needs: waiting.BlockedBy,
+	}
 }
 
 // sortedKeys is every issue the daemon reported, in Dispatch's rank order, with the issues

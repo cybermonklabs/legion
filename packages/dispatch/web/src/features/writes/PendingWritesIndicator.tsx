@@ -14,37 +14,60 @@ import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
   calloutWarningBorder,
-  card,
   dangerText,
   secondaryButtonCompact,
+  surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
+import { type ComposerSend, composerSend } from "../conversation/held-sends";
+import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
+import { discardWrite } from "./discard-write";
 import { UnreadableWriteContents, useUnreadableWrites } from "./KeptWrites";
 import {
   endedUnconfirmedWithoutReload,
-  retryNote,
+  notConfirmedRowNote,
+  notSentRowNote,
+  type RowWrite,
   SendInterruptedError,
   SendStoppedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
-import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
-import { storageRefusedNote } from "./write-words";
+import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { DISCARD_LABEL, storageRefusedNote } from "./write-words";
 
-/** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
- *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
- *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`):
- *  a `PUT` or a `DELETE` sends none, so no Retry of one asks under a key. */
-function refusalReason(keyed: boolean, refusal: Error): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
-  }
-  const retry = retryNote(keyed, refusal, "saved");
-  return refusal instanceof SendInterruptedError
-    ? `this page was closed before Dispatch confirmed it. ${retry}`
-    : `Dispatch has not confirmed it. ${retry}`;
+/** A legacy edit only reads on take-up and retry. Even if its kept presentation is the shell's,
+ *  the shell must not describe that read as a save or promise to resend under its old key. It
+ *  answers the write's record, whose draft - the text the reader last held, which can be later
+ *  than the text its save sent, where they wrote over its refusal - is what the row offers to
+ *  copy. */
+function checkingEdit(row: Write): ComposerSend | undefined {
+  const detail = ofKind(row, composerSend)?.detail;
+  return detail?.request.edit?.olderBuild === true ? detail : undefined;
+}
+
+/** A legacy edit's read failed, or the reader stopped the check. Neither says the save failed. */
+function checkFailure(refusal: Error): string {
+  return refusal instanceof KeptEditUncheckedError
+    ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
+    : KEPT_EDIT_WORDS.stopped;
+}
+/** What the row of `write`, which `refusal` ended, says, in the reader's words, but for a
+ *  conflict, which says it in its own (`conflictWords`). One that ended without Dispatch's verdict
+ *  after a request of it went out, or may have - stopped, interrupted by a reload after its
+ *  request went out, or its key run out - may have landed: it says Dispatch has not confirmed it
+ *  and that it may have been made (`notConfirmedRowNote`). One a reload interrupted before any
+ *  request of it went out says it was not saved because the page closed first
+ *  (`notSentRowNote`). Each ends with what its Retry does, by whether the write goes under its key
+ *  (`keyed`, `Write.keyed`): a `PUT` or a `DELETE` sends none, so no Retry of one asks under a
+ *  key. Dispatch's refusal, or an error, says it was not saved and why. */
+function refusedLine(write: RowWrite, refusal: Error): string {
+  if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
+  if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
+  return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
 }
 
 /** The reader's own text a write a conflict refused carried, drawn as they wrote it, with a way
@@ -79,6 +102,27 @@ function stopped(row: Write): boolean {
   return row.status === "refused" && endedUnconfirmedWithoutReload(row.refusal);
 }
 
+/** A write still out, in `text`, with Stop trying once it is late (`onStop`), unless no surface
+ *  shows it at all (`quiet`: a read mark the indicator names only because storage refused it). */
+function OutLine({
+  onStop,
+  row,
+  text,
+}: {
+  onStop: () => void;
+  row: Write;
+  text: string;
+}): ReactNode {
+  return (
+    <>
+      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>{text}</span>
+      {row.status === "late" && row.presentation !== "quiet" ? (
+        <StopTrying onStop={onStop} stopping={row.stopping} />
+      ) : null}
+    </>
+  );
+}
+
 /** Pending changes also names writes from other surfaces if storage refused them or they ended
  *  without a verdict because the reader stopped them or their keys expired. Otherwise a refusal
  *  claimed by its surface stays there. */
@@ -105,24 +149,21 @@ function focusFirst(candidates: Iterable<HTMLElement | null>): boolean {
 /**
  * Hands on the focus the panel loses as the control that holds it leaves the page. A press here
  * can take the control it was made on off the page - Stop trying once its write is refused, Retry
- * or Discard once their row goes, any of them as the panel goes once nothing is pending - and so
- * can a write that ends by itself, as a late write lands or is refused while its Stop trying holds
- * the focus; the browser then leaves the focus on the page's body, which loses a keyboard reader's
- * place. So the panel arms the hand-off at its root for each press made in it (`armOnPress`),
- * notes the row the focus is in and where the focus came from as it entered the panel, and once
- * the element that held the focus in the panel has left the page while the focus is on the body,
- * it reads who caused the loss. A loss the reader caused (`causedByReader`), of a control they had
- * not scrolled out of their sight (`outOfSight`), moves the focus, with no scroll, to the first
- * control the reader can see now (`inSightNow`): while the panel is still drawn, one in that
- * element's row (the Retry a stopped write's row offers once Stop trying has gone), else one of
- * the panel's, passing over a row scrolled out of the panel's list; only once none of the panel's
- * is in sight, the element the focus came from, where it is in sight, else the page's main region
- * (`app.tsx`'s `main-content`), which the shell focuses on a page change too. A loss the reader
- * did not cause - a write that lands by itself, a refusal that comes in, with nothing armed -
- * moves the focus, with no scroll, in the same order with nothing read of what the reader can
- * see: to the first control that takes it in that element's row (the Retry a refused write's row
- * offers), else the panel's first, else the element the focus came from, else the page's main
- * region.
+ * or Discard once their row goes, any of them as the panel goes once nothing is pending - and the
+ * browser then leaves the focus on the page's body, which loses a keyboard reader's place. So the
+ * panel arms the hand-off at its root for each press made in it (`armOnPress`), notes the row the
+ * focus is in and where the focus came from as it entered the panel, and once the element that
+ * held the focus in the panel has left the page while the focus is on the body, it reads who
+ * caused the loss. A loss the reader caused (`causedByReader`), of a control they had not scrolled
+ * out of their sight (`outOfSight`), moves the focus, with no scroll, to the first control the
+ * reader can see now (`inSightNow`): while the panel is still drawn, one in that element's row
+ * (the Retry a stopped write's row offers once Stop trying has gone), else one of the panel's,
+ * passing over a row scrolled out of the panel's list; only once none of the panel's is in sight,
+ * the element the focus came from, where it is in sight, else the page's main region (`app.tsx`'s
+ * `main-content`), which the shell focuses on a page change too. A write that ends by itself - a
+ * late write that lands or is refused while its Stop trying holds the focus - is a loss the reader
+ * did not cause, so the hook moves no focus and scrolls nothing: the focus stays on the page's
+ * body, as `components/focus-place.ts` states for every loss with no press of the reader's armed.
  * A focus the reader takes out of the panel, by a Tab or by a press that leaves the focus outside
  * it, is forgotten, so nothing moves a focus the reader put somewhere else; a press elsewhere that
  * leaves the focus in the panel, as on a control whose `mousedown` is prevented or on a scrollbar,
@@ -204,9 +245,9 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   }, [forget]);
   // React sends no blur for an element it takes off the page, and the browser moves the focus
   // with no event, so each commit looks: a layout effect, so the focus moves in the commit that
-  // takes the element away. A loss the reader's press caused lands only on a control they can see
-  // now, and nowhere once they had scrolled the lost control out of their sight; any other loss
-  // lands in the same order with nothing read of what they can see.
+  // takes the element away. Only a loss the reader's press caused moves it, and only onto a
+  // control they can see now; nowhere once they had scrolled the lost control out of their sight.
+  // A loss they did not cause moves nothing and scrolls nothing: the focus stays on the body.
   useLayoutEffect(() => {
     const left = held.current;
     if (left === null || left.isConnected) return;
@@ -217,14 +258,13 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const back = from.current;
     forget();
     if (!focusOnDocument()) return;
-    const pressed = causedByReader(left);
-    if (pressed && outOfSight(left)) return;
+    if (!causedByReader(left) || outOfSight(left)) return;
     // One read of each box's style for the whole hand-off (`inSightNow`).
     const clips = new Map<Element, boolean>();
     const controls = [
       ...(row?.querySelectorAll<HTMLElement>("button") ?? []),
       ...(box?.querySelectorAll<HTMLElement>("button") ?? []),
-    ].filter((control) => !pressed || inSightNow(control, clips));
+    ].filter((control) => inSightNow(control, clips));
     if (focusFirst(controls)) {
       // The focus listener took that move for the focus entering the panel afresh; it came in
       // from where it did before.
@@ -232,7 +272,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
       return;
     }
     focusFirst([
-      back !== null && (!pressed || inSightNow(back, clips)) ? back : null,
+      back !== null && inSightNow(back, clips) ? back : null,
       document.getElementById("main-content"),
     ]);
   });
@@ -249,9 +289,15 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * still going up, `Uploading… N%`, which is never "still trying" until an attempt of it has
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
- * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. A write within its deadline is only counted unless
- * storage refused it. Unreadable entries are named but not counted, since they cannot be sent.
+ * Dispatch refuses its body the same way every time. A conflict's line, and the line of a write
+ * whose composer did not survive a reload, draw the reader's own text the write carried as
+ * written, to copy, beside Discard (`writeDraft`). No line of a refused write is an `alert`,
+ * whether Dispatch refused it, it failed otherwise, or it ended without Dispatch's verdict
+ * (`SendStoppedError`: stopped, interrupted, or its key spent). A refusal a surface claims stays
+ * with that surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A
+ * write still within its deadline is only counted, since there is nothing to do about it yet,
+ * unless storage refused it (`storageRefusedNote`). Unreadable entries are named but not counted,
+ * since they cannot be sent.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
@@ -261,12 +307,17 @@ export function PendingWritesIndicator(): ReactNode {
   const panel = usePanelFocusReturn();
   if (rows.length === 0 && unreadable.length === 0) return null;
   const out = rows.filter(
-    (row) => row.status !== "refused" && !waitingToSend(row) && !heldForSignOut(row)
+    (row) =>
+      checkingEdit(row) === undefined &&
+      row.status !== "refused" &&
+      !waitingToSend(row) &&
+      !heldForSignOut(row)
   );
   const late = out.some((row) => row.status === "late" && uploadedPercent(row) === undefined);
   const named = rows.filter(
     (row) =>
       row.storageRefused ||
+      checkingEdit(row) !== undefined ||
       row.status === "late" ||
       row.status === "refused" ||
       heldForSignOut(row) ||
@@ -280,7 +331,7 @@ export function PendingWritesIndicator(): ReactNode {
   return (
     <section
       aria-label="Pending changes"
-      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${card} ${
+      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
         actionable ? calloutWarningBorder : borderDefault
       }`}
       data-testid="pending-writes"
@@ -293,107 +344,136 @@ export function PendingWritesIndicator(): ReactNode {
         </p>
       )}
       {named.length === 0 && unreadable.length === 0 ? null : (
-        <ul className={`max-h-48 space-y-1 overflow-y-auto ${out.length === 0 ? "" : "mt-2"}`}>
-          {named.map((row) => {
-            const uploaded = uploadedPercent(row);
-            const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
-            const draft = conflict === undefined ? undefined : writeDraft(row);
-            const storageNote = row.storageRefused
-              ? storageRefusedNote(row.what, row.status !== "refused")
-              : null;
-            return (
+        // A box that scrolls is a Tab stop of its own in Firefox, so it is a region with a name,
+        // not a stop that reads as nothing: a row of an upload in progress or of a write held for
+        // a sign-out holds no control, and a list of only those has no other stop to scroll it
+        // from. Its name is not the panel's, "Pending changes", so the two regions read apart.
+        <section
+          aria-label="Each pending change"
+          className={`max-h-48 overflow-y-auto ${out.length === 0 ? "" : "mt-2"}`}
+        >
+          <ul className="space-y-1">
+            {named.map((row) => {
+              const uploaded = uploadedPercent(row);
+              const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
+              const checking = checkingEdit(row);
+              const notHeld =
+                checking !== undefined &&
+                row.status === "refused" &&
+                row.refusal instanceof KeptEditNotHeldError;
+              const draft = checking?.draft.draft.body ?? writeDraft(row);
+              const storageNote = row.storageRefused
+                ? storageRefusedNote(row.what, row.status !== "refused")
+                : null;
+              return (
+                <li
+                  className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
+                  data-pending-write={row.id}
+                  key={row.id}
+                >
+                  {row.status === "refused" ? (
+                    <>
+                      <span className={`min-w-0 flex-1 ${dangerText}`}>
+                        {checking !== undefined
+                          ? notHeld
+                            ? KEPT_EDIT_WORDS.notHeldInPending
+                            : checkFailure(row.refusal)
+                          : conflict === undefined
+                            ? refusedLine(row, row.refusal)
+                            : `${conflict}: ${row.label}`}
+                        {storageNote === null
+                          ? null
+                          : `${conflict === undefined ? " " : " — "}${storageNote}`}
+                      </span>
+                      {draft === undefined ? null : <DraftToCopy text={draft} />}
+                      {conflict === undefined &&
+                      !notHeld &&
+                      (row.presentation !== "composer" || stopped(row)) ? (
+                        <button
+                          className={secondaryButtonCompact}
+                          onClick={() => writes.retry(row.id)}
+                          type="button"
+                        >
+                          {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
+                        </button>
+                      ) : null}
+                      <button
+                        className={secondaryButtonCompact}
+                        onClick={() => discardWrite(writes, row)}
+                        type="button"
+                      >
+                        {DISCARD_LABEL}
+                      </button>
+                    </>
+                  ) : checking !== undefined ? (
+                    <OutLine
+                      onStop={() => writes.stop(row.id)}
+                      row={row}
+                      text={`${
+                        row.status === "late"
+                          ? KEPT_EDIT_WORDS.checking
+                          : KEPT_EDIT_WORDS.checkingNow
+                      }${storageNote === null ? "" : ` ${storageNote}`}`}
+                    />
+                  ) : heldForSignOut(row) ? (
+                    <>
+                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+                        {row.label} — Waiting for a sign-out in another tab
+                        {storageNote === null ? null : `. ${storageNote}`}
+                      </span>
+                      {waitingToSend(row) ? (
+                        <button
+                          className={secondaryButtonCompact}
+                          onClick={() => discardWrite(writes, row)}
+                          type="button"
+                        >
+                          {DISCARD_LABEL}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : waitingToSend(row) ? (
+                    <>
+                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+                        {row.label} — Waiting to send
+                        {storageNote === null ? null : `. ${storageNote}`}
+                      </span>
+                      <button
+                        className={secondaryButtonCompact}
+                        onClick={() => discardWrite(writes, row)}
+                        type="button"
+                      >
+                        {DISCARD_LABEL}
+                      </button>
+                    </>
+                  ) : (
+                    <OutLine
+                      onStop={() => writes.stop(row.id)}
+                      row={row}
+                      text={`${
+                        uploaded === undefined
+                          ? row.label
+                          : `${row.label} — Uploading… ${uploaded}%`
+                      }${
+                        storageNote === null
+                          ? ""
+                          : `${uploaded === undefined ? " — " : ". "}${storageNote}`
+                      }`}
+                    />
+                  )}
+                </li>
+              );
+            })}
+            {unreadable.map((item) => (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
-                data-pending-write={row.id}
-                key={row.id}
+                data-pending-write={`unreadable:${item.id}`}
+                key={`unreadable:${item.id}`}
               >
-                {row.status === "refused" ? (
-                  <>
-                    <span className={`min-w-0 flex-1 ${dangerText}`}>
-                      {conflict ?? "Not saved"}: {row.label}
-                      {conflict === undefined
-                        ? ` — ${refusalReason(row.keyed, row.refusal)}`
-                        : null}
-                      {storageNote === null
-                        ? null
-                        : `${conflict === undefined ? " " : " — "}${storageNote}`}
-                    </span>
-                    {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined && (row.presentation !== "composer" || stopped(row)) ? (
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => writes.retry(row.id)}
-                        type="button"
-                      >
-                        Retry
-                      </button>
-                    ) : null}
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
-                      type="button"
-                    >
-                      Discard
-                    </button>
-                  </>
-                ) : heldForSignOut(row) ? (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {row.label} — Waiting for a sign-out in another tab
-                      {storageNote === null ? null : `. ${storageNote}`}
-                    </span>
-                    {waitingToSend(row) ? (
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
-                        type="button"
-                      >
-                        Discard
-                      </button>
-                    ) : null}
-                  </>
-                ) : waitingToSend(row) ? (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {row.label} — Waiting to send
-                      {storageNote === null ? null : `. ${storageNote}`}
-                    </span>
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
-                      type="button"
-                    >
-                      Discard
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {uploaded === undefined
-                        ? row.label
-                        : `${row.label} — Uploading… ${uploaded}%`}
-                      {storageNote === null
-                        ? null
-                        : `${uploaded === undefined ? " — " : ". "}${storageNote}`}
-                    </span>
-                    {row.status === "late" && row.presentation !== "quiet" ? (
-                      <StopTrying onStop={() => writes.stop(row.id)} stopping={row.stopping} />
-                    ) : null}
-                  </>
-                )}
+                <UnreadableWriteContents item={item} writes={writes} />
               </li>
-            );
-          })}
-          {unreadable.map((item) => (
-            <li
-              className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
-              data-pending-write={`unreadable:${item.id}`}
-              key={`unreadable:${item.id}`}
-            >
-              <UnreadableWriteContents item={item} writes={writes} />
-            </li>
-          ))}
-        </ul>
+            ))}
+          </ul>
+        </section>
       )}
     </section>
   );

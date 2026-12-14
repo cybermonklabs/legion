@@ -686,7 +686,7 @@ var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "se
 // states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
 // CI runner whatever its CPU count. Four at once peaked at 1,345,952 kB RSS in CI (pinnedBound2's
 // cost). TestTheHoldJournalModel logs the line `peak RSS of the test binary: <n> kB` once its walks
-// end, so each report of CI's envoy-go leg 1, which runs this package (.github/go-legs.yaml),
+// end, so each report of CI's envoy-go leg that runs this package's target
 // carries that reading. Four stay while it is at most 2.5 GiB (2,621,440 kB) and leg 1 passes:
 // 2.5 GiB is under the test's own 4 GiB soft memory limit (debug.SetMemoryLimit(4 << 30) in
 // TestTheHoldJournalModel), with room for the spread between runs, up to 387,148 kB in two runs at

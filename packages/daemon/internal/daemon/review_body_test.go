@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -130,43 +131,61 @@ func TestReviewBodyWithRateLimitHeldMakesNoRequest(t *testing.T) {
 }
 
 // A rate-limited read is returned as an intake.RetryLater naming GitHub's wait, so intake waits it
-// out before the review's delivery is tried again, the same as a rate-limited permission read.
+// out before the review's delivery is tried again, the same as a rate-limited permission read: a
+// Retry-After's seconds, or, with no call left, the time until the reset epoch at the runtime's
+// clock, which the test sets to start.
 func TestReviewBodyRateLimitedReadRetriesLater(t *testing.T) {
 	t.Parallel()
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		w.Header().Set("Retry-After", "120")
-		http.Error(w, "rate limited", http.StatusForbidden)
-	}))
-	defer server.Close()
-
 	pool := reviewPermissionPool(t)
-	w := reviewPermissionRuntime(pool, server.URL, quietLogger())
-	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, Author: "legion-reviewer[bot]",
-		Body: "a capped body", BodyTruncated: true}
+	start := time.Now().Truncate(time.Second)
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+		want   time.Duration
+	}{
+		{name: "a 403 with retry-after", header: map[string]string{"Retry-After": "120"}, want: 120 * time.Second},
+		{name: "a 403 out of rate limit", header: map[string]string{"X-RateLimit-Remaining": "0",
+			"X-RateLimit-Reset": strconv.FormatInt(start.Add(90*time.Second).Unix(), 10)}, want: 90 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				for name, value := range tc.header {
+					w.Header().Set(name, value)
+				}
+				http.Error(w, "rate limited", http.StatusForbidden)
+			}))
+			defer server.Close()
 
-	_, err := w.reviewBody(context.Background(), review)
-	var later *intake.RetryLater
-	if !errors.As(err, &later) {
-		t.Fatalf("a rate-limited read = %v; want an intake.RetryLater", err)
-	}
-	if later.After != 120*time.Second {
-		t.Fatalf("RetryLater.After = %s, want 120s", later.After)
-	}
-	if left := w.rateLimitLeft(); left <= 0 {
-		t.Fatalf("rateLimitLeft() = %s after a rate-limited body read, want it held", left)
-	}
-	if calls != 1 {
-		t.Fatalf("GitHub was asked %d times, want once", calls)
-	}
+			w := reviewPermissionRuntime(pool, server.URL, quietLogger())
+			w.now = func() time.Time { return start }
+			review := intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, Author: "legion-reviewer[bot]",
+				Body: "a capped body", BodyTruncated: true}
 
-	_, err = w.reviewBody(context.Background(), review)
-	if !errors.As(err, &later) {
-		t.Fatalf("a second read within the held limit = %v; want an intake.RetryLater", err)
-	}
-	if calls != 1 {
-		t.Fatalf("GitHub was asked %d times across two reads within the held limit, want once", calls)
+			_, err := w.reviewBody(context.Background(), review)
+			var later *intake.RetryLater
+			if !errors.As(err, &later) {
+				t.Fatalf("a rate-limited read = %v; want an intake.RetryLater", err)
+			}
+			if later.After != tc.want {
+				t.Fatalf("RetryLater.After = %s, want %s", later.After, tc.want)
+			}
+			if left := w.rateLimitLeft(); left <= 0 {
+				t.Fatalf("rateLimitLeft() = %s after a rate-limited body read, want it held", left)
+			}
+			if calls != 1 {
+				t.Fatalf("GitHub was asked %d times, want once", calls)
+			}
+
+			_, err = w.reviewBody(context.Background(), review)
+			if !errors.As(err, &later) {
+				t.Fatalf("a second read within the held limit = %v; want an intake.RetryLater", err)
+			}
+			if calls != 1 {
+				t.Fatalf("GitHub was asked %d times across two reads within the held limit, want once", calls)
+			}
+		})
 	}
 }
 
