@@ -261,6 +261,33 @@ func reviewSequences() []sequence {
 		s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h1", Record: "rec-review", Version: 1,
 			Completed: 90, Decision: approved("h1"), ReviewedHead: "h0", Reviews: histories})
 	})
+	attestingOwn := func(passed string) State {
+		return with(reviewing(approved("h2"), pull(nil)), func(s *State) {
+			s.Attests = true
+			s.Tasks[0].Line[3].Attests = true
+			s.Tasks[0].PassedHead, s.Tasks[0].JoinAttempt = passed, 1
+		})
+	}
+	ownAttested := Attestation{Task: "a", Attester: "a", Position: 4, Entry: 1, Attempt: 1,
+		SourceHead: "h2", ReadHead: "h2", Verdict: VerdictPass, Report: "rec-review"}
+	// attestingTwo is task x of LEG-7 at its one step, a review that attests the work of the
+	// implementation tasks i and j, its round asking for changes without naming a failed input.
+	attestingTwo := with(atTesting(), func(s *State) {
+		s.Attests = true
+		s.PullRequest = pull(nil)
+		s.Tasks = []Task{
+			{ID: "i", At: 1, State: TaskDone, PassedHead: "p1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation}}},
+			{ID: "j", At: 1, State: TaskDone, PassedHead: "p2", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation}}},
+			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i", "j"}, JoinAttempt: 1, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
+		}
+		s.Runs = []Run{{Task: "x", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
+		s.Rows = []Row{{Task: "x", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix it"}}}
+	})
+	reviewedX := Report{Key: "reviewer-x", Claim: cReviewer, Role: Reviewer, Task: "x", Generation: 3, Serving: 3, Entry: 1,
+		Commit: "h2", Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-review", Version: 1, Session: "s-reviewer"}
+	clarified := "Your review of task x at head h2 requested changes. It reads implementation tasks [i j]. " +
+		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. " +
+		"No input returned because the failure identifies no tasks."
 
 	return []sequence{
 		{
@@ -271,6 +298,49 @@ func reviewSequences() []sequence {
 				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h1", Reviews: histories})
 				}), reviewerOwed(1)},
+			},
+		},
+		{
+			name:    "an approved round whose step attests its own passed head records that attestation and moves on",
+			control: "the approval records no attestation",
+			start:   attestingOwn("h2"),
+			steps: []step{
+				{NewReport(200, reviewerReport()), with(movedToRetro(attestingOwn("h2"), "reviewer"), func(s *State) {
+					s.Evidence = []Attestation{ownAttested}
+				}), retroOwed()},
+			},
+		},
+		{
+			name:    "an approved round of a head that attests no input's work moves nothing",
+			control: "the approval's attestation gate is not read",
+			start:   attestingOwn("h1"),
+			steps: []step{
+				{NewReport(200, reviewerReport()), completed(attestingOwn("h1"), "reviewer", 200), nil},
+			},
+		},
+		{
+			name:    "a request for changes that names no failed input of a step that attests several asks the reviewer once and returns nothing",
+			control: "the request's attestation gate is not read, so the work returns with no input named",
+			start:   attestingTwo,
+			steps: []step{
+				{NewReport(200, reviewedX), with(attestingTwo, func(s *State) {
+					s.Applied = []Applied{{Key: "reviewer-x", Report: reviewBody}}
+					s.MovedAt = 200
+					s.Rows[0] = Row{Task: "x", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "h2", Summary: "reviewed",
+						Record: "rec-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200,
+						Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix it"}}
+					s.Told = []Told{{Kind: "attestation-failure-clarification", Key: "LEG-7:3:x:1:1:h2"}}
+					s.LastEffect = 1
+				}), []Effect{{ID: 1, Kind: EffectCapPrompt, Message: Message{To: cReviewer, Role: Reviewer, Body: clarified}}}},
+				{NewReport(300, keyed(reviewedX, "reviewer-x-again")), with(attestingTwo, func(s *State) {
+					s.Applied = []Applied{{Key: "reviewer-x", Report: reviewBody}, {Key: "reviewer-x-again", Report: reviewBody}}
+					s.MovedAt = 300
+					s.Rows[0] = Row{Task: "x", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "h2", Summary: "reviewed",
+						Record: "rec-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 300,
+						Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix it"}}
+					s.Told = []Told{{Kind: "attestation-failure-clarification", Key: "LEG-7:3:x:1:1:h2"}}
+					s.LastEffect = 1
+				}), nil},
 			},
 		},
 		{

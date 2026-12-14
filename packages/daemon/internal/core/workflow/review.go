@@ -326,8 +326,14 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
+		if !st.rejectedAttestation(t, row) {
+			return
+		}
 		st.returnWork(ti, 0, carried, r.body, true)
 	case roundApproved:
+		if !st.approveAttestation(t, row) {
+			return
+		}
 		st.moveOn(ti, carried)
 	case roundStuck:
 		if r.cause == stuckMergeState {
@@ -359,6 +365,100 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 			Summary: byCompletion, Why: r.reason, Topic: topic}})
 	}
+}
+
+// approveAttestation records what the approval attests of the work the round's step reads, and says
+// whether the round may move on: a step that attests nothing may; else the approval must name a head
+// and its task wait for nothing, and each input must be passed at a head the approval read — the
+// head itself, the head the task's join took for it, or a read of this entry and join attempt
+// recorded at that pair — and none of them failed at this entry and attempt. Each input it reads is
+// recorded passed, attested by the approval's handoff record.
+func (st *stepping) approveAttestation(t Task, row Row) bool {
+	inputs := attestedInputs(st.s, t, t.At)
+	if len(inputs) == 0 {
+		return true
+	}
+	head := row.Decision.Head
+	if head == "" || t.Wait != "" {
+		return false
+	}
+	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	var approvals []Attestation
+	for _, id := range inputs {
+		input, _ := taskOf(st.s.Tasks, id)
+		a, read := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+		of := a.Entry == entry.Entry && a.Attempt == t.JoinAttempt
+		if read && of && a.Verdict == VerdictFail {
+			return false
+		}
+		read = read && of && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == VerdictRead
+		constructed := head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, id) == input.PassedHead
+		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
+			return false
+		}
+		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry,
+			Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
+	}
+	for _, a := range approvals {
+		st.s.Evidence = putAttestation(st.s.Evidence, a)
+	}
+	return true
+}
+
+// rejectedAttestation says whether a request for changes returns the work: a task that implements
+// its own work, or a step that attests nothing, returns as any other. Else the failure must name the
+// inputs it failed — evidence of this entry and join attempt, read at the head the decision was
+// given at and of the input's passed head — or, where the step attests one input alone and the
+// decision read a head that input's work is at, that input is recorded failed. A decision that names
+// no input of a step that attests several asks the reviewer to name them, once for the head, and
+// returns nothing.
+func (st *stepping) rejectedAttestation(t Task, row Row) bool {
+	if implements(t) {
+		return true
+	}
+	inputs := attestedInputs(st.s, t, t.At)
+	if len(inputs) == 0 {
+		return true
+	}
+	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	decided := decisionHeld(row.Decision)
+	if failed := failedInputs(st.s, t, t.At, entry.Entry); len(failed) > 0 && decided {
+		for _, id := range failed {
+			a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+			input, _ := taskOf(st.s.Tasks, id)
+			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
+				return false
+			}
+		}
+		return true
+	}
+	if len(inputs) != 1 || !decided {
+		if decided {
+			st.clarifyAttestationFailure(t, row, inputs, entry.Entry)
+		}
+		return false
+	}
+	input, _ := taskOf(st.s.Tasks, inputs[0])
+	head := row.Decision.Head
+	if input.PassedHead == "" || !(head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, input.ID) == input.PassedHead) {
+		return false
+	}
+	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry,
+		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record})
+	return true
+}
+
+// clarifyAttestationFailure asks the reviewer to complete again naming every failed input, once for
+// the task, entry, join attempt and head the decision was given at.
+func (st *stepping) clarifyAttestationFailure(t Task, row Row, inputs []string, entry int64) {
+	told := Told{Kind: "attestation-failure-clarification",
+		Key: clarifyKey(st.s.Issue, st.s.Generation, t.ID, entry, t.JoinAttempt, row.Decision.Head)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, told)
+	st.emit(Effect{Kind: EffectCapPrompt, Message: Message{To: reviewerClaim(st.s, t), Role: Reviewer,
+		Body: clarifyWords(t.ID, row.Decision.Head, inputs)}})
 }
 
 // deferredFor says whether the stuck notice row's decision defers is of pr as it stands and of the

@@ -290,6 +290,19 @@
 // owner does not work, by the claim of the step's run of the highest entry, else its step's, one
 // agent per claim.
 //
+// What the round attests, where the step at T's place attests work (its inputs are T itself where T
+// implements, else each task that implements whose work T's needs reach): an approval moves on only
+// once it attests each input — the approval names a head, T waits for nothing, no evidence of this
+// entry and join attempt failed the input, and the input is passed at a head the approval read (the
+// head itself, the head T's join took for it, or a read of this entry and attempt recorded at that
+// pair) — and each input it reads is recorded passed, attested by the row's handoff record. A
+// request for changes returns the work only once it names what failed: evidence of this entry and
+// attempt, read at the decision's head and of the input's passed head; or, where the step attests
+// one input alone and the decision's head is that input's work, that input is recorded failed. Else
+// the reviewer is told, once for the task, entry, attempt and head (State.Told), to complete again
+// naming every failed input, and nothing returns. A task that implements its own work returns as
+// any other.
+//
 // # Words
 //
 // Each refusal's and notice's words are composed in words.go from the values the rule read. Where the
