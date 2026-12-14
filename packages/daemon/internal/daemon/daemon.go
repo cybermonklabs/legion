@@ -233,6 +233,9 @@ type overrides struct {
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
+	// claimIndexRetry is the pause after each failed attempt of the build of the indexes of claims
+	// (buildClaimIndexes), by the attempt's number from 1; nil is claimIndexPause.
+	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the daemon's stop waits for its own work once it begins; zero is
 	// stopBudget.
 	stopBudget time.Duration
@@ -1971,6 +1974,8 @@ type plan struct {
 	orphanSweep   time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
+	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
+	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
 	stopBudget time.Duration
 	// secretsEnroller is the daemon's agent-secrets token login as the machines' Enroller
@@ -2239,6 +2244,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if controllerRetry == 0 {
 		controllerRetry = controllerRetryFirst
 	}
+	claimIndexRetry := o.claimIndexRetry
+	if claimIndexRetry == nil {
+		claimIndexRetry = claimIndexPause
+	}
 	stop := o.stopBudget
 	if stop == 0 {
 		stop = stopBudget
@@ -2253,7 +2262,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
@@ -4678,6 +4687,18 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		if p.strandedReported != nil {
 			p.strandedReported()
 		}
+		return nil
+	})
+	// The indexes of claims build beside the serving API, on a connection of their own
+	// (store.Store.BuildClaimIndexes), never in the boot: a build waits as long as the oldest
+	// snapshot does, hours where one stays open, and the boot has 30 s.
+	group.Go(func() error {
+		select {
+		case <-serverStarted:
+		case <-serving.Done():
+			return nil
+		}
+		buildClaimIndexes(store.ForConcurrentWorker(serving), st.BuildClaimIndexes, p.claimIndexRetry, s.log)
 		return nil
 	})
 	group.Go(func() error {

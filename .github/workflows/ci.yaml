@@ -222,7 +222,7 @@ jobs:
           name: configured-plan
           path: ${{ runner.temp }}/configured-plan
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
           overwrite: true
       - name: Keep the event identity
         if: always()
@@ -230,7 +230,7 @@ jobs:
         with:
           name: event-fields
           path: ${{ runner.temp }}/event-fields
-          retention-days: 7
+          retention-days: 90
           overwrite: true
 
   lint:
