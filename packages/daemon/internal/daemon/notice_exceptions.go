@@ -449,6 +449,10 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
+	if record.RetiredNotice(notice.Kind) {
+		r.log.Info("outbox notice finished without publishing: its kind is retired", "row", reported.row, "kind", notice.Kind, "issue", issue)
+		return nil
+	}
 	observed := cmp.Or(notice.ResendOf, reported.row)
 	mark := reholdMark(key, notice.Resends)
 	topic := notify.RoleTopicPrefix + string(reported.architect)

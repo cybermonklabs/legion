@@ -330,9 +330,8 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 }
 
 // A child's first phase start tells the architect above the child of the start once, with the
-// child-status of workflow.ChildStartedNotice. The child's move out of admitted tells nobody
-// (workflow's noticeFor), so the child's own architect, which that move starts, is told nothing of
-// its own start: its first notice is its catch-up, and no later notice is of the start.
+// child-status of workflow.ChildStartedNotice. The child's move out of admitted tells nobody of
+// its own start: its first notice is its catch-up.
 //
 // Here the child's parent is a child of the root, in implementing. The release of an open child
 // under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the

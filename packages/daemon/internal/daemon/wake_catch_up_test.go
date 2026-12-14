@@ -349,7 +349,7 @@ func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.
 
 	due := now.Add(4 * testWakeInterval)
 	pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "held", Role: claim.RoleArchitect,
 		Phase: phase.Planning, Summary: "the planner finished"}, now))
 
 	// The later notice is due now and the catch-up is not: it runs, finds the catch-up ahead of
@@ -370,7 +370,7 @@ func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.
 	for i, published := range delivered {
 		kinds[i] = string(published.payload.(record.Notice).Kind)
 	}
-	if fmt.Sprint(kinds) != "[catch-up phase-finished]" {
+	if fmt.Sprint(kinds) != "[catch-up held]" {
 		t.Fatalf("published %v, want the catch-up then the notice behind it", kinds)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {

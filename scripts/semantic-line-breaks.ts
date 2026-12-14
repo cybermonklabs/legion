@@ -1177,7 +1177,7 @@ async function checkFiles(paths: readonly string[]): Promise<number> {
     const blocks = scanBlocks(splitLines(text).lines);
     warnVerbatim(path, blocks.verbatimFrom);
     for (const finding of check(text, blocks)) {
-      process.stdout.write(`${path}:${finding.line + 1}: R${finding.rule}: ${finding.message}\n`);
+      process.stdout.write(`${path}:${finding.line + 1}:${finding.column + 1}: R${finding.rule}: ${finding.message}\n`);
       status = Math.max(status, 1);
     }
   }

@@ -487,7 +487,7 @@ func TestASubArchitectsDoneOnAnIssueUnderItsOwnStands(t *testing.T) {
 func TestTheRootArchitectsDoneOnAGrandchildUnderARunningSubArchitectStands(t *testing.T) {
 	t.Parallel()
 	rig := seedOwnerTree(t, nil)
-	if owner := rig.noticeOwner(ownerGrandchild, "phase-finished"); owner != ownerChild {
+	if owner := rig.noticeOwner(ownerGrandchild, "held"); owner != ownerChild {
 		t.Fatalf("the notices of %s go to the architect of %s, want its running sub-architect, of %s: this test proves nothing", ownerGrandchild, owner, ownerChild)
 	}
 	rig.write(ownerGrandchild, record.DoneStatus, rootArchitect)

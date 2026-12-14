@@ -160,8 +160,7 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 	return late
 }
 
-// pwReviewed records the reviewer's completion of its round on head-42, whose decision the review
-// fact brings: the summary the replaced phase-finished notice would have carried.
+// pwReviewed records the reviewer's completion of its round on head-42.
 func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: "reviewer", Summary: pwReviewSummary,
@@ -580,9 +579,9 @@ func pwMoves(t *testing.T) []pwMove {
 // conflicting head) on a live tree whose root is the parent, holding the slot
 // its phase keeps, with its pull request open and one child filed and not released, and reads what
 // R9 and R10 say the move writes: the parent in awaiting_children holding the move's start with its
-// reason, its slot freed and no worker started; one awaiting-children notice, carrying what the
-// notice it replaces would have carried, and no phase-finished notice; the status
-// written in_progress where the record showed another; the counts the trigger makes today and no
+// reason, its slot freed and no worker started; one awaiting-children notice carrying the ended
+// step's report, and no phase-finished notice; the status written in_progress where the record
+// showed another; the counts the trigger makes today and no
 // more; no hook prompt or firing message; and no phase-ended message, since the role that made the
 // move ended its own phase. A second pass sends nothing again.
 func pwHoldsMove(t *testing.T, move pwMove) {
@@ -1748,10 +1747,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The starts that are not held. A parent whose children are done, in icebox, or on the
-	// backlog with a record that left the workflow starts the phase as today: the tester's fail
-	// starts the implementer, the phase-finished notice goes out, and the deployment's hook fires
-	// on the move as it does with no child open.
+	// The starts that are not held. A parent whose children are closed starts the phase:
+	// the tester's fail starts the implementer and fires the deployment's hook.
 	for _, closed := range []struct {
 		name string
 		seed func(*testing.T, *pgxpool.Pool)
@@ -1785,8 +1782,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer {
 				t.Fatalf("worker starts = %+v, want the implementer's", starts)
 			}
-			if kinds := pwNoticeKinds(t, pool, spParent); !maps.Equal(kinds, map[record.NoticeKind]int{"phase-finished": 1}) {
-				t.Fatalf("notices by kind = %v, want the phase-finished notice alone", kinds)
+			if kinds := pwNoticeKinds(t, pool, spParent); len(kinds) != 0 {
+				t.Fatalf("notices by kind = %v, want none", kinds)
 			}
 			if prompts, posts := pwPayloads[record.HookPrompt](t, pool, spParent), pwPayloads[record.MessagePost](t, pool, spParent); len(prompts) != 1 || len(posts) != 1 {
 				t.Fatalf("hook prompts = %+v, messages = %+v; want the hook's one prompt and its firing message", prompts, posts)
@@ -1938,8 +1935,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer {
 			t.Fatalf("worker starts = %+v, want the implementer's", starts)
 		}
-		if kinds := pwNoticeKinds(t, pool, spParent); !maps.Equal(kinds, map[record.NoticeKind]int{"phase-finished": 1}) {
-			t.Fatalf("notices by kind = %v, want the phase-finished notice alone", kinds)
+		if kinds := pwNoticeKinds(t, pool, spParent); len(kinds) != 0 {
+			t.Fatalf("notices by kind = %v, want none", kinds)
 		}
 		if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
 			t.Fatalf("phase-ended messages = %+v, want none: the implementer ended its own retro", ended)

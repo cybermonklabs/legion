@@ -31,10 +31,8 @@ type roleForReader struct {
 // one of its forwarders (internal/workflow's RoleFor, record's roleAt, the one rule stepOfRow and
 // StoredPlan.Running read, and record.Issue's RunningAt, RunsAt, RolesAt and WorkerAt), and the
 // tests that hold each one's behaviour. A reader is a call, or the function passed as a value to a
-// caller that calls it. Two of them have a guard of their own for admitted, the phase RoleFor
-// answers the architect for: Engine.transition reads the role whose step a move ends there too,
-// and noticeFor, which names it, writes the notice of the move out of admitted with no role (R2),
-// and Engine.leftItsPhase records no worker's completion while the issue stands at admitted. The
+// caller that calls it. Engine.transition reads the role whose step a move ends, and
+// Engine.leftItsPhase records no worker's completion while the issue stands at admitted. The
 // completion's entry fence (intake.EntryFence, which the completion route and the workflow's
 // handoff both ask) answers a completion at admitted as one of a phase its role does not work, and
 // the stalled-tree notice's reason tells an issue at admitted as standing in a phase no role
@@ -115,11 +113,10 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{"TestASettlementMovesNothingAndTellsTheThreeRoles"}},
 	// The role of the step at a task's place, of the phase's role on a run with no plan rows: what
 	// R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, the role whose step a
-	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out
-	// of admitted names no role (noticeFor), the role a return out of awaiting_children starts
-	// (Engine.goBack), the role of the step a freed agent starts (Engine.handOn), the role a restart
-	// starts at a task's first step (Engine.startAtFirstStep) and the role of the first step of each
-	// task whose needs are done (Engine.startReady), none of which is admitted's, the role whose
+	// move of the task ends and the role it starts (Engine.transition), the role a return out of
+	// awaiting_children starts (Engine.goBack), the role a freed agent starts (Engine.handOn), the
+	// role a restart starts at a task's first step (Engine.startAtFirstStep) and the role of the first
+	// step of each task whose needs are done (Engine.startReady), none of which is admitted's, the role whose
 	// claim the start of a step names (Engine.startAgent, Engine.upgradedStart), which runs no step
 	// at admitted, the role the notice of a task its owner stopped names (Engine.taskStopped), the
 	// architect at admitted as at accepting, where the stop ends no process, and the role of a held
