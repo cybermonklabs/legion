@@ -673,6 +673,155 @@ func headingLevels(node *Node) []int {
 	return levels
 }
 
+func ancestorSpreadRows(t *testing.T) []writerTreeRow {
+	t.Helper()
+	ordered := func(start float64, items ...*Node) *Node {
+		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(start), Spread: Some(false)}}, Children: items}
+	}
+	var rows []writerTreeRow
+	for _, tail := range []struct {
+		name, seed, goWrites, proofWrites string
+		read                              *Node
+	}{
+		{"code", "```text\nx\n```\n", "```text\nx\n```\n", "```text\nx\n```\n",
+			&Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("text")}}, Children: []*Node{{Type: "text", Text: "x"}}}},
+		{"empty list", "- Z\n", "- \n", "*\n", bulletList(false, listItem(false, paragraph("")))},
+		{"h1 with an internal hard break", "h\\\nend\n===\n", "h\\\nend\n===\n", "h\\\nend\n===\n",
+			&Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0)}}, Children: []*Node{
+				{Type: "text", Text: "h"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, {Type: "text", Text: "end"},
+			}}},
+	} {
+		for _, place := range []string{"bullet", "quoted", "two ordered ancestors"} {
+			var checked any
+			box, run := "", 2
+			switch place {
+			case "quoted":
+				checked, box, run = true, "[x] ", 3
+			case "two ordered ancestors":
+				checked, box = false, "[ ] "
+			}
+			opening := "X\n\n   Y"
+			edits := []treeEdit{deleting("X"), deleting("Y")}
+			paragraphs := []*Node{paragraph(""), paragraph("")}
+			if run == 3 {
+				opening += "\n\n   V"
+				edits = []treeEdit{insertingBreaks("X", 1, true, noSoftBreak), deleting("Y"), insertingBreaks("V", 2, true, noSoftBreak)}
+				paragraphs = append(paragraphs, paragraph(""))
+			}
+			if tail.name == "empty list" {
+				edits = append(edits, deleting("Z"))
+			}
+			inner := "2. " + box + opening + "\n\n" + indented(tail.seed, 3)
+			links := "2. " + box + strings.Repeat("[]()\n\n   ", run-1) + "[]()\n\n"
+			seed := "- outer\n\n" + indented(inner, 2) + "\n  outside\n"
+			gap := "\n"
+			if tail.name == "empty list" {
+				gap = ""
+			}
+			goWrites := "- outer\n\n" + indented(links+indented(tail.goWrites, 3), 2) + gap + "  outside\n"
+			proofWrites := "* outer\n\n" + indented(links+indented(tail.proofWrites, 3), 2) + gap + "  outside\n"
+			read := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false,
+				paragraph("outer"), ordered(2, taskItem(checked, append(paragraphs, cloneNode(tail.read))...)), paragraph("outside")))}}
+			controlInner := "2. " + box + opening + "\n"
+			if tail.name != "code" {
+				controlInner += "\n"
+			}
+			goControl := "- outer\n\n" + indented(controlInner+indented(tail.goWrites, 3), 2) + "  outside\n"
+			proofControl := "* outer\n\n" + indented(controlInner+indented(tail.proofWrites, 3), 2) + "  outside\n"
+			if place == "quoted" {
+				seed, goWrites, proofWrites = quoted(seed), quoted(goWrites), quoted(proofWrites)
+				goControl, proofControl = quoted(goControl), quoted(proofControl)
+				read = &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: read.Children}}}
+			} else if place == "two ordered ancestors" {
+				wrap := func(markdown, marker, last string) string {
+					markdown = strings.Replace(markdown, marker+" outer", "2. outer", 1)
+					markdown = strings.ReplaceAll(markdown, "\n  ", "\n   ")
+					return "1. top\n\n" + indented(markdown, 3) + last
+				}
+				seed = wrap(seed, "-", "\n   end\n")
+				goWrites = wrap(goWrites, "-", "\n   end\n")
+				proofWrites = wrap(proofWrites, "*", "\n   end\n")
+				goControl, proofControl = wrap(goControl, "-", "\n   end\n"), wrap(proofControl, "*", "\n   end\n")
+				read = &Node{Type: "doc", Children: []*Node{ordered(1, listItem(false, paragraph("top"),
+					ordered(2, read.Children[0].Children...), paragraph("end")))}}
+			}
+			doc, err := ParseWithBlockIDs(seed, counterBlockIDs())
+			if err != nil {
+				t.Fatalf("ParseWithBlockIDs(%q): %v", seed, err)
+			}
+			control := cloneNode(doc)
+			if tail.name == "empty list" {
+				deleting("Z")(t, control)
+			}
+			tightening(t, control)
+			rows = append(rows, writerTreeRow{name: "ancestor spread control: " + tail.name + ", " + place, doc: control,
+				bytesOnly: true, goWrites: goControl, proofWrites: proofControl})
+			for _, edit := range edits {
+				edit(t, doc)
+			}
+			tightening(t, doc)
+			rows = append(rows, writerTreeRow{name: "ancestor spread: " + tail.name + ", " + place,
+				doc: doc, read: read, goWrites: goWrites, proofWrites: proofWrites})
+		}
+	}
+	for _, inQuote := range []bool{false, true} {
+		seed := "- W\n  - X\n\n    Y\n\n  After\n"
+		goWrites, proofWrites := "- - []()\n\n    []()\n\n  After\n", "* * []()\n\n    []()\n\n  After\n"
+		where := "at top level"
+		read := &Node{Type: "doc", Children: []*Node{bulletList(false,
+			listItem(false, paragraph(""), bulletList(false, listItem(false, paragraph(""), paragraph(""))), paragraph("After")))}}
+		if inQuote {
+			seed, goWrites, proofWrites, where = quoted(seed), quoted(goWrites), quoted(proofWrites), "in a quote"
+			read = &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: read.Children}}}
+		}
+		doc, err := ParseWithBlockIDs(seed, counterBlockIDs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range []string{"W", "X", "Y"} {
+			deleting(word)(t, doc)
+		}
+		tightening(t, doc)
+		rows = append(rows, writerTreeRow{name: "ancestor spread: an empty outer item " + where,
+			doc: doc, read: read, goWrites: goWrites, proofWrites: proofWrites})
+		seed = "- outer\n\n  2. X\n\n  outside\n"
+		goWrites, proofWrites = "- outer\n\n  2. \n  outside\n", "* outer\n\n  2.\n  outside\n"
+		if inQuote {
+			seed, goWrites, proofWrites = quoted(seed), quoted(goWrites), quoted(proofWrites)
+		}
+		doc, err = ParseWithBlockIDs(seed, counterBlockIDs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleting("X")(t, doc)
+		tightening(t, doc)
+		rows = append(rows, writerTreeRow{name: "ancestor spread control: an ordered empty item " + where,
+			doc: doc, bytesOnly: true, goWrites: goWrites, proofWrites: proofWrites})
+	}
+	for _, start := range []int{1, 2} {
+		gap := ""
+		if start == 2 {
+			gap = "\n"
+		}
+		seed := fmt.Sprintf("- outer\n\n  %d. X\n\n     After\n\n     ```text\n     x\n     ```\n\n  outside\n", start)
+		doc, err := ParseWithBlockIDs(seed, counterBlockIDs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleting("X")(t, doc)
+		tightening(t, doc)
+		goWrites := fmt.Sprintf("- outer\n%s  %d. []()\n\n     After\n\n     ```text\n     x\n     ```\n%s  outside\n", gap, start, gap)
+		rows = append(rows, writerTreeRow{
+			name: fmt.Sprintf("ancestor spread: a nonempty second paragraph, sublist starts at %d", start),
+			doc:  doc, goWrites: goWrites, proofWrites: "*" + goWrites[1:],
+			read: &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false,
+				paragraph("outer"), ordered(float64(start), listItem(false, paragraph(""), paragraph("After"),
+					&Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("text")}}, Children: []*Node{{Type: "text", Text: "x"}}})), paragraph("outside")))}},
+		})
+	}
+	return rows
+}
+
 // holdsEmptyFirstParagraphBeforeAParagraph reports whether node holds, at or under it, a list item
 // whose first child is a paragraph that holds nothing but hard breaks, if anything, and whose second
 // child is a paragraph, empty or not: the class each writer writes as `[]()` on the marker's line.
@@ -1146,9 +1295,24 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 				if quote {
 					seed, where = quoted(seed), "in a quote"
 				}
-				row := writerTreeRow{name: family.name + ", under " + marker + ", " + where}
+				// R5's quoted items use Go's measured main spread. The fenced-code controls keep
+				// each writer's baseline: the browser's blank inside the definition spreads its item.
+				row := writerTreeRow{name: family.name + ", under " + marker + ", " + where,
+					goSpread: readsTight, proofSpread: readsTight}
+				if !strings.HasPrefix(family.name, "control: ") {
+					row.goSpread, row.proofSpread = readsSpread, readsSpread
+				}
+				if family.name == "control: a definition ending in fenced code" || family.name == "control: a definition ending in a list whose item ends in fenced code" {
+					row.proofSpread = readsSpread
+				}
 				if main, held := definitionWritesAtMain[row.name]; held {
-					row.goWrites, row.goSpread = main.goWrites, main.spread
+					row.goWrites = main.goWrites
+					if main.spread != spreadUnasserted {
+						row.goSpread = main.spread
+						if !strings.HasPrefix(family.name, "control: ") {
+							row.proofSpread = main.spread
+						}
+					}
 					if strings.HasPrefix(family.name, "control: ") {
 						row.proofWrites = main.proofWrites
 					}
@@ -1391,6 +1555,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			t.Fatalf("%s: the edited seed holds no item of the class, so no second writing is asserted", row.name)
 		}
 	}
+	rows = append(rows, ancestorSpreadRows(t)...)
 
 	// The engine reads each of six first writings of the browser grid, of a task whose first
 	// paragraph holds only a span's opening tag, as the same tree: an emptied task before After,

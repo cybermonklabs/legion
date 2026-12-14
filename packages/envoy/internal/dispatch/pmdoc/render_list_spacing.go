@@ -29,7 +29,7 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 	frame := r.scope()
 	blankWouldSpread := spaced != nil && spacing == 1 ||
 		frame.footnote != nil && frame.typed != nil && frame.quotes == 0 && !listSpread(spacedAfter(list, false)).Value() ||
-		frame.items > 0 && endsInEmptyItem(list)
+		frame.items > 0 && (endsInEmptyItem(list) || holdsEmptyParagraphItem(list) && endsInNestedEmptyItem(list))
 	if opensOnNextLine && blankWouldSpread {
 		return 0, true
 	}
@@ -248,6 +248,18 @@ func blockEndsInParagraph(block *Node) bool {
 
 func endsInEmptyItem(list *Node) bool {
 	return holdsOnlyAnEmptyParagraph(list.Children[len(list.Children)-1])
+}
+
+// endsInNestedEmptyItem reports whether list ends, through its last item's last block at any
+// depth, in an empty item. Goldmark ends every list item around that item at a following blank
+// line, which a derived ancestor spread must not write.
+func endsInNestedEmptyItem(list *Node) bool {
+	last := list.Children[len(list.Children)-1]
+	if holdsOnlyAnEmptyParagraph(last) {
+		return true
+	}
+	end := last.Children[len(last.Children)-1]
+	return isList(end) && endsInNestedEmptyItem(end)
 }
 
 func isList(n *Node) bool {

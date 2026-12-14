@@ -1497,6 +1497,32 @@ func TestAnItemsEmptyFirstParagraphBeforeAParagraphIsWritten(t *testing.T) {
 	})
 }
 
+func TestClassDescendantsDeriveAncestorSpread(t *testing.T) {
+	t.Parallel()
+	for _, row := range ancestorSpreadRows(t) {
+		t.Run(row.name, func(t *testing.T) {
+			if row.bytesOnly {
+				if got := mustRender(t, row.doc); got != row.goWrites {
+					t.Errorf("Render = %q, want %q", got, row.goWrites)
+				}
+				return
+			}
+			checkEmptyFirstParagraphWriting(t, row.doc, row.goWrites, row.read)
+			if err := RefuseMisreadDocument(row.doc); err != nil {
+				t.Errorf("RefuseMisreadDocument: %v", err)
+			}
+			back, err := ParseForWrite(row.goWrites, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			treeWriting{writer: "Go", markdown: row.goWrites}.check(t, "ParseForWrite", back, row.read)
+			if again := mustRender(t, back); again != row.goWrites {
+				t.Errorf("Render(ParseForWrite(%q)) = %q", row.goWrites, again)
+			}
+		})
+	}
+}
+
 // checkEmptyFirstParagraphWriting asserts that Render writes doc as want, which Go reads back as
 // read, ParseForWrite stores, and Render writes again as itself.
 func checkEmptyFirstParagraphWriting(t *testing.T, doc *Node, want string, read *Node) {

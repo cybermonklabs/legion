@@ -235,41 +235,42 @@ function opensListRightAfterTable(state: unknown, item: ProseMirrorNode): boolea
 }
 
 /**
- * Whether `item`, the first item of a sublist right after a paragraph that holds words, is spread
- * and holds an empty paragraph and then a block other than a paragraph or a list.
- * Left as it is, it would write its marker alone on its line, which interrupts no paragraph, so
- * `nonInterruptingSublistJoin` would put a blank line between the words and the sublist.
+ * A bare first sub-item would need a blank line before its sublist. A spread item instead puts
+ * its block on the marker's line. So does a quoted item opening with a paragraph-ending
+ * definition: the required blank after that definition belongs to it, but the extra blank before
+ * the bare marker would wrongly spread the outer item.
  * A task is no exception: `withoutEmptyParagraph` clears its checked state too, so it reaches
  * remark as a plain item even when its empty paragraph is cut before its own runner sees it.
  */
-function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
-  const second = item.maybeChild(1)?.type.name;
+function subItemOpensWithBlockOnMarkerLine(item: ProseMirrorNode, quoted: boolean): boolean {
+  const second = item.maybeChild(1);
   return (
-    item.attrs.spread === true &&
     opensWithEmptyParagraph(item) &&
-    second !== undefined &&
-    second !== "paragraph" &&
-    !isListType(second)
+    second !== null &&
+    second.type.name !== "paragraph" &&
+    !isListType(second.type.name) &&
+    (itemSpread(item, quoted) ||
+      (quoted && second.type.name === "footnote_definition" && endsInWrittenParagraph(second)))
   );
 }
 
 /**
  * `item` with the empty first paragraph cut from the first item of each sublist that stands right
- * after one of its paragraphs that holds words, where that first item is spread and opens with
- * another block (`spreadAndOpensWithBlock`).
+ * after one of its paragraphs that holds words, where that first item opens with a block it writes
+ * on its marker's line (`subItemOpensWithBlockOnMarkerLine`).
  * remark then writes the block's first line on that item's marker line, as the Go renderer writes
  * an empty first paragraph before a block other than a paragraph (`opensWithUnwrittenParagraph` in
  * packages/envoy/internal/dispatch/pmdoc/render.go): `* P\n  * > q\n\n    y`.
  * A marker with words after it interrupts a paragraph, so the line reads back as the sublist's
  * first item, right after the words with no blank line between them, and both readers read an
  * item that opens with a block as holding an empty paragraph first.
- * A tight such item keeps its bare marker line, after the blank line `nonInterruptingSublistJoin`
- * writes.
+ * Other tight items keep their bare marker line, after the blank line `nonInterruptingSublistJoin`
+ * writes; quoted paragraph-ending definitions use the marker-line form for the reason above.
  * A rule there is written with the other bullet, as remark writes every list whose item opens with
  * a rule.
  * Every other item is returned as it is.
  */
-function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode {
+function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode, quoted: boolean): ProseMirrorNode {
   let content = item.content;
   item.forEach((child, _offset, index) => {
     const before = index > 0 ? item.child(index - 1) : null;
@@ -279,13 +280,106 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
       !isEmptyParagraph(before) &&
       isListType(child.type.name) &&
       first !== null &&
-      spreadAndOpensWithBlock(first)
+      subItemOpensWithBlockOnMarkerLine(first, quoted)
     ) {
       const sublist = child.copy(child.content.replaceChild(0, withoutEmptyParagraph(first)));
       content = content.replaceChild(index, sublist);
     }
   });
   return content === item.content ? item : item.copy(content);
+}
+
+function holdsEmptyParagraphItem(node: ProseMirrorNode): boolean {
+  if (node.type.name === "list_item" && keepsEmptyFirstParagraph(node)) return true;
+  return node.content.content.some(holdsEmptyParagraphItem);
+}
+
+function holdsInternalBreak(node: ProseMirrorNode): boolean {
+  let end = node.childCount;
+  while (end > 0 && node.child(end - 1).type.name === "hardbreak") end--;
+  for (let index = 0; index < end; index++) {
+    const child = node.child(index);
+    if (child.type.name === "hardbreak" && child.attrs.isInline !== true) return true;
+  }
+  return false;
+}
+
+function endsInWrittenParagraph(node: ProseMirrorNode): boolean {
+  const last = node.lastChild;
+  switch (node.type.name) {
+    case "list_item":
+      if (keepsEmptyFirstParagraph(node) && node.content.content.every(isEmptyParagraph))
+        return true;
+      break;
+    case "paragraph":
+      return !isEmptyParagraph(node);
+    case "blockquote":
+      if (last?.type.name === "footnote_definition") return false;
+      break;
+    case "bullet_list":
+    case "ordered_list":
+    case "footnote_definition":
+      break;
+    default:
+      return false;
+  }
+  return last !== null && endsInWrittenParagraph(last);
+}
+
+function opensAfterWrittenParagraph(node: ProseMirrorNode, quoted: boolean): boolean {
+  if (node.type.name === "paragraph" || node.type.name === "table") return false;
+  if (node.type.name === "heading") return !holdsInternalBreak(node);
+  if (node.type.name === "ordered_list" && node.attrs.order !== 1) return false;
+  if (!isListType(node.type.name)) return true;
+  const first = node.firstChild;
+  return (
+    first !== null &&
+    (!firstLineHoldsMarkersAlone(first) || subItemOpensWithBlockOnMarkerLine(first, quoted))
+  );
+}
+
+// Required blank lines spread an ancestor even when the class item's empty run is not its tail.
+// Derive only within that class, so existing nonclass first writings keep their bytes.
+function itemSpread(item: ProseMirrorNode, quoted: boolean): boolean {
+  if (item.attrs.spread === true || keepsEmptyFirstParagraph(item)) return true;
+  if (!holdsEmptyParagraphItem(item)) return false;
+  const blocks = item.content.content;
+  const start = opensWithEmptyParagraph(item) ? 2 : 1;
+  if (
+    quoted &&
+    !blocks.some(
+      (block, index) =>
+        index >= start - 1 &&
+        index < blocks.length - 1 &&
+        !isListType(block.type.name) &&
+        block.type.name !== "footnote_definition"
+    )
+  )
+    return false;
+  for (let index = start; index < blocks.length; index++) {
+    const left = blocks[index - 1];
+    const right = blocks[index];
+    if (left.type.name === "blockquote" && right.type.name === "blockquote") return true;
+    if (left.type.name === "table") {
+      const first = right.firstChild;
+      if (
+        right.type.name === "paragraph" ||
+        right.type.name === "table" ||
+        (right.type.name === "heading" && right.attrs.level <= 2 && holdsInternalBreak(right)) ||
+        (right.type.name === "ordered_list" && right.attrs.order !== 1) ||
+        (isListType(right.type.name) &&
+          first?.childCount === 1 &&
+          isEmptyParagraph(first.firstChild))
+      )
+        return true;
+    }
+    const opens =
+      (isListType(right.type.name) && left.type.name !== "paragraph") ||
+      (right.type.name === "table" && left.type.name === "paragraph") ||
+      opensAfterWrittenParagraph(right, quoted);
+    if (!opens && endsInWrittenParagraph(left)) return true;
+  }
+  return false;
 }
 
 /**
@@ -308,7 +402,11 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
  * path.
  * It copies `list` in the Go renderer (render.go) where `writesEmptyFirstParagraph` holds.
  */
-function writeKeepingEmptyFirstParagraph(state: SerializerState, item: ProseMirrorNode): void {
+function writeKeepingEmptyFirstParagraph(
+  state: SerializerState,
+  item: ProseMirrorNode,
+  quoted: boolean
+): void {
   let index = 0;
   let runEnd = 0;
   while (isEmptyParagraph(item.maybeChild(index))) runEnd += item.child(index++).nodeSize;
@@ -320,7 +418,7 @@ function writeKeepingEmptyFirstParagraph(state: SerializerState, item: ProseMirr
   );
   for (let link = 0; link < index; link++)
     state.openNode("paragraph").addNode("link", [], undefined, { url: "" }).closeNode();
-  state.next(withSpreadSubItemsOnMarkerLine(item).content.cut(runEnd));
+  state.next(withSpreadSubItemsOnMarkerLine(item, quoted).content.cut(runEnd));
   state.closeNode();
 }
 
@@ -346,8 +444,8 @@ function writeKeepingEmptyFirstParagraph(state: SerializerState, item: ProseMirr
  * an empty paragraph first, so the item reads back as it was.
  * Where `opensListRightAfterTable` holds, it hands remark the item without its empty first
  * paragraph too, so that no marker stands alone on the line right after a table's last row.
- * A spread first sub-item that opens with another block after the item's words is handed to
- * remark without its empty paragraph (`withSpreadSubItemsOnMarkerLine`).
+ * A first sub-item that needs the marker-line form after the item's words is handed to remark
+ * without its empty paragraph (`withSpreadSubItemsOnMarkerLine`).
  * It keeps block ids, as `blockIdSchemas` does for every other block.
  * `./lib` installs it right after the block-id plugins, and `./proof-schema`, which builds
  * `./lib-headless`'s schema, right after the block-id schemas.
@@ -360,17 +458,24 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
       toMarkdown: {
         ...spec.toMarkdown,
         runner(state, node) {
+          const quoted = (state as unknown as OpenMdastNodes).elements.some(
+            (open) => open.type === "blockquote"
+          );
           const emptied = withFirstParagraphEmptied(node);
-          const item = isEmptiedTaskBeforeBlock(emptied) ? asPlainItem(emptied) : emptied;
+          const plain = isEmptiedTaskBeforeBlock(emptied) ? asPlainItem(emptied) : emptied;
+          const item =
+            plain.attrs.spread !== true && itemSpread(plain, quoted)
+              ? plain.type.create({ ...plain.attrs, spread: true }, plain.content, plain.marks)
+              : plain;
           if (keepsEmptyFirstParagraph(item)) {
-            writeKeepingEmptyFirstParagraph(state, item);
+            writeKeepingEmptyFirstParagraph(state, item, quoted);
             return;
           }
           const written =
             writesSecondBlockOnMarkerLine(item) || opensListRightAfterTable(state, item)
               ? withoutEmptyParagraph(item)
               : item;
-          spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
+          spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written, quoted));
         },
       },
     };
@@ -406,7 +511,7 @@ function isEmptyMdastParagraph(
 
 /**
  * Whether `block`, a list, a list item, a quote or a footnote definition, ends in a paragraph that
- * holds text or the empty link of an item's leading run (`isEmptyLinkParagraph`), directly or in a
+ * holds text or an empty link of an item's leading run, directly or in a
  * list, a quote or a definition it ends in: a line of text right after it would be a lazy line of
  * that paragraph, since a definition's indentation does not close it in either reader. A quote that
  * ends in a definition is not one, so its writing stays main's.
@@ -432,48 +537,32 @@ function endsInParagraph(block: FlowNode): boolean {
   }
 }
 
-/** Whether `node` is a paragraph that holds one link with no words and no address, as
- *  `writeKeepingEmptyFirstParagraph` hands remark each paragraph of an item's leading run. */
-function isEmptyLinkParagraph(node: FlowNode | undefined): boolean {
-  if (node?.type !== "paragraph" || node.children?.length !== 1) return false;
-  const link = node.children[0];
-  return link.type === "link" && link.url === "" && link.children.length === 0;
-}
-
-/**
- * Whether `block` is a list whose last item holds only the empty links of its leading run, which
- * `writeKeepingEmptyFirstParagraph` writes, or ends in a list that does.
- * It copies `endsInEmptyRun` in the Go renderer (render.go).
- */
-function endsInEmptyRun(block: FlowNode): boolean {
-  if (block.type !== "list") return false;
-  const last = block.children.at(-1);
-  const end = last?.children.at(-1);
-  if (end === undefined) return false;
-  return last?.children.every(isEmptyLinkParagraph) || endsInEmptyRun(end);
-}
-
-/**
- * Whether list item `item` holds a list that ends in an empty run (`endsInEmptyRun`) before a
- * block that cannot open on the line right after it (`opensAfterContainer`).
- * It copies the third case of `itemSpread` in the Go renderer (render.go).
- */
-function spreadsAfterEmptyRun(item: Parameters<Join>[2]): boolean {
-  return item.children.some((child, index) => {
-    const next = item.children[index + 1];
-    return next !== undefined && endsInEmptyRun(child) && !opensAfterContainer(next);
-  });
-}
-
 /**
  * Whether `block` is a list whose last item holds only a paragraph that the writer writes as
  * nothing (`isEmptyMdastParagraph`), which remark writes as its marker alone, a task's box left off
  * too. It copies `endsInEmptyItem` in the Go renderer (render_list_spacing.go).
  */
-function endsInEmptyItem(block: FlowNode): boolean {
+function endsInEmptyItem(block: FlowNode, nested = false): boolean {
   if (block.type !== "list") return false;
   const last = block.children.at(-1);
-  return last?.children.length === 1 && isEmptyMdastParagraph(last.children[0]);
+  if (last?.children.length === 1 && isEmptyMdastParagraph(last.children[0])) return true;
+  const end = last?.children.at(-1);
+  return nested && end !== undefined && endsInEmptyItem(end, true);
+}
+
+function holdsEmptyLinkItem(node: Phrasing): boolean {
+  const [first, second] = node.children ?? [];
+  if (
+    node.type === "listItem" &&
+    first?.type === "paragraph" &&
+    second?.type === "paragraph" &&
+    first.children?.length === 1
+  ) {
+    const link = first.children[0];
+    if (link.type === "link" && "url" in link && link.url === "" && link.children?.length === 0)
+      return true;
+  }
+  return node.children?.some(holdsEmptyLinkItem) ?? false;
 }
 
 /**
@@ -582,12 +671,12 @@ function continuesTable(block: FlowNode): boolean {
  * It copies that case of `itemBlocks` in the Go renderer (render.go):
  * `!opensAfterBlock(previous, child) && blockEndsInParagraph(previous)`, and
  * `mergesIntoQuote(previous, child)`, from render_list_spacing.go.
- * A list whose last item holds only the empty links of its leading run (`endsInEmptyRun`) ends in
- * a paragraph to that rule too: a line of text right after it would continue the last `[]()`.
- * The blank line written there spreads the item that holds the list in both readers, so such an
- * item (`spreadsAfterEmptyRun`) takes one blank line between every two of its blocks that no case
- * here joins otherwise, as a spread item does, and a second writing of its reading gives the same
- * bytes: `* W\n\n  * []()\n\n    []()\n\n  After`.
+ * A list whose last item holds only the empty links of its leading run ends in a paragraph to
+ * that rule too: a line of text right after it would continue the last `[]()`.
+ * The item's runner derives spread from required blank lines wherever an item of the class
+ * stands below it (`itemSpread`), before a noninterrupting sublist as well as after a list.
+ * Remark then joins every other pair of its blocks as a spread item's, so a second writing of the
+ * reading gives the same bytes.
  *
  * Between a list that ends in an empty item (`endsInEmptyItem`) and the next block of the item
  * that holds the list, it writes no blank line, before any block.
@@ -646,13 +735,10 @@ function continuesTable(block: FlowNode): boolean {
  */
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (parent.type !== "listItem") return;
-  const lines = linesBetweenItemBlocks(left, right, parent);
-  return lines === undefined && spreadsAfterEmptyRun(parent) ? 1 : lines;
+  return linesBetweenItemBlocks(left, right, parent);
 };
 
-/** The blank lines `nonInterruptingSublistJoin` writes between `left` and `right`, two blocks of
- *  list item `parent`, but for an item `spreadsAfterEmptyRun` takes: none where remark's default
- *  stands. */
+/** The required blank lines between two blocks of a list item; undefined leaves remark's default. */
 function linesBetweenItemBlocks(
   left: FlowNode,
   right: FlowNode,
@@ -672,7 +758,7 @@ function linesBetweenItemBlocks(
     !opensAfterContainer(right)
   )
     return 1;
-  if (endsInEmptyItem(left)) return 0;
+  if (endsInEmptyItem(left, holdsEmptyLinkItem(left))) return 0;
   if (left.type !== "paragraph" || right.type !== "list") return undefined;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   // The first item's first line is a bare marker when it still opens with an empty paragraph.

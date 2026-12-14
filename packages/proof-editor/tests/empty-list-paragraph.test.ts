@@ -1505,54 +1505,6 @@ for (const place of classPlaces) {
   }
 }
 
-// The forms measured in both readers, which the rows above build.
-test("the class rows write the measured forms", () => {
-  const writtenBy = new Map(emptyLinkRows.map((row) => [row.state, row.written]));
-  for (const [state, written] of [
-    ["dash, plain, two empty paragraphs, top level, tight", "* []()\n\n  []()\n\n  After\n"],
-    [
-      "dash, unchecked, two empty paragraphs, top level, tight",
-      "* [ ] []()\n\n  []()\n\n  After\n",
-    ],
-    [
-      "dash, checked, two empty paragraphs, quoted, tight",
-      "> * [x] []()\n>\n>   []()\n>\n>   After\n",
-    ],
-    ["ordered, plain, two empty paragraphs, top level, tight", "1. []()\n\n   []()\n\n   After\n"],
-    [
-      "dash, plain, three empty paragraphs, top level, tight",
-      "* []()\n\n  []()\n\n  []()\n\n  After\n",
-    ],
-    [
-      "dash, checked, a hard break, then two hard breaks, top level, spread",
-      "* [x] []()\n\n  []()\n\n  After\n",
-    ],
-    ["dash, plain, two empty paragraphs then nothing, top level, tight", "* []()\n\n  []()\n"],
-    [
-      "dash, checked, two empty paragraphs then nothing, quoted, tight",
-      "> * [x] []()\n>\n>   []()\n",
-    ],
-    ["ordered, plain, two empty paragraphs then nothing, top level, tight", "1. []()\n\n   []()\n"],
-    [
-      "dash, checked, two empty paragraphs then a code block, top level, tight",
-      "* [x] []()\n\n  []()\n\n  ```\n  c\n  ```\n",
-    ],
-    [
-      "dash, checked, two empty paragraphs then a quote, top level, tight",
-      "* [x] []()\n\n  []()\n\n  > q\n",
-    ],
-    [
-      "dash, checked, two empty paragraphs then a list, top level, tight",
-      "* [x] []()\n\n  []()\n\n  * c\n",
-    ],
-    [
-      "dash, checked, two empty paragraphs then a table, top level, tight",
-      "* [x] []()\n\n  []()\n\n  | a |\n  | - |\n  | b |\n",
-    ],
-  ] as const)
-    expect(writtenBy.get(state)).toBe(written);
-});
-
 for (const tighten of [false, true]) {
   emptyLinkRows.push(
     {
@@ -1870,6 +1822,250 @@ for (const [name, seed, words, written, read, blocks] of [
     read,
     ...(blocks === undefined ? {} : { blocks: [...blocks] }),
   });
+
+const ancestorTails: readonly {
+  readonly name: string;
+  readonly seed: string;
+  readonly written: string;
+  readonly read: ExactShape;
+}[] = [
+  {
+    name: "code",
+    seed: "```text\nx\n```\n",
+    written: "```text\nx\n```\n",
+    read: { type: "code_block", language: "text", content: [{ type: "text", text: "x" }] },
+  },
+  {
+    name: "empty list",
+    seed: "- Z\n",
+    written: "*\n",
+    read: {
+      type: "bullet_list",
+      content: [{ type: "list_item", content: [{ type: "paragraph" }] }],
+    },
+  },
+  {
+    name: "h1 with an internal hard break",
+    seed: "h\\\nend\n===\n",
+    written: "h\\\nend\n===\n",
+    read: {
+      type: "heading",
+      level: 1,
+      content: [{ type: "text", text: "h" }, { type: "hardbreak" }, { type: "text", text: "end" }],
+    },
+  },
+];
+const atIndent = (markdown: string, width: number) =>
+  markdown.replace(/^(?=.)/gm, " ".repeat(width));
+const ancestorItem = (list: ExactShape, words = "outer"): ExactShape => ({
+  type: "list_item",
+  content: [paragraphOf(words), list, paragraphOf("outside")],
+});
+for (const tail of ancestorTails) {
+  for (const place of ["bullet", "quoted", "two ordered ancestors"] as const) {
+    const checked = place === "bullet" ? null : place === "quoted";
+    const box = checked === null ? "" : checked ? "[x] " : "[ ] ";
+    const run = place === "quoted" ? 3 : 2;
+    const opening = run === 3 ? "X\n\n   Y\n\n   V" : "X\n\n   Y";
+    const innerSeed = `2. ${box}${opening}\n\n${atIndent(tail.seed, 3)}`;
+    const innerWritten = `2. ${box}${Array.from({ length: run }, () => "[]()").join("\n\n   ")}\n\n${atIndent(tail.written, 3)}`;
+    let seed = `- outer\n\n${atIndent(innerSeed, 2)}\n  outside\n`;
+    let written = `* outer\n\n${atIndent(innerWritten, 2)}${tail.name === "empty list" ? "" : "\n"}  outside\n`;
+    const controlInner = `2. ${box}${opening}\n${tail.name === "code" ? "" : "\n"}${atIndent(tail.written, 3)}`;
+    let control = `* outer\n\n${atIndent(controlInner, 2)}  outside\n`;
+    const item: ExactShape = {
+      type: "list_item",
+      ...(checked === null ? {} : { checked }),
+      content: [...Array.from({ length: run }, () => ({ type: "paragraph" })), tail.read],
+    };
+    let read: ExactShape = {
+      type: "doc",
+      content: [
+        {
+          type: "bullet_list",
+          content: [ancestorItem({ type: "ordered_list", order: 2, content: [item] })],
+        },
+      ],
+    };
+    if (place === "quoted") {
+      seed = quoted(seed);
+      written = quoted(written);
+      control = quoted(control);
+      read = { type: "doc", content: [{ type: "blockquote", content: read.content }] };
+    } else if (place === "two ordered ancestors") {
+      seed = `1. top\n\n${atIndent(seed.replace("- outer", "2. outer").replace(/^ {2}(?=.)/gm, "   "), 3)}\n   end\n`;
+      written = `1. top\n\n${atIndent(written.replace("* outer", "2. outer").replace(/^ {2}(?=.)/gm, "   "), 3)}\n   end\n`;
+      control = `1. top\n\n${atIndent(control.replace("* outer", "2. outer").replace(/^ {2}(?=.)/gm, "   "), 3)}\n   end\n`;
+      read = {
+        type: "doc",
+        content: [
+          {
+            type: "ordered_list",
+            order: 1,
+            content: [
+              {
+                type: "list_item",
+                content: [
+                  paragraphOf("top"),
+                  { type: "ordered_list", order: 2, content: read.content?.[0]?.content },
+                  paragraphOf("end"),
+                ],
+              },
+            ],
+          },
+        ],
+      };
+    }
+    emptyLinkRows.push({
+      state: `ancestor spread: ${tail.name}, ${place}`,
+      seed,
+      make: (editor) => {
+        if (run === 3) {
+          breaksInPlaceOf(
+            [
+              ["X", 1],
+              ["V", 2],
+            ],
+            false
+          )(editor);
+          deleteWord("Y", false)(editor);
+        } else deleteWords("X", "Y")(editor);
+        if (tail.name === "empty list") deleteWord("Z", false)(editor);
+        tightenEveryList(editor.view);
+      },
+      written,
+      read,
+      blocks: [...Array.from({ length: run }, () => "paragraph"), tail.read.type],
+      ...(checked === null ? {} : { checked }),
+    });
+    test(`a nonclass ancestor keeps its first bytes: ${tail.name}, ${place}`, async () => {
+      const engine = await createHeadlessProof();
+      await withMarksEditor(
+        seed,
+        (editor) => {
+          if (tail.name === "empty list") deleteWord("Z", false)(editor);
+          tightenEveryList(editor.view);
+          expect(editor.handle.getMarkdown()).toBe(control);
+          expect(engine.serializeMarkdown(editor.view.state.doc)).toBe(control);
+        },
+        { proofMarks: false }
+      );
+    });
+  }
+}
+for (const inQuote of [false, true]) {
+  const seed = "- W\n  - X\n\n    Y\n\n  After\n";
+  const written = "* * []()\n\n    []()\n\n  After\n";
+  const read = inOneItem([
+    { type: "paragraph" },
+    { type: "bullet_list", content: [{ type: "list_item", content: twoEmpty }] },
+    paragraphOf("After"),
+  ]);
+  emptyLinkRows.push({
+    state: `ancestor spread: an empty outer item ${inQuote ? "in a quote" : "at top level"}`,
+    seed: inQuote ? quoted(seed) : seed,
+    make: (editor) => {
+      deleteWords("W", "X")(editor);
+      deleteWord("Y", true)(editor);
+    },
+    written: inQuote ? quoted(written) : written,
+    read: inQuote
+      ? { type: "doc", content: [{ type: "blockquote", content: read.content }] }
+      : read,
+  });
+  test(`a nonclass ordered sublist ending in an empty item keeps its bytes, quoted=${inQuote}`, async () => {
+    const engine = await createHeadlessProof();
+    await withMarksEditor(
+      inQuote ? "> - outer\n>\n>   2. X\n>\n>   outside\n" : "- outer\n\n  2. X\n\n  outside\n",
+      (editor) => {
+        deleteWord("X", true)(editor);
+        const written = "* outer\n\n  2.\n  outside\n";
+        const expected = inQuote ? quoted(written) : written;
+        expect(editor.handle.getMarkdown()).toBe(expected);
+        expect(engine.serializeMarkdown(editor.view.state.doc)).toBe(expected);
+      },
+      { proofMarks: false }
+    );
+  });
+}
+for (const start of [1, 2]) {
+  const written = `* outer\n${start === 2 ? "\n" : ""}  ${start}. []()\n\n     After\n\n     \`\`\`text\n     x\n     \`\`\`\n${start === 2 ? "\n" : ""}  outside\n`;
+  emptyLinkRows.push({
+    state: `ancestor spread: a nonempty second paragraph, sublist starts at ${start}`,
+    seed: `- outer\n\n  ${start}. X\n\n     After\n\n     \`\`\`text\n     x\n     \`\`\`\n\n  outside\n`,
+    make: deleteWord("X", true),
+    written,
+    read: inOneItem([
+      paragraphOf("outer"),
+      {
+        type: "ordered_list",
+        order: start,
+        content: [
+          {
+            type: "list_item",
+            content: [
+              { type: "paragraph" },
+              paragraphOf("After"),
+              { type: "code_block", language: "text", content: [{ type: "text", text: "x" }] },
+            ],
+          },
+        ],
+      },
+      paragraphOf("outside"),
+    ]),
+    blocks: ["paragraph", "paragraph", "code_block"],
+  });
+}
+
+for (const inQuote of [false, true]) {
+  test(`an emptied definition sub-item keeps the required parent spread, quoted=${inQuote}`, async () => {
+    const engine = await createHeadlessProof();
+    const seed = "- P\n  - X\n\n    [^note]: a\n\n  tail\n";
+    const written = inQuote
+      ? "> * P\n>   * [^note]: a\n>\n>   tail\n"
+      : "* P\n\n  *\n    [^note]: a\n\n  tail\n";
+    const tree = inOneItem([
+      paragraphOf("P"),
+      {
+        type: "bullet_list",
+        content: [
+          {
+            type: "list_item",
+            content: [
+              { type: "paragraph" },
+              { type: "footnote_definition", content: [paragraphOf("a")] },
+            ],
+          },
+        ],
+      },
+      paragraphOf("tail"),
+    ]);
+    const read = inQuote
+      ? { type: "doc", content: [{ type: "blockquote", content: tree.content }] }
+      : tree;
+    await withMarksEditor(
+      inQuote ? quoted(seed) : seed,
+      (editor) => {
+        deleteWord("X", true)(editor);
+        expect(shapeOf(editor.view.state.doc)).toEqual(read);
+        const headless = engine.serializeMarkdown(editor.view.state.doc);
+        const live = editor.handle.getMarkdown();
+        for (const saved of [headless, live]) {
+          expect(saved).toBe(written);
+          const back = engine.parseMarkdown(saved);
+          expect(shapeOf(back)).toEqual(read);
+          expect(
+            spreadsOfItemsHolding(back, (block) => /^(bullet|ordered)_list$/.test(block.type.name))
+          ).toEqual([!inQuote]);
+        }
+        expect(engine.serializeMarkdown(engine.parseMarkdown(headless))).toBe(headless);
+        editor.handle.setDocumentJSON(engine.parseMarkdown(live).toJSON());
+        expect(editor.handle.getMarkdown()).toBe(live);
+      },
+      { proofMarks: false }
+    );
+  });
+}
 
 /** Every item of `items`, each before its sub-items, without them. */
 function everyItem(items: readonly Item[]): Omit<Item, "items">[] {

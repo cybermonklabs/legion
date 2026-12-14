@@ -12,9 +12,10 @@ import (
 )
 
 type skip struct {
-	names map[string]bool
-	all   bool
-	text  bool
+	names  map[string]bool
+	all    bool
+	text   bool
+	quoted bool
 }
 
 var shapeOnly = skip{all: true, text: true}
@@ -314,6 +315,7 @@ func misreads(want, got *Node, ignore skip) []misread {
 }
 
 func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
+	ignore.quoted = ignore.quoted || want.Type == "blockquote"
 	add := func(id, differs, kind, reason string) {
 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
 	}
@@ -662,6 +664,7 @@ func collectDrift(node, back *Node, drift map[string]bool) {
 }
 
 func readDifference(want, got *Node, ignore skip) string {
+	ignore.quoted = ignore.quoted || want.Type == "blockquote"
 	own := selfDifference(want, got, ignore)
 	if own.kind != "" {
 		return own.kind
@@ -718,7 +721,7 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 	if ignore.all {
 		return "", nil, nil, false
 	}
-	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
+	wanted, read := writtenAttrs(want, ignore.quoted), tokenAttrs(got.Type, got.Attrs)
 	// The capacity is a hint that only moves where a growth happens, so it names the written
 	// attributes alone rather than their sum with the read ones: a sum of two lengths is what
 	// CodeQL's go/allocation-size-overflow refuses, and the same keys are appended in the same
@@ -744,15 +747,13 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 func differsBeside(want, got *Node, ignore skip, name string) bool {
 	names := map[string]bool{name: true}
 	maps.Copy(names, ignore.names)
-	_, _, _, differs := attributeDifference(want, got, skip{all: ignore.all, names: names})
+	_, _, _, differs := attributeDifference(want, got, skip{all: ignore.all, names: names, quoted: ignore.quoted})
 	return differs
 }
 
-// writtenAttrs is the attributes node's markdown writes: tokenAttrs, with a table column that has
-// no alignment - null, or the "none" this parser once stored - written unaligned (tableAlignment),
-// which reads back with none, and a list item itemSpread writes spread, which reads back spread
-// whatever its tree holds.
-func writtenAttrs(node *Node) map[string]any {
+// writtenAttrs uses the same context-dependent spread decision as the writer. Quoted gaps owned
+// only by a sublist or definition do not spread the parent, even when it contains a class item.
+func writtenAttrs(node *Node, quoted bool) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		switch attrs["alignment"] {
@@ -761,7 +762,7 @@ func writtenAttrs(node *Node) map[string]any {
 			delete(attrs, "alignment")
 		}
 	}
-	if node.Type == "list_item" && itemSpread(node) {
+	if node.Type == "list_item" && itemSpreadInContext(node, quoted) {
 		attrs["spread"] = true
 	}
 	return attrs

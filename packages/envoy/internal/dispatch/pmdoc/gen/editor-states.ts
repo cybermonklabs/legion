@@ -4,8 +4,8 @@
 //
 // Markdown cannot hold some of the trees these edits leave, so no fixture holds them: a text's
 // trailing line feed, a paragraph's or a heading's trailing hard break, the box of a task whose
-// empty first paragraph a block other than a paragraph follows, an item's second empty paragraph,
-// and the spread an edit leaves on a list.
+// empty first paragraph a block other than a paragraph follows, and the spread an edit leaves on a
+// list.
 // Each group below makes one of the shapes whose writing compare-writers.ts lets the head change,
 // a text of spaces or tabs alone and the marks on it among them, in the places that decide how it
 // is written: a task, a quote, a list's first line, the line right after a table, a heading's
@@ -365,6 +365,63 @@ for (const [name, seed, words] of [
   ],
 ] as const)
   add(`an empty run's join: ${name}, tight`, seed, deleted(words, true));
+
+const indentAncestor = (markdown: string, width: number) =>
+  markdown.replace(/^(?=.)/gm, " ".repeat(width));
+for (const [tail, lines] of [
+  ["code", "```text\nx\n```\n"],
+  ["empty list", "- Z\n"],
+  ["h1 with an internal hard break", "h\\\nend\n===\n"],
+] as const) {
+  for (const place of ["bullet", "quoted", "two ordered ancestors"] as const) {
+    const box = place === "quoted" ? "[x] " : place === "bullet" ? "" : "[ ] ";
+    const opening = place === "quoted" ? "X\n\n   Y\n\n   V" : "X\n\n   Y";
+    let seed = `- outer\n\n${indentAncestor(`2. ${box}${opening}\n\n${indentAncestor(lines, 3)}`, 2)}\n  outside\n`;
+    if (place === "quoted") seed = quote(seed);
+    else if (place === "two ordered ancestors")
+      seed = `1. top\n\n${indentAncestor(seed.replace("- outer", "2. outer").replace(/^ {2}(?=.)/gm, "   "), 3)}\n   end\n`;
+    const words = tail === "empty list" ? ["X", "Y", "Z"] : ["X", "Y"];
+    add(
+      `ancestor spread: ${tail}, ${place}`,
+      seed,
+      place === "quoted"
+        ? {
+            kind: "edits",
+            edits: [
+              deleted(words.filter((word) => word !== "X")),
+              { kind: "insert-breaks", word: "X", breaks: 1, empty: true },
+              { kind: "insert-breaks", word: "V", breaks: 2, empty: true, tighten: true },
+            ],
+          }
+        : deleted(words, true)
+    );
+    add(
+      `ancestor spread control: ${tail}, ${place}`,
+      seed,
+      deleted(tail === "empty list" ? ["Z"] : [], true)
+    );
+  }
+}
+for (const inQuote of [false, true]) {
+  const seed = "- W\n  - X\n\n    Y\n\n  After\n";
+  add(
+    `ancestor spread: an empty outer item ${inQuote ? "in a quote" : "at top level"}`,
+    inQuote ? quote(seed) : seed,
+    deleted(["W", "X", "Y"], true)
+  );
+  const control = "- outer\n\n  2. X\n\n  outside\n";
+  add(
+    `ancestor spread control: an ordered empty item ${inQuote ? "in a quote" : "at top level"}`,
+    inQuote ? quote(control) : control,
+    deleted(["X"], true)
+  );
+}
+for (const start of [1, 2])
+  add(
+    `ancestor spread: a nonempty second paragraph, sublist starts at ${start}`,
+    `- outer\n\n  ${start}. X\n\n     After\n\n     \`\`\`text\n     x\n     \`\`\`\n\n  outside\n`,
+    deleted(["X"], true)
+  );
 
 // The seeds of cmd/dispatch's two-build witness, under the names writers_keep_tree_test.go gives
 // them: the class in and out of a quote, and around it a list item with words then a paragraph,

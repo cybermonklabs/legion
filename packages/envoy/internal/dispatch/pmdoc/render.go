@@ -33,8 +33,8 @@ import (
 // readers read the block after them on the marker's line, or on the line after a marker alone, as
 // the item's first, losing the empty ones; without the blank line the browser editor reads the
 // link and a paragraph after it as one paragraph. Such an item is written spread whatever its tree
-// holds (itemSpread), since those blank lines spread it in both readers, and so is an item holding
-// a list that ends in such a run before a block that a blank line must keep off that last `[]()`.
+// holds (itemSpread), since those blank lines spread it in both readers. An ancestor containing
+// such an item also takes the spread its required blank lines induce.
 // A task of that shape keeps its box, checked or not, before the first empty link, which both
 // readers read back with it.
 // Version 12 also writes, outside a quote, a blank line between a list item's footnote definition
@@ -627,7 +627,7 @@ func (r *renderer) block(n *Node, prefix string) {
 // empty paragraph beside other blocks writing nothing but one of an item's leading run written as
 // empty links, and an item is written spread where itemSpread says, and the list only where no
 // item is.
-func loosenessReadsSpread(list *Node) bool {
+func loosenessReadsSpread(list *Node, quoted bool) bool {
 	anySpread := false
 	for _, item := range list.Children {
 		written := 0
@@ -639,7 +639,7 @@ func loosenessReadsSpread(list *Node) bool {
 				written++
 			}
 		}
-		spread := itemSpread(item)
+		spread := itemSpreadInContext(item, quoted)
 		if spread != (written > 1) {
 			return false
 		}
@@ -695,7 +695,7 @@ func (r *renderer) list(n *Node, prefix string) {
 	if n.Type == "ordered_list" {
 		start = IntOr(attrsOf[OrderedListAttrs](n.Attrs.Core).Order, 1)
 	}
-	readsLoose := loosenessReadsSpread(n)
+	readsLoose := loosenessReadsSpread(n, r.scope().quotes > 0)
 	for index, item := range n.Children {
 		if item.Type != "list_item" {
 			r.err = fmt.Errorf("%w: list contains %q", ErrSchema, item.Type)
@@ -763,7 +763,7 @@ func (r *renderer) list(n *Node, prefix string) {
 		if bare {
 			r.writeSyntax("\n" + indent)
 		}
-		r.itemBlocks(children, itemSpread(item), prefix, indent, skipped && !bare && marker != "* ")
+		r.itemBlocks(children, itemSpreadInContext(item, r.scope().quotes > 0), prefix, indent, skipped && !bare && marker != "* ")
 		r.leave()
 	}
 }
@@ -900,24 +900,61 @@ func opensWithEmptyParagraph(item *Node) bool {
 	return len(item.Children) > 0 && writtenAsNothing(item.Children[0])
 }
 
-// itemSpread reports whether list item item is written spread: where its tree holds it spread;
-// wherever its first paragraph is written as an empty link (writesEmptyFirstParagraph), since the
-// blank line after that link spreads the item in both readers whatever the tree holds; and where
-// it holds a list ending in such a link (endsInEmptyRun) before a block that does not open on the
-// list's next line (opensAfterBlock), which would continue that `[]()` but for the blank line
-// written there, which spreads the item too. Every block of such an item, and of a typed block or
-// footnote definition it holds, is written as a spread item's is, so its reading, spread, is
-// written to the same bytes again.
+// A required blank line can spread an ancestor before a sublist as well as after it. Only
+// containers holding an empty-link item take that derived spread here; other trees keep their
+// existing spelling, including their existing spread differences on read-back.
 func itemSpread(item *Node) bool {
 	if listSpread(item).Value() || writesEmptyFirstParagraph(item) {
 		return true
 	}
-	for index, child := range item.Children[:max(len(item.Children)-1, 0)] {
-		if isList(child) && endsInEmptyRun(child) && !opensAfterBlock(child, item.Children[index+1]) {
+	if !holdsEmptyParagraphItem(item) {
+		return false
+	}
+	blocks := item.Children
+	if opensWithUnwrittenParagraph(item) {
+		blocks = blocks[1:]
+	}
+	for index := 1; index < len(blocks); index++ {
+		if itemBlocksNeedBlank(blocks, index) {
 			return true
 		}
 	}
 	return false
+}
+
+// In a quote, a gap owned by a sublist or definition does not spread its parent. The writer
+// keeps the parent tight there; it still writes the required gap without spreading other joins.
+func itemSpreadInContext(item *Node, quoted bool) bool {
+	if quoted && !listSpread(item).Value() {
+		blocks := item.Children
+		if opensWithUnwrittenParagraph(item) {
+			blocks = blocks[1:]
+		}
+		if !spreadElsewhere(blocks) {
+			return false
+		}
+	}
+	return itemSpread(item)
+}
+
+func holdsEmptyParagraphItem(node *Node) bool {
+	if writesEmptyFirstParagraph(node) {
+		return true
+	}
+	for _, child := range node.Children {
+		if holdsEmptyParagraphItem(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func itemBlocksNeedBlank(blocks []*Node, index int) bool {
+	previous, child := blocks[index-1], blocks[index]
+	textBeforeTable := index > 1 && blocks[index-2].Type == "paragraph" && len(blocks[index-2].Children) > 0
+	return previous.Type == "paragraph" && child.Type == "paragraph" ||
+		previous.Type == "table" && continuesTable(child, textBeforeTable) ||
+		!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child)
 }
 
 // itemBlocks writes blocks the browser editor's parser reads as a list item's lines - the item's
@@ -945,11 +982,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		if index > 0 {
 			blanks := 0
 			previous := blocks[index-1]
-			// A tight item writes a table on the line after a paragraph before it, which goldmark
-			// reads with the table as one paragraph (continuesTable).
-			textBeforeTable := index > 1 && blocks[index-2].Type == "paragraph" && len(blocks[index-2].Children) > 0
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child, textBeforeTable) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
+			if spread || itemBlocksNeedBlank(blocks, index) {
 				blanks = 1
 			}
 			if isList(previous) {
