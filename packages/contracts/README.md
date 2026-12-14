@@ -76,12 +76,17 @@ Held reports are independent of receipt evidence and delivery outcomes.
 `POST /api/v1/agents/{session_id}/held-reports` takes `{actor, count, reason?}` and returns `session_id`, `held_count` and `held_reason`.
 The same routes are served under `/api/v2`.
 Only the attempt's recipient session or the session named in the path may write its report; another session gets `403 HELD_FORBIDDEN` without a change.
+Where the message's issue or the session's projects require proven sessions, a credential that does not prove that session gets `403 HELD_NOT_PROVEN`, even when the body claims `proven: true`.
+Elsewhere, the pane's existing credential may name its own session without proving it, as it does on an accept.
 A hold needs `record_unsaved` or `behind_undecided`; `held: false` or `count: 0` clears it.
+Dispatch also clears an attempt's hold in the transaction that stores its reply, host failure, withdrawal, receipt expiry or positive write receipt.
+A completed transport send or a queued copy is not a positive take and does not clear a hold.
+Dispatch never derives the session's held count from these outcomes; only the bridge reports that count.
 Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
 Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
 The live view replays these fields on reload, hides ended holds, and replaces a gone session's held attempt with the late-resume warning.
 Older clients report nothing and keep their existing behavior.
-Deploy Dispatch before the reporting plugin, then the bridge; a plugin treats an older server's refusal as a failed report, not a failed delivery.
+Deploy Dispatch before the reporting bridge; an older server's refusal is a failed report, not a failed delivery.
 
 ## GitHub Topic Hierarchy
 

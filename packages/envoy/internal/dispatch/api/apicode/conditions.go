@@ -20,8 +20,9 @@ type Refusal struct {
 }
 
 var (
-	HeldNotTheSession = Condition{"held report by another session"}
-	HeldInputInvalid  = Condition{"held count or reason invalid"}
+	HeldNotTheSession   = Condition{"held report by another session"}
+	HeldInputInvalid    = Condition{"held count or reason invalid"}
+	HeldSessionUnproven = Condition{"held report on a credential that does not prove a proven project's session"}
 )
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or

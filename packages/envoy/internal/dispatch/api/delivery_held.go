@@ -34,6 +34,34 @@ func validHeldReason(reason *string) bool {
 	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided")
 }
 
+func refuseUnprovenHeldReport(ctx context.Context, q queryer, actor model.Actor, issue *string) error {
+	if actor.Proven {
+		return nil
+	}
+	var requiresProof bool
+	err := q.QueryRow(ctx, `select exists (
+		select 1 from (
+			select project_key from issues where key = $2::text
+			union all
+			select project_key from session_projects where session_id = $1
+			union all
+			select i.project_key from issue_role_session_holders h
+			join issues i on i.key = h.issue_key where h.session = $1
+			union all
+			select jsonb_array_elements_text(r.projects -> $1::text)
+			from route_roster_session_projects r
+		) own join projects p on p.key = own.project_key
+		where p.proven_sessions
+	)`, actor.ID, issue).Scan(&requiresProof)
+	if err != nil {
+		return err
+	}
+	if requiresProof {
+		return errorf(apicode.HeldNotProven, "held reports for this session require a credential that proves the session because a project records proven sessions")
+	}
+	return nil
+}
+
 func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 	if !requireBearerCaller(w, r, apicode.HeldForbidden, "held reports require an agent bearer token") {
 		return
@@ -80,6 +108,10 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 	}
 	if actor.Kind != "session" || actor.ID != attempt.SessionID {
 		writeError(w, r, apicode.HeldForbidden, "only the attempt's session may report its held state")
+		return
+	}
+	if err := refuseUnprovenHeldReport(ctx, tx, actor, message.IssueKey); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var reason *string
@@ -133,6 +165,10 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Count == nil || *input.Count < 0 || !fitsIntegerColumn(*input.Count) || (*input.Count > 0 && !validHeldReason(input.Reason)) {
 		writeError(w, r, apicode.HeldInput, "count must be a nonnegative integer; a positive count needs record_unsaved or behind_undecided as its reason")
+		return
+	}
+	if err := refuseUnprovenHeldReport(r.Context(), s.deps.Store.Pool, actor, nil); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	response := sessionHeldResponse{SessionID: id, HeldCount: *input.Count}
