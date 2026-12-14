@@ -30,7 +30,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"golang.org/x/sync/errgroup"
 
@@ -1568,7 +1567,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
-		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && refused.Status == listenerwire.FaultStatus {
+		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {
 			return nil
 		}
 		return err
@@ -1601,11 +1600,8 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 func listenerUnanswered(err error) bool {
 	var outage *notify.RoleLookupOutage
 	if errors.As(err, &outage) {
-		switch outage.Status {
-		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			return true
-		}
-		return false
+		f := fault.EnvoyBootLookup(outage.Status)
+		return f != nil && f.Class == fault.Transient
 	}
 	var refused *notify.RoleLookupRefused
 	var unreadable *notify.UnreadableRoleLookup

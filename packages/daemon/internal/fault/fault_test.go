@@ -126,6 +126,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.EnvoyRegistrationDelete:     {fault.EnvoyBoundary, fault.Architect},
 		fault.EnvoyRoleLookup:             {fault.EnvoyBoundary, fault.Architect},
 		fault.EnvoyControllerProbe:        {fault.EnvoyBoundary, fault.Controller},
+		fault.EnvoyBootRoleLookup:         {fault.EnvoyBoundary, fault.Log},
 	}
 	for _, operation := range fault.Operations() {
 		expected, ok := want[operation.Op]

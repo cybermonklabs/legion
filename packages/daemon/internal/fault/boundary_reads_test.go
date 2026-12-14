@@ -191,6 +191,23 @@ func planted(err error, status meta.Status, reply *web.Response) bool {
 			{20, " Envoy: listenerwire.Outage"},
 		})
 	})
+	t.Run("planted boot role lookup decisions", func(t *testing.T) {
+		checkPlantedBoundaryReads(t, fset, imports, "internal/daemon/planted_boot.go", `package daemon
+import (
+    "errors"
+    "github.com/sjawhar/legion/daemon/internal/notify"
+)
+func planted(err error) bool {
+    var outage *notify.RoleLookupOutage
+    if errors.As(err, &outage) { switch outage.Status { case 429, 503: return true } }
+    var refused *notify.RoleLookupRefused
+    return errors.As(err, &refused) && refused.Status == 500
+}
+`, []plantedBoundaryRead{
+			{8, " Envoy: notify.RoleLookupOutage.Status"},
+			{10, " Envoy: notify.RoleLookupRefused.Status"},
+		})
+	})
 
 	// The daemon module's directory in the checkout: under Bazel the test runs in its runfiles,
 	// which hold no module (testcheckout).
@@ -670,7 +687,8 @@ func natsReads(info *types.Info, n ast.Node) []boundaryRead {
 
 // Only notify and the controller liveness probe use HTTP for this boundary.
 // Other HTTP clients have their own policy rows. Copying a status to a log,
-// error or classifier does not decide from it.
+// error or classifier does not decide from it. The status a failed role lookup
+// carries is the listener's answer too, so no package decides from it.
 func envoyReads(info *types.Info, n ast.Node) []boundaryRead {
 	if call, ok := n.(*ast.CallExpr); ok && isFunc(objectOf(info, call.Fun), listenerWirePath, "Outage") {
 		return []boundaryRead{{identifierPos(call.Fun), "listenerwire.Outage"}}
@@ -680,6 +698,11 @@ func envoyReads(info *types.Info, n ast.Node) []boundaryRead {
 		x := boundaryOperand(info, expr)
 		if s, ok := x.(*ast.SelectorExpr); ok && s.Sel.Name == "StatusCode" && fieldOf(info, s, "net/http", "Response") {
 			fields = append(fields, boundaryRead{s.Sel.Pos(), "http.Response.StatusCode"})
+		}
+		for _, lookup := range []string{"RoleLookupOutage", "RoleLookupRefused"} {
+			if s, ok := x.(*ast.SelectorExpr); ok && s.Sel.Name == "Status" && fieldOf(info, s, daemonModule+"/internal/notify", lookup) {
+				fields = append(fields, boundaryRead{s.Sel.Pos(), "notify." + lookup + ".Status"})
+			}
 		}
 		if c, ok := objectOf(info, x).(*types.Const); ok && inPackage(c, "net/http") && strings.HasPrefix(c.Name(), "Status") {
 			constants = append(constants, boundaryRead{identifierPos(x), "http." + c.Name()})
@@ -692,7 +715,7 @@ func envoyReads(info *types.Info, n ast.Node) []boundaryRead {
 }
 
 func exemptEnvoyRead(info *types.Info, stack []ast.Node, read boundaryRead, _ procRoots) bool {
-	if read.name == "listenerwire.Outage" {
+	if read.name == "listenerwire.Outage" || strings.HasPrefix(read.name, "notify.RoleLookup") {
 		return false
 	}
 	fn := enclosingFunc(info, stack)

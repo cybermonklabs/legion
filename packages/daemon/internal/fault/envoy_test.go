@@ -146,4 +146,24 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		got := fault.EnvoyStatePublishFailure(cause)
 		checkFault(t, &got, fault.EnvoyBoundary, fault.EnvoyStatePublish, row.class, row.code, cause)
 	}
+	// The boot asks again only where the lookup can clear while it waits; the listener's own 500
+	// shows the credential passed, and every other answer refuses the boot.
+	if got := fault.EnvoyBootLookup(http.StatusInternalServerError); got != nil {
+		t.Errorf("the boot's lookup answered the listener's own 500 = %+v, want no failure", got)
+	}
+	for _, row := range []struct {
+		status int
+		class  fault.Class
+	}{
+		{429, fault.Transient}, {502, fault.Transient}, {503, fault.Transient}, {504, fault.Transient},
+		{408, fault.Permanent}, {501, fault.Permanent}, {505, fault.Permanent}, {507, fault.Permanent}, {511, fault.Permanent},
+		{200, fault.Permanent}, {401, fault.Permanent}, {403, fault.Permanent}, {404, fault.Permanent},
+	} {
+		got := fault.EnvoyBootLookup(row.status)
+		if got == nil {
+			t.Errorf("the boot's lookup answered %d = no failure, want %s", row.status, row.class)
+			continue
+		}
+		checkFault(t, got, fault.EnvoyBoundary, fault.EnvoyBootRoleLookup, row.class, strconv.Itoa(row.status), nil)
+	}
 }

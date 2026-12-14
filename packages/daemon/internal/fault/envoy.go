@@ -23,6 +23,7 @@ const (
 	EnvoyRegistrationDelete Op = "envoy_registration_delete"
 	EnvoyRoleLookup         Op = "envoy_role_lookup"
 	EnvoyControllerProbe    Op = "envoy_controller_probe"
+	EnvoyBootRoleLookup     Op = "envoy_boot_role_lookup"
 )
 
 // EnvoyAnswer distinguishes successful answers that require different body
@@ -77,6 +78,12 @@ func EnvoyRoleRefusalBody(op Op, body []byte, cut bool, readErr error) (listener
 		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, nil)
 	}
 	return refusal, Error{Boundary: EnvoyBoundary, Op: op}
+}
+
+// EnvoyBootLookup sorts the status of the boot's failed role lookup, an outage's or a
+// refusal's. It answers nil where the status shows the listener took the credential.
+func EnvoyBootLookup(status int) *Error {
+	return classifyRules(EnvoyBoundary, EnvoyBootRoleLookup, nil, envoyStatusRows[:], status)
 }
 
 const (
@@ -241,6 +248,22 @@ var envoyStatusRows = [...]ruleRow[int]{
 		envoyRoleRefusalStatus,
 		// A claim record the listener cannot decode is a lasting refusal, not an outage.
 		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
+		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
+	}},
+	// The boot asks one lookup only to learn whether the listener takes the daemon's credential.
+	// FaultStatus is the listener's own lasting fault, which it answers only once that check
+	// passed. Of the outages, only the listener's own and a gateway's or a limiter's can clear
+	// while the boot waits; the rest come from something in front of the listener that is not it.
+	{EnvoyBootRoleLookup, Log, []rule[int]{
+		{input: "500, the listener's own fault after its credential check", matches: envoyStatusIs(listenerwire.FaultStatus)},
+		{input: "429, 502, 503 or 504", class: Transient, matches: func(status int) bool {
+			switch status {
+			case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				return true
+			}
+			return false
+		}, codeFrom: strconv.Itoa},
+		{input: "other listener outage", class: Permanent, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
 		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
 	}},
 	{EnvoyControllerProbe, Controller, []rule[int]{
