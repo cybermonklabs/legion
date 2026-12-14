@@ -136,6 +136,9 @@ type GrantSource interface {
 
 // Options is what a Server is built from.
 type Options struct {
+	GitHubGrantBudget        int
+	GitHubGrantBudgetSources []string
+	GitHubGrantBudgetHint    string
 	// Grants is the broker's own reads, in production a *requests.Machine: the grant behind a
 	// connection, its values, the policy version and the airlock's rules.
 	Grants GrantSource
@@ -250,14 +253,15 @@ type Options struct {
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
 // live grant.
 type Server struct {
-	grants GrantSource
-	hold   *hold.Gate
-	ca     *Authority
-	idle   time.Duration
-	watch  time.Duration
-	log    *slog.Logger
-	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
-	clock  clock.Clock
+	gitHubGrantBudget int
+	grants            GrantSource
+	hold              *hold.Gate
+	ca                *Authority
+	idle              time.Duration
+	watch             time.Duration
+	log               *slog.Logger
+	dial              func(ctx context.Context, network, addr string) (net.Conn, error)
+	clock             clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
@@ -392,26 +396,27 @@ type decryptedKey struct{}
 // New builds the proxy. Nothing is bound and nothing is served until Serve.
 func New(o Options) *Server {
 	s := &Server{
-		grants:         o.Grants,
-		hold:           o.Hold,
-		ca:             o.CA,
-		idle:           o.Idle,
-		watch:          o.Watch,
-		log:            o.Log,
-		answers:        o.Answers,
-		dial:           o.Dial,
-		clock:          o.Clock,
-		dpopKey:        o.DPoPKey,
-		resolve:        o.Resolve,
-		clusterRanges:  o.ClusterRanges,
-		dialAllow:      o.DialAllow,
-		keepValues:     o.KeepValues,
-		noKind:         o.NoKind,
-		innerLn:        newChanListener(),
-		grantReadBound: wire.ReleaseDeadline,
-		open:           map[io.Closer]struct{}{},
-		values:         map[string]*grantValues{},
-		access:         map[accessKey]*accessHeld{},
+		gitHubGrantBudget: o.GitHubGrantBudget,
+		grants:            o.Grants,
+		hold:              o.Hold,
+		ca:                o.CA,
+		idle:              o.Idle,
+		watch:             o.Watch,
+		log:               o.Log,
+		answers:           o.Answers,
+		dial:              o.Dial,
+		clock:             o.Clock,
+		dpopKey:           o.DPoPKey,
+		resolve:           o.Resolve,
+		clusterRanges:     o.ClusterRanges,
+		dialAllow:         o.DialAllow,
+		keepValues:        o.KeepValues,
+		noKind:            o.NoKind,
+		innerLn:           newChanListener(),
+		grantReadBound:    wire.ReleaseDeadline,
+		open:              map[io.Closer]struct{}{},
+		values:            map[string]*grantValues{},
+		access:            map[accessKey]*accessHeld{},
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
