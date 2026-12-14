@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
+  CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
@@ -17,13 +18,21 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
-import { called, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import {
+  answered,
+  called,
+  type HostStandIn,
+  hostStandIn,
+  shown,
+} from "../../test/native/host-stand-in";
 import {
   type CopyOptions,
   clusterHooks,
   fence,
   observe,
+  type PositionWatch,
   positionWhen,
+  readPosition,
   START_MS,
   type StoredCopy,
   startSession,
@@ -31,10 +40,6 @@ import {
   TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
-import {
-  resetRestoredThroughReaderForTests,
-  setRestoredThroughReaderForTests,
-} from "../native/activation";
 import { nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
@@ -42,13 +47,13 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // A context's activation point after a restore of ENVOY_MAILBOXES, on the three-server cluster:
 // its registration marker in force when that marker is stored above the restore's
 // `restored_through`, and otherwise the first `rebuild_complete` above it; when the tail answer
-// leaves `restored_through` out, its registration marker in force. The contracts' tail answer
-// names no `restored_through`, so the catch-up stand-in keeps each restore's boundary and a row
-// reads it through the library's test seam (`setRestoredThroughReaderForTests`), set before each
-// row. Row (5)'s case is an answer that leaves the boundary out, so it reads the answer through
-// the library's own reader. The stand-in stores no registration marker on its own: each row
-// stores the markers fan-out would, where its case puts them. Every row replaces the stream. Run
-// it alone:
+// leaves `restored_through` out, its registration marker in force. The catch-up stand-in names a
+// row's boundary in its tail answer for the new identity, which the library reads through the
+// contracts' tail decoder. Each row names that boundary before it stores the new stream's first
+// item, since the stand-in captures it with the identity when it serves the tail check; a row
+// whose boundary lies past the new stream's first item has that check served once the kept items
+// are stored. The stand-in stores no registration marker on its own: each row stores the markers
+// fan-out would, where its case puts them. Every row replaces the stream. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-merged-view-restore.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -75,9 +80,23 @@ const N2 = scoped(LATE, ALPHA);
 const LOST = "sess-restore-lost-marker";
 const C3 = scoped(LOST, ALPHA, BRAVO);
 const W3 = scoped(LOST, BRAVO);
+const FORCED = "sess-restore-forced";
+const N4 = scoped(FORCED, ALPHA);
+const FORCED_KEPT = "sess-restore-forced-kept";
+const N4K = scoped(FORCED_KEPT, ALPHA, BRAVO);
+const W4K = scoped(FORCED_KEPT, BRAVO);
 const OMITTED = "sess-restore-omitted-boundary";
 const N5 = scoped(OMITTED, ALPHA, BRAVO);
 const W5 = scoped(OMITTED, BRAVO);
+const ZERO = "sess-restore-zero-boundary";
+const N5Z = scoped(ZERO, ALPHA, BRAVO);
+const W5Z = scoped(ZERO, BRAVO);
+const REFUSED_TAIL = "sess-restore-refused-tail";
+const N6 = scoped(REFUSED_TAIL, ALPHA, BRAVO);
+const W6 = scoped(REFUSED_TAIL, BRAVO);
+/** Another session, whose copies no merged view of the rows' sessions holds. */
+const OTHER = "sess-restore-other";
+const X = scoped(OTHER, ALPHA);
 
 function direct(sid: string, project: string, label: string): CopyOptions {
   return {
@@ -90,7 +109,9 @@ function direct(sid: string, project: string, label: string): CopyOptions {
 
 describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [O1, W1, N2, C3, W3, N5, W5].map((each) => each.user),
+    sessions: [O1, W1, N2, C3, W3, N4, N4K, W4K, N5, W5, N5Z, W5Z, N6, W6, X].map(
+      (each) => each.user
+    ),
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
@@ -106,17 +127,13 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       });
     },
     async close() {
-      resetRestoredThroughReaderForTests();
       await Promise.all(sessions.splice(0).map((session) => session.close()));
       await catchup?.close().catch(() => {});
     },
   });
 
-  beforeEach(() => {
-    setRestoredThroughReaderForTests((tail) => catchup.restoredThroughOf(tail.mailbox_stream_id));
-  });
-
   afterEach(async () => {
+    catchup.release();
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
 
@@ -161,11 +178,20 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
   }
 
   /** Stores the marker of `context`'s registration in force, once the registration is stored,
-   *  as fan-out does when it applies it, and returns its sequence. */
-  async function storeMarker(context: Scoped): Promise<number> {
+   *  as fan-out does when it applies it, and returns its sequence; under a retry nonce when
+   *  `again`, as fan-out stores a marker it stored before again. */
+  async function storeMarker(context: Scoped, again = false): Promise<number> {
     const { sid, ctx } = context.user;
     await until("the registration stored", () => catchup.registered(sid, ctx).length > 0);
-    return catchup.storeRegistrationMarker(sid, ctx);
+    return catchup.storeRegistrationMarker(sid, ctx, again ? randomId128() : undefined);
+  }
+
+  /** Replaces ENVOY_MAILBOXES, and has the stand-in's tail answer for the new identity name
+   *  `restoredThrough`, if given, before the new stream holds anything. */
+  async function restore(restoredThrough?: number): Promise<string> {
+    const identity = await cluster.replaceMailboxes();
+    if (restoredThrough !== undefined) catchup.restoredThrough(identity, restoredThrough);
+    return identity;
   }
 
   /**
@@ -193,6 +219,118 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     return copy;
   }
 
+  /** What a context handled under the old identity before a forced restart: A1 and A2, whose
+   *  digest records its host holds, and the position it held after them. */
+  interface HandledBeforeRestore {
+    readonly started: Started;
+    readonly a1: CopyOptions;
+    readonly a2: CopyOptions;
+    readonly first: StoredCopy;
+    readonly second: StoredCopy;
+    readonly oldPosition: number;
+  }
+
+  /**
+   * `context`'s session once it registered and handled A1 and A2 under the old identity, with its
+   * position and watermark durable. Copies of another session stored first raise the old stream's
+   * sequences, so the old position stands above the sequence at which the new stream stores the
+   * context's unhandled copy.
+   */
+  async function handledBeforeRestore(context: Scoped): Promise<HandledBeforeRestore> {
+    const started = await begin(context);
+    for (const label of ["X1", "X2", "X3", "X4", "X5", "X6"]) {
+      await storeCopy(cluster, harness, X.user, direct(OTHER, ALPHA, label));
+    }
+    await storeMarker(context);
+    const a1 = direct(context.user.sid, ALPHA, "A1");
+    const a2 = direct(context.user.sid, ALPHA, "A2");
+    const first = await storeCopy(cluster, harness, context.user, a1);
+    const second = await storeCopy(cluster, harness, context.user, a2);
+    const position = await positionWhen(
+      harness,
+      context.user,
+      "A1 and A2 durable with a watermark",
+      (p) => p.mailbox_seq === second.seq && p.accounted_at !== undefined
+    );
+    return { started, a1, a2, first, second, oldPosition: position.mailbox_seq };
+  }
+
+  /** The copies the owner that restarts from fan-out's checkpoint stores again in the context's
+   *  mailbox: its registration marker, A1 and A2, which it had handled, and A3 and A4, which it
+   *  had not. */
+  interface CopiedAgain {
+    readonly marker: number;
+    readonly a3: StoredCopy;
+    readonly a4: StoredCopy;
+  }
+
+  async function copyAgain(context: Scoped, before: HandledBeforeRestore): Promise<CopiedAgain> {
+    const marker = await storeMarker(context, true);
+    await storeCopy(cluster, harness, context.user, before.a1);
+    await storeCopy(cluster, harness, context.user, before.a2);
+    const a3 = await storeCopy(
+      cluster,
+      harness,
+      context.user,
+      direct(context.user.sid, ALPHA, "A3")
+    );
+    const a4 = await storeCopy(
+      cluster,
+      harness,
+      context.user,
+      direct(context.user.sid, ALPHA, "A4")
+    );
+    expect(a3.seq).toBeLessThanOrEqual(before.oldPosition);
+    return { marker, a3, a4 };
+  }
+
+  /**
+   * Case 4's outcomes for `context` from its host's `from`th event on: the stream_replaced gap
+   * before any copy of the new stream; the copies `owed` through its merged view, then A1 and A2
+   * answered already-applied from the host's records and A3 and A4 given, so each publication is
+   * shown once; its first write under the new identity at mailbox_seq, read_seq and
+   * accounted_seq 0 with no accounted_at; and a later copy of its own subject taken live.
+   */
+  async function forcedRestartHolds(
+    context: Scoped,
+    before: HandledBeforeRestore,
+    again: CopiedAgain,
+    run: { readonly identity: string; readonly from: number; readonly watch: PositionWatch },
+    owed: readonly StoredCopy[]
+  ): Promise<void> {
+    const { host } = before.started;
+    const { sid, ctx } = context.user;
+    await until("A4 handled", () => called(host, sid, run.from).includes(again.a4.digest));
+    const first = host
+      .events()
+      .slice(run.from)
+      .find((event) => event.session === sid);
+    expect(first).toMatchObject({
+      item: "gap",
+      key: `stream ${sessionMailboxSubject(sid, ctx)} ${run.identity} stream_replaced`,
+    });
+    expect(called(host, sid, run.from)).toEqual([
+      ...owed.map((copy) => copy.digest),
+      before.first.digest,
+      before.second.digest,
+      again.a3.digest,
+      again.a4.digest,
+    ]);
+    expect(answered(host, sid, before.first.digest)).toEqual(["applied", "already-applied"]);
+    expect(answered(host, sid, before.second.digest)).toEqual(["applied", "already-applied"]);
+    expect(shown(host, sid)).toEqual([
+      before.first.digest,
+      before.second.digest,
+      ...owed.map((copy) => copy.digest),
+      again.a3.digest,
+      again.a4.digest,
+    ]);
+    const replaced = run.watch.writes.filter((write) => write.mailbox_stream_id === run.identity);
+    expect(replaced[0]).toMatchObject({ mailbox_seq: 0, read_seq: 0, accounted_seq: 0 });
+    expect(replaced[0]?.accounted_at).toBeUndefined();
+    await takenLive(context, before.started, direct(sid, ALPHA, "A5"));
+  }
+
   test("(1) O's registration marker, which the restore kept below restored_through, activates nothing: O reads its merged view, a sibling's rebuilt copy included, to the first rebuild_complete above it and handles no live copy before it; the new identity voids its watermark", async () => {
     const o = await begin(O1);
     await storeMarker(O1);
@@ -207,17 +345,16 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const watch = await watchPosition(harness, O1.user);
     try {
       const seen = await observe(cluster, open, O1.user);
-      catchup.hold("tail");
+      catchup.defer("tail");
       const readsBefore = catchup.requestsOf("catchup", O1.user).length;
       // O's own start read its merged view to its first marker, and may have dropped live frames.
       const dropsBefore = o.session.counters().frames.before_activation;
       // The restore keeps O's marker and A1; the rebuild then stores W's copy of an earlier
       // source and the rebuild_complete above restored_through, and a new copy A3 comes after.
-      const identity = await cluster.replaceMailboxes();
+      const identity = await restore(2);
       const kept = await storeMarker(O1);
       const restoredA1 = await storeCopy(cluster, harness, O1.user, a1);
-      catchup.restoredThrough(identity, restoredA1.seq);
-      expect(kept).toBeLessThan(restoredA1.seq);
+      expect([kept, restoredA1.seq]).toEqual([1, 2]);
       const from = o.host.events().length;
       const b2 = await storeCopy(cluster, harness, W1.user, direct(KEPT, BRAVO, "B2"));
       await rebuildComplete(O1);
@@ -252,9 +389,9 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const seen = await observe(cluster, open, N2.user);
     catchup.hold("tail");
     const readsBefore = catchup.requestsOf("catchup", N2.user).length;
-    const identity = await cluster.replaceMailboxes();
+    await restore(1);
     const restoredA1 = await storeCopy(cluster, harness, N2.user, a1);
-    catchup.restoredThrough(identity, restoredA1.seq);
+    expect(restoredA1.seq).toBe(1);
     const from = n.host.events().length;
     const marker = await storeMarker(N2);
     expect(marker).toBeGreaterThan(restoredA1.seq);
@@ -277,9 +414,9 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const seen = await observe(cluster, open, C3.user);
     catchup.hold("tail");
     // The snapshot kept A1 alone; the rebuild stores W's B1 and then C's marker again.
-    const identity = await cluster.replaceMailboxes();
+    await restore(1);
     const restoredA1 = await storeCopy(cluster, harness, C3.user, a1);
-    catchup.restoredThrough(identity, restoredA1.seq);
+    expect(restoredA1.seq).toBe(1);
     const from = c.host.events().length;
     const rebuiltB1 = await storeCopy(cluster, harness, W3.user, b1);
     const marker = await storeMarker(C3);
@@ -291,8 +428,55 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     await takenLive(C3, c, direct(LOST, ALPHA, "A3"));
   });
 
+  test("(4) first run: N registered above fan-out's checkpoint and handled copies under the old identity; the owner restarted from the checkpoint stores no stream_replaced and no rebuild_complete and copies again N's marker above restored_through, the copies N handled and those it did not, one at or below its old position: one tail read, the gap before any copy, a first write at 0 with no accounted_at, each unhandled copy given and each handled one answered already-applied, then live copies", async () => {
+    const before = await handledBeforeRestore(N4);
+    const watch = await watchPosition(harness, N4.user);
+    try {
+      const seen = await observe(cluster, open, N4.user);
+      catchup.hold("tail");
+      const tails = catchup.requestsOf("tail", N4.user).length;
+      // The restore kept a copy of another session, from before fan-out's checkpoint.
+      const identity = await restore(1);
+      const kept = await storeCopy(cluster, harness, X.user, direct(OTHER, ALPHA, "X-kept"));
+      expect(kept.seq).toBe(1);
+      const from = before.started.host.events().length;
+      const again = await copyAgain(N4, before);
+      expect(again.marker).toBeGreaterThan(kept.seq);
+      await until("N's live frames of the new stream", () => seen.length === 5);
+      await fence(harness, N4.user.sid, before.started.controls);
+      expect(catchup.requestsOf("tail", N4.user).length - tails).toBe(1);
+      catchup.release("tail");
+      await forcedRestartHolds(N4, before, again, { identity, from, watch }, []);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(4) second run: the restore also kept N's older registration marker below restored_through, and a copy of a sibling mailbox that N's merged view owes is stored between it and the copied-again marker: N gets the sibling copy through its merged view, then activates at the copied-again marker", async () => {
+    const before = await handledBeforeRestore(N4K);
+    const watch = await watchPosition(harness, N4K.user);
+    try {
+      const seen = await observe(cluster, open, N4K.user);
+      catchup.hold("tail");
+      const tails = catchup.requestsOf("tail", N4K.user).length;
+      const identity = await restore(1);
+      const from = before.started.host.events().length;
+      const keptMarker = await storeMarker(N4K);
+      expect(keptMarker).toBe(1);
+      const b1 = await storeCopy(cluster, harness, W4K.user, direct(FORCED_KEPT, BRAVO, "B1"));
+      const again = await copyAgain(N4K, before);
+      expect(again.marker).toBeGreaterThan(b1.seq);
+      await until("N's live frames of the new stream", () => seen.length === 6);
+      await fence(harness, N4K.user.sid, before.started.controls);
+      expect(catchup.requestsOf("tail", N4K.user).length - tails).toBe(1);
+      catchup.release("tail");
+      await forcedRestartHolds(N4K, before, again, { identity, from, watch }, [b1]);
+    } finally {
+      watch.stop();
+    }
+  });
+
   test("(5) first run: a successful tail answer for the new identity leaves restored_through out, so N has no boundary: N gets the owed sibling copy through its merged view, activates at its registration marker and takes a later copy of its own subject live by its predecessor", async () => {
-    resetRestoredThroughReaderForTests();
     const n = await begin(N5);
     await storeMarker(N5);
     const a1 = await storeCopy(cluster, harness, N5.user, direct(OMITTED, ALPHA, "A1"));
@@ -302,7 +486,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     // The tail answer for the new identity leaves restored_through out, as for a stream no
     // recorded restore kept a copy of: the new stream holds W's B1, which N's merged view owes,
     // and then N's marker.
-    const identity = await cluster.replaceMailboxes();
+    const identity = await restore();
     const from = n.host.events().length;
     const b1 = await storeCopy(cluster, harness, W5.user, direct(OMITTED, BRAVO, "B1"));
     const marker = await storeMarker(N5);
@@ -318,5 +502,70 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const a2 = await takenLive(N5, n, direct(OMITTED, ALPHA, "A2"));
     expect(a2.previous).toBe(marker);
     expect(called(n.host, OMITTED, from)).toEqual([b1.digest, a2.digest]);
+  });
+
+  test("(5) second run: the tail answer for the new identity names restored_through 0 and the new stream holds no registration marker of N, but an owed sibling copy and then a rebuild_complete: N gets the sibling copy through its merged view, activates at the rebuild_complete and takes a later copy of its own subject live by its predecessor", async () => {
+    const n = await begin(N5Z);
+    await storeMarker(N5Z);
+    const a1 = await storeCopy(cluster, harness, N5Z.user, direct(ZERO, ALPHA, "A1"));
+    await positionWhen(harness, N5Z.user, "A1 durable", (p) => p.mailbox_seq === a1.seq);
+    const seen = await observe(cluster, open, N5Z.user);
+    catchup.hold("tail");
+    const identity = await restore(0);
+    const from = n.host.events().length;
+    const b1 = await storeCopy(cluster, harness, W5Z.user, direct(ZERO, BRAVO, "B1"));
+    const rebuilt = await rebuildComplete(N5Z);
+    expect(rebuilt).toBeGreaterThan(b1.seq);
+    await decideLive(N5Z, n, seen, 1);
+    await until("B1 handled", () => called(n.host, ZERO, from).includes(b1.digest));
+    await positionWhen(
+      harness,
+      N5Z.user,
+      "N's merged read through its rebuild_complete",
+      (p) => p.mailbox_stream_id === identity && p.read_seq === rebuilt
+    );
+    const a2 = await takenLive(N5Z, n, direct(ZERO, ALPHA, "A2"));
+    expect(a2.previous).toBe(rebuilt);
+    expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest]);
+  });
+
+  test("(6) the first tail answer for the new identity is unavailable, as catch-up answers a failed recovery-metadata read: it establishes no identity, writes no position, activates nothing and hands the host nothing, the library asks again, and after the successful answer naming restored_through the outcomes of case 4's second run hold", async () => {
+    const before = await handledBeforeRestore(N6);
+    const { host } = before.started;
+    const watch = await watchPosition(harness, N6.user);
+    try {
+      const seen = await observe(cluster, open, N6.user);
+      // The refusal is held until every frame of the new stream reached the context, and the
+      // successful answer after it until the refusal is shown to have changed nothing.
+      catchup.refuse("tail", {
+        code: "unavailable",
+        retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+      });
+      catchup.hold("tail", 2);
+      const tails = catchup.requestsOf("tail", N6.user).length;
+      const reads = catchup.requestsOf("catchup", N6.user).length;
+      const position = await readPosition(harness, N6.user);
+      const identity = await restore(1);
+      const from = host.events().length;
+      const keptMarker = await storeMarker(N6);
+      expect(keptMarker).toBe(1);
+      const b1 = await storeCopy(cluster, harness, W6.user, direct(REFUSED_TAIL, BRAVO, "B1"));
+      const again = await copyAgain(N6, before);
+      await until("N's live frames of the new stream", () => seen.length === 6);
+      await fence(harness, N6.user.sid, before.started.controls);
+      expect(catchup.requestsOf("tail", N6.user).length - tails).toBe(1);
+      catchup.release("tail");
+      await until(
+        "the tail check asked again",
+        () => catchup.requestsOf("tail", N6.user).length - tails === 2
+      );
+      expect(host.events().slice(from)).toEqual([]);
+      expect(readForms(N6).slice(reads)).toEqual([]);
+      expect(await readPosition(harness, N6.user)).toEqual(position);
+      catchup.release("tail");
+      await forcedRestartHolds(N6, before, again, { identity, from, watch }, [b1]);
+    } finally {
+      watch.stop();
+    }
   });
 });

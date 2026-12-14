@@ -13,7 +13,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { envelopeBody } from "../../test/native/session-harness";
-import type { CatchupClient, CatchupReply } from "../native/catchup-client";
+import type { CatchupClient, CatchupReply, ContextChangeReply } from "../native/catchup-client";
 import {
   NATIVE_PERIOD_DEFAULTS,
   NATIVE_TIMER_MAX_MS,
@@ -140,21 +140,25 @@ describe("a wait an answer names past the longest timer", () => {
 
   test("a retirement is sent again after the longest timer", async () => {
     const clock = drivenClock();
+    const change = randomId128();
     const retired = {
-      change: "a".repeat(32),
+      change,
       seq: 7,
       registration_seq: 5,
       registration_stream: "f".repeat(64),
       watermark: { seq: 0, at: "2026-12-12T00:00:00Z" },
     };
-    const replies: CatchupReply<"retire">[] = [retry, { result: retired }];
+    const refused = {
+      refusal: { change, refused: "unavailable", retry_after_ms: JSON_SEQUENCE_MAX },
+    } as const;
+    const replies: ContextChangeReply<"retire">[] = [refused, { result: retired }];
     const retiring = retireContext(
       {
         context: "ctx",
         clock,
         newRequestId: () => randomId128(),
-        newChangeId: () => randomId128(),
-        retire: async () => ({ type: "answer", value: replies.shift() ?? retry }),
+        newChangeId: () => change,
+        retire: async () => ({ type: "answer", value: replies.shift() ?? refused }),
         recheck: async () => false,
         close: async () => {},
         suspend: async () => {},

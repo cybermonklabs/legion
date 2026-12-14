@@ -206,6 +206,7 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
       mailbox_stream_id: "1".repeat(32),
       tail_seq: 1,
       tail_at: formatNatsTimeStamp(1_800_000_000_000_000_000n),
+      predecessor_mail: false,
     };
     const valid = (requestId: string) =>
       encodeCatchup("CatchupTailAnswer", { request_id: requestId, result });
@@ -224,7 +225,7 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
         withInvalidByte(
           encodeCatchup("CatchupTailAnswer", {
             request_id: requestId,
-            refusal: { code: "private_subject", subject: agentSubject(PROJECT, "x~") },
+            refusal: { code: "restricted_lane", subject: agentSubject(PROJECT, "x~") },
           })
         ),
       "a byte-order mark": (requestId) => withMark(valid(requestId)),

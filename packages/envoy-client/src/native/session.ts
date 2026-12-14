@@ -38,12 +38,15 @@ import {
   type NatsDialClock,
   type NatsDialPlan,
 } from "../nats-connection";
-import { tailRestoredThrough } from "./activation";
 import {
   CatchupClient,
   type CatchupClientVerb,
   type CatchupOutcome,
   type CatchupReply,
+  type ContextChangeRefusal,
+  type ContextChangeVerb,
+  changeRefusalWord,
+  isRetryChangeRefusal,
   isRetryRefusal,
 } from "./catchup-client";
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
@@ -378,8 +381,8 @@ function isExactControl(value: unknown, type: AgentStreamControlMessage["type"])
 }
 
 class RefusedRequest extends Error {
-  constructor(verb: CatchupClientVerb, refusal: CatchupRefusal) {
-    super(`the catch-up service refused the ${verb} request: ${refusal.code}`);
+  constructor(verb: CatchupClientVerb | ContextChangeVerb, word: string) {
+    super(`the catch-up service refused the ${verb} request: ${word}`);
     this.name = "RefusedRequest";
   }
 }
@@ -387,16 +390,17 @@ class RefusedRequest extends Error {
 /** The changes of a context's follow set. */
 export type NativeChangeVerb = "follow" | "unfollow";
 
-/** A follow or an unfollow that catch-up refused with a refusal that is no retry and neither
- *  `retired` nor `unknown` (`too_many_topics`, `private_subject`, ...): nothing changed. */
+/** A follow or an unfollow that catch-up refused for good: a refusal that is no retry and neither
+ *  `retired` nor `unknown` (`too_many_topics`, ...), or a Services error answer
+ *  (`private_subject`, ...). Nothing changed. */
 export class NativeChangeRefused extends Error {
   readonly verb: NativeChangeVerb;
-  readonly refusal: CatchupRefusal;
-  constructor(verb: NativeChangeVerb, refusal: CatchupRefusal) {
-    super(`the catch-up service refused the ${verb}: ${refusal.code}`);
+  readonly answer: ContextChangeRefusal;
+  constructor(verb: NativeChangeVerb, answer: ContextChangeRefusal) {
+    super(`the catch-up service refused the ${verb}: ${changeRefusalWord(answer)}`);
     this.name = "NativeChangeRefused";
     this.verb = verb;
-    this.refusal = refusal;
+    this.answer = answer;
   }
 }
 
@@ -584,7 +588,7 @@ class Session implements NativeSession {
       clock: this.clock,
       newRequestId: () => client.newRequestId(),
       newChangeId: () => client.newChangeId(),
-      retire: (requestId, change) => client.send("retire", requestId, { change }),
+      retire: (requestId, change) => client.change("retire", requestId, { change }),
       recheck: () => this.recheckHeld(),
       close: () => this.release({ reason: "ended" }),
       suspend: () => this.release({ reason: "closed" }),
@@ -856,7 +860,7 @@ class Session implements NativeSession {
     const change = client.newChangeId();
     for (;;) {
       if (!open()) return false;
-      const outcome = await client.send("register", requestId, {
+      const outcome = await client.change("register", requestId, {
         change,
         scope,
         read_only,
@@ -868,9 +872,9 @@ class Session implements NativeSession {
       switch (outcome.type) {
         case "answer": {
           const reply = outcome.value;
-          if ("refusal" in reply) {
-            if (!isRetryRefusal(reply.refusal)) {
-              throw new RefusedRequest("register", reply.refusal);
+          if (!("result" in reply)) {
+            if (!("refusal" in reply) || !isRetryChangeRefusal(reply.refusal)) {
+              throw new RefusedRequest("register", changeRefusalWord(reply));
             }
             await this.sleep(reply.refusal.retry_after_ms);
             break;
@@ -990,7 +994,8 @@ class Session implements NativeSession {
    * drawn once, and a new request id each attempt. The change is sent again at once after a lost
    * answer, after the interval of a retry refusal or of no responder, and after the refusal path
    * of `retired` or `unknown` (`recheck`); each attempt waits out a registration again under way.
-   * Its commit answer applies it (`applied`).
+   * Its commit answer applies it (`applied`); any other refusal, and a Services error answer, ends
+   * it with nothing changed.
    */
   private async applyChange(
     verb: NativeChangeVerb,
@@ -1002,7 +1007,7 @@ class Session implements NativeSession {
     for (;;) {
       await this.recovery;
       if (this.stopped) throw stoppedBefore(verb);
-      const outcome = await client.send(verb, client.newRequestId(), { change, topics });
+      const outcome = await client.change(verb, client.newRequestId(), { change, topics });
       if (this.stopped) throw stoppedBefore(verb);
       switch (outcome.type) {
         case "answer": {
@@ -1011,10 +1016,11 @@ class Session implements NativeSession {
             this.applied(verb, topics, reply.result);
             return reply.result;
           }
+          if ("serviceError" in reply) throw new NativeChangeRefused(verb, reply);
           const { refusal } = reply;
-          if (isContextGone(refusal)) await this.recheck();
-          else if (isRetryRefusal(refusal)) await this.sleep(refusal.retry_after_ms);
-          else throw new NativeChangeRefused(verb, refusal);
+          if (refusal.refused === "retired" || refusal.refused === "unknown") await this.recheck();
+          else if (isRetryChangeRefusal(refusal)) await this.sleep(refusal.retry_after_ms);
+          else throw new NativeChangeRefused(verb, reply);
           break;
         }
         case "no_responders":
@@ -1299,7 +1305,7 @@ class Session implements NativeSession {
     if (this.stopped || acceptance === undefined || outcome.type === "closed") return;
     if (outcome.type === "answer" && "result" in outcome.value) {
       const { result } = outcome.value;
-      this.act(acceptance.tailAnswered(requestId, result, tailRestoredThrough(result)));
+      this.act(acceptance.tailAnswered(requestId, result));
       if (acceptance.heldIdentity() !== undefined) this.actRoles(this.roles.resume());
       this.tailAnswered(result, sentAt);
       return;
@@ -1312,7 +1318,7 @@ class Session implements NativeSession {
         return;
       }
       if (!isRetryRefusal(refusal)) {
-        void this.stop({ reason: "failed", error: new RefusedRequest("tail", refusal) });
+        void this.stop({ reason: "failed", error: new RefusedRequest("tail", refusal.code) });
         return;
       }
       this.retryTail(refusal.retry_after_ms);
@@ -1411,7 +1417,10 @@ class Session implements NativeSession {
             return;
           }
           if (!isRetryRefusal(refusal)) {
-            void this.stop({ reason: "failed", error: new RefusedRequest("catchup", refusal) });
+            void this.stop({
+              reason: "failed",
+              error: new RefusedRequest("catchup", refusal.code),
+            });
             return;
           }
           this.scheduleCatchup(refusal.retry_after_ms);
@@ -1752,7 +1761,7 @@ class Session implements NativeSession {
             return false;
           }
           if (!isRetryRefusal(reply.refusal)) {
-            throw new RefusedRequest("deadletter", reply.refusal);
+            throw new RefusedRequest("deadletter", reply.refusal.code);
           }
           await this.sleep(reply.refusal.retry_after_ms);
           break;

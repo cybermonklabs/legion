@@ -5,8 +5,8 @@
 // adapter and its receipts, a context's sends, the session that runs them on one NATS connection,
 // the change of scope and the return to the legacy path, and the one operation that ends a
 // session. The holds of a context those operations take (`NATIVE_CONTEXT_ENDING`,
-// `NATIVE_CONTEXT_HANDOVER`), the start of a change of scope's new context and the test seam of
-// the `restored_through` read stay inside the library.
+// `NATIVE_CONTEXT_HANDOVER`) and the start of a change of scope's new context stay inside the
+// library.
 export {
   isActivationPoint,
   type RegistrationInForce,

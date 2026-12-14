@@ -12,6 +12,7 @@ import {
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
@@ -45,7 +46,7 @@ import {
 } from "./envoy-catchup-shapes";
 import { contextId } from "./envoy-native-context";
 import type { EnvoyContextCommitAnswer } from "./envoy-native-context-records";
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   daemonReadSubject,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -191,17 +192,114 @@ test("every refusal code and reason is carried by an answer vector, and only tho
   expect([...reasons].sort()).toEqual([...CATCHUP_REFUSAL_REASONS].sort());
 });
 
+interface RestoredThroughRow {
+  name: string;
+  mailbox_stream_id: string;
+  tail: string;
+  restored_through?: string;
+  decoded?: string | null;
+  refused?: true;
+}
+
+interface EncodedRow {
+  name: string;
+  encoded: string;
+}
+
+function nativeFixture<T>(name: string): T {
+  return JSON.parse(
+    readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}.json`), "utf8")
+  ) as T;
+}
+
+// The tail answer holds restored_through to the native rule against its own identity and tail: each
+// of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
+// same value or is refused as that rule says.
+test("the tail answer keeps the native restored_through vectors", () => {
+  const rows = nativeFixture<{ restored_through: RestoredThroughRow[] }>("frames").restored_through;
+  expect(rows.length).toBeGreaterThanOrEqual(11);
+  for (const row of rows) {
+    const restored =
+      row.restored_through === undefined ? "" : `,"restored_through":${row.restored_through}`;
+    const text = `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":${JSON.stringify(row.mailbox_stream_id)},"tail_seq":${row.tail},"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false${restored}}}`;
+    if (row.refused) {
+      expect(() => decodeCatchup("CatchupTailAnswer", text), row.name).toThrow();
+      continue;
+    }
+    const answer = decodeCatchup("CatchupTailAnswer", text);
+    const result = "result" in answer ? answer.result : undefined;
+    expect({ name: row.name, restored: result?.restored_through }).toEqual({
+      name: row.name,
+      restored: row.decoded == null ? undefined : Number(row.decoded),
+    });
+    expect(encodeCatchup("CatchupTailAnswer", answer)).toBe(text);
+  }
+});
+
+// Each container carries a native piece by that piece's own codec: every progress report, request
+// and answer of the native contracts' inherited-read vectors is the tail request's progress, the
+// inherited read's request and the inherited answer's result byte for byte, and each piece those
+// vectors refuse is refused inside the container.
+test("each container carries the native pieces' own bytes", () => {
+  const fixture = nativeFixture<{
+    progress_reports: EncodedRow[];
+    progress_report_refusals: EncodedRow[];
+    predecessor_mail: EncodedRow[];
+    predecessor_mail_refusals: EncodedRow[];
+    requests: EncodedRow[];
+    request_refusals: EncodedRow[];
+    answers: EncodedRow[];
+    answer_refusals: EncodedRow[];
+  }>("inherited-read");
+  const requestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+  const tailResult = (mail: string) =>
+    `{"request_id":"${requestId}","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":${mail}}}`;
+  const carried: [
+    readonly EncodedRow[],
+    readonly EncodedRow[],
+    (piece: string) => string,
+    CatchupWireTypeName,
+  ][] = [
+    [
+      fixture.progress_reports,
+      fixture.progress_report_refusals,
+      (piece) => `{"request_id":"${requestId}","progress":${piece}}`,
+      "CatchupTailRequest",
+    ],
+    [fixture.predecessor_mail, fixture.predecessor_mail_refusals, tailResult, "CatchupTailAnswer"],
+    [fixture.requests, fixture.request_refusals, (piece) => piece, "CatchupInheritedRequest"],
+    [
+      fixture.answers,
+      fixture.answer_refusals,
+      (piece) => `{"request_id":"${requestId}","result":${piece}}`,
+      "CatchupInheritedAnswer",
+    ],
+  ];
+  for (const [valid, refused, contain, type] of carried) {
+    expect(valid.length).toBeGreaterThan(0);
+    expect(refused.length).toBeGreaterThan(0);
+    for (const { name, encoded } of valid) {
+      const text = contain(encoded);
+      expect({ type, name, text: encodeCatchup(type, decodeCatchup(type, text)) }).toEqual({
+        type,
+        name,
+        text,
+      });
+    }
+    for (const { name, encoded } of refused) {
+      expect(() => decodeCatchup(type, contain(encoded)), `${type} ${name}`).toThrow();
+    }
+  }
+});
+
 interface CommitAnswerRow {
   name: string;
   value: string;
   record: EnvoyContextCommitAnswer;
 }
 
-// A change's answer carries the native context commit answer by its own codec: each commit answer
-// of the committed context-record vectors, fixtures/envoy-native/context-records.json, is a follow,
-// an unfollow and a retirement's result and a registration's commit byte for byte, and decodes back
-// to its record; a commit answer that codec refuses is refused inside each answer.
-test("each change's answer carries the native commit answer's own bytes", () => {
+test("a bare registration result carries the native commit answer's own bytes", () => {
+  expect(CATCHUP_WIRE_TYPES as readonly string[]).toContain("CatchupRegisterResult");
   const fixtures = JSON.parse(
     readFileSync(
       path.join(import.meta.dir, "../fixtures/envoy-native/context-records.json"),
@@ -210,42 +308,15 @@ test("each change's answer carries the native commit answer's own bytes", () => 
   ) as { commit_answers: CommitAnswerRow[]; commit_answer_refused: VectorRow[] };
   expect(fixtures.commit_answers.length).toBeGreaterThan(0);
   expect(fixtures.commit_answer_refused.length).toBeGreaterThan(0);
-  const requestId = "0123456789abcdef0123456789abcdef";
-  const changeAnswers = [
-    "CatchupFollowAnswer",
-    "CatchupUnfollowAnswer",
-    "CatchupRetireAnswer",
-  ] as const;
   for (const { name, value, record } of fixtures.commit_answers) {
-    for (const type of changeAnswers) {
-      const text = `{"request_id":"${requestId}","result":${value}}`;
-      expect({
-        name,
-        type,
-        text: encodeCatchup(type, { request_id: requestId, result: record }),
-      }).toEqual({ name, type, text });
-      expect({ name, type, decoded: decodeCatchup(type, text) }).toEqual({
-        name,
-        type,
-        decoded: { request_id: requestId, result: record },
-      });
-    }
     const result = { commit: record, mailbox_stream_id: "n7Kd2pQwZr9xLmTa", accounted_seq: 0 };
-    const text = `{"request_id":"${requestId}","result":{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}}`;
-    expect({
-      name,
-      text: encodeCatchup("CatchupRegisterAnswer", { request_id: requestId, result }),
-    }).toEqual({ name, text });
+    const text = `{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}`;
+    expect({ name, text: encodeCatchup("CatchupRegisterResult", result) }).toEqual({ name, text });
+    expect(decodeCatchup("CatchupRegisterResult", text)).toEqual(result);
   }
   for (const { name, value } of fixtures.commit_answer_refused) {
-    for (const type of changeAnswers) {
-      expect(
-        () => decodeCatchup(type, `{"request_id":"${requestId}","result":${value}}`),
-        `${type} ${name}`
-      ).toThrow();
-    }
-    const text = `{"request_id":"${requestId}","result":{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}}`;
-    expect(() => decodeCatchup("CatchupRegisterAnswer", text), name).toThrow();
+    const text = `{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}`;
+    expect(() => decodeCatchup("CatchupRegisterResult", text), name).toThrow();
   }
 });
 
@@ -393,6 +464,20 @@ test("the largest legal context values encode within v51's sizes, and one past a
   const longestTopic = `notifications.${"t".repeat(CATCHUP_LIMITS.topic_bytes - "notifications.".length)}`;
   expect(encodeCatchupTopicText(longestTopic)).toHaveLength(CATCHUP_LIMITS.topic_bytes);
   expect(() => encodeCatchupTopicText(`${longestTopic}t`)).toThrow();
+});
+
+test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and progress past sent_through is refused", () => {
+  const longest = {
+    mailbox_stream_id: "m".repeat(STREAM_ID_MAX_BYTES),
+    progress: JSON_SEQUENCE_MAX,
+    sent_through: JSON_SEQUENCE_MAX,
+  };
+  expect(encodeCatchup("CatchupPredecessorProgress", longest)).toHaveLength(
+    CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES
+  );
+  expect(() =>
+    encodeCatchup("CatchupPredecessorProgress", { ...longest, sent_through: JSON_SEQUENCE_MAX - 1 })
+  ).toThrow();
 });
 
 test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES, the last one shorter", () => {

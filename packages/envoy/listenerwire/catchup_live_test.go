@@ -9,12 +9,14 @@ package listenerwire_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,16 +105,15 @@ func catchupRoundTrip[T listenerwire.CatchupWireType](raw []byte) ([]byte, error
 var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupTailRequest":               catchupRoundTrip[listenerwire.CatchupTailRequest],
 	"CatchupTailAnswer":                catchupRoundTrip[listenerwire.CatchupTailAnswer],
+	"CatchupInheritedRequest":          catchupRoundTrip[listenerwire.CatchupInheritedRequest],
+	"CatchupInheritedAnswer":           catchupRoundTrip[listenerwire.CatchupInheritedAnswer],
 	"CatchupCatchupRequest":            catchupRoundTrip[listenerwire.CatchupCatchupRequest],
 	"CatchupCatchupAnswer":             catchupRoundTrip[listenerwire.CatchupCatchupAnswer],
 	"CatchupRegisterRequest":           catchupRoundTrip[listenerwire.CatchupRegisterRequest],
-	"CatchupRegisterAnswer":            catchupRoundTrip[listenerwire.CatchupRegisterAnswer],
+	"CatchupRegisterResult":            catchupRoundTrip[listenerwire.CatchupRegisterResult],
 	"CatchupFollowRequest":             catchupRoundTrip[listenerwire.CatchupFollowRequest],
-	"CatchupFollowAnswer":              catchupRoundTrip[listenerwire.CatchupFollowAnswer],
 	"CatchupUnfollowRequest":           catchupRoundTrip[listenerwire.CatchupUnfollowRequest],
-	"CatchupUnfollowAnswer":            catchupRoundTrip[listenerwire.CatchupUnfollowAnswer],
 	"CatchupRetireRequest":             catchupRoundTrip[listenerwire.CatchupRetireRequest],
-	"CatchupRetireAnswer":              catchupRoundTrip[listenerwire.CatchupRetireAnswer],
 	"CatchupDeadLetterRequest":         catchupRoundTrip[listenerwire.CatchupDeadLetterRequest],
 	"CatchupDeadLetterAnswer":          catchupRoundTrip[listenerwire.CatchupDeadLetterAnswer],
 	"CatchupReserveRequest":            catchupRoundTrip[listenerwire.CatchupReserveRequest],
@@ -135,7 +136,10 @@ var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupContextHead":               catchupRoundTrip[listenerwire.CatchupContextHead],
 	"CatchupContextCreation":           catchupRoundTrip[listenerwire.CatchupContextCreation],
 	"CatchupContextSync":               catchupRoundTrip[listenerwire.CatchupContextSync],
+	"CatchupRecoveryRecord":            catchupRoundTrip[listenerwire.CatchupRecoveryRecord],
+	"CatchupBucketRecoveryRecord":      catchupRoundTrip[listenerwire.CatchupBucketRecoveryRecord],
 	"CatchupOwnerRetirementRequest":    catchupRoundTrip[listenerwire.CatchupOwnerRetirementRequest],
+	"CatchupPredecessorProgress":       catchupRoundTrip[listenerwire.CatchupPredecessorProgress],
 }
 
 // Each wire type has its committed vector file, every valid value of it decodes, encodes to its
@@ -227,8 +231,22 @@ func TestTheCatchupVerbsAreOneClosedList(t *testing.T) {
 			}
 			named[name] = verb
 		}
-		if !strings.HasSuffix(types[0], "Request") || !strings.HasSuffix(types[1], "Answer") {
-			t.Errorf("verb %s names %v, want a request and then an answer", verb, types)
+		if !strings.HasSuffix(types[0], "Request") {
+			t.Errorf("verb %s names %v, want a request first", verb, types)
+		}
+		switch verb {
+		case listenerwire.CatchupVerbRegister:
+			if !slices.Equal(types[:], []string{"CatchupRegisterRequest", "CatchupRegisterResult"}) {
+				t.Errorf("registration names %v, want its request and bare result", types)
+			}
+		case listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow, listenerwire.CatchupVerbRetire:
+			if len(types) != 1 {
+				t.Errorf("verb %s names %v; its bare native answer has no catch-up container", verb, types)
+			}
+		default:
+			if len(types) != 2 || !strings.HasSuffix(types[1], "Answer") {
+				t.Errorf("verb %s names %v, want a request and then an answer", verb, types)
+			}
 		}
 		subject, err := native.SessionServiceSubject(string(verb), sid, ctx)
 		if err != nil {
@@ -443,9 +461,12 @@ func encodedSize[T listenerwire.CatchupWireType](t *testing.T, v T) int {
 // A registration whose topics are at their pending bounds, CatchupTopicsMax topics of
 // CatchupTopicMaxBytes each, every byte one JSON writes as two, with the token answer's fields of
 // the committed vector, encodes to exactly CatchupRequestMaxBytes, so an encoder that grows fails.
-// The largest request of each other verb, of the daemon's read and of the replay is smaller, and a
-// registration one topic or one topic byte past those bounds is refused. The largest queued
-// request encodes to CatchupQueuedRequestMaxBytes.
+// The largest request of each other verb, of the daemon's read and of the replay is smaller, a tail
+// check's and an inherited read's among them with a progress report of every predecessor the
+// largest inherited answer at NATS's default max_payload covers, and a registration one topic or
+// one topic byte past those bounds is refused. The largest queued request, of either form, encodes
+// to CatchupQueuedRequestMaxBytes: a merged-view catch-up request, or an inherited read, which its
+// endpoint queues with no progress report after storing it, going on from the longest session id.
 func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	vector := vectorRegistration(t)
@@ -465,8 +486,10 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	}
 	roleToken := wideText(native.SubjectMaxBytes - len(native.RoleMailboxPrefix+"P000000000."))
 	topics := maximalTopics(listenerwire.CatchupTopicsMax, listenerwire.CatchupTopicMaxBytes)
+	progress := maximalProgress(t)
 	others := map[string]int{
-		"tail":       encodedSize(t, listenerwire.CatchupTailRequest{RequestID: maximalRequestID}),
+		"tail":       encodedSize(t, listenerwire.CatchupTailRequest{RequestID: maximalRequestID, Progress: (*listenerwire.CatchupProgressReport)(&progress)}),
+		"inherited":  encodedSize(t, listenerwire.CatchupInheritedRequest{Request: maximalRequestID, Progress: progress, From: maximalSessionID}),
 		"catchup":    encodedSize(t, listenerwire.CatchupCatchupRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, ReadSeq: &maximalSeq}),
 		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
 		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
@@ -497,14 +520,164 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	queued := listenerwire.CatchupQueuedRequest{
 		SessionID:    maximalSessionID,
 		ContextID:    maximalContextID,
-		Request:      listenerwire.CatchupCatchupRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, ReadSeq: &maximalSeq},
+		Request:      &listenerwire.CatchupCatchupRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, ReadSeq: &maximalSeq},
 		ReplySubject: wideText(native.SubjectMaxBytes),
 		ReceivedAt:   maximalTime,
 	}
-	size := encodedSize(t, queued)
-	t.Logf("the largest queued request encodes to %d bytes", size)
-	if size != listenerwire.CatchupQueuedRequestMaxBytes {
+	catchup := encodedSize(t, queued)
+	queued.Request = nil
+	queued.Inherited = &listenerwire.CatchupInheritedRequest{Request: maximalRequestID, Progress: native.ProgressReport{}, From: maximalSessionID}
+	inherited := encodedSize(t, queued)
+	t.Logf("the largest queued catch-up request encodes to %d bytes, and the largest queued inherited read to %d", catchup, inherited)
+	if size := max(catchup, inherited); size != listenerwire.CatchupQueuedRequestMaxBytes {
 		t.Errorf("the largest queued request encodes to %d bytes, want CatchupQueuedRequestMaxBytes = %d", size, listenerwire.CatchupQueuedRequestMaxBytes)
+	}
+	queued.Inherited.Progress = progress[:1]
+	if raw, err := listenerwire.EncodeCatchup(queued); err == nil {
+		t.Errorf("a queued inherited read that carries a progress report encodes to %d bytes, want a refusal", len(raw))
+	}
+}
+
+// maximalProgress is a progress report of every predecessor the largest inherited answer covers at
+// NATS's default max_payload as the source limit: session ids of native.NativeSessionIDMaxBytes,
+// each at the largest sequence.
+func maximalProgress(t *testing.T) native.ProgressReport {
+	t.Helper()
+	const defaultMaxPayload = 1 << 20
+	chain := make([]native.PredecessorSeq, 2000)
+	for i := range chain {
+		chain[i] = native.PredecessorSeq{Session: fmt.Sprintf("%04x", i) + strings.Repeat("s", native.NativeSessionIDMaxBytes-4), LastSeq: maximalSeq}
+	}
+	answer, err := native.BuildInheritedReadAnswer(maximalRequestID, chain, defaultMaxPayload)
+	if err != nil || answer.Next == "" {
+		t.Fatalf("UNKNOWN: the largest inherited answer at %d bytes covers %d of %d predecessors (%v)", defaultMaxPayload, len(answer.Covered), len(chain), err)
+	}
+	return native.ProgressReport(answer.Covered)
+}
+
+// readNativeCatchupVectors reads the native contracts' vector file name into v.
+func readNativeCatchupVectors(t *testing.T, name string, v any) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envoy-native", name+".json"))
+	if err != nil {
+		t.Fatalf("read the native %s vectors: %v", name, err)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		t.Fatalf("decode the native %s vectors: %v", name, err)
+	}
+}
+
+// The tail answer holds restored_through to the native rule against its own identity and tail: each
+// of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
+// same value or is refused as that rule says.
+func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		RestoredThrough []struct {
+			Name            string  `json:"name"`
+			MailboxStreamID string  `json:"mailbox_stream_id"`
+			Tail            string  `json:"tail"`
+			RestoredThrough *string `json:"restored_through"`
+			Decoded         *string `json:"decoded"`
+			Refused         bool    `json:"refused"`
+		} `json:"restored_through"`
+	}
+	readNativeCatchupVectors(t, "frames", &vectors)
+	if len(vectors.RestoredThrough) < 11 {
+		t.Fatalf("UNKNOWN: the native restored_through vectors hold %d rows, want at least 11", len(vectors.RestoredThrough))
+	}
+	for _, row := range vectors.RestoredThrough {
+		restored := ""
+		if row.RestoredThrough != nil {
+			restored = `,"restored_through":` + *row.RestoredThrough
+		}
+		identity, _ := json.Marshal(row.MailboxStreamID)
+		text := `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":` + string(identity) + `,"tail_seq":` + row.Tail +
+			`,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false` + restored + `}}`
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer]([]byte(text))
+		if row.Refused {
+			if err == nil {
+				t.Errorf("%s: the tail answer %s decodes, want a refusal", row.Name, text)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: the tail answer %s is refused: %v", row.Name, text, err)
+			continue
+		}
+		got := "null"
+		if answer.Result.RestoredThrough != nil {
+			got = strconv.FormatUint(*answer.Result.RestoredThrough, 10)
+		}
+		if want := cmp.Or(deref(row.Decoded), "null"); got != want {
+			t.Errorf("%s: restored_through decodes to %s, want %s", row.Name, got, want)
+		}
+		if encoded, err := listenerwire.EncodeCatchup(answer); err != nil || string(encoded) != text {
+			t.Errorf("%s: the tail answer encodes to %s (%v), want %s", row.Name, encoded, err, text)
+		}
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// Each container carries a native piece by that piece's own codec: every progress report, request
+// and answer of the native contracts' inherited-read vectors is the tail request's progress, the
+// inherited read's request and the inherited answer's result byte for byte, and each piece those
+// vectors refuse is refused inside the container.
+func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		Name    string `json:"name"`
+		Encoded string `json:"encoded"`
+	}
+	var fixture struct {
+		ProgressReports         []row `json:"progress_reports"`
+		ProgressReportRefusals  []row `json:"progress_report_refusals"`
+		PredecessorMail         []row `json:"predecessor_mail"`
+		PredecessorMailRefusals []row `json:"predecessor_mail_refusals"`
+		Requests                []row `json:"requests"`
+		RequestRefusals         []row `json:"request_refusals"`
+		Answers                 []row `json:"answers"`
+		AnswerRefusals          []row `json:"answer_refusals"`
+	}
+	readNativeCatchupVectors(t, "inherited-read", &fixture)
+	const requestID = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	containers := []struct {
+		valid, refused []row
+		contain        func(piece string) string
+		roundTrip      func([]byte) ([]byte, error)
+	}{
+		{fixture.ProgressReports, fixture.ProgressReportRefusals, func(piece string) string {
+			return `{"request_id":"` + requestID + `","progress":` + piece + `}`
+		}, catchupRoundTrip[listenerwire.CatchupTailRequest]},
+		{fixture.PredecessorMail, fixture.PredecessorMailRefusals, func(piece string) string {
+			return `{"request_id":"` + requestID + `","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":` + piece + `}}`
+		}, catchupRoundTrip[listenerwire.CatchupTailAnswer]},
+		{fixture.Requests, fixture.RequestRefusals, func(piece string) string { return piece }, catchupRoundTrip[listenerwire.CatchupInheritedRequest]},
+		{fixture.Answers, fixture.AnswerRefusals, func(piece string) string {
+			return `{"request_id":"` + requestID + `","result":` + piece + `}`
+		}, catchupRoundTrip[listenerwire.CatchupInheritedAnswer]},
+	}
+	for i, c := range containers {
+		if len(c.valid) == 0 || len(c.refused) == 0 {
+			t.Fatalf("UNKNOWN: container %d has %d valid and %d refused native rows", i, len(c.valid), len(c.refused))
+		}
+		for _, r := range c.valid {
+			text := c.contain(r.Encoded)
+			if encoded, err := c.roundTrip([]byte(text)); err != nil || string(encoded) != text {
+				t.Errorf("container %d, %s: %s round-trips to %s (%v)", i, r.Name, text, encoded, err)
+			}
+		}
+		for _, r := range c.refused {
+			if encoded, err := c.roundTrip([]byte(c.contain(r.Encoded))); err == nil {
+				t.Errorf("container %d, %s: the refused piece decodes, and encodes to %s", i, r.Name, encoded)
+			}
+		}
 	}
 }
 
@@ -803,5 +976,18 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	whole := append(slices.Clone(wideParts[0]), wideParts[1]...)
 	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, wideCtx, [][]byte{whole}); err == nil {
 		t.Errorf("one authority part of CatchupAuthorityPartMaxBytes + 1 bytes decodes")
+	}
+
+	progress := listenerwire.CatchupPredecessorProgress{
+		MailboxStreamID: strings.Repeat("m", native.StreamIDMaxBytes),
+		Progress:        native.JSONSequenceMax,
+		SentThrough:     native.JSONSequenceMax,
+	}
+	if raw, err := listenerwire.EncodeCatchup(progress); err != nil || len(raw) != listenerwire.CatchupPredecessorProgressMaxBytes {
+		t.Errorf("the largest predecessor progress encodes to %d bytes, %v; want CatchupPredecessorProgressMaxBytes, %d", len(raw), err, listenerwire.CatchupPredecessorProgressMaxBytes)
+	}
+	progress.SentThrough--
+	if _, err := listenerwire.EncodeCatchup(progress); err == nil {
+		t.Errorf("a predecessor progress whose progress is past sent_through encodes")
 	}
 }

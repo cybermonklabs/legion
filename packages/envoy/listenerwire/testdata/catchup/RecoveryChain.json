@@ -1,0 +1,112 @@
+{
+  "type": "RecoveryChain",
+  "valid": [
+    {
+      "name":"two successive notification restores",
+      "stream":"ENVOY_NOTIFICATIONS", "identity":"current",
+      "metadata": {
+        "unrelated":"not JSON",
+        "envoy_recovery.middle":"{\"recovery_id\":\"first\",\"previous_stream_id\":\"original\",\"stream_id\":\"middle\",\"restored_through\":40}",
+        "envoy_recovery.current":"{\"recovery_id\":\"second\",\"previous_stream_id\":\"middle\",\"stream_id\":\"current\",\"restored_through\":60}"
+      },
+      "restore":{"RecoveryID":"second","From":"middle","To":"current","RestoredThrough":60},
+      "paths":[
+        {"from":"original","ids":["second","first"],"ok":true},
+        {"from":"middle","ids":["second"],"ok":true},
+        {"from":"current","ids":[],"ok":true},
+        {"from":"unrelated","ids":[],"ok":false}
+      ],
+      "links":[
+        {"RecoveryID":"second","From":"middle","To":"current","RestoredThrough":60},
+        {"RecoveryID":"first","From":"original","To":"middle","RestoredThrough":40}
+      ],
+      "maps":[
+        {"identity":"original","seq":39,"want":39,"ok":true},
+        {"identity":"original","seq":40,"want":40,"ok":true},
+        {"identity":"original","seq":41,"want":40,"ok":true},
+        {"identity":"original","seq":59,"want":40,"ok":true},
+        {"identity":"original","seq":60,"want":40,"ok":true},
+        {"identity":"original","seq":61,"want":40,"ok":true},
+        {"identity":"middle","seq":59,"want":59,"ok":true},
+        {"identity":"middle","seq":60,"want":60,"ok":true},
+        {"identity":"middle","seq":61,"want":60,"ok":true},
+        {"identity":"current","seq":61,"want":61,"ok":true},
+        {"identity":"unrelated","seq":40,"want":0,"ok":false}
+      ],
+      "first_stored":[
+        {"identity":"current","seq":39,"want":"original"},
+        {"identity":"current","seq":40,"want":"original"},
+        {"identity":"current","seq":41,"want":"middle"},
+        {"identity":"current","seq":59,"want":"middle"},
+        {"identity":"current","seq":60,"want":"middle"},
+        {"identity":"current","seq":61,"want":"current"},
+        {"identity":"middle","seq":40,"want":"original"},
+        {"identity":"middle","seq":41,"want":"middle"},
+        {"identity":"unrelated","seq":1,"want":"unrelated"}
+      ]
+    },
+    {
+      "name":"mailbox restore at zero", "stream":"ENVOY_MAILBOXES", "identity":"new",
+      "metadata":{"envoy_recovery.new":"{\"recovery_id\":\"mail\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":0}"},
+      "restore":{"RecoveryID":"mail","From":"old","To":"new","RestoredThrough":0},
+      "maps":[{"identity":"old","seq":1,"want":0,"ok":true}],
+      "first_stored":[{"identity":"new","seq":1,"want":"new"}]
+    },
+    {
+      "name":"original identity-less fan-out restore", "stream":"KV_envoy_fanout", "identity":"new",
+      "metadata":{"envoy_recovery.new":"{\"recovery_id\":\"fan\",\"previous_stream_id\":\"\",\"stream_id\":\"new\",\"restored_through\":7}"},
+      "restore":{"RecoveryID":"fan","From":"","To":"new","RestoredThrough":7},
+      "maps":[{"identity":"","seq":8,"want":7,"ok":true},{"identity":"unrelated","seq":7,"want":0,"ok":false}],
+      "first_stored":[{"identity":"new","seq":6,"want":"new"},{"identity":"new","seq":7,"want":"new"},{"identity":"new","seq":8,"want":"new"}]
+    },
+    {
+      "name":"bucket completed sync", "stream":"KV_envoy_context_records", "identity":"new",
+      "metadata":{"envoy_recovery.new":"{\"recovery_id\":\"bucket\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}"},
+      "restore":{"RecoveryID":"bucket","From":"old","To":"new","RestoredThrough":40,"Epoch":2,"SyncCompleted":true},
+      "maps":[{"identity":"old","seq":41,"want":40,"ok":true}],
+      "first_stored":[{"identity":"new","seq":40,"want":"old"}]
+    },
+    {
+      "name":"bucket incomplete sync", "stream":"KV_envoy_context_records", "identity":"new",
+      "metadata":{"envoy_recovery.new":"{\"recovery_id\":\"bucket\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":40,\"epoch\":3,\"sync_completed\":false}"},
+      "restore":{"RecoveryID":"bucket","From":"old","To":"new","RestoredThrough":40,"Epoch":3,"SyncCompleted":false},
+      "maps":[], "first_stored":[]
+    },
+    {
+      "name":"cycle and a disconnected historical restore", "stream":"ENVOY_NOTIFICATIONS", "identity":"a",
+      "metadata":{
+        "envoy_recovery.a":"{\"recovery_id\":\"cycle-a\",\"previous_stream_id\":\"b\",\"stream_id\":\"a\",\"restored_through\":20}",
+        "envoy_recovery.b":"{\"recovery_id\":\"cycle-b\",\"previous_stream_id\":\"a\",\"stream_id\":\"b\",\"restored_through\":30}",
+        "envoy_recovery.orphan":"{\"recovery_id\":\"separate\",\"previous_stream_id\":\"outside\",\"stream_id\":\"orphan\",\"restored_through\":10}"
+      },
+      "restore":{"RecoveryID":"cycle-a","From":"b","To":"a","RestoredThrough":20},
+      "maps":[{"identity":"b","seq":21,"want":20,"ok":true},{"identity":"outside","seq":1,"want":0,"ok":false}],
+      "paths":[
+        {"from":"a","ids":[],"ok":true},
+        {"from":"b","ids":["cycle-a"],"ok":true},
+        {"from":"outside","ids":[],"ok":false},
+        {"from":"orphan","ids":[],"ok":false}
+      ],
+      "links":[
+        {"RecoveryID":"cycle-a","From":"b","To":"a","RestoredThrough":20},
+        {"RecoveryID":"cycle-b","From":"a","To":"b","RestoredThrough":30},
+        {"RecoveryID":"separate","From":"outside","To":"orphan","RestoredThrough":10}
+      ],
+      "first_stored":[]
+    },
+    {"name":"no restore", "stream":"ENVOY_NOTIFICATIONS", "identity":"original", "metadata":{"unrelated":"not JSON"}, "maps":[{"identity":"original","seq":5,"want":5,"ok":true},{"identity":"other","seq":1,"want":0,"ok":false}], "first_stored":[{"identity":"original","seq":1,"want":"original"}]},
+    {"name":"identity-less stream without records", "stream":"KV_envoy_fanout", "identity":"", "metadata":{}, "maps":[], "first_stored":[]}
+  ],
+  "refused": [
+    {"name":"metadata key names another identity","stream":"ENVOY_NOTIFICATIONS","identity":"new","metadata":{"envoy_recovery.other":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"}},
+    {"name":"metadata prefix without suffix","stream":"ENVOY_MAILBOXES","identity":"new","metadata":{"envoy_recovery.":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"}},
+    {"name":"record without a current identity","stream":"ENVOY_NOTIFICATIONS","identity":"","metadata":{"envoy_recovery.new":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"}},
+    {"name":"record with malformed current identity","stream":"ENVOY_MAILBOXES","identity":"bad identity","metadata":{"envoy_recovery.new":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"}},
+    {"name":"malformed metadata record","stream":"ENVOY_NOTIFICATIONS","identity":"new","metadata":{"envoy_recovery.new":"not JSON"}},
+    {"name":"self link","stream":"ENVOY_NOTIFICATIONS","identity":"new","metadata":{"envoy_recovery.new":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"new\",\"stream_id\":\"new\",\"restored_through\":1}"}},
+    {"name":"bucket lacks epoch","stream":"KV_envoy_context_records","identity":"new","metadata":{"envoy_recovery.new":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"sync_completed\":true}"}},
+    {"name":"bucket lacks sync_completed","stream":"KV_envoy_context_records","identity":"new","metadata":{"envoy_recovery.new":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":2}"}},
+    {"name":"epoch on mailbox stream","stream":"ENVOY_MAILBOXES","identity":"new","metadata":{"envoy_recovery.new":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":2}"}},
+    {"name":"sync_completed on fan-out stream","stream":"KV_envoy_fanout","identity":"new","metadata":{"envoy_recovery.new":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"\",\"stream_id\":\"new\",\"restored_through\":1,\"sync_completed\":false}"}}
+  ]
+}

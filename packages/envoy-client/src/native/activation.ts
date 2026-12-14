@@ -1,4 +1,4 @@
-import { type CatchupTailResult, type NativeFrame, registrationStream } from "@legion/contracts";
+import { type NativeFrame, registrationStream } from "@legion/contracts";
 import type { RegistrationPair } from "./positions";
 
 /**
@@ -13,13 +13,14 @@ import type { RegistrationPair } from "./positions";
  *   `Envoy-Source-Seq` (`marker_source.seq`) equals the commit answer's `registration_seq` and whose
  *   `Envoy-Source-Stream-Id` (`marker_source.stream_id`) hashes to its `registration_stream`
  *   (`markerStreamIsRegistrations`).
- * - On the `stream_replaced` path of a restore whose `restored_through` the tail answer names,
- *   for a registration answered under an earlier mailbox identity, it is that marker when the
- *   marker is stored above `restored_through`, and otherwise the first `rebuild_complete` above
- *   `restored_through`. A marker the restore kept (at or below `restored_through`) activates no
- *   context.
- * - A tail answer that names no `restored_through` gives no boundary: the context activates at
- *   the marker of its registration in force, as with no restore.
+ * - On the `stream_replaced` path of a restore whose `restored_through` the tail answer names, 0
+ *   included, for a registration answered under an earlier mailbox identity, it is that marker
+ *   when the marker is stored above `restored_through`, and otherwise the first `rebuild_complete`
+ *   above `restored_through`. A marker the restore kept (at or below `restored_through`) activates
+ *   no context.
+ * - A tail answer that leaves `restored_through` out gives no boundary: no recorded restore kept a
+ *   copy, and the context activates at the marker of its registration in force, as with no
+ *   restore.
  * - A registration answered under the identity the stream was replaced to is newer than the
  *   restore, so its marker is stored above the boundary and activates the context.
  */
@@ -67,30 +68,4 @@ export function isActivationPoint(
     return frame.sequence > restore.restoredThrough;
   }
   return restore !== undefined && frame.sequence > restore.restoredThrough;
-}
-
-/** How the library reads a tail answer's `restored_through`. */
-export type RestoredThroughReader = (tail: CatchupTailResult) => bigint | undefined;
-
-/** The contracts' tail answer names no `restored_through` yet, so no answer the library decodes
- *  carries one. */
-const NO_BOUNDARY: RestoredThroughReader = () => undefined;
-
-let restoredThroughReader: RestoredThroughReader = NO_BOUNDARY;
-
-/** The `restored_through` the tail answer `tail` names for its mailbox identity, if any: the one
- *  place the library reads it. */
-export function tailRestoredThrough(tail: CatchupTailResult): bigint | undefined {
-  return restoredThroughReader(tail);
-}
-
-/** Has the library read each tail answer's `restored_through` through `reader`: a test's
- *  stand-in, which keeps the boundary of each restore it made, hands it over so. */
-export function setRestoredThroughReaderForTests(reader: RestoredThroughReader): void {
-  restoredThroughReader = reader;
-}
-
-/** Puts back the library's own read of `restored_through`. */
-export function resetRestoredThroughReaderForTests(): void {
-  restoredThroughReader = NO_BOUNDARY;
 }

@@ -357,7 +357,7 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
         answered(o.host, BACKLOG, a40?.digest ?? "").length > 0 &&
         answered(o.host, BACKLOG, a41?.digest ?? "").length === 0
     );
-    catchup.refuse("retire", { code: "unavailable", retry_after_ms: 1_000 }, 2);
+    catchup.refuse("retire", { refused: "unavailable", retry_after_ms: 1_000 }, 2);
     // N's host shares O's durable record, and its authority answers.
     const n = run({ directory });
     const nHost = n.host;

@@ -220,7 +220,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
   test("an unfollow is applied by its commit answer, its retries after unavailable and after a lost answer go under the same change id and new request ids and apply it once, and a new unfollow draws a new change id", async () => {
     const { sid, ctx } = UNFOLLOWED;
     const { clock, session } = await begin(UNFOLLOWED);
-    catchup.refuse("unfollow", { code: "unavailable", retry_after_ms: 1_000 });
+    catchup.refuse("unfollow", { refused: "unavailable", retry_after_ms: 1_000 });
     const unfollowing = session.unfollow([SEED]);
     await until("the wait the refusal names", () =>
       clock.pending().some((timer) => timer.ms === 1_000)
@@ -306,17 +306,35 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     expect(gaps(host, sid, "effect")).toEqual(["context context_retired 17"]);
   });
 
-  test("a follow refused with a word that is no retry and neither retired nor unknown is returned to the caller with nothing changed, a follow of no topic is refused before anything is sent, and the next change goes on", async () => {
+  test("a follow refused bare with a word that is no retry and neither retired nor unknown, or answered with a Services error, is returned to the caller with nothing changed, a follow of no topic is refused before anything is sent, and the next change goes on", async () => {
     const { sid, ctx } = REFUSED;
     const { clock, session } = await begin(REFUSED);
-    catchup.refuse("follow", { code: "too_many_topics" });
+    catchup.refuse("follow", { refused: "too_many_topics" });
     const refused = await settled(
       "the refused follow",
       session.follow([TOPIC_A]).catch((error: unknown) => error)
     );
     expect(refused).toBeInstanceOf(NativeChangeRefused);
-    expect(refused).toMatchObject({ verb: "follow", refusal: { code: "too_many_topics" } });
+    expect(refused).toMatchObject({
+      verb: "follow",
+      answer: {
+        refusal: {
+          change: changeOf(catchup.requestsOf("follow", REFUSED)[0]),
+          refused: "too_many_topics",
+          retry_after_ms: 0,
+        },
+      },
+    });
     expect(catchup.requestsOf("follow", REFUSED)).toHaveLength(1);
+
+    catchup.refuse("follow", { serviceError: "private_subject" });
+    const unread = await settled(
+      "the follow catch-up will not read",
+      session.follow([TOPIC_A]).catch((error: unknown) => error)
+    );
+    expect(unread).toBeInstanceOf(NativeChangeRefused);
+    expect(unread).toMatchObject({ verb: "follow", answer: { serviceError: "private_subject" } });
+    expect(catchup.requestsOf("follow", REFUSED)).toHaveLength(2);
 
     const empty = await settled(
       "a follow of no topic",
@@ -324,7 +342,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     );
     expect(empty).toBeInstanceOf(Error);
     expect(empty).not.toBeInstanceOf(NativeChangeRefused);
-    expect(catchup.requestsOf("follow", REFUSED)).toHaveLength(1);
+    expect(catchup.requestsOf("follow", REFUSED)).toHaveLength(2);
 
     const later = await settled("a later follow", session.follow([TOPIC_B]));
     expect(catchup.applied(sid, ctx)).toEqual([
@@ -530,7 +548,9 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
           requestId,
           sentAt: START_MS,
           answeredAt: START_MS,
-          reply: { refusal: { code: "unknown" } },
+          reply: {
+            refusal: { change: changeOf(retires[0]), refused: "unknown", retry_after_ms: 0 },
+          },
         },
         {
           type: "answer",
@@ -566,7 +586,13 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
               requestId: catchup.requestsOf("retire", ENDED)[0]?.request?.request_id,
               sentAt: START_MS,
               answeredAt: START_MS,
-              reply: { refusal: { code: "unknown" } },
+              reply: {
+                refusal: {
+                  change: changeOf(catchup.requestsOf("retire", ENDED)[0]),
+                  refused: "unknown",
+                  retry_after_ms: 0,
+                },
+              },
             },
           ],
           retired: false,

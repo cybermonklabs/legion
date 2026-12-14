@@ -1,14 +1,22 @@
 {
-  "description": "A catch-up request as the endpoint stores it in ENVOY_CATCHUP_REQUESTS: the request subject's session and context, the request, the caller's reply subject and the endpoint's receipt time. A record refuses a field it does not know.",
+  "description": "A catch-up or inherited read as the endpoint stores it in ENVOY_CATCHUP_REQUESTS: the request subject's session and context, exactly one of the catch-up request and the inherited read, the caller's reply subject and the endpoint's receipt time, at protocol 2. A record refuses a field it does not know and any other protocol.",
   "type": "CatchupQueuedRequest",
   "valid": [
     {
       "name": "an own-mailbox read",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     },
     {
       "name": "a merged-view read of a daemon's inbox reply",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"read_seq\":0},\"reply_subject\":\"_INBOX_envoy.session.ses_a.x.1\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"read_seq\":0},\"reply_subject\":\"_INBOX_envoy.session.ses_a.x.1\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "an inherited read from the start of the chain, after its endpoint stored its progress report",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"inherited\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "an inherited read that goes on from a predecessor",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"inherited\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":\"ses_p3\"},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     }
   ],
   "refused": [
@@ -17,36 +25,60 @@
       "value": "{"
     },
     {
+      "name": "an inherited read that still carries its progress report",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"inherited\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17}],\"from\":null},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
       "name": "no protocol",
       "value": "{\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     },
     {
-      "name": "protocol 2",
-      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+      "name": "protocol 1, from before the inherited read",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     },
     {
-      "name": "protocol \"1\"",
-      "value": "{\"protocol\":\"1\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+      "name": "protocol 3",
+      "value": "{\"protocol\":3,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "protocol \"2\"",
+      "value": "{\"protocol\":\"2\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     },
     {
       "name": "a field the decoder does not know",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\",\"later\":1}"
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\",\"later\":1}"
     },
     {
       "name": "a request in both forms",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"read_seq\":1},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"read_seq\":1},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "neither a catch-up request nor an inherited read",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "both a catch-up request and an inherited read",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"inherited\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "an inherited read of another form version",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"inherited\":{\"v\":2,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "an inherited read with a field its form does not name",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"inherited\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null,\"later\":1},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     },
     {
       "name": "a reply subject with a wildcard",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.*\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.*\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     },
     {
       "name": "a reply subject with an empty token",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_..x\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_..x\",\"received_at\":\"2026-12-12T09:30:00.5Z\"}"
     },
     {
       "name": "Go's zero receipt time",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"0001-01-01T00:00:00Z\"}"
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"request\":{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186},\"reply_subject\":\"_R_.Ab12Cd.Ef34Gh\",\"received_at\":\"0001-01-01T00:00:00Z\"}"
     }
   ]
 }

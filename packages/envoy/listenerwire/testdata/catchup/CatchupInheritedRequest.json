@@ -1,0 +1,60 @@
+{
+  "description": "An inherited read's request, envoy.catchup.v1.inherited.session.<sid>.<ctx>: the native catch-up codec's inherited-read request whole (its request id, its progress report and the predecessor it goes on from), which that codec alone reads and writes, so it refuses a field it does not know.",
+  "type": "CatchupInheritedRequest",
+  "valid": [
+    {
+      "name": "a read from the start of the chain, reporting two predecessors",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p2\",\"last_seq\":42}],\"from\":null}"
+    },
+    {
+      "name": "a read from the start of the chain, reporting none",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null}"
+    },
+    {
+      "name": "a read that goes on from the predecessor the answer before named",
+      "value": "{\"v\":1,\"request\":\"1a2b3c4d5e6f708192a3b4c5d6e7f809\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17}],\"from\":\"ses_p3\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a catch-up request's form",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186}"
+    },
+    {
+      "name": "no from",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[]}"
+    },
+    {
+      "name": "no progress report",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"from\":null}"
+    },
+    {
+      "name": "another form version",
+      "value": "{\"v\":2,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"v\":1,\"request\":\"0F1E2D3C4B5A69788796A5B4C3D2E1F0\",\"progress\":[],\"from\":null}"
+    },
+    {
+      "name": "a from that is no session id",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":\"ses.p3\"}"
+    },
+    {
+      "name": "a progress entry at sequence 0",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":0}],\"from\":null}"
+    },
+    {
+      "name": "a progress report naming a predecessor twice",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p1\",\"last_seq\":18}],\"from\":null}"
+    },
+    {
+      "name": "a field the request does not name",
+      "value": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null,\"next\":null}"
+    }
+  ]
+}

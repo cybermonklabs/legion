@@ -5,8 +5,14 @@ body: |-
   `AllCatchupWireTypes`, `CatchupReplaySubject`, `CatchupDeadLetterDedupeKey`, and the one service
   export the session account imports, `CatchupSessionExports`, whose response threshold is the
   setting `ENVOY_CATCHUP_RESPONSE_THRESHOLD`. A field that is one of `listenerwire/native`'s shapes
-  (the catch-up gap, the transfer registration, the stored-read page) takes native's type, so
-  `listenerwire` now imports `listenerwire/native`, which imports the standard library alone.
+  (the catch-up gap, the stored-read page, the context commit answer, and the inherited-read
+  request and answer, progress report and predecessor mail of the verb `inherited`) takes native's
+  type, so `listenerwire` now imports `listenerwire/native`, which imports the standard library
+  alone. A registration, a follow, an unfollow and a retirement are answered bare, with no
+  catch-up envelope: a registration with `CatchupRegisterResult`, the others with native's context
+  commit answer. The tail answer carries `predecessor_mail` and an optional `restored_through`
+  held to native's rule against the tail. Catch-up uses the native session-id bound exported by
+  the contracts; its largest queued request encodes to 12,139 bytes.
 time: 2026-12-12T02:02:15Z
 custom:
     Issue: INFRA-8632

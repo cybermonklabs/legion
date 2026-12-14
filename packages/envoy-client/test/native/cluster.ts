@@ -25,6 +25,7 @@ import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   envoyLegacyPositionKey,
   type FanoutMarkerInput,
+  isLegacySessionId,
   type NativeHeaders,
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
@@ -329,15 +330,19 @@ export function kvDirectGetSubject(bucket: string, key: string): string {
 const POSITION_READS = kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, ">");
 
 /**
- * The position reads a session context's grant names: its own context's key and its session's
- * legacy key, and no other key of the bucket. A follower may answer a direct get, and a follower
- * is never ahead of the stream's leader: an older position only hands the host copies its durable
- * record answers `already-applied`, and a write that rests on it is refused at the leader.
+ * The position reads a session context's grant names: its own context's key and, for a session id
+ * of the legacy length (`isLegacySessionId`), its session's legacy key, and no other key of the
+ * bucket. A session id longer than the legacy bound has no legacy key. A follower may answer a
+ * direct get, and a follower is never ahead of the stream's leader: an older position only hands
+ * the host copies its durable record answers `already-applied`, and a write that rests on it is
+ * refused at the leader.
  */
 function positionReads(user: NativeSessionUser): string[] {
   return [
     nativePositionDirectGetSubject(user.sid, user.ctx),
-    kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyLegacyPositionKey(user.sid)),
+    ...(isLegacySessionId(user.sid)
+      ? [kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyLegacyPositionKey(user.sid))]
+      : []),
   ];
 }
 

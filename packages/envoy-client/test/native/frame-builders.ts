@@ -300,9 +300,14 @@ export function activate(m: FrameAcceptance, at: bigint, identity = IDENTITY_I):
 export const TAIL_0 = "d".repeat(32);
 export const TAIL_1 = "e".repeat(32);
 
-/** A tail answer naming `identity`, at tail 100. */
+/** A tail answer naming `identity`, at tail 100, that names no `restored_through`. */
 export function tail(identity: string): CatchupTailResult {
-  return { mailbox_stream_id: identity, tail_seq: 100, tail_at: "2026-12-12T00:00:00Z" };
+  return {
+    mailbox_stream_id: identity,
+    tail_seq: 100,
+    tail_at: "2026-12-12T00:00:00Z",
+    predecessor_mail: false,
+  };
 }
 
 /** A machine of the frames' context that holds identity I from a tail answer at tail 50 and the
@@ -321,6 +326,7 @@ export function activatedMachine(): FrameAcceptance {
     mailbox_stream_id: IDENTITY_I,
     tail_seq: 50,
     tail_at: "2026-12-12T00:00:00Z",
+    predecessor_mail: false,
   });
   activate(m, 10n);
   return m;

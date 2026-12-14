@@ -172,6 +172,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
         mailbox_stream_id: await cluster.mailboxStreamId(),
         tail_seq: expect.any(Number),
         tail_at: expect.any(String),
+        predecessor_mail: false,
       },
     });
     expect(catchup?.requests.filter((record) => record.request?.request_id === requestId)).toEqual([

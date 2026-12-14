@@ -7,7 +7,15 @@ body: |-
   declares every request, answer and record as a field table; and `src/envoy-catchup-codec.ts`
   decodes and encodes each of them (`decodeCatchup`, `encodeCatchup`). `scripts/gen-go.ts` writes
   them into `packages/envoy/listenerwire/catchup_generated.go`, and
-  `packages/envoy/listenerwire/testdata/catchup/` holds the vectors both languages run.
+  `packages/envoy/listenerwire/testdata/catchup/` holds the vectors both languages run. A
+  registration, a follow, an unfollow and a retirement each name their change id (`change`), and
+  each is answered bare: a follow, an unfollow and a retirement with the native context commit
+  answer (`EnvoyContextCommitAnswer`), read and written by its own codec, and a registration with
+  `CatchupRegisterResult`, whose native `commit` sits beside its mailbox stream identity and
+  first watermark, and, for an activation, the transfer id, start and `floor_unknown` it copied from
+  the open transfer key as the head's activation member (`CatchupHeadTransfer`), which its context
+  record carries too. Catch-up uses the native session-id bound exported by the contracts; its
+  largest queued request encodes to 12,139 bytes.
 time: 2026-12-12T02:02:15Z
 custom:
     Issue: INFRA-8632

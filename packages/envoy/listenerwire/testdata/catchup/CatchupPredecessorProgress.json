@@ -1,0 +1,60 @@
+{
+  "description": "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes: the mailbox stream identity both sequences count in, progress (the last copy of P's that N handled) and sent_through (the last copy of P's the service selected to send N), with progress never above sent_through; at most CatchupPredecessorProgressMaxBytes encoded. It refuses a field it does not know and any other protocol.",
+  "type": "CatchupPredecessorProgress",
+  "valid": [
+    {
+      "name": "copies selected and none handled yet",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":7}"
+    },
+    {
+      "name": "progress at sent_through",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":7,\"sent_through\":7}"
+    },
+    {
+      "name": "both sequences at the native bound, an identity of 64 bytes",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"progress\":9007199254740991,\"sent_through\":9007199254740991}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "progress above sent_through",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":8,\"sent_through\":7}"
+    },
+    {
+      "name": "no protocol",
+      "value": "{\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":7}"
+    },
+    {
+      "name": "protocol 2",
+      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":7}"
+    },
+    {
+      "name": "no mailbox_stream_id",
+      "value": "{\"protocol\":1,\"progress\":0,\"sent_through\":7}"
+    },
+    {
+      "name": "an empty mailbox_stream_id",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"\",\"progress\":0,\"sent_through\":7}"
+    },
+    {
+      "name": "no sent_through",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0}"
+    },
+    {
+      "name": "a sequence past the native bound",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":9007199254740992}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":7,\"later\":1}"
+    },
+    {
+      "name": "an encoding one byte past CatchupPredecessorProgressMaxBytes",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"progress\":9007199254740991,\"sent_through\":9007199254740991} "
+    }
+  ]
+}

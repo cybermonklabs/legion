@@ -11,6 +11,7 @@ import {
   type CatchupRegisterRequest,
   type CatchupRegisterResult,
   type CatchupSettleOutcome,
+  type CatchupTailResult,
   type CatchupVerb,
   type CatchupWireTypes,
   decodeCatchup,
@@ -20,8 +21,11 @@ import {
   ENVOY_POSITIONS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
   type EnvoyContextCommitAnswer,
+  type EnvoyContextRefusalWord,
   type EnvoyNativePosition,
   encodeCatchup,
+  encodeEnvoyContextCommitAnswer,
+  encodeEnvoyContextRefusal,
   envoyNativePositionKey,
   formatNatsTimeStamp,
   MARKER_HEADER,
@@ -41,7 +45,7 @@ import {
 } from "@legion/contracts";
 import { type JetStreamManager, jetstreamManager, type StoredMsg } from "@nats-io/jetstream";
 import { type KV, Kvm } from "@nats-io/kv";
-import type { Msg, NatsConnection } from "@nats-io/nats-core";
+import { headers, type Msg, type MsgHdrs, type NatsConnection } from "@nats-io/nats-core";
 import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
 import type { RegistrationPair } from "../../src/native/positions";
 import { headerEntries } from "../../src/native/session";
@@ -60,9 +64,15 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
 /**
  * A stand-in of the catch-up service, in the store account: it serves
  * `envoy.catchup.v1.<verb>.session.<sid>.<ctx>` for the verbs the native library sends, decodes
- * each request and encodes each answer through the contracts' catch-up codec, and publishes each
- * catch-up frame on the context's live subject through the contracts' frame builder. It follows
- * R1 and R2 of the catch-up service's spec as far as the library's cases need:
+ * each request through the contracts' catch-up codec, and publishes each catch-up frame on the
+ * context's live subject through the contracts' frame builder. A tail check, a read, a dead
+ * letter, a reservation and a settle are answered in catch-up's envelope (`encodeCatchup`). A
+ * context change is answered bare, as the service answers one: a registration with
+ * `CatchupRegisterResult`, a follow, an unfollow and a retirement with the native context commit
+ * answer, a refused change with the native context refusal (each through its declarer's
+ * encoder), and a change a test refuses with a Services error as a NATS Services error answer,
+ * code 400, whose description is its word. It follows R1 and R2 of the catch-up service's spec as
+ * far as the library's cases need:
  * - it reads its own clock, then ENVOY_MAILBOXES' identity and tail together, and returns that
  *   time with the tail in each tail, registration and read answer;
  * - a read takes the copies of the context's own mailbox after `mailbox_seq` (or, for a merged
@@ -81,14 +91,15 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  *   retry until the first is answered, its answer is dropped or its answer is delayed;
  * - it holds each context's head in force (`TailState`), which a registration makes a
  *   registration and a retirement a retirement, and a test sets with `tailState`. A follow, an
- *   unfollow or a retirement whose head holds no registration is refused and stores nothing:
- *   `retired`, with the retirement's sequence, for a retirement without `lost`, and `unknown` for
- *   a head with `lost`, no head, or a context it holds no registration of; a retirement of a
- *   context whose head is a retirement without `lost` gets that retirement's commit answer. The
- *   tail check answers the head: its tail, `retired` or `unknown`. Told `registerOnRefusal`, it
- *   registers the context again as another instance of the session would, right after it next
- *   refuses one of the context's changes `retired` or `unknown` and before it serves the next
- *   request;
+ *   unfollow or a retirement whose head holds no registration is refused, with no position, and
+ *   stores nothing: `retired` for a retirement without `lost`, and `unknown` for a head with
+ *   `lost`, no head, or a context it holds no registration of; a retirement of a context whose
+ *   head is a retirement without `lost` gets the commit answer of that retirement's position and
+ *   registration under its own change id, as the service answers one. The tail check
+ *   answers the head: its tail, `retired` with the retirement's sequence, or `unknown`. Told
+ *   `registerOnRefusal`, it registers the context again as another instance of the session
+ *   would, right after it next refuses one of the context's changes `retired` or `unknown` and
+ *   before it serves the next request;
  * - it keeps each request it serves under the id the service stores a queued request under, the
  *   authenticated session and context of its subject with its request id, so two contexts'
  *   requests that carry one request id are both kept and both served. Made with
@@ -112,8 +123,9 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  *   instance it names, and only a settle that names the reservation's open instance closes it,
  *   giving the charge back for `refused`, `not_captured` and `duplicate`: a settle of another
  *   instance, or of one a settle already closed, refunds nothing;
- * - it keeps the `restored_through` of each mailbox identity a test's restore made, which the
- *   library reads through its test seam, since the contracts' tail answer names none;
+ * - it keeps the `restored_through` of each mailbox identity a test's restore made, and its tail
+ *   answer for that identity names it, 0 included; a tail answer for an identity no restore of a
+ *   test made leaves it out;
  * - it keeps each dead letter as the intake records it, a CatchupDeadLetterRecord made from the
  *   request's reason and detail and the data copy it reads at the request's mailbox sequence,
  *   which must be in a mailbox of the request's session, else it answers `copy_not_found`; a dead
@@ -148,6 +160,32 @@ export type ServedVerb = (typeof SERVED_VERBS)[number];
 
 /** A decoded request of a served verb. */
 export type ServedRequest = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[ServedVerb][0]];
+
+/** The verbs of a context change, each answered bare. */
+const CHANGE_VERBS = [
+  "register",
+  "follow",
+  "unfollow",
+  "retire",
+] as const satisfies readonly ServedVerb[];
+type ChangeVerb = (typeof CHANGE_VERBS)[number];
+/** The verbs answered in catch-up's envelope. */
+type EnvelopeVerb = Exclude<ServedVerb, ChangeVerb>;
+
+/**
+ * How a test refuses a context change: with the context refusal of a word, its `retry_after_ms`
+ * 0 unless given, as the service gives every word but a retry word; or with a Services error
+ * answer whose description is `serviceError`, as the service answers a change it will not read.
+ */
+export type ChangeRefusal =
+  | { readonly refused: EnvoyContextRefusalWord; readonly retry_after_ms?: number }
+  | { readonly serviceError: string };
+
+/** How a test refuses a request of `verb`: a context change as {@link ChangeRefusal} says, and any
+ *  other verb with catch-up's refusal. */
+export type StandInRefusal<V extends ServedVerb> = V extends ChangeVerb
+  ? ChangeRefusal
+  : CatchupRefusal;
 
 /** One request the stand-in received, whatever became of it. */
 export interface CatchupRequestRecord {
@@ -289,8 +327,9 @@ export interface CatchupStandIn {
    *  then charge that budget, refilled on the stand-in's clock. */
   senderRate(sid: string, rate: SenderRate): void;
   /** Answers the next `times` requests of `verb` with `refusal`: an `unavailable` or a
-   *  `transfer_pending` with its `retry_after_ms`, a retirement that fails, … */
-  refuse(verb: ServedVerb, refusal: CatchupRefusal, times?: number): void;
+   *  `transfer_pending` with its `retry_after_ms`, a change refused for good or with a Services
+   *  error, a tail check `unavailable` as a failed metadata read answers it, … */
+  refuse<V extends ServedVerb>(verb: V, refusal: StandInRefusal<V>, times?: number): void;
   /** Holds the next `times` answers of `verb` until {@link release}; a held read stays the
    *  context's outstanding one. */
   hold(verb: ServedVerb, times?: number): void;
@@ -298,8 +337,13 @@ export interface CatchupStandIn {
    *  delayed read is not the context's outstanding one: its next read is served meanwhile, as when
    *  an answer is slow on its way and a later attempt reaches the service. */
   delay(verb: ServedVerb, times?: number): void;
+  /** Serves the next `times` requests of `verb` only at {@link release}, as requests that reach
+   *  the service late: each answer captures the stream, and a tail answer its `restored_through`,
+   *  when it is served. */
+  defer(verb: ServedVerb, times?: number): void;
   /** Sends every held answer of `verb` (of every verb when none is given), in the order they were
-   *  held, and returns how many it sent. */
+   *  held, then serves its deferred requests in the order they came, and returns how many of
+   *  both it sent or served. */
   release(verb?: ServedVerb): number;
   /** Sends none of the next `times` answers of `verb`, as an answer lost on its way. */
   dropAnswer(verb: ServedVerb, times?: number): void;
@@ -332,8 +376,9 @@ export interface CatchupStandIn {
    *  retirements `retired` or `unknown`, before it serves the next request. */
   registerOnRefusal(sid: string, ctx: string): void;
   /** Stores the marker of the context's registration in force in its mailbox now, as fan-out
-   *  stores it when it applies the registration, and returns its sequence. */
-  storeRegistrationMarker(sid: string, ctx: string): Promise<number>;
+   *  stores it when it applies the registration, and returns its sequence; under `nonce`, as
+   *  fan-out stores the same marker again under the marker's id and a retry nonce. */
+  storeRegistrationMarker(sid: string, ctx: string, nonce?: string): Promise<number>;
   /** Stores no marker for the context's next new registration, whatever `markRegistrations`
    *  says: the test stores it with {@link storeRegistrationMarker} where its case puts it. */
   leaveUnmarked(sid: string, ctx: string): void;
@@ -344,21 +389,34 @@ export interface CatchupStandIn {
   /** Ends the next catch-up read on its budget after `frames` frames: its answer names
    *  `bound_ended`, and the copies past them are withheld. */
   boundNextRead(frames: number): void;
-  /** The restore that made mailbox identity `identity` kept every copy through `through`. */
+  /** The restore that made mailbox identity `identity` kept every copy through `through`: the
+   *  tail answer for `identity` names it from now on. */
   restoredThrough(identity: string, through: number): void;
-  /** The `restored_through` of mailbox identity `identity`, which a tail answer for it names. */
-  restoredThroughOf(identity: string): bigint | undefined;
   /** Stops serving: drains its subscription, waits for the request it is serving, and sends no
    *  held answer. */
   close(): Promise<void>;
 }
 
-/** An answer on its way: its verb, the context it is for, where it goes and its text. */
-interface Answer {
+/** What a request is answered with: its text, and the headers a Services error answer carries. */
+interface Reply {
+  readonly text: string;
+  readonly headers?: MsgHdrs;
+}
+
+/** An answer on its way: its verb, the context it is for and where it goes. */
+interface Answer extends Reply {
   readonly verb: ServedVerb;
   readonly context: string;
   readonly reply: string;
-  readonly text: string;
+}
+
+/** A decoded request a test deferred: its verb, session, context, body and reply subject. */
+interface Deferred {
+  readonly verb: ServedVerb;
+  readonly sid: string;
+  readonly ctx: string;
+  readonly request: ServedRequest;
+  readonly reply: string;
 }
 
 /** The values a knob gives the next requests of each verb, one per request. */
@@ -425,11 +483,14 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const jsm: JetStreamManager = await jetstreamManager(connection, { checkAPI: false });
   const requests: CatchupRequestRecord[] = [];
   const deadLetters = new Map<string, StoredCatchupDeadLetter>();
-  const refusals = new Countdown<CatchupRefusal>();
+  const refusals = new Countdown<CatchupRefusal | ChangeRefusal>();
   const holds = new Countdown<true>();
   const drops = new Countdown<true>();
   const delays = new Countdown<true>();
+  const defers = new Countdown<true>();
   const held: Answer[] = [];
+  /** The requests a test deferred, which `release` serves. */
+  const deferred: Deferred[] = [];
   /** The contexts whose read is outstanding. */
   const reading = new Set<string>();
   /** Each context's head in force; a context with none answers its tail check as registered. */
@@ -481,7 +542,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
 
   function send(answer: Answer): void {
     if (answer.verb === "catchup") reading.delete(answer.context);
-    connection.publish(answer.reply, answer.text);
+    connection.publish(
+      answer.reply,
+      answer.text,
+      answer.headers === undefined ? undefined : { headers: answer.headers }
+    );
   }
 
   /** Sends `answer` unless a knob holds or drops it. */
@@ -661,8 +726,13 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     };
   }
 
-  /** Stores the marker of the context's registration in force in its mailbox now. */
-  async function storeRegistrationMarker(sid: string, ctx: string): Promise<number> {
+  /** Stores the marker of the context's registration in force in its mailbox now, under `nonce`
+   *  when given. */
+  async function storeRegistrationMarker(
+    sid: string,
+    ctx: string,
+    nonce?: string
+  ): Promise<number> {
     const registration = inForce.get(`${sid}.${ctx}`);
     if (registration === undefined) throw new Error(`context ${sid}.${ctx} holds no registration`);
     return storeFanoutMarker(connection, {
@@ -670,6 +740,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       mailboxSubject: sessionMailboxSubject(sid, ctx),
       sourceStreamId: REGISTRATION_STREAM_ID,
       sourceSeq: BigInt(registration.result.commit.registration_seq),
+      ...(nonce === undefined ? {} : { nonce }),
     });
   }
 
@@ -695,8 +766,16 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         registration_seq: recordSeq,
         registration_stream: REGISTRATION_STREAM,
       };
+      // Only the pair is taken from a head: the answer names this registration's change.
+      const { registration_seq, registration_stream } = pair;
       result = {
-        commit: { change, seq: pair.registration_seq, ...pair, watermark: { seq: tail, at } },
+        commit: {
+          change,
+          seq: registration_seq,
+          registration_seq,
+          registration_stream,
+          watermark: { seq: tail, at },
+        },
         mailbox_stream_id: identity,
         ...(watermarks.get(context) ?? { accounted_seq: tail, accounted_at: at }),
       };
@@ -727,17 +806,15 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   async function headAnswer(
     sid: string,
     ctx: string
-  ): Promise<{ readonly commit: EnvoyContextCommitAnswer } | { readonly refusal: CatchupRefusal }> {
+  ): Promise<
+    { readonly commit: EnvoyContextCommitAnswer } | { readonly refused: "retired" | "unknown" }
+  > {
     const context = `${sid}.${ctx}`;
     const head = heads.get(context) ?? { state: "registered" };
     const registration = inForce.get(context);
     if (head.state === "registered" && registration !== undefined) {
       return { commit: registration.result.commit };
     }
-    const refusal: CatchupRefusal =
-      head.state === "retired" && head.lost !== true
-        ? { code: "retired", retirement_seq: head.retirementSeq }
-        : { code: "unknown" };
     if (registration !== undefined && otherInstance.delete(context)) {
       await register(sid, ctx, {
         ...registration.request,
@@ -746,61 +823,68 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         topics: followSets.get(context) ?? registration.request.topics,
       });
     }
-    return { refusal };
+    return { refused: head.state === "retired" && head.lost !== true ? "retired" : "unknown" };
   }
 
-  /** The commit answer of the retirement at `retirementSeq` that context `context`'s head holds:
-   *  its own, or for a head a test set, one of a change of its own under the registration in
-   *  force. */
-  function retirementInForce(context: string, retirementSeq: number): EnvoyContextCommitAnswer {
+  /** The commit answer retirement `change` of context `context` gets when the head holds the
+   *  retirement at `retirementSeq`: that retirement's position and registration, its own or under
+   *  the registration in force for a head a test set, under `change`. */
+  function retirementInForce(
+    context: string,
+    retirementSeq: number,
+    change: string
+  ): EnvoyContextCommitAnswer {
     const kept = retiredBy.get(context);
-    if (kept?.seq === retirementSeq) return kept;
+    if (kept?.seq === retirementSeq) return { ...kept, change };
     const registration = inForce.get(context);
     if (registration === undefined) throw new Error(`context ${context} holds no registration`);
-    const made = {
-      ...registration.result.commit,
-      change: randomId128(random),
-      seq: retirementSeq,
-    };
-    retiredBy.set(context, made);
-    return made;
+    return { ...registration.result.commit, change, seq: retirementSeq };
   }
 
-  /** The result, or the refusal, of one decoded request of `verb`. */
-  async function answer(
-    verb: ServedVerb,
+  /** The bare refusal of change `change`, through the context refusal's encoder. */
+  function refusedChange(
+    change: string,
+    refused: EnvoyContextRefusalWord,
+    retryAfterMs: number
+  ): Reply {
+    return { text: encodeEnvoyContextRefusal({ change, refused, retry_after_ms: retryAfterMs }) };
+  }
+
+  /** The bare answer of one decoded change of `verb`: its result, or `refusal` where a test set
+   *  one. */
+  async function answerChange(
+    verb: ChangeVerb,
     sid: string,
     ctx: string,
-    request: ServedRequest
-  ): Promise<CatchupAnswer<unknown>> {
+    request: ServedRequest,
+    refusal: ChangeRefusal | undefined
+  ): Promise<Reply> {
     const context = `${sid}.${ctx}`;
-    const { request_id } = request;
-    const refusal = refusals.take(verb);
-    if (refusal !== undefined) return { request_id, refusal };
+    const { change } = request as { readonly change: string };
+    if (refusal !== undefined) {
+      if ("refused" in refusal) {
+        return refusedChange(change, refusal.refused, refusal.retry_after_ms ?? 0);
+      }
+      // nats.go's micro package writes a Services error answer so: the description and the code
+      // as headers, and no body.
+      const block = headers();
+      block.set("Nats-Service-Error", refusal.serviceError);
+      block.set("Nats-Service-Error-Code", "400");
+      return { text: "", headers: block };
+    }
     switch (verb) {
-      case "tail": {
-        const head = heads.get(context) ?? { state: "registered" };
-        if (head.state === "retired" && head.lost !== true) {
-          return { request_id, refusal: { code: "retired", retirement_seq: head.retirementSeq } };
-        }
-        if (head.state !== "registered") return { request_id, refusal: { code: "unknown" } };
-        const { at, identity, tail } = await capture();
-        return { request_id, result: { mailbox_stream_id: identity, tail_seq: tail, tail_at: at } };
+      case "register": {
+        const result = await register(sid, ctx, request as CatchupRegisterRequest);
+        return { text: encodeCatchup("CatchupRegisterResult", result) };
       }
-      case "catchup": {
-        const read = request as CatchupWireTypes["CatchupCatchupRequest"];
-        return { request_id, result: await catchup(sid, ctx, read) };
-      }
-      case "register":
-        return { request_id, result: await register(sid, ctx, request as CatchupRegisterRequest) };
       case "follow":
       case "unfollow": {
-        const { change, topics } = request as CatchupWireTypes["CatchupFollowRequest"];
+        const { topics } = request as CatchupWireTypes["CatchupFollowRequest"];
         const key = `${context}.${change}`;
         let result = changeRecords.get(key);
         if (result === undefined) {
           const held = await headAnswer(sid, ctx);
-          if ("refusal" in held) return { request_id, refusal: held.refusal };
+          if ("refused" in held) return refusedChange(change, held.refused, 0);
           recordSeq += 1;
           result = { ...held.commit, change, seq: recordSeq };
           changeRecords.set(key, result);
@@ -816,25 +900,64 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
             { verb, topics: [...topics], answer: result },
           ]);
         }
-        return { request_id, result };
+        return { text: encodeEnvoyContextCommitAnswer(result) };
       }
       case "retire": {
-        const { change } = request as CatchupWireTypes["CatchupRetireRequest"];
-        const key = `${context}.${change}`;
-        const kept = retirements.get(key);
-        if (kept !== undefined) return { request_id, result: kept };
+        const kept = retirements.get(`${context}.${change}`);
+        if (kept !== undefined) return { text: encodeEnvoyContextCommitAnswer(kept) };
         const head = heads.get(context) ?? { state: "registered" };
         if (head.state === "retired" && head.lost !== true) {
-          return { request_id, result: retirementInForce(context, head.retirementSeq) };
+          return {
+            text: encodeEnvoyContextCommitAnswer(
+              retirementInForce(context, head.retirementSeq, change)
+            ),
+          };
         }
         const held = await headAnswer(sid, ctx);
-        if ("refusal" in held) return { request_id, refusal: held.refusal };
+        if ("refused" in held) return refusedChange(change, held.refused, 0);
         recordSeq += 1;
         const result = { ...held.commit, change, seq: recordSeq };
-        retirements.set(key, result);
+        retirements.set(`${context}.${change}`, result);
         retiredBy.set(context, result);
         heads.set(context, { state: "retired", retirementSeq: recordSeq });
+        return { text: encodeEnvoyContextCommitAnswer(result) };
+      }
+    }
+  }
+
+  /** The result, or the refusal, of one decoded request of `verb`, answered in catch-up's
+   *  envelope. */
+  async function answer(
+    verb: EnvelopeVerb,
+    sid: string,
+    ctx: string,
+    request: ServedRequest,
+    refusal: CatchupRefusal | undefined
+  ): Promise<CatchupAnswer<unknown>> {
+    const context = `${sid}.${ctx}`;
+    const { request_id } = request;
+    if (refusal !== undefined) return { request_id, refusal };
+    switch (verb) {
+      case "tail": {
+        const head = heads.get(context) ?? { state: "registered" };
+        if (head.state === "retired" && head.lost !== true) {
+          return { request_id, refusal: { code: "retired", retirement_seq: head.retirementSeq } };
+        }
+        if (head.state !== "registered") return { request_id, refusal: { code: "unknown" } };
+        const { at, identity, tail } = await capture();
+        const boundary = boundaries.get(identity);
+        const result: CatchupTailResult = {
+          mailbox_stream_id: identity,
+          tail_seq: tail,
+          tail_at: at,
+          predecessor_mail: false,
+          ...(boundary === undefined ? {} : { restored_through: Number(boundary) }),
+        };
         return { request_id, result };
+      }
+      case "catchup": {
+        const read = request as CatchupWireTypes["CatchupCatchupRequest"];
+        return { request_id, result: await catchup(sid, ctx, read) };
       }
       case "deadletter": {
         const refused = request as CatchupWireTypes["CatchupDeadLetterRequest"];
@@ -955,9 +1078,27 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     }
   }
 
-  /** The JSON text of `value`, through the codec's answer type of `verb`. */
-  const encode = (verb: ServedVerb, value: CatchupAnswer<unknown>) =>
+  /** Whether `verb` is a context change, answered bare. */
+  const isChange = (verb: ServedVerb): verb is ChangeVerb =>
+    (CHANGE_VERBS as readonly ServedVerb[]).includes(verb);
+
+  /** The text of envelope answer `value` of `verb`, through the codec's answer type. */
+  const encode = (verb: EnvelopeVerb, value: CatchupAnswer<unknown>) =>
     encodeCatchup(CATCHUP_VERB_TYPES[verb][1], value as never);
+
+  /** What a served request the service cannot take now is answered: `unavailable`, with the
+   *  service's interval, bare for a change. */
+  function unavailable(verb: ServedVerb, request: ServedRequest): Reply {
+    if (isChange(verb)) {
+      const { change } = request as { readonly change: string };
+      return refusedChange(change, "unavailable", CATCHUP_UNAVAILABLE_RETRY_AFTER_MS);
+    }
+    const refusal: CatchupRefusal = {
+      code: "unavailable",
+      retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+    };
+    return { text: encode(verb, { request_id: request.request_id, refusal }) };
+  }
 
   async function receive(message: Msg): Promise<void> {
     const receivedAt = now();
@@ -992,40 +1133,45 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     if (holder !== undefined && (holder.sid !== sid || holder.ctx !== ctx)) {
       // A duplicate store: the request is lost, and the service answers it `unavailable`.
       requests.push({ ...base, request, duplicateOf: holder });
-      const refusal: CatchupRefusal = {
-        code: "unavailable",
-        retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
-      };
-      connection.publish(
-        message.reply,
-        encode(served, { request_id: request.request_id, refusal })
-      );
+      connection.publish(message.reply, unavailable(served, request).text);
       return;
     }
     if (holder === undefined) {
       store.set(key, { verb: served, sid, ctx, requestId: request.request_id });
     }
     requests.push({ ...base, request, reply: message.reply });
-    if (served === "catchup" && reading.has(context)) {
-      const refusal: CatchupRefusal = {
-        code: "unavailable",
-        retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
-      };
-      connection.publish(
-        message.reply,
-        encode(served, { request_id: request.request_id, refusal })
-      );
+    const entry: Deferred = { verb: served, sid, ctx, request, reply: message.reply };
+    if (defers.take(served) !== undefined) {
+      deferred.push(entry);
       return;
     }
-    if (served === "catchup") reading.add(context);
-    let result: CatchupAnswer<unknown>;
+    await serve(entry);
+  }
+
+  /** Serves one kept request: its answer, unless a read of its context is outstanding. */
+  async function serve({ verb, sid, ctx, request, reply }: Deferred): Promise<void> {
+    const context = `${sid}.${ctx}`;
+    if (verb === "catchup" && reading.has(context)) {
+      connection.publish(reply, unavailable(verb, request).text);
+      return;
+    }
+    if (verb === "catchup") reading.add(context);
+    let answered: Reply;
     try {
-      result = await answer(served, sid, ctx, request);
+      const refusal = refusals.take(verb);
+      answered = isChange(verb)
+        ? await answerChange(verb, sid, ctx, request, refusal as ChangeRefusal | undefined)
+        : {
+            text: encode(
+              verb,
+              await answer(verb, sid, ctx, request, refusal as CatchupRefusal | undefined)
+            ),
+          };
     } catch (error) {
       reading.delete(context);
       throw error;
     }
-    deliver({ verb: served, context, reply: message.reply, text: encode(served, result) });
+    deliver({ verb, context, reply, ...answered });
   }
 
   // Requests are served one after another, in the order they arrived.
@@ -1081,13 +1227,23 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     refuse: (verb, refusal, times = 1) => refusals.add(verb, refusal, times),
     hold: (verb, times = 1) => holds.add(verb, true, times),
     delay: (verb, times = 1) => delays.add(verb, true, times),
+    defer: (verb, times = 1) => defers.add(verb, true, times),
     release(verb) {
       const due = held.filter((entry) => verb === undefined || entry.verb === verb);
       for (const entry of due) {
         held.splice(held.indexOf(entry), 1);
         send(entry);
       }
-      return due.length;
+      const late = deferred.filter((entry) => verb === undefined || entry.verb === verb);
+      for (const entry of late) {
+        deferred.splice(deferred.indexOf(entry), 1);
+        serving = serving.then(() =>
+          serve(entry).catch((failure: unknown) => {
+            console.error(`catch-up stand-in: a deferred ${entry.verb}: ${String(failure)}`);
+          })
+        );
+      }
+      return due.length + late.length;
     },
     dropAnswer: (verb, times = 1) => drops.add(verb, true, times),
     dropFrame(which) {
@@ -1133,7 +1289,6 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     restoredThrough(identity, through) {
       boundaries.set(identity, BigInt(through));
     },
-    restoredThroughOf: (identity) => boundaries.get(identity),
     async close() {
       await subscription.drain();
       await serving;

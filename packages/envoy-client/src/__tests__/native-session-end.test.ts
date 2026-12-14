@@ -271,7 +271,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
   test("ending a session while catch-up answers one retirement unavailable and the retry success reports the unavailable answer and the retry's success, the same request under the same change id sent again after the answer's interval", async () => {
     const clock = drivenClock(START_MS);
     const { sessions: contexts } = await begin(RETRIED, clock);
-    catchup.refuse("retire", { code: "unavailable", retry_after_ms: 1_000 });
+    catchup.refuse("retire", { refused: "unavailable", retry_after_ms: 1_000 });
     const ending = endNativeSession(every(contexts));
     await until("both retirements", () =>
       RETRIED.every(({ user }) => catchup.requestsOf("retire", user).length === 1)
@@ -292,7 +292,9 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
           requestId,
           sentAt: START_MS,
           answeredAt: START_MS,
-          reply: { refusal: { code: "unavailable", retry_after_ms: 1_000 } },
+          reply: {
+            refusal: { change: expect.any(String), refused: "unavailable", retry_after_ms: 1_000 },
+          },
         },
         {
           type: "answer",
@@ -316,6 +318,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     const change = changeOf(sent[0]);
     expect(change).toMatch(/^[0-9a-f]{32}$/);
     expect(sent.map(changeOf)).toEqual([change, change]);
+    expect(retried?.attempts[0]).toMatchObject({ reply: { refusal: { change } } });
     expect(retried?.attempts[1]).toMatchObject({ reply: { result: { change } } });
     const other = present(
       RETRIED.find((context) => context.user.ctx === once?.context)?.user,
@@ -324,10 +327,10 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     expect(changeOf(catchup.requestsOf("retire", other)[0])).not.toBe(change);
   });
 
-  test("ending a session while one retirement fails reports the failure, and the failed context still answers its tail check as registered", async () => {
+  test("ending a session while one retirement fails with a Services error answer reports the failure, and the failed context still answers its tail check as registered", async () => {
     const clock = drivenClock(START_MS);
     const { sessions: contexts } = await begin(FAILED, clock);
-    catchup.refuse("retire", { code: "bad_request" });
+    catchup.refuse("retire", { serviceError: "bad_request" });
     const report = await settled("the end", endNativeSession(every(contexts)));
     const failed = report.contexts.find((context) => !context.retired);
     const retired = report.contexts.find((context) => context.retired);
@@ -339,7 +342,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
           requestId: expect.stringMatching(/^[0-9a-f]{32}$/),
           sentAt: START_MS,
           answeredAt: START_MS,
-          reply: { refusal: { code: "bad_request" } },
+          reply: { serviceError: "bad_request" },
         },
       ],
       retired: false,
@@ -434,7 +437,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     // reports and acts on no further.
     expect(report.contexts.map((context) => context.retired)).toEqual([true, false]);
     expect(report.contexts[1]?.attempts.at(-1)).toMatchObject({
-      reply: { refusal: { code: "unknown" } },
+      reply: { refusal: { refused: "unknown", retry_after_ms: 0 } },
     });
     for (const trace of traces) expect(trace.connection().isClosed()).toBe(true);
     for (const [index, { user }] of QUIET.entries()) {

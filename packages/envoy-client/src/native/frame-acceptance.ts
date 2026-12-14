@@ -382,13 +382,9 @@ export class FrameAcceptance {
    * Tail request `requestId` was answered. Its answer supersedes every request sent before it. An
    * answer naming a new identity is the `stream_replaced` path: the context reads its merged view
    * again up to the activation point that path gives (`./activation`), by the restore's
-   * `restoredThrough` when the answer names one.
+   * `restored_through` when the answer names one, 0 included.
    */
-  tailAnswered(
-    requestId: string,
-    result: CatchupTailResult,
-    restoredThrough?: bigint
-  ): FrameDecision[] {
+  tailAnswered(requestId: string, result: CatchupTailResult): FrameDecision[] {
     const answered = this.tails.find((tail) => tail.id === requestId);
     if (answered === undefined) return [this.drop("stale_answer")];
     this.tails = this.tails.filter((tail) => tail.sentAt > answered.sentAt);
@@ -401,7 +397,9 @@ export class FrameAcceptance {
       this.gapAsked.clear();
       this.merged = true;
       this.restore =
-        restoredThrough === undefined ? undefined : { mailboxStreamId: identity, restoredThrough };
+        result.restored_through === undefined
+          ? undefined
+          : { mailboxStreamId: identity, restoredThrough: BigInt(result.restored_through) };
     }
     this.positionIdentity = identity;
     this.held = identity;

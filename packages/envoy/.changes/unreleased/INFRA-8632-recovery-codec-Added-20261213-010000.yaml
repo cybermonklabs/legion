@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Add listenerwire's shared recovery-record codecs and pure RecoveryChain. DecodeRecoveryChain
+  takes the stream name, current identity from the same status answer and configuration metadata,
+  without importing the bus or reading NATS. It checks metadata-key identities, malformed records,
+  self-links and bucket-only epoch/sync facts. NewRecoveryChain also refuses duplicate destinations.
+  LinkTo and Restore expose the recorded restore; Map clamps an old identity's sequence by every
+  restore boundary; FirstStored finds the identity that originally stored a sequence, including
+  across successive restores and the original identity-less fan-out snapshot. Those lookups
+  allocate nothing. Path returns a detached newest-first restore path for rebuild markers;
+  Links returns all recorded restores, ordered by destination, including disconnected history.
+  Shared vectors exercise the TypeScript and generated Go codecs.
+time: 2026-12-13T01:00:00Z
+custom:
+    Issue: INFRA-8632

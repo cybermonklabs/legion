@@ -1,0 +1,85 @@
+{
+  "description": "An inherited read's answer: the request id of the read it answers, then its result, the native catch-up codec's inherited-read answer whole (the predecessors it covered, each with the last sequence it sent, and the predecessor to go on from), naming the same request, or a refusal: unavailable with its retry interval, bad_request, retired or unknown.",
+  "type": "CatchupInheritedAnswer",
+  "valid": [
+    {
+      "name": "two covered predecessors, each with the last sequence sent",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p2\",\"last_seq\":42}],\"next\":null}}"
+    },
+    {
+      "name": "a covered predecessor nothing was sent from",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p2\",\"last_seq\":0}],\"next\":null}}"
+    },
+    {
+      "name": "a page that names the predecessor to go on from",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[{\"session\":\"ses_p1\",\"last_seq\":17}],\"next\":\"ses_p2\"}}"
+    },
+    {
+      "name": "a session with no predecessor",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null}}"
+    },
+    {
+      "name": "unavailable",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "bad_request",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"refusal\":{\"code\":\"bad_request\"}}"
+    },
+    {
+      "name": "unknown",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "a field the decoder does not know, in the answer",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null},\"later\":1}",
+      "encoded": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null},\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "a result that answers another request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null}}"
+    },
+    {
+      "name": "a result of another form version",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":2,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null}}"
+    },
+    {
+      "name": "a result with a field its form does not name",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null,\"later\":1}}"
+    },
+    {
+      "name": "a next that the result also covers",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p2\",\"last_seq\":42}],\"next\":\"ses_p2\"}}"
+    },
+    {
+      "name": "a next beside no covered predecessor",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":\"ses_p2\"}}"
+    },
+    {
+      "name": "a predecessor covered twice",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"result\":{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p1\",\"last_seq\":42}],\"next\":null}}"
+    },
+    {
+      "name": "unavailable with no retry interval",
+      "value": "{\"request_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0F1E2D3C4B5A69788796A5B4C3D2E1F0\",\"refusal\":{\"code\":\"bad_request\"}}"
+    }
+  ]
+}

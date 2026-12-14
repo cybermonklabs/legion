@@ -1,4 +1,8 @@
-import { type CatchupOutcome, type CatchupReply, isRetryRefusal } from "./catchup-client";
+import {
+  type ContextChangeOutcome,
+  type ContextChangeReply,
+  isRetryChangeRefusal,
+} from "./catchup-client";
 import { after, type NativeClock } from "./clock";
 import type { RandomId128 } from "./ids";
 import type { NativeSession } from "./session";
@@ -16,16 +20,16 @@ import type { NativeSession } from "./session";
  *    `unknown` among them, then changes nothing, and a reconnect recovers nothing.
  * 2. It sends the retirement of every context at once, through catch-up's context operation
  *    (`envoy.catchup.v1.retire.session.<sid>.<ctx>`), each sent before any answer is awaited. Each
- *    retirement is one change under a change id of its own. A retirement answered with a retry
- *    refusal (`unavailable`) is sent again, under the same request id and change id, after the
- *    interval the refusal names, on the context's injected clock.
+ *    retirement is one change under a change id of its own. A retirement refused with a retry word
+ *    (`unavailable`) is sent again, under the same request id and change id, after the interval
+ *    the refusal names, on the context's injected clock.
  * 3. It reports each context's answers to the caller, every retried one included, each with the
  *    time its request was sent and the time its answer came. A retirement that fails (a refusal
- *    that is no retry, no answer within R, no responder) is reported so, and the context stays
- *    registered until fan-out's absence retirement retires it. A refusal `retired` or `unknown`
- *    is reported as the retirement's last answer, with no tail check and no registration again:
- *    the end stopped the context's registration again with every other step (`retireContext`'s
- *    rule `report`).
+ *    that is no retry, a Services error answer, no answer within R, no responder) is reported so,
+ *    and the context stays registered until fan-out's absence retirement retires it. A refusal
+ *    `retired` or `unknown` is reported as the retirement's last answer, with no tail check and no
+ *    registration again: the end stopped the context's registration again with every other step
+ *    (`retireContext`'s rule `report`).
  * 4. Then it closes each context's connection, and each context's `ended` resolves `ended`.
  */
 
@@ -36,7 +40,7 @@ export type RetirementAttempt =
       readonly requestId: RandomId128;
       readonly sentAt: number;
       readonly answeredAt: number;
-      readonly reply: CatchupReply<"retire">;
+      readonly reply: ContextChangeReply<"retire">;
     }
   | {
       /** No answer within R, no responder to the request, or the inbox closed first. */
@@ -81,7 +85,7 @@ export interface NativeContextEnding {
   /** A new change id, one retirement's. */
   newChangeId(): RandomId128;
   /** Sends retirement `requestId` of change `change` and resolves with what became of it. */
-  retire(requestId: RandomId128, change: RandomId128): Promise<CatchupOutcome<"retire">>;
+  retire(requestId: RandomId128, change: RandomId128): Promise<ContextChangeOutcome<"retire">>;
   /** A retirement refused `retired` or `unknown` while the session runs on in another context:
    *  the tail check, and where it answers `retired` or `unknown` the registration again with the
    *  context's follow set and the gap reported to its host. True once the retirement may be sent
@@ -174,15 +178,16 @@ export async function retireContext(
     const reply = outcome.value;
     attempts.push({ type: "answer", requestId, sentAt, answeredAt: clock.now(), reply });
     if ("result" in reply) return { context: ending.context, attempts, retired: true };
-    const { code } = reply.refusal;
-    if (isRetryRefusal(reply.refusal)) {
-      await after(clock, reply.refusal.retry_after_ms);
+    if ("serviceError" in reply) return { context: ending.context, attempts, retired: false };
+    const { refusal } = reply;
+    if (isRetryChangeRefusal(refusal)) {
+      await after(clock, refusal.retry_after_ms);
     } else if (
       rule === "report" ||
-      (code !== "retired" && code !== "unknown") ||
+      (refusal.refused !== "retired" && refusal.refused !== "unknown") ||
       !(await ending.recheck())
     ) {
-      return { context: ending.context, attempts, retired: code === "retired" };
+      return { context: ending.context, attempts, retired: refusal.refused === "retired" };
     }
   }
 }

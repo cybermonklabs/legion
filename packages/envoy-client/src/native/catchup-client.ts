@@ -2,11 +2,17 @@ import {
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_VERB_TYPES,
   type CatchupRefusal,
+  type CatchupRegisterResult,
   type CatchupWireTypes,
   decodeCatchup,
+  decodeEnvoyContextCommitAnswer,
+  decodeEnvoyContextRefusal,
+  type EnvoyContextCommitAnswer,
+  type EnvoyContextRefusal,
   encodeCatchup,
   sessionServiceSubject,
 } from "@legion/contracts";
+import type { Msg } from "@nats-io/nats-core";
 import type { NativePeriods } from "./clock";
 import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
 import type { ContextInbox, InboxOutcome, InboxRead } from "./inbox";
@@ -15,34 +21,45 @@ import { wireText } from "./wire-text";
 /**
  * The catch-up service's session verbs as one context sends them: each request a NATS service
  * request on `sessionServiceSubject(verb, sid, ctx)`, its body written by the contracts'
- * `encodeCatchup` and its answer read by `decodeCatchup`, on the context inbox (`ContextInbox`).
- * An answer is taken only when it decodes as that verb's answer type and names the request's id;
- * it is the request's one result, and anything else on its reply subject is dropped and counted.
+ * `encodeCatchup`, on the context inbox (`ContextInbox`).
  *
- * The answer of every verb comes through the session export, whose response threshold R keeps its
- * reply subject open, so a request waits R (`NativePeriods.catchupAnswerWaitMs`) on the injected
- * clock before its answer counts as lost, unless its caller gives a shorter wait of its own (a
- * send's reservation, which answers its caller sooner).
+ * A tail check, a catch-up read, a dead letter, a reservation and a settle are answered in
+ * catch-up's envelope, which `decodeCatchup` reads: taken only when it decodes as that verb's
+ * answer type and names the request's id.
+ *
+ * A context change (a registration, a follow, an unfollow or a retirement) is answered bare and
+ * names no request id: a registration's result is `CatchupRegisterResult`, every other change's is
+ * the native context commit answer, and a refused change's answer is the native context refusal,
+ * each read by its declarer's codec and taken only when it names the request's change; and a
+ * change catch-up will not read (`bad_request`, `private_subject`, `restricted_lane`) is a NATS
+ * Services error answer, code 400, whose description is the word.
+ *
+ * An answer taken is the request's one result; anything else on its reply subject is dropped and
+ * counted. The answer of every verb comes through the session export, whose response threshold R
+ * keeps its reply subject open, so a request waits R (`NativePeriods.catchupAnswerWaitMs`) on the
+ * injected clock before its answer counts as lost, unless its caller gives a shorter wait of its
+ * own (a send's reservation, which answers its caller sooner).
  */
 
-/** The verbs the session sends in this library. */
-export type CatchupClientVerb =
-  | "tail"
-  | "catchup"
-  | "register"
-  | "follow"
-  | "unfollow"
-  | "retire"
-  | "deadletter"
-  | "reserve"
-  | "settle";
+/** The verbs answered in catch-up's envelope that the session sends in this library. */
+export type CatchupClientVerb = "tail" | "catchup" | "deadletter" | "reserve" | "settle";
 
-type RequestType<V extends CatchupClientVerb> = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[V][0]];
+/** The verbs of a context change, each answered bare. */
+export type ContextChangeVerb = "register" | "follow" | "unfollow" | "retire";
+
+/** The headers of a NATS Services error answer, which nats.go's micro package writes. */
+const SERVICE_ERROR_HEADER = "Nats-Service-Error";
+const SERVICE_ERROR_CODE_HEADER = "Nats-Service-Error-Code";
+/** The code catch-up answers a context change it will not read with. */
+const CONTEXT_SERVICE_ERROR_CODE = "400";
+
+type RequestType<V extends CatchupClientVerb | ContextChangeVerb> =
+  CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[V][0]];
 type AnswerType<V extends CatchupClientVerb> = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[V][1]];
 type ResultOf<A> = A extends { readonly result: infer R } ? R : never;
 
 /** A request body without its request id, which the client writes; one per form of a union. */
-export type CatchupRequestBody<V extends CatchupClientVerb> =
+export type CatchupRequestBody<V extends CatchupClientVerb | ContextChangeVerb> =
   RequestType<V> extends infer T ? (T extends unknown ? Omit<T, "request_id"> : never) : never;
 
 /** The result of a verb's answer. */
@@ -56,6 +73,24 @@ export type CatchupReply<V extends CatchupClientVerb> =
 /** What became of one request. */
 export type CatchupOutcome<V extends CatchupClientVerb> = InboxOutcome<CatchupReply<V>>;
 
+/** The result of a context change: a registration's, or the commit answer of the others. */
+export type ContextChangeResult<V extends ContextChangeVerb> = V extends "register"
+  ? CatchupRegisterResult
+  : EnvoyContextCommitAnswer;
+
+/** A refused context change: its refusal, or the word of a Services error answer. */
+export type ContextChangeRefusal =
+  | { readonly refusal: EnvoyContextRefusal }
+  | { readonly serviceError: string };
+
+/** A context change's answer: its result, or why it was refused. */
+export type ContextChangeReply<V extends ContextChangeVerb> =
+  | { readonly result: ContextChangeResult<V> }
+  | ContextChangeRefusal;
+
+/** What became of one context change request. */
+export type ContextChangeOutcome<V extends ContextChangeVerb> = InboxOutcome<ContextChangeReply<V>>;
+
 /** Whether `refusal` is one the same request is sent again after: a retry refusal
  *  (CATCHUP_RETRY_REFUSALS) with the interval it carries. */
 export function isRetryRefusal(
@@ -65,6 +100,52 @@ export function isRetryRefusal(
     (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(refusal.code) &&
     refusal.retry_after_ms !== undefined
   );
+}
+
+/** Whether a context change refused `refusal` is sent again after its `retry_after_ms`: the
+ *  words of CATCHUP_RETRY_REFUSALS, which the context operation's refusal shares. */
+export function isRetryChangeRefusal(refusal: EnvoyContextRefusal): boolean {
+  return (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(refusal.refused);
+}
+
+/** The word a context change was refused with: its refusal's, or its Services error's. */
+export function changeRefusalWord(refusal: ContextChangeRefusal): string {
+  return "refusal" in refusal ? refusal.refusal.refused : refusal.serviceError;
+}
+
+/** A context change's answer in its body: its result or its refusal. */
+type ChangeBodyAnswer<V extends ContextChangeVerb> =
+  | { readonly result: ContextChangeResult<V> }
+  | { readonly refusal: EnvoyContextRefusal };
+
+function decoded<T>(decode: () => T): T | undefined {
+  try {
+    return decode();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The bare answer `text` is to a change of `verb`, or undefined for any other text. */
+function decodeChangeAnswer<V extends ContextChangeVerb>(
+  verb: V,
+  text: string
+): ChangeBodyAnswer<V> | undefined {
+  const refusal = decoded(() => decodeEnvoyContextRefusal(text));
+  if (refusal !== undefined) return { refusal };
+  const result = decoded(() =>
+    verb === "register"
+      ? decodeCatchup("CatchupRegisterResult", text)
+      : decodeEnvoyContextCommitAnswer(text)
+  );
+  return result === undefined ? undefined : { result: result as ContextChangeResult<V> };
+}
+
+/** The change a decoded answer names. */
+function answeredChange(answer: ChangeBodyAnswer<ContextChangeVerb>): string {
+  if ("refusal" in answer) return answer.refusal.change;
+  const { result } = answer;
+  return "commit" in result ? result.commit.change : result.change;
 }
 
 export interface CatchupClientOptions {
@@ -116,7 +197,7 @@ export class CatchupClient {
   ): Promise<CatchupOutcome<V>> {
     const [requestType, answerType] = CATCHUP_VERB_TYPES[verb];
     const text = encodeCatchup(requestType, { ...body, request_id: requestId } as never);
-    const read = (message: { readonly data: Uint8Array }): InboxRead<CatchupReply<V>> => {
+    const read = (message: Msg): InboxRead<CatchupReply<V>> => {
       let answer: {
         readonly request_id: string;
         readonly result?: unknown;
@@ -134,6 +215,42 @@ export class CatchupClient {
             ? { result: answer.result as CatchupResult<V> }
             : { refusal: answer.refusal },
       };
+    };
+    return this.inbox.request(
+      sessionServiceSubject(verb, this.session, this.context),
+      text,
+      waitMs,
+      read
+    );
+  }
+
+  /**
+   * Sends change `body.change` of `verb` as request `requestId` and resolves with what became of
+   * it, as `send` does. The change id stands where a request id stands for `send`: an answer that
+   * names another change is dropped as naming another request.
+   */
+  change<V extends ContextChangeVerb>(
+    verb: V,
+    requestId: RandomId128,
+    body: CatchupRequestBody<V> & { readonly change: string },
+    waitMs: number = this.periods.catchupAnswerWaitMs
+  ): Promise<ContextChangeOutcome<V>> {
+    const [requestType] = CATCHUP_VERB_TYPES[verb];
+    const text = encodeCatchup(requestType, { ...body, request_id: requestId } as never);
+    const { change } = body;
+    const read = (message: Msg): InboxRead<ContextChangeReply<V>> => {
+      const code = message.headers?.get(SERVICE_ERROR_CODE_HEADER) ?? "";
+      if (code !== "") {
+        const description = message.headers?.get(SERVICE_ERROR_HEADER) ?? "";
+        return code === CONTEXT_SERVICE_ERROR_CODE && description !== ""
+          ? { value: { serviceError: description } }
+          : { drop: "undecodable_answer" };
+      }
+      const answerText = decoded(() => wireText(message.data));
+      const answer = answerText === undefined ? undefined : decodeChangeAnswer(verb, answerText);
+      if (answer === undefined) return { drop: "undecodable_answer" };
+      if (answeredChange(answer) !== change) return { drop: "wrong_request_id" };
+      return { value: answer };
     };
     return this.inbox.request(
       sessionServiceSubject(verb, this.session, this.context),
