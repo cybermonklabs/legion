@@ -452,23 +452,30 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
     (e.kind = "open" ∧ stepTable l t e = stepOpen l t e.at_ e.open_) ∨
     (∃ id x, find? id t.entries = some x ∧ PermittedEnd x e ∧ stepTable l t e = prune t id) ∨
     (∃ id, find? id t.entries = none ∧
-      ((e.kind = "close" ∧ closeID e.close = id) ∨
+      ((e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
         (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)) ∧
       stepTable l t e = stepUnheld t id) ∨
     (e.kind = "point" ∧ stepTable l t e = stepPoint t e.at_ e.ref e.point) ∨
     (e.kind = "owner_check" ∧ stepTable l t e = stepOwnerCheck t e.ref) ∨
     (e.kind = "moot" ∧ withdrawing e.moot.by_ = false ∧
-      stepTable l t e = emit t [] { kind := "refuse_moot", ref := mootID e.moot }) := by
+      stepTable l t e = emit t [] { kind := "refuse_moot", ref := mootID e.moot }) ∨
+    (e.kind = "close" ∧ e.close.kind = noticeKind ∧
+      stepTable l t e = emit t [] { kind := "refuse_close", ref := closeID e.close }) := by
   by_cases hopen : e.kind = "open"
   · exact Or.inr (Or.inl ⟨hopen, by simp [stepTable, hopen]⟩)
   by_cases hclose : e.kind = "close"
   · have hs : stepTable l t e = stepClose t e.close := by simp [stepTable, hclose]
     unfold stepClose at hs
-    split at hs
-    · rename_i x hx
-      exact Or.inr (Or.inr (Or.inl ⟨_, x, hx, Or.inl ⟨hclose, (find?_id hx).symm⟩, hs⟩))
-    · rename_i hx
-      exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inl ⟨hclose, rfl⟩, hs⟩)))
+    by_cases hn : e.close.kind = noticeKind
+    · simp only [hn, ↓reduceIte] at hs
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hclose, hn, hs⟩))))))
+    · simp only [hn, ↓reduceIte] at hs
+      split at hs
+      · rename_i x hx
+        exact Or.inr (Or.inr (Or.inl ⟨_, x, hx,
+          Or.inl ⟨hclose, (find?_id hx).symm, by simpa [find?_id hx, closeID] using hn⟩, hs⟩))
+      · rename_i hx
+        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inl ⟨hclose, rfl, hn⟩, hs⟩)))
   by_cases hmoot : e.kind = "moot"
   · have hs : stepTable l t e = stepMoot t e.moot := by simp [stepTable, hmoot]
     unfold stepMoot at hs
@@ -481,16 +488,16 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
       · rename_i hx
         exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inr ⟨hmoot, rfl, hw⟩, hs⟩)))
     · simp only [hw] at hs
-      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hmoot, by simpa using hw, hs⟩)))))
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hmoot, by simpa using hw, hs⟩))))))
   by_cases hcarried : e.kind = "notice_carried"
   · have hs : stepTable l t e = stepCarried t e.ref := by simp [stepTable, hcarried]
     unfold stepCarried at hs
     split at hs
     · rename_i y hy
-      by_cases htold : (y.ownerTold || y.controllerTold) = true
+      by_cases htold : (e.ref.kind = noticeKind || y.ownerTold || y.controllerTold) = true
       · simp only [htold, ↓reduceIte] at hs
         exact Or.inr (Or.inr (Or.inl ⟨_, y, hy, Or.inr (Or.inr ⟨hcarried, (find?_id hy).symm,
-          by simpa [Bool.or_eq_true] using htold⟩), hs⟩))
+          by simpa [Bool.or_eq_true, or_assoc, find?_id hy] using htold⟩), hs⟩))
       · simp only [htold] at hs
         exact Or.inl hs
     · exact Or.inl hs
@@ -526,7 +533,7 @@ theorem step_shape (l : Limits) (t : Table) (e : TableEvent) :
     (∃ id x, find? id t.entries = some x ∧ PermittedEnd x e ∧
       (stepTable l t e).1.entries = removeAll id t.entries) := by
   rcases step_cases l t e with h | ⟨hk, h⟩ | ⟨id, x, hx, hperm, h⟩ | ⟨id, _, _, h⟩ | ⟨hk, h⟩ |
-      ⟨_, h⟩ | ⟨_, _, h⟩
+      ⟨_, h⟩ | ⟨_, _, h⟩ | ⟨_, _, h⟩
   · exact Or.inl (by rw [h])
   · rw [h]
     rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ |
@@ -553,11 +560,12 @@ theorem step_shape (l : Limits) (t : Table) (e : TableEvent) :
       exact Or.inr (Or.inr (Or.inl ⟨_, x, { x with ownerTold := true }, hx, find?_id (x := x) hx,
         rfl, rfl, fun _ => rfl, fun hwd => Or.inl hwd⟩))
   · exact Or.inl (by rw [h]; rfl)
+  · exact Or.inl (by rw [h]; rfl)
 
 theorem step_highestKept (l : Limits) (t : Table) (e : TableEvent) :
     HighestKept t (stepTable l t e).1 := by
   rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
-      ⟨_, _, h⟩ <;>
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h]
   · exact highestKept_refl t
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨habove, _, _, hhigh, _, _⟩
@@ -568,6 +576,7 @@ theorem step_highestKept (l : Limits) (t : Table) (e : TableEvent) :
   · exact highestKept_of_eq (stepUnheld_fst t id).2.1
   · exact highestKept_of_eq (stepPoint_highest t e.at_ e.ref e.point)
   · exact highestKept_of_eq (stepOwnerCheck_fst t e.ref).1
+  · exact highestKept_of_eq rfl
   · exact highestKept_of_eq rfl
 
 /-! ## What every run from the empty table keeps -/
@@ -656,11 +665,12 @@ theorem kept_step (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x : Entry
         fun h1 => Or.inl h1⟩
 
 theorem unheld_end (l : Limits) (t : Table) (e : TableEvent) (id : ID)
-    (he : (e.kind = "close" ∧ closeID e.close = id) ∨
+    (he : (e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
       (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true))
     (hnone : find? id t.entries = none) : stepTable l t e = stepUnheld t id := by
-  rcases he with ⟨hk, rfl⟩ | ⟨hk, rfl, hw⟩
-  · simp [stepTable, hk, stepClose, hnone]
+  rcases he with ⟨hk, rfl, hn⟩ | ⟨hk, rfl, hw⟩
+  · have hn' : e.close.kind ≠ noticeKind := by simpa [closeID] using hn
+    simp [stepTable, hk, stepClose, hnone, hn']
   · simp [stepTable, hk, stepMoot, hnone, hw]
 
 theorem refuse_moot_step : ∀ (l : Limits) (t : Table) (e : TableEvent), e.kind = "moot" →
@@ -679,13 +689,15 @@ theorem permitted_prunes (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x 
     find? id (stepTable l t e).1.entries = none := by
   have hid := find?_id hx
   have hs : stepTable l t e = prune t id := by
-    rcases hp with ⟨hk, hc⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, htold⟩
-    · rw [hid] at hc; subst hc
-      simp [stepTable, hk, stepClose, hx]
+    rcases hp with ⟨hk, hc, hn⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, htold⟩
+    · rw [hid] at hc hn; subst hc
+      have hn' : e.close.kind ≠ noticeKind := by simpa [closeID] using hn
+      simp [stepTable, hk, stepClose, hx, hn']
     · rw [hid] at hm; subst hm
       simp [stepTable, hk, stepMoot, hx, hw]
     · rw [hid] at hr; subst hr
-      have ht : (x.ownerTold || x.controllerTold) = true := by simpa [Bool.or_eq_true] using htold
+      have ht : (e.ref.kind = noticeKind || x.ownerTold || x.controllerTold) = true := by
+        simpa [Bool.or_eq_true, or_assoc, hid] using htold
       simp [stepTable, hk, stepCarried, hx, ht]
   rw [hs, prune_entries]
   exact find?_removeAll_same _ _
@@ -810,7 +822,7 @@ theorem item_ends_when_none_left (l : Limits) (t : Table) (e : TableEvent) (h0 :
     (hne : (stepTable l t e).1.outage ≠ t.outage) :
     ∀ y ∈ (stepTable l t e).1.entries, y.outage ≠ t.outage := by
   rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
-      ⟨_, _, h⟩ <;>
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at hne ⊢
   · exact absurd rfl hne
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, h', _⟩
@@ -823,6 +835,7 @@ theorem item_ends_when_none_left (l : Limits) (t : Table) (e : TableEvent) (h0 :
   · exact absurd (stepUnheld_fst t id).2.2 hne
   · exact absurd (stepPoint_outage_of_ne t e.at_ e.ref e.point h0) hne
   · exact absurd (stepOwnerCheck_fst t e.ref).2 hne
+  · exact absurd rfl hne
   · exact absurd rfl hne
 
 theorem stepPoint_inv (t : Table) (at_ : Time) (id : ID) (p : String) (hinv : OutageInv t) :
@@ -868,7 +881,7 @@ theorem stepOwnerCheck_inv (t : Table) (id : ID) (hinv : OutageInv t) :
 theorem outage_inv_step (l : Limits) (t : Table) (e : TableEvent) (hinv : OutageInv t) :
     OutageInv (stepTable l t e).1 := by
   rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
-      ⟨_, _, h⟩ <;>
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h]
   · exact hinv
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, _, hout, _⟩
@@ -893,6 +906,7 @@ theorem outage_inv_step (l : Limits) (t : Table) (e : TableEvent) (hinv : Outage
     exact hinv y hy hy0
   · exact stepPoint_inv t e.at_ e.ref e.point hinv
   · exact stepOwnerCheck_inv t e.ref hinv
+  · exact hinv
   · exact hinv
 
 theorem outage_inv_run (l : Limits) : ∀ (evs : List TableEvent) (t : Table), OutageInv t →
@@ -992,7 +1006,7 @@ theorem ask_outage (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect) (
     ∃ x, find? a.ref (stepTable l t e).1.entries = some x ∧ x.outagePoint = a.at_ ∧
       x.outagePoint = x.deadline - l.runner := by
   rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
-      ⟨_, _, h⟩ <;>
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha ⊢
   · simp at ha
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ |
@@ -1019,6 +1033,8 @@ theorem ask_outage (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect) (
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
       rw [ha] at hk; simp at hk
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
   · simp only [emit, List.nil_append, List.mem_singleton] at ha
     rw [ha] at hk; simp at hk
 
@@ -1078,7 +1094,7 @@ theorem owner_notice_from_check (l : Limits) (t : Table) (e : TableEvent) (a : T
     e.kind = "owner_check" ∧ e.ref = a.ref ∧
       ∃ x, find? a.ref t.entries = some x ∧ x.workDue = true := by
   rcases step_cases l t e with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨hc, h⟩ |
-      ⟨_, _, h⟩ <;>
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
   · rcases stepOpen_cases l t e.at_ e.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, _, heff⟩
@@ -1100,6 +1116,8 @@ theorem owner_notice_from_check (l : Limits) (t : Table) (e : TableEvent) (a : T
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
       have href : a.ref = e.ref := by rw [ha]
       exact ⟨hc, href.symm, x, by rw [href]; exact hx, hdue⟩
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
   · simp only [emit, List.nil_append, List.mem_singleton] at ha
     rw [ha] at hk; simp at hk
 
@@ -1153,12 +1171,13 @@ theorem workDue_from_point (l : Limits) (evs : List TableEvent) (id : ID) :
 /-- A Close of an entry, or a withdrawing Moot of it, leaves it gone. -/
 theorem close_or_moot_gone (l : Limits) (t : Table) (e : TableEvent) (id : ID) (y : Entry)
     (hinv : Inv t)
-    (he : (e.kind = "close" ∧ closeID e.close = id) ∨
+    (he : (e.kind = "close" ∧ closeID e.close = id ∧ id.kind ≠ noticeKind) ∨
       (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true))
     (hy : find? id t.entries = some y) : Gone (stepTable l t e).1 id := by
   have hs : stepTable l t e = prune t id := by
-    rcases he with ⟨hk, rfl⟩ | ⟨hk, rfl, hw⟩
-    · simp [stepTable, hk, stepClose, hy]
+    rcases he with ⟨hk, rfl, hn⟩ | ⟨hk, rfl, hw⟩
+    · have hn' : e.close.kind ≠ noticeKind := by simpa [closeID] using hn
+      simp [stepTable, hk, stepClose, hy, hn']
     · simp [stepTable, hk, stepMoot, hy, hw]
   obtain ⟨h, hh, hle⟩ := hinv.2 y (find?_mem hy)
   rw [find?_id hy] at hh hle
@@ -1207,6 +1226,31 @@ theorem effects_emitted : EffectsEmitted stepTable := by
   · intro l t e x hk hp hx h0 hat
     rw [stepTable_point l t e hk, hp, stepPoint_join t e.at_ e.ref x hx hat h0]
     exact ⟨_, nextOutage_ne_zero t, rfl, by simp [emit]⟩
+
+theorem notice_discharge : NoticeDischarge stepTable := by
+  intro l t e id x hn hx hgone
+  rcases kept_step l t e id x hx with ⟨x', hx', _, _, _⟩ | ⟨_, hp⟩
+  · rw [hgone] at hx'
+    cases hx'
+  · have hid := find?_id hx
+    rcases hp with ⟨_, _, hnot⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, _⟩
+    · rw [hid, hn] at hnot
+      exact absurd rfl hnot
+    · exact Or.inr ⟨hk, by simpa [hid] using hm, hw⟩
+    · exact Or.inl ⟨hk, by simpa [hid] using hr⟩
+
+theorem notice_carried_ends (l : Limits) (t : Table) (id : ID) (x : Entry) (at_ : Time)
+    (hn : id.kind = noticeKind) (hx : find? id t.entries = some x) :
+    find? id (stepTable l t (noticeCarriedEvent at_ id)).1.entries = none := by
+  have hs : stepTable l t (noticeCarriedEvent at_ id) = prune t id := by
+    simp [stepTable, noticeCarriedEvent, stepCarried, hx, hn]
+  rw [hs, prune_entries]
+  exact find?_removeAll_same _ _
+
+/-- info: 'Daemon.notice_discharge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms notice_discharge
+/-- info: 'Daemon.notice_carried_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms notice_carried_ends
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
