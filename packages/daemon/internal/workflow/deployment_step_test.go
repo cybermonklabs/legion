@@ -102,7 +102,7 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 // implementer's completion the issue stands at step with the role running and the role started
 // once. The role's fail returns the task to the first step of the type implementation before it,
 // whose task carries the role's report under its own name, not the tester's; the failed step's
-// record says failed, returned to 1; a failed step of the type review counts a review round. The
+// record says failed, returned to 1; a failed step of the type review or testing counts a round. The
 // role's pass, of the task's last step, moves the task to its merge, starts the merger, gives the
 // implementer the retro beside the merge as a task of no phase, and tells the architect in a
 // phase-finished notice that names the role.
@@ -113,7 +113,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 		typ    string
 		rounds int
 	}{
-		{"checker", "testing", 0},
+		{"checker", "testing", 1},
 		{"critic", "review", 1},
 		{"audit", "security", 0},
 	} {

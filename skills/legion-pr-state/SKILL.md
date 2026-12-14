@@ -73,7 +73,7 @@ For a head that is not queued, the daemon's merge-forward message confirms a con
 
 Read `skill://legion-pr-state/references/merge-the-base.md` when you make the merge, check it and record its results.
 
-An approval carries to the new head only where the merge adds nothing of its own. That is so where one parent is the approved head, the other is on the base, and the remerge diff is empty. Else the role that holds the phase reads the remerge diff at the new head. That read is its approval, not a new round.
+An approval and a pass carry across a forward merge of the base: a commit with two parents, the approved head and a commit of the base, in either order, whether or not it resolved a conflict. The checks that the repository requires run again at the new head, and no step runs again for the merge. A commit that merges nothing, a merge of more than two parents, and a merge whose parents merge cleanly but whose tree differs from that clean merge are changes of the work, which a review reads.
 
 ## 5. Read and record check results
 

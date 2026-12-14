@@ -837,10 +837,15 @@ func (w Walk) table() []Row {
 	return StoredTableOf(w.Line)
 }
 
-// reviewFails reads the run's recorded type, so changing the plan cannot recast a completed review.
-func (w Walk) reviewFails(run record.Run) bool {
-	return w.Stored && run.Ref.Task().String() == w.Task && run.Ref.Kind() == record.PlaceStep &&
-		plan.Type(run.Kept.Type) == plan.TypeReview && run.Role != claim.RoleArchitect
+// roundFails says whether run is the fail of a step of the type review or testing whose agent is not
+// the owner, which opens a round of the task (recordRound). It reads the run's recorded type, so
+// changing the plan cannot recast a completed step.
+func (w Walk) roundFails(run record.Run) bool {
+	if !w.Stored || run.Ref.Task().String() != w.Task || run.Ref.Kind() != record.PlaceStep || run.Role == claim.RoleArchitect {
+		return false
+	}
+	typ := plan.Type(run.Kept.Type)
+	return typ == plan.TypeReview || typ == plan.TypeTesting
 }
 
 // placeOfRole is the place of the step of w's task whose role is role, ok false where none is: a

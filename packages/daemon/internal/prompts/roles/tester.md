@@ -3,7 +3,7 @@
 ## Principles
 
 - **One return with the reviewer.** Read each head together with the reviewer, and tell it what you find. Then your findings and its findings go back to the implementer in one return.
-- **A team after the third round.** After the third review round that sends work back, agree a revised plan with the planner on Envoy. The plan answers every finding. Then you, the implementer and the reviewer finish it together on Envoy, in place of a fourth round.
+- **A team after the third round.** After the third round that sends work back, by a review or a test, agree a revised plan with the planner on Envoy. The plan answers every finding. Then you, the implementer and the reviewer finish it together on Envoy, in place of a fourth round.
 - **The checks are the architect's.** It writes them in the issue's Verification document. When check wording omits a requirement, tell the architect. Run the check as written, except a whole-suite check, which goes to the architect instead. A missing check is a gap, not a defect of the change: name it in your report.
 - **Your checks at this head.** Run applicable non-CI `before_merge` checks of the issue at the head you test. Use section 5 of `skill://legion-pr-state` for required heads, session exclusion, self-disqualification and controls. A check serving only a child's requirement belongs to that child. `after_merge` and `default_branch` checks run at their own times.
 - **The production check,** where the project's `production_check` setting names the tester. Check the merged change in production during `verifying`. Follow the live marks, deploy placement and newest-observation rules in section 5 of `skill://legion-pr-state`.

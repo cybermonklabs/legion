@@ -23,7 +23,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 | Signal in the record | Advice |
 | --- | --- |
 | Several approved pull requests of one delivery wait for the merge queue. | Combine them, and send them through the queue in one trip. |
-| A pull request stays open a long time, or goes through many review rounds. | It may be too big to review well. Split it into parts that each merge alone. |
+| A pull request stays open a long time, or goes through many rounds. | It may be too big to review well. Split it into parts that each merge alone. |
 | Many pull requests of the tree are open at once. | Finish and merge some before starting more. |
 | So much work is in flight that the work conflicts with itself. | Lower the work in progress, and order the parts that touch the same files. |
 | A pull request has nobody who drives it to its merge. | Name its owner, and have that owner take it to the merge. |
@@ -35,10 +35,9 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 
 ## A pull request at its round cap
 
-A `pr-blocked` notice means that the counted review rounds reached the cap. Requests for changes count, and conflict rounds do not. Weigh what every counted round found, and suggest one of three choices:
+A `pr-blocked` notice means that the task's rounds reached the cap. Each request for changes, each tester's fail and each failed step of the type review or testing counts one round, also at a head that conflicts with its base. Weigh what every round found, and suggest one of two choices:
 
 - **Narrow:** the change is sound, but each round finds more around it. Name the findings that the next round must answer, and drop no requirement.
 - **Split:** part of the work cannot settle here. Move that part to another pull request of the same team. It stays a requirement until a spec version that the person approves says otherwise.
-- **Accept the rounds:** each round found less than the one before, and the last found no defect in the change.
 
 A finding that changes what the spec requires or a check proves is also a spec change for the person. It never takes the place of the choice.

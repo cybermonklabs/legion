@@ -540,7 +540,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if implementer.Rounds != 3 {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
-		counts := capCounts(3, 3, 0) + " " + cwParent +
+		counts := capCounts(3, 3) + " " + cwParent +
 			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
 		bodies := messageBodies(t, pool)
 		if len(bodies) != 1 || !strings.HasPrefix(bodies[0], counts) || strings.Contains(bodies[0], otherProjectChild) {

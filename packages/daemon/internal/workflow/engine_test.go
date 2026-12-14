@@ -358,7 +358,7 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 				return
 			}
 			assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
-			counts := capCounts(3, 3, 0)
+			counts := capCounts(3, 3)
 			if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
 				t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
 			}
@@ -378,7 +378,7 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 				}
 			}
 			reviewerRequestsChanges(t, pool, engine, "4", headOne)
-			fourth := "task default: " + capCounts(3, 4, 0) + " " + stalledWorkWords
+			fourth := "task default: " + capCounts(3, 4) + " " + stalledWorkWords
 			posted := messages
 			messages, blocked = capPosts(t, pool)
 			notices := noticesOf(t, pool, "LEGION-208", "pr-blocked")

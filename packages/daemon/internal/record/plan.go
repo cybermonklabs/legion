@@ -259,12 +259,12 @@ func (p TaskPlace) valid() bool {
 }
 
 // ReturnCounts are the counts of returns of one task, which an issue with no plan rows keeps on its
-// implementer's phases row (PhaseRow's Pass, Rounds, ConflictRounds, BackwardMoves and CapTold, each
-// documented there). BackwardMoves is nil where no move back was counted.
+// implementer's phases row (PhaseRow's Pass, Rounds, BackwardMoves and CapTold, each documented
+// there). BackwardMoves is nil where no move back was counted.
 type ReturnCounts struct {
-	Pass, Rounds, ConflictRounds int
-	BackwardMoves                map[string]int
-	CapTold                      int
+	Pass, Rounds  int
+	BackwardMoves map[string]int
+	CapTold       int
 }
 
 // PlanTask is one task of a plan. PlanVersion is the version that wrote its text; BlockText, Needs,
@@ -884,13 +884,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			needs = []string{}
 		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, backward_moves, cap_told)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
+			task.Counts.Pass, task.Counts.Rounds, moves, task.Counts.CapTold); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1275,7 +1275,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
-	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
+	plan_tasks.pass, plan_tasks.rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
@@ -1316,7 +1316,7 @@ func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
-		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
+		&task.Counts.Pass, &task.Counts.Rounds, &s.moves, &task.Counts.CapTold,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
@@ -1510,13 +1510,13 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
-			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
+			backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
-			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
+			backward_moves, cap_told, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs
@@ -1761,9 +1761,9 @@ func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, ge
 	}
 	var counts ReturnCounts
 	var moves []byte
-	err = tx.QueryRow(ctx, `select pass, rounds, conflict_rounds, backward_moves, cap_told from plan_tasks
+	err = tx.QueryRow(ctx, `select pass, rounds, backward_moves, cap_told from plan_tasks
 		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task).
-		Scan(&counts.Pass, &counts.Rounds, &counts.ConflictRounds, &moves, &counts.CapTold)
+		Scan(&counts.Pass, &counts.Rounds, &moves, &counts.CapTold)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ReturnCounts{}, fmt.Errorf("%s: the plan holds no such task", describe)
 	}
@@ -1782,7 +1782,7 @@ func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, ge
 // such row. An issue with plan rows keeps them on its task instead (PlanTask.Counts).
 func ImplementerCounts(rows []PhaseRow) ReturnCounts {
 	row := RoleRowOfNoStep(rows, claim.RoleImplementer)
-	return ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
+	return ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
 }
 
 // PutReturnCounts writes the counts of returns of task where ReturnCounts reads them, and nothing
@@ -1802,16 +1802,16 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 		}
 		row := RoleRowOfNoStep(rows, claim.RoleImplementer)
 		row.Issue, row.Role = issue, claim.RoleImplementer
-		row.Pass, row.Rounds, row.ConflictRounds, row.BackwardMoves, row.CapTold = c.Pass, c.Rounds, c.ConflictRounds, c.BackwardMoves, c.CapTold
+		row.Pass, row.Rounds, row.BackwardMoves, row.CapTold = c.Pass, c.Rounds, c.BackwardMoves, c.CapTold
 		return s.PutPhase(ctx, tx, row)
 	}
 	moves, err := encodeBackwardMoves(c.BackwardMoves)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, rounds = $5, conflict_rounds = $6, backward_moves = $7, cap_told = $8
+	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, rounds = $5, backward_moves = $6, cap_told = $7
 		where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, c.Pass, c.Rounds, c.ConflictRounds, moves, c.CapTold)
+		issue, int64(generation), task, c.Pass, c.Rounds, moves, c.CapTold)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

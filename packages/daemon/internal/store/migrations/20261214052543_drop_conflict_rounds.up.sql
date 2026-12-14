@@ -1,0 +1,31 @@
+-- 20261214052543_drop_conflict_rounds.up.sql — every round of returned work counts toward
+-- review_round_cap.
+--
+-- phases.conflict_rounds (20261107212756_conflict_rounds) and plan_tasks.conflict_rounds
+-- (20261117034837_issue_plans) counted the rounds opened while the daemon's request to merge the
+-- base forward onto the pull request's head stood open, which the cap left out. The cap now counts
+-- those rounds as any other (internal/workflow's recordRound), so no reader of this release reads
+-- either column, and the migration drops both. The counts they held are lost: rounds still holds
+-- every round they counted.
+--
+-- There is no down file. The way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1 (docs/kubernetes.md, "Reaching the daemon's database by hand"). It adds both
+-- columns again, 0 on every row, because the release before names them in each read and write of
+-- a phases row and a plan task. It deletes this migration's version row, so the roll-forward's
+-- Migrate runs this file again. What the way back costs is the rounds the release before would
+-- have left out: each round counted while a merge request stood open stays counted. The phases
+-- and plan_tasks tables hold the rows of every project that shares the database, so every daemon
+-- of one database moves back, and forward, together.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- the destination release.
+--
+-- begin;
+-- alter table phases add column conflict_rounds integer not null default 0;
+-- alter table plan_tasks add column conflict_rounds integer not null default 0;
+-- delete from schema_version where version = 20261214052543;
+-- commit;
+alter table phases drop column conflict_rounds;
+alter table plan_tasks drop column conflict_rounds;

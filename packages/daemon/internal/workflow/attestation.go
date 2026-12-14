@@ -302,6 +302,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		return err
 	}
 	failed := failedInputs(s.plan, task, run.Entry.Entry, evidence)
+	roundFailed := trigger == TriggerReviewRejected || trigger == TriggerTesterFailed || trigger == TriggerStepFailed && s.walk.roundFails(run)
 	if len(failed) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
@@ -345,8 +346,8 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
-		if trigger == TriggerReviewRejected {
-			if err := e.recordRound(ctx, tx, back.issue, back.walk, pr, open); err != nil {
+		if roundFailed {
+			if err := e.recordRound(ctx, tx, back.issue, back.walk, open); err != nil {
 				return err
 			}
 		}

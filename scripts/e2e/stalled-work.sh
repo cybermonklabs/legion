@@ -2,24 +2,26 @@
 # stalled-work.sh runs part one of the stalled-work check and its negative controls:
 #
 #   bash scripts/e2e/stalled-work.sh --part one                            # part one
-#   bash scripts/e2e/stalled-work.sh --part one --control <tell-once|cap-multiples|notice-at-two|conflict-counts>
+#   bash scripts/e2e/stalled-work.sh --part one --control <tell-once|cap-multiples|notice-at-two|tester-fail-counts-none|conflict-excused>
 #
-# Part one feeds one issue scripted review events through a whole daemon from the head, in a
-# scratch project with review_round_cap at its default: four requests
-# for changes by the review App, with one conflict round between the second and the third, and
-# reads the notices the daemon sends the architect after each round. Its driver is
+# Part one feeds one issue scripted review and test events through a whole daemon from the head,
+# in a scratch project with review_round_cap at its default: a request for changes by the review
+# App, a tester's fail, a request for changes under the daemon's open request to merge the base
+# forward, and a fourth request for changes, each one round, and reads the notices the daemon
+# sends the architect after each round. Its driver is
 # TestTheArchitectIsToldOfStalledWorkFromTheCapLive
 # (packages/daemon/internal/daemon/stalled_work_live_test.go), on the whole-daemon harness
 # (lib/live-daemon-proof.sh), with each role a session the driver plays; it runs no model.
 #
 # Each run exits 0 only when its expectation holds: the part passes every step, and a control
 # fails at its line:
-#   tell-once        FAIL counted-round-4-sends-it-again at notice-at-4
-#   cap-multiples    FAIL counted-round-4-sends-it-again at notice-at-4
-#   notice-at-two    FAIL counted-round-2-sends-no-notice at pr-blocked-at-2
-#   conflict-counts  FAIL the-conflict-round-counts-for-none at pr-blocked-at-conflict
+#   tell-once                FAIL round-4-sends-it-again at notice-at-4
+#   cap-multiples            FAIL round-4-sends-it-again at notice-at-4
+#   notice-at-two            FAIL the-tester-fail-is-round-2 at pr-blocked-at-2
+#   tester-fail-counts-none  FAIL the-tester-fail-is-round-2 at rounds-at-2
+#   conflict-excused         FAIL the-conflict-round-reaches-the-cap at rounds-at-3
 # Each control's driver is built from a scratch copy of this checkout carrying one change to the
-# daemon's recordRound (scripts/e2e/scratch-world/mutate.mjs says which).
+# daemon's count of rounds (scripts/e2e/scratch-world/mutate.mjs says which).
 #
 # Inputs: LEGION_TEST_PG_DSN, as lib/live-daemon-proof.sh reads it. STALLED_WORK_EVIDENCE_DIR,
 # optional, is the evidence directory. STALLED_WORK_PREBUILT (or LIVE_RIG_PREBUILT), optional,
@@ -33,10 +35,11 @@ export LEGION_E2E_REPO_ROOT="$root"
 
 part='' arm=check
 declare -A one_controls=(
-  [tell-once]='FAIL counted-round-4-sends-it-again at notice-at-4'
-  [cap-multiples]='FAIL counted-round-4-sends-it-again at notice-at-4'
-  [notice-at-two]='FAIL counted-round-2-sends-no-notice at pr-blocked-at-2'
-  [conflict-counts]='FAIL the-conflict-round-counts-for-none at pr-blocked-at-conflict'
+  [tell-once]='FAIL round-4-sends-it-again at notice-at-4'
+  [cap-multiples]='FAIL round-4-sends-it-again at notice-at-4'
+  [notice-at-two]='FAIL the-tester-fail-is-round-2 at pr-blocked-at-2'
+  [tester-fail-counts-none]='FAIL the-tester-fail-is-round-2 at rounds-at-2'
+  [conflict-excused]='FAIL the-conflict-round-reaches-the-cap at rounds-at-3'
 )
 while [ $# -gt 0 ]; do
   case $1 in

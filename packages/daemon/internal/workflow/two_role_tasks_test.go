@@ -643,7 +643,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
 	// The cap's one notice names task a before its counts (taskLabel).
-	opens := "task a: " + capCounts(3, 3, 0)
+	opens := "task a: " + capCounts(3, 3)
 	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || !strings.HasPrefix(notices[0].Reason, opens) {
 		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap, opening with %q", root.Key, notices, opens)
 	}

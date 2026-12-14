@@ -4414,13 +4414,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// not written anew. The move's two phases go with the pass, because the move is counted under
 	// its own pair and a hook of the deployment stands on that pair (recordPass,
 	// fireWorkBackHooks), so a hook sees every way the work goes back and not the review's alone.
-	// The round is the review's — it counts the review rounds review_round_cap bounds, so only a
-	// review that requested changes moves it, or the fail of a step of the type review whose agent
-	// is not the owner (Walk.reviewFails), and a send-back for anything else leaves it
-	// where it stands. An open, unwithdrawn merge request at the current head excuses both the
-	// cap's round and the pair's move (recordRound, recordPass), but not the task's pass. The
-	// counters live on the walk's plan task, or on the implementer's phase row without a plan
-	// (record.Store.ReturnCounts).
+	// The round counts the returned work review_round_cap bounds: a review that requested changes,
+	// a tester's fail, and the fail of a step of the type review or testing whose agent is not the
+	// owner (Walk.roundFails). A worker's own backward move leaves it where it stands. An open,
+	// unwithdrawn merge request at the current head excuses the pair's move (recordPass), but not
+	// the round or the task's pass. The counters live on the walk's plan task, or on the
+	// implementer's phase row without a plan (record.Store.ReturnCounts).
 	//
 	// The same reading goes onto the entry the start below raises, in this transaction, because
 	// it is the one thing the entry fence cannot read from anywhere else: a phase re-entered by a
@@ -4462,16 +4461,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			}
 		}
 	}
-	reviewFailed := false
+	roundFailed := trigger == TriggerReviewRejected || trigger == TriggerTesterFailed
 	if trigger == TriggerStepFailed && s.run != (record.StepRef{}) {
 		run, found, err := e.store.Run(ctx, tx, s.run)
 		if err != nil {
 			return err
 		}
-		reviewFailed = found && w.reviewFails(run)
+		roundFailed = found && w.roundFails(run)
 	}
-	if trigger == TriggerReviewRejected || reviewFailed {
-		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
+	if roundFailed {
+		if err := e.recordRound(ctx, tx, issue, w, open); err != nil {
 			return err
 		}
 	}

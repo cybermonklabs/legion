@@ -1792,16 +1792,12 @@ type PhaseRow struct {
 	// --version <n>`, as its task's Handoff line says. Empty and zero for a phase that writes none.
 	HandoffRecord  string
 	HandoffVersion int
-	// Rounds is how many review rounds the issue has had while this role held it, counted on the
-	// implementer's row alone (workflow's recordRound). A review that requested changes ends one,
-	// and so does the fail of a step of the type review whose agent is not the owner. Nothing else
-	// opens one — a tester's fail, the fail of a step of another type and a worker's backward move
-	// each raise Pass. They leave this count where it stands. What review_round_cap bounds is
-	// Rounds less ConflictRounds.
+	// Rounds is how many rounds of returned work the issue has had while this role held it, counted
+	// on the implementer's row alone (workflow's recordRound): a review that requested changes, a
+	// tester's fail and the fail of a step of the type review or testing whose agent is not the
+	// owner each open one, at whatever head. A worker's own backward move raises Pass and leaves
+	// this count where it stands. review_round_cap bounds it.
 	Rounds int
-	// ConflictRounds counts the review rounds with an open, unwithdrawn merge-forward request
-	// at the current head. The cap compares Rounds - ConflictRounds with its limit.
-	ConflictRounds int
 	// BackwardMoves is how many times the issue moved back by each kind of move, keyed
 	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
 	// "reviewing-implementing", "merging-implementing" and the rest. It is counted on the

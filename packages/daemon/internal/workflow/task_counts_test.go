@@ -34,7 +34,7 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	testsFail(t, pool, engine, root.Key, 2)
 
 	// The notice of the cap names the task before its counts (taskLabel).
-	opens := "task a: " + capCounts(3, 3, 0)
+	opens := "task a: " + capCounts(3, 3)
 	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.HasPrefix(blocked[0].Reason, opens) {
 		t.Fatalf("the pr-blocked notices = %+v, want one whose reason opens with %q", blocked, opens)
 	}
@@ -132,7 +132,7 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 		t.Fatalf("the pr-blocked notices of %s = %+v, want one for each of task a's counted rounds %v and none for b", root.Key, notices, rounds)
 	}
 	for i, counted := range rounds {
-		opens := "task a: " + capCounts(3, counted, 0)
+		opens := "task a: " + capCounts(3, counted)
 		if notices[i].Role != claim.RoleArchitect || !strings.HasPrefix(notices[i].Reason, opens) {
 			t.Fatalf("the pr-blocked notice %d of %s = %+v, want the architect's notice opening with %q", i+1, root.Key, notices[i], opens)
 		}
@@ -164,7 +164,7 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 	}
 
 	// The cap's message names a's own agents by their stored claims and ends naming task a.
-	capStart := capCounts(3, 3, 0)
+	capStart := capCounts(3, 3)
 	if messages, _ := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], capStart) ||
 		!strings.Contains(messages[0], " prompted the implementer-2 and the reviewer-2 of task a ") ||
 		!strings.HasSuffix(messages[0], " Task: a.") {

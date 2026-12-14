@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -136,11 +135,10 @@ func assertCapNotice(t *testing.T, pool *pgxpool.Pool, key, label, counts string
 // nobody and posts no message: it sends the architect a second pr-blocked notice, one for each
 // counted round at or above the cap, whose reason has the task label, counts and stalled-work words.
 //
-// A round with an open merge request at the head is a conflict round, and prompts nobody, though
-// the rounds behind it are one short of the cap; the counted round after it reaches the cap and
-// prompts. On a plan with no planner step, the agents of its other steps are prompted: a
-// deployment's own role of the type testing is prompted as the tester is, one of the type
-// implementation as the implementer is, and the owner's acceptance is not.
+// A round at a head the daemon asked to merge forward counts as any other: with two rounds behind
+// the issue it reaches the cap and prompts. On a plan with no planner step, the agents of its other
+// steps are prompted: a deployment's own role of the type testing is prompted as the tester is, one
+// of the type implementation as the implementer is, and the owner's acceptance is not.
 func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the third request for changes prompts each agent once, in the move's transaction, and the fourth prompts none", func(t *testing.T) {
@@ -176,7 +174,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 				prompted, told, moved)
 		}
 
-		counts := capCounts(3, 3, 0)
+		counts := capCounts(3, 3)
 		posted, blocked := capPosts(t, pool)
 		if len(posted) != 1 || !strings.HasPrefix(posted[0], counts) || blocked != 1 {
 			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", posted, blocked, counts)
@@ -202,7 +200,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap prompts and posts once for each value it holds, and tells the architect at each counted round at or above it",
 				after, blocked, posted)
 		}
-		fourth := "task default: " + capCounts(3, 4, 0) + " " + stalledWorkWords
+		fourth := "task default: " + capCounts(3, 4) + " " + stalledWorkWords
 		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Role != claim.RoleArchitect || notices[1].Reason != fourth {
 			t.Fatalf("the pr-blocked notices = %+v, want the fourth round's second one to the architect, carrying %q and naming no prompt, since the round prompted nobody", notices, fourth)
 		}
@@ -211,30 +209,22 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		}
 	})
 
-	t.Run("a conflict round prompts nobody, and the counted round after it prompts", func(t *testing.T) {
+	t.Run("a round under an open merge request reaches the cap and prompts", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(3)
 		seedWorkBackIssue(t, pool, conflictedHead)
-		// Two counted rounds stand behind the issue, so one more counted round reaches the cap.
 		seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: 2})
 
 		marksConflicting(t, pool, engine, conflictedHead)
 		asksMergeAfterTechnicalReview(t, pool, engine, "1", conflictedHead)
 		reviewAppRequestsChanges(t, pool, engine, "1", conflictedHead)
-		if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 3 || conflicts != 1 {
-			t.Fatalf("rounds = %d of which %d conflict rounds, want 3 and 1: the request for changes under the open merge request is a conflict round", rounds, conflicts)
+		if rounds := implementerRounds(t, pool); rounds != 3 {
+			t.Fatalf("rounds = %d, want 3: the request for changes under the open merge request is a round", rounds)
 		}
-		assertCapPrompts(t, pool, "LEGION-208", nil)
-		if messages, blocked := capPosts(t, pool); len(messages) != 0 || blocked != 0 {
-			t.Fatalf("the conflict round posted %q and %d pr-blocked notices, want neither", messages, blocked)
-		}
-
-		mergesForward(t, pool, engine, conflictedHead, mergedHead, time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
-		reviewerRequestsChanges(t, pool, engine, "2", mergedHead)
 		assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapAgents...))
-		counts := capCounts(3, 3, 1)
+		counts := capCounts(3, 3)
 		if messages, blocked := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
-			t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
+			t.Fatalf("the round under the open merge request posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
 		}
 	})
 
@@ -258,7 +248,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		assertCapPrompts(t, pool, root.Key, promptsTo(t, root.Key, claim.RoleImplementer, "checker", claim.RoleReviewer))
 		// The notice names the task before its reason, as every notice of a task's returns does on a
 		// run with plan rows (taskLabel).
-		assertCapNotice(t, pool, root.Key, "task a: ", capCounts(3, 3, 0))
+		assertCapNotice(t, pool, root.Key, "task a: ", capCounts(3, 3))
 	})
 
 	t.Run("a deployment's own role of the type implementation is prompted", func(t *testing.T) {
@@ -281,6 +271,6 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		}
 
 		assertCapPrompts(t, pool, root.Key, promptsTo(t, root.Key, "coder", claim.RoleReviewer))
-		assertCapNotice(t, pool, root.Key, "task a: ", capCounts(3, 3, 0))
+		assertCapNotice(t, pool, root.Key, "task a: ", capCounts(3, 3))
 	})
 }

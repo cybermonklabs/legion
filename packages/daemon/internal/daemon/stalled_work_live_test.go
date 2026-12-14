@@ -3,33 +3,33 @@
 // The driver of part one of scripts/e2e/stalled-work.sh.
 //
 // Part one (TestTheArchitectIsToldOfStalledWorkFromTheCapLive) feeds one issue scripted review
-// events through a whole daemon from the head, in a scratch project with review_round_cap at
-// its default: five requests for changes by the review App, the third of
-// them ending a conflict round between the second counted round and the third, and reads the
-// notices the daemon sends the architect after each round. It runs on conflict_live_test.go's
-// harness (liveIssueProof grown for a conflict): the whole daemon through its HTTP routes, worker
-// stream and GitHub envelopes, each role a registered session the driver plays (liveClaimant)
-// that writes its handoff record and
-// completes through the completion route as a pane's `legion` tool does, GitHub's REST the
-// harness's stand-in (liveGitHub), and Envoy's listener the package's stand-in, which records
-// every message the daemon publishes to the architect's role topic. No workflow transition is
-// called directly, and no model takes part: what the part reads is the daemon's alone. Each round
-// is the implementer's completion at its head, the tester's pass, the reviewer's technical
-// completion and then the review App's request for changes at that head, with the Legion footer
-// naming the reviewer's session, as Envoy relays GitHub's review. Each round after the first moves
-// the head, so the daemon starts the reviewer's process again at that head, on its session, before
-// it sends the review task (supervise's ReviewHeadMoved), and the driver registers that launch as
-// the reviewer's pane does (reviewerAgain). The conflict round is the same,
-// but GitHub answers the head conflicting with the base before the reviewer completes, which the
-// daemon reads twice a minute apart, and the reviewer's technical completion then has the daemon
-// ask the implementer to merge the base forward (asksMergeAfterTechnicalReview's path): the
-// request for changes that follows meets that open request, which makes it a conflict round, and
-// the next head is the implementer's merge of the base.
+// and test events through a whole daemon from the head, in a scratch project with
+// review_round_cap at its default: a request for changes by the review App, a tester's fail, a
+// request for changes at a head the daemon asked the implementer to merge forward, and a fourth
+// request for changes, each one round, and reads the notices the daemon sends the architect after
+// each round. It runs on conflict_live_test.go's harness (liveIssueProof grown for a conflict): the
+// whole daemon through its HTTP routes, worker stream and GitHub envelopes, each role a registered
+// session the driver plays (liveClaimant) that writes its handoff record and completes through the
+// completion route as a pane's `legion` tool does, GitHub's REST the harness's stand-in
+// (liveGitHub), and Envoy's listener the package's stand-in, which records every message the
+// daemon publishes to the architect's role topic. No workflow transition is called directly, and
+// no model takes part: what the part reads is the daemon's alone. A review round is the
+// implementer's completion at its head, the tester's pass, the reviewer's technical completion and
+// then the review App's request for changes at that head, with the Legion footer naming the
+// reviewer's session, as Envoy relays GitHub's review. A test round is the implementer's
+// completion and the tester's fail. Each round after the first moves the head, so the daemon
+// starts the reviewer's process again at that head, on its session, before it sends the review
+// task (supervise's ReviewHeadMoved), and the driver registers that launch as the reviewer's pane
+// does (reviewerAgain). In the conflict round GitHub answers the head conflicting with the base
+// before the reviewer completes, which the daemon reads twice a minute apart, and the reviewer's
+// technical completion then has the daemon ask the implementer to merge the base forward
+// (asksMergeAfterTechnicalReview's path): the request for changes that follows meets that open
+// request, and the next head is the implementer's merge of the base.
 //
-// The controls of part one are the head with one rule of recordRound changed (the script builds
-// each control's driver from a scratch copy, scratch-world/mutate.mjs): the notice told once, at
-// the cap alone; the notice at multiples of the cap alone; the notice one round early; and the
-// conflict round counted as any other.
+// The controls of part one are the head with one rule of the round count changed (the script
+// builds each control's driver from a scratch copy, scratch-world/mutate.mjs): the notice told
+// once, at the cap alone; the notice at multiples of the cap alone; the notice one round early; a
+// tester's fail counted as no round; and a round under an open merge request counted as no round.
 package daemon
 
 import (
@@ -56,8 +56,20 @@ var stalledHeads = []string{
 	"5200000000000000000000000000000000000002",
 	"5300000000000000000000000000000000000003",
 	"5400000000000000000000000000000000000004",
-	"5500000000000000000000000000000000000005",
 }
+
+// stalledRound is the kind of one round of part one.
+type stalledRound int
+
+const (
+	// reviewRound ends with the review App's request for changes.
+	reviewRound stalledRound = iota
+	// testRound ends with the tester's fail.
+	testRound
+	// conflictRound is a review round whose request for changes meets the daemon's open request to
+	// merge the base forward.
+	conflictRound
+)
 
 // stalledSkill is the skill a rebuilt pr-blocked notice names (workflow's stalledWorkWords).
 const stalledSkill = "legion-stalled-work"
@@ -114,11 +126,11 @@ type stalledNotice struct {
 	Reason string `json:"reason"`
 }
 
-// TestTheArchitectIsToldOfStalledWorkFromTheCapLive reads the notices after each review round.
+// TestTheArchitectIsToldOfStalledWorkFromTheCapLive reads the notices after each round.
 func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	r := &stalledRounds{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/stalled-work.sh", conflictBase,
-		"a task whose review rounds stop converging")}}
+		"a task whose rounds stop converging")}}
 	r.note("project %s, review_round_cap %d (the default, %d)", r.cfg.Project,
 		r.cfg.ReviewRoundCap, config.DefaultReviewRoundCap)
 	if r.cfg.ReviewRoundCap != config.DefaultReviewRoundCap {
@@ -140,11 +152,10 @@ func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 		name string
 		run  func()
 	}{
-		{"counted-round-1-sends-no-notice", func() { r.round(1, stalledHeads[0], false, 1, 0, false) }},
-		{"counted-round-2-sends-no-notice", func() { r.round(2, stalledHeads[1], false, 2, 0, false) }},
-		{"the-conflict-round-counts-for-none", func() { r.round(0, stalledHeads[2], true, 2, 1, false) }},
-		{"counted-round-3-sends-the-stalled-work-notice", func() { r.round(3, stalledHeads[3], false, 3, 1, true) }},
-		{"counted-round-4-sends-it-again", func() { r.round(4, stalledHeads[4], false, 4, 1, true) }},
+		{"round-1-sends-no-notice", func() { r.round(1, stalledHeads[0], reviewRound, false) }},
+		{"the-tester-fail-is-round-2", func() { r.round(2, stalledHeads[1], testRound, false) }},
+		{"the-conflict-round-reaches-the-cap", func() { r.round(3, stalledHeads[2], conflictRound, true) }},
+		{"round-4-sends-it-again", func() { r.round(4, stalledHeads[3], reviewRound, true) }},
 	}
 	for _, step := range steps {
 		if !r.step(step.name, step.run) {
@@ -153,31 +164,33 @@ func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 	}
 }
 
-// round drives one review round at head: the implementer's completion there (after its push of
-// head, from the round before's head, but in the first round), the tester's pass, the reviewer's
-// technical completion and the review App's request for changes. In a conflict round GitHub answers
-// head conflicting before the reviewer completes, and the reviewer's completion then has the daemon
-// ask the implementer to merge forward. It then reads the pr-blocked notices the architect took
-// since the round began: one, naming the stalled-work skill and the counted and conflict rounds,
-// where notice says so, else none; and the implementer's phases row's count of rounds.
-func (r *stalledRounds) round(counted int, head string, conflict bool, wantCounted, wantConflicts int, notice bool) {
+// round drives round number n at head, of kind: the implementer's completion there (after its push
+// of head, from the round before's head, but in the first round), then the tester's fail, or the
+// tester's pass, the reviewer's technical completion and the review App's request for changes. In
+// a conflict round GitHub answers head conflicting before the reviewer completes, and the
+// reviewer's completion then has the daemon ask the implementer to merge forward. It then reads the
+// implementer's phases row's count of rounds, and the pr-blocked notices the architect took since
+// the round began: one, naming the stalled-work skill and the rounds counted, where notice says so,
+// else none.
+func (r *stalledRounds) round(n int, head string, kind stalledRound, notice bool) {
 	t := r.t
-	name := fmt.Sprintf("counted round %d", counted)
-	if conflict {
-		name = "the conflict round"
-	}
+	name := fmt.Sprintf("round %d", n)
 	r.implement(head)
-	r.test(head)
-	r.review(head, conflict)
-	r.published(r.key)
-	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	reviewID := r.seq + 1
-	r.seq++
-	r.publishReviewAs(r.number, "changes_requested", head, legionFooter(r.reviewer.session, head), r.seq, reviewID)
-	r.waitFor("the request for changes moving "+r.key+" to implementing", func(got api.Issue) bool { return got.Phase == phase.Implementing })
-	r.published(r.key)
-	if conflict {
-		r.github.conflicts(false)
+	if kind == testRound {
+		r.testFails(head)
+	} else {
+		r.test(head)
+		r.review(head, kind == conflictRound)
+		r.published(r.key)
+		r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+		reviewID := r.seq + 1
+		r.seq++
+		r.publishReviewAs(r.number, "changes_requested", head, legionFooter(r.reviewer.session, head), r.seq, reviewID)
+		r.waitFor("the request for changes moving "+r.key+" to implementing", func(got api.Issue) bool { return got.Phase == phase.Implementing })
+		r.published(r.key)
+		if kind == conflictRound {
+			r.github.conflicts(false)
+		}
 	}
 	var blocked []string
 	for _, each := range r.architectNoticesSince() {
@@ -187,28 +200,19 @@ func (r *stalledRounds) round(counted int, head string, conflict bool, wantCount
 		}
 	}
 	row := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleImplementer)
-	r.note("after %s at %s: the implementer's row counts %d rounds, %d of them conflict rounds; the architect took pr-blocked %q",
-		name, head, row.Rounds, row.ConflictRounds, blocked)
-	assertion := fmt.Sprintf("pr-blocked-at-%d", counted)
-	if conflict {
-		assertion = "pr-blocked-at-conflict"
-	}
-	if notice {
-		assertion = fmt.Sprintf("notice-at-%d", counted)
-	}
-	if row.Rounds-row.ConflictRounds != wantCounted || row.ConflictRounds != wantConflicts {
-		r.fail(assertion, "after %s the row counts %d rounds with %d conflict rounds, want %d counted and %d conflict",
-			name, row.Rounds, row.ConflictRounds, wantCounted, wantConflicts)
+	r.note("after %s at %s: the implementer's row counts %d rounds; the architect took pr-blocked %q", name, head, row.Rounds, blocked)
+	if row.Rounds != n {
+		r.fail(fmt.Sprintf("rounds-at-%d", n), "after %s the row counts %d rounds, want %d", name, row.Rounds, n)
 	}
 	if !notice {
 		if len(blocked) != 0 {
-			r.fail(assertion, "after %s the architect took %d pr-blocked notices %q, want none", name, len(blocked), blocked)
+			r.fail(fmt.Sprintf("pr-blocked-at-%d", n), "after %s the architect took %d pr-blocked notices %q, want none", name, len(blocked), blocked)
 		}
 		return
 	}
-	want := fmt.Sprintf("%d rounds counted, %d conflict rounds not counted", wantCounted, wantConflicts)
+	want := fmt.Sprintf("%d rounds counted.", n)
 	if len(blocked) != 1 || !strings.Contains(blocked[0], want) || !strings.Contains(blocked[0], stalledSkill) {
-		r.fail(assertion, "after %s the architect took pr-blocked %q, want one notice naming %q and %s", name, blocked, want, stalledSkill)
+		r.fail(fmt.Sprintf("notice-at-%d", n), "after %s the architect took pr-blocked %q, want one notice naming %q and %s", name, blocked, want, stalledSkill)
 	}
 }
 
@@ -273,6 +277,22 @@ func (r *stalledRounds) test(head string) {
 	}
 	r.tester.endTurn()
 	r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
+}
+
+// testFails is the tester's turn of a test round: it takes the testing task and fails head, which
+// moves the issue back to implementing.
+func (r *stalledRounds) testFails(head string) {
+	t := r.t
+	if r.tester == nil {
+		r.tester = r.claimantWithin(claim.RoleTester, "ses_tester")
+	}
+	r.tester.takeTask("Phase: testing")
+	if status, failure := r.tester.complete("a check of the round fails", head, "fail", r.tester.handoff("test")); status != http.StatusOK {
+		t.Fatalf("the tester's failing completion at %s = %d %+v, want 200", head, status, failure)
+	}
+	r.tester.endTurn()
+	r.waitFor("the tester's fail moving "+r.key+" to implementing", func(got api.Issue) bool { return got.Phase == phase.Implementing })
+	r.published(r.key)
 }
 
 // review is the reviewer's turn: it takes the review task and completes its technical review of
@@ -342,6 +362,6 @@ func (r *stalledRounds) keep() {
 	encoded := fmt.Sprintf("%q", r.told)
 	r.note("every pr-blocked notice the architect took: %s", encoded)
 	row := rolePhaseRow(r.t, r.st.Pool(), r.key, claim.RoleImplementer)
-	r.note("report: {\"check\": \"c-stalled-work part one\", \"rounds\": %d, \"conflict_rounds\": %d, \"cap_told\": %d, \"pr_blocked\": %d}",
-		row.Rounds, row.ConflictRounds, row.CapTold, len(r.told))
+	r.note("report: {\"check\": \"c-stalled-work part one\", \"rounds\": %d, \"cap_told\": %d, \"pr_blocked\": %d}",
+		row.Rounds, row.CapTold, len(r.told))
 }
