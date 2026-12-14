@@ -263,7 +263,7 @@ func publishing(err error) func(*receiver.Config, *recordingStore) {
 var provocations = map[receiver.Reason]provocation{
 	receiver.FullStore:    {status: http.StatusServiceUnavailable, signed: true, configure: publishing(receiver.ErrStoreFull)},
 	receiver.StoreTimeout: {status: http.StatusServiceUnavailable, signed: true, configure: publishing(context.DeadlineExceeded)},
-	receiver.StoreError:   {status: http.StatusServiceUnavailable, signed: true, configure: publishing(errors.New("the stream answered an error"))},
+	receiver.StoreError:   {status: http.StatusServiceUnavailable, signed: true, configure: publishing(errors.Join(receiver.ErrRefused, errors.New("the stream answered an error")))},
 	receiver.NoRoom: {
 		status: http.StatusServiceUnavailable,
 		configure: func(config *receiver.Config, _ *recordingStore) {

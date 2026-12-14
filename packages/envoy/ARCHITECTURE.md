@@ -40,7 +40,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   Signed Slack non-objects and malformed JSON are refused with 400 before storage.
   `stores` declares the two stores and two provisioned route durables and checks them without topology writes.
   `intaketest` runs receiver-only tests; `importtest` guards the executable's dependency boundary.
-  The receiver imports Envoy's NATS dial and credential packages, shared `listenerwire.Health`, signature verification, metrics and redaction.
+  The receiver imports Envoy's NATS dial and credential packages, shared `listenerwire.Health`, signature verification, metrics and redaction, the body budget the listener also reads its bodies against (`internal/bodybudget`) and Envoy's service settings table (`internal/serviceboot`).
   Its test support uses Envoy's command, NATS, port, log and wait fixtures.
   The clock component supplies wall and test clocks; the bus uses the contracts component's envelope types.
   The broker's pure `oauthwire` contract is linked through NATS credential acquisition, but no broker implementation, CI store, Dispatch package or GitHub client is linked.

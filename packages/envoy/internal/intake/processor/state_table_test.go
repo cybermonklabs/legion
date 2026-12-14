@@ -406,7 +406,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 
 	for name, refusal := range map[string]error{
 		"full":  receiver.ErrStoreFull,
-		"error": errors.New("the stream answered an error"),
+		"error": errors.Join(receiver.ErrRefused, errors.New("the stream answered an error")),
 	} {
 		t.Run("the stream refuses ("+name+") after the object is stored: the receiver deletes its own object", func(t *testing.T) {
 			t.Parallel()

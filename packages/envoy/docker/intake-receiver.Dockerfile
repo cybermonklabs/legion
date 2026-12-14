@@ -48,11 +48,19 @@ COPY packages/envoy/internal/serviceboot/*.go ./internal/serviceboot/
 COPY packages/envoy/internal/verify/*.go ./internal/verify/
 COPY packages/envoy/internal/intake/receiver/*.go ./internal/intake/receiver/
 RUN mkdir -p /out \
-    && CGO_ENABLED=0 go build -trimpath -o /out/envoy-intake-receiver ./cmd/intake-receiver \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices ./cmd/intake-receiver \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion intake receiver image. Legion is Apache License 2.0. Debian package terms are in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/envoy-intake-receiver" /tmp/go-notices
+# The receiver's NATS connection names the commit it is built from (internal/buildversion), as
+# docker/Dockerfile's binaries do: legacy-subjects-gate.sh reads a connection that names no build
+# as unknown. Empty is a local build; anything else must be a full commit sha.
+ARG LEGION_COMMIT=
+RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
+      echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
+    fi \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+      -o /out/envoy-intake-receiver ./cmd/intake-receiver
 
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion

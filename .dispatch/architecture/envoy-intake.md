@@ -9,8 +9,6 @@ paths:
   - packages/envoy/cmd/intake-receiver
   - packages/envoy/docker/intake-processor.Dockerfile
   - packages/envoy/docker/intake-receiver.Dockerfile
-  - packages/envoy/internal/bodybudget
-  - packages/envoy/internal/serviceboot
   - packages/envoy/internal/intake
   - packages/envoy/internal/intake/admin
   - packages/envoy/internal/intake/admission

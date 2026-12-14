@@ -3,6 +3,7 @@ package receiver_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -57,7 +58,8 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	require.Equal(t, "file-secret", values.GitHubSecret)
 	_, err = receiver.ReadSettings(append(validEnvironment(), "ENVOY_GITHUB_WEBHOOK_SECRET_FILE="))
 	require.ErrorContains(t, err, "ENVOY_GITHUB_WEBHOOK_SECRET_FILE")
-	for _, name := range []string{"ENVOY_NOT_OWNED", "DISPATCH_UNKNOWN", "GITHUB_TOKEN", "GH_TOKEN", "NATS_OTHER_CREDENTIAL", "LEGION_PRIVATE_NAME_RULES_FILE", "DATABASE_URL", "OMP_SESSION_ID", "AGENT_SECRETS_URL", "MERGE_WINDOW_LISTEN"} {
+	// PORT is the listener's own port (internal/config), not a platform input.
+	for _, name := range []string{"ENVOY_NOT_OWNED", "DISPATCH_UNKNOWN", "GITHUB_TOKEN", "GH_TOKEN", "NATS_OTHER_CREDENTIAL", "LEGION_PRIVATE_NAME_RULES_FILE", "DATABASE_URL", "OMP_SESSION_ID", "AGENT_SECRETS_URL", "MERGE_WINDOW_LISTEN", "PORT"} {
 		require.True(t, receiver.RefusesSetting(name), name)
 		_, err := receiver.ReadSettings(append(validEnvironment(), name+"=sensitive-value"))
 		require.ErrorContains(t, err, name)
@@ -68,4 +70,24 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	}
 	_, err = receiver.ReadSettings(append(validEnvironment(), "HOME=/home/test", "PATH=/bin", "TMPDIR=/scratch", "GOMAXPROCS=2"))
 	require.NoError(t, err)
+}
+
+// The NATS dial reads its credential through Values.Lookup, and no other setting: neither webhook
+// secret, set directly or through its file, reaches the NATS client.
+func TestTheNATSDialSeesOnlyItsCredentialRows(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "slack-secret")
+	require.NoError(t, os.WriteFile(file, []byte("slack-file\n"), 0o600))
+	values, err := receiver.ReadSettings(append(validEnvironment(), "ENVOY_SLACK_SIGNING_SECRET_FILE="+file, "NATS_SERVICE_GOOGLE_AUDIENCE=receiver-audience"))
+	require.NoError(t, err)
+	audience, ok := values.Lookup("NATS_SERVICE_GOOGLE_AUDIENCE")
+	require.True(t, ok)
+	require.Equal(t, "receiver-audience", audience)
+	for _, row := range receiver.Settings() {
+		if strings.HasPrefix(row.Name, "NATS_") && row.Name != "NATS_URLS" {
+			continue
+		}
+		value, ok := values.Lookup(row.Name)
+		require.False(t, ok, "the dial reads %s as %q", row.Name, value)
+	}
 }

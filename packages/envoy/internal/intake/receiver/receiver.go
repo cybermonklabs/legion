@@ -97,8 +97,13 @@ const UnverifiedHook = "unverified"
 // a write for want of room.
 var ErrStoreFull = errors.New("intake receiver: the store is full")
 
-// Store is where the receiver stores a delivery. An error that is ErrStoreFull is a full store,
-// one that is context.DeadlineExceeded a timeout, and any other a store's error.
+// ErrRefused is the error a Store answers when the store itself refuses a write for any other
+// reason, so the write is known not to be stored.
+var ErrRefused = errors.New("intake receiver: the store refused the write")
+
+// Store is where the receiver stores a delivery. An error that is ErrStoreFull or ErrRefused is
+// the store's own refusal, and the write is not stored. Any other error, a timeout's or a lost
+// connection's, leaves unknown whether it was.
 type Store interface {
 	// PutBody puts body as the object name of the body store, and returns once the store has
 	// acknowledged it whole.
@@ -135,7 +140,7 @@ type Config struct {
 // Receiver holds the route table's shared body budget and observations.
 type Receiver struct {
 	config               Config
-	github, slack        *bodybudget.BodyBudget
+	github, slack        *bodybudget.Partition
 	deliveries, refusals *metrics.Counter
 	answers              *metrics.Histogram
 }
@@ -297,7 +302,15 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if len(body) > delivery.InlineLimit {
 		d.Object = delivery.ObjectName(identity, d.Attempt)
 	}
+	// R6 keeps the event in a header only where a header carries it whole.
+	if !delivery.HeaderKeeps(d.Event) {
+		d.Event = ""
+	}
 	msg, err := d.Message()
+	if errors.Is(err, delivery.ErrHeaderBlock) && d.Event != "" {
+		d.Event = ""
+		msg, err = d.Message()
+	}
 	if err != nil {
 		refuse(StoreError, err)
 		return
@@ -314,6 +327,9 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	type result struct {
 		duplicate bool
 		err       error
+		// unanswered is an error that is no answer of the store's own, a timeout or a lost
+		// connection, after which the write may still be stored.
+		unanswered bool
 	}
 	stored := make(chan result, 1)
 	// The worker owns the body charge until both calls end, even if a faulty store
@@ -326,15 +342,16 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 				if !ambiguous(ctx, err) {
 					r.deleteObject(ctx, d.Object)
 				}
-				stored <- result{err: err}
+				stored <- result{err: err, unanswered: ambiguous(ctx, err)}
 				return
 			}
 		}
 		duplicate, err := r.config.Store.Publish(ctx, msg)
-		if d.Object != "" && !ambiguous(ctx, err) && (err != nil || duplicate) {
+		unanswered := err != nil && !refused(err)
+		if d.Object != "" && ctx.Err() == nil && (duplicate || (err != nil && !unanswered)) {
 			r.deleteObject(ctx, d.Object)
 		}
-		stored <- result{duplicate: duplicate, err: err}
+		stored <- result{duplicate: duplicate, err: err, unanswered: unanswered}
 	}()
 	var answer result
 	select {
@@ -343,7 +360,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		refuse(StoreTimeout, ctx.Err())
 		return
 	}
-	if ambiguous(ctx, answer.err) || r.config.Clock.Now().Sub(start) >= bound {
+	if answer.unanswered || ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound {
 		refuse(StoreTimeout, answer.err)
 		return
 	}
@@ -383,6 +400,9 @@ func stringField(payload map[string]json.RawMessage, key string) string {
 func ambiguous(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, nats.ErrTimeout)
 }
+
+// refused reports whether err is the store's own refusal of a write (Store).
+func refused(err error) bool { return errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) }
 
 func (r *Receiver) deleteObject(ctx context.Context, name string) {
 	if err := r.config.Store.DeleteBody(ctx, name); err != nil {
