@@ -18,7 +18,7 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { endOfTask } from "../src/progressive-build";
+import { domObserverOf, endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
 import { createHeldClock } from "./held-clock";
 import {
@@ -1756,6 +1756,67 @@ describe("a transaction that sets no selection before the browser reports the ca
         expect(view.state.doc.child(0).type.name, "the input rule made no heading").toBe("heading");
         expect(view.state.selection.head, "the caret is not at the heading's start").toBe(1);
         expect(thePagesCaret(view), "the page's caret is not at the heading's start").toBe(1);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("reads nothing while a typed change waits in the DOM observer's queue", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let highlighted = false;
+      const { handle, view } = await anEditorTheReaderLeft(window, update, (built) =>
+        built.setProps({
+          plugins: [
+            ...(built.props.plugins ?? []),
+            new Plugin({
+              props: {
+                decorations: (state) =>
+                  highlighted
+                    ? DecorationSet.create(state.doc, [
+                        Decoration.node(0, state.doc.child(0).nodeSize, { class: "highlighted" }),
+                      ])
+                    : null,
+              },
+            }),
+          ],
+        })
+      );
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          view.focus();
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.create(view.state.doc, 1 + CLICKED_AT))
+          );
+          await everyHeldTimer();
+          reports.holdBack();
+          // The reader types s and presses End before ProseMirror reads either. A redraw of the
+          // editor's decorations then takes the typed change off ProseMirror's MutationObserver
+          // into its queue, to be read 20 ms later (`DOMObserver.stop`), and writes the editor's
+          // caret over the page's. Meanwhile the page holds the s, which the document does not,
+          // so a caret read off the page names another place.
+          theBrowserPutsIn(firstBlocksText(view), CLICKED_AT, "s");
+          theReaderPressesEnd(firstBlocksText(view));
+          highlighted = true;
+          view.dispatch(view.state.tr);
+          expect(
+            domObserverOf(view).queue.length,
+            "the typed change is not waiting in the queue"
+          ).toBeGreaterThan(0);
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(view.state.doc.child(0).textContent, "ProseMirror did not read the s").toContain(
+          "Paragraphs"
+        );
+        // ProseMirror's own read of the change puts the caret after the s (`caret-after-typing.ts`).
+        expect(
+          view.state.selection.head,
+          "the editor's caret is where a caret read off the page while the change waited put it"
+        ).toBe(2 + CLICKED_AT);
       } finally {
         await handle.destroy();
       }
