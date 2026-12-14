@@ -2590,11 +2590,11 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 
 // TestTheEdgeListenerServesTheWorkloadProject starts the run's first listener and then its edge
 // from this checkout's listener build as a run starts them (startProgram), each until its /readyz
-// answers 200: the first makes the buckets the edge's grant cannot create, as a run's shared
-// listeners do, and the edge passes its start rule with the environment the run gives it. It holds
-// the workload's edge setup to a project the real listener configuration accepts, whose generation
-// grant permits only that project's role publishes and whose broker stand-in resolves it to the
-// workload's repository.
+// answers 200: each waits for the buckets it copies, which preparation makes (prepareCluster), and
+// the edge passes its start rule with the environment the run gives it. It holds the workload's
+// edge setup to a project the real listener configuration accepts, whose generation grant permits
+// only that project's role publishes and whose broker stand-in resolves it to the workload's
+// repository.
 func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	// Not parallel: t.Setenv applies the edge process's environment to the real config loader.
 	ctx, cancel := context.WithCancel(testwait.Context(t))

@@ -670,7 +670,7 @@ The moments, in the order a run reaches them:
 
 | Moment | When |
 | --- | --- |
-| `servers_serve` | The NATS servers serve and the notification stream is made; the broker stand-in, Postgres and the audit's quiet point have started, so the audit counts every request an observer makes from here on; no program generation has started. |
+| `servers_serve` | The NATS servers serve, and the notification stream and the buckets a listener copies are made; the broker stand-in, Postgres and the audit's quiet point have started, so the audit counts every request an observer makes from here on; no program generation has started. |
 | `first_generations_ready` | The first generation of each listener and of Dispatch is ready, the setup hooks and the route probe ran, and the probe's first generation is ready; before the rule evaluator's start, which reads the generations' `/metrics`, Dispatch's seed and any session. |
 | `phase_start` | At each phase's start, once for each phase, before its first step stops or starts a session or offers load; the view names the phase. |
 | `producers_stopped` | The last phase's last step's schedule ended, which stops its producers, and that step settled. |

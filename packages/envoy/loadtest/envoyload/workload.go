@@ -705,6 +705,13 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	cluster["streams"] = []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
 		"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}}
+	// No listener creates a bucket it copies (bus.CopiedBuckets): a deployment's operator makes
+	// them with `envoy-infra buckets`, so the harness makes them here, before any program starts.
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := bus.CreateCopiedBucket(readyCtx, w.conn, w.legacy, bucket, len(w.opts.Servers)); err != nil {
+			return cluster, fmt.Errorf("load cluster: create bucket %s: %w", bucket, err)
+		}
+	}
 	if w.labels != nil {
 		w.tracker.onEnvelope = w.offerStored
 	}
@@ -6234,9 +6241,9 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 type DriverMoment string
 
 const (
-	// MomentServersServe is once the NATS servers serve and the notification stream is made, with
-	// the broker stand-in, Postgres and the audit run's quiet point started, before any program
-	// generation starts.
+	// MomentServersServe is once the NATS servers serve and the notification stream and the
+	// buckets a listener copies are made, with the broker stand-in, Postgres and the audit run's
+	// quiet point started, before any program generation starts.
 	MomentServersServe DriverMoment = "servers_serve"
 	// MomentFirstGenerationsReady is once every first generation answers: the first generation of
 	// each listener and of Dispatch is ready, the setup hooks and the route probe ran, and the
