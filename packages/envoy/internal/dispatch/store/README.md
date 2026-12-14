@@ -88,6 +88,7 @@ One that retypes such a column drops the functions, or replaces them with bodies
 **New chosen-label answers keep their answer-time rendering.**
 `ask_chosen_label_sources` records one immutable array per ask, answer time and canonical answerer.
 Each array slot holds the selected label and its own rendering Markdown with its semantic grammar.
+For a block ask, that rendering is its document's option line only where the line reads math, and the plain label with no math grammar otherwise, so no state of the document refuses the answer.
 The answer's transaction writes it, so a native-only edit or reorder cannot change an earlier answer's label tree.
 No public ask or event payload gains source metadata; `Dispatch-Trees: 1` reads expose only the per-slot `selected_trees`.
 The additive table can remain when an operator rolls back the image.
