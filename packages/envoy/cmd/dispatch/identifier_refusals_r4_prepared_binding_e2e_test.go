@@ -133,6 +133,69 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			t.Fatal("a log time before the observed window bound")
 		}
 	})
+	t.Run("watched-write", func(t *testing.T) {
+		type side struct {
+			written, served time.Time
+			writer          identifierTimeWindow
+		}
+		seeded := func(written time.Time) side {
+			return side{written: written, served: written, writer: identifierTimeWindow{Start: written.Add(-time.Millisecond), End: written.Add(time.Millisecond)}}
+		}
+		// Each control's observations take roles of their own: a role and its window's start key
+		// the sources and the writes remembered for an observation.
+		makeSync := func(t *testing.T, role string, at side, sourced, watched bool) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime.Add(-time.Hour), End: leftTime.Add(time.Minute)}
+			body, err := json.Marshal(map[string]any{"created_at": at.served.Format(time.RFC3339Nano)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs.Answers["synced"] = identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body,
+				Window: identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Second)}}
+			const column = "architecture_sources[fixture].created_at"
+			if sourced {
+				r4PreparedRememberSource(obs, "answer:synced:$.created_at", r4PreparedSource{Value: at.written.Format(time.RFC3339Nano), Source: column, Clock: true})
+			}
+			if watched {
+				r4PreparedRememberWrite(t, obs, column, r4PreparedWrite{Operation: "fixture seed", Window: at.writer, Value: at.written.Format(time.RFC3339Nano)})
+			}
+			return obs
+		}
+		left, right := seeded(leftTime.Add(-20*time.Minute)), seeded(leftTime.Add(-10*time.Minute))
+		changed := right
+		changed.served = right.served.Add(time.Second)
+		outside := right
+		outside.writer = identifierTimeWindow{Start: right.written.Add(time.Millisecond), End: right.written.Add(2 * time.Millisecond)}
+		late := right
+		late.writer.End = leftTime.Add(time.Millisecond)
+		for _, control := range []struct {
+			name             string
+			right            side
+			sourced, watched bool
+			equal            bool
+		}{
+			{"written-before-the-request", right, true, true, true},
+			{"value-differs-from-its-source", changed, true, true, false},
+			{"no-source", right, false, true, false},
+			{"no-watched-write", right, true, false, false},
+			{"value-outside-its-writer-window", outside, true, true, false},
+			{"writer-ends-after-the-request-began", late, true, true, false},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				result := compare(makeSync(t, "B "+control.name, left, control.sourced, control.watched), makeSync(t, "H "+control.name, control.right, control.sourced, control.watched))
+				if result.Equal != control.equal {
+					t.Fatalf("equal=%t, want %t: %v", result.Equal, control.equal, result.Differences)
+				}
+				preexisting := false
+				for _, binding := range result.Bindings {
+					preexisting = preexisting || (binding.Kind == "preexisting-timestamp" && strings.HasSuffix(binding.Path, "$.created_at"))
+				}
+				if control.equal && !preexisting {
+					t.Fatalf("the watched value bound without a preexisting-timestamp record: %v", result.Bindings)
+				}
+			})
+		}
+	})
 }
 
 type r4PreparedSource struct {
@@ -523,7 +586,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 	if cfg.TableTimestamps == nil {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	}
-	bind := func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart time.Time) error {
+	bind := func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart, lOp, rOp time.Time) error {
 		for _, permission := range cfg.TablePermissions {
 			if permission.Location.canonicalPath() == path {
 				return nil
@@ -589,8 +652,16 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			}
 			lt, _ := time.Parse(time.RFC3339Nano, ls.Value.(string))
 			rt, _ := time.Parse(time.RFC3339Nano, rs.Value.(string))
+			lWritten, err := r4PreparedWrittenBefore(left, ls, lt, lOp)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			rWritten, err := r4PreparedWrittenBefore(right, rs, rt, rOp)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
 			times[path] = identifierTimestampBinding{SourceColumn: ls.Source, LeftExpected: lt, RightExpected: rt,
-				Preexisting: lt.Before(lStart) || rt.Before(rStart)}
+				Preexisting: lt.Before(lStart) || rt.Before(rStart) || (lWritten && rWritten)}
 			return nil
 		}
 		if !reflect.DeepEqual(ls.Value, lv) || !reflect.DeepEqual(rs.Value, rv) {
@@ -604,8 +675,8 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		ids[path] = ls.Source
 		return cfg.IDBinder.BindPair(lid, rid, ls.Source)
 	}
-	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding, time.Time, time.Time) error
-	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart time.Time) error {
+	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding, time.Time, time.Time, time.Time, time.Time) error
+	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart, lOp, rOp time.Time) error {
 		switch node := lv.(type) {
 		case map[string]any:
 			other, ok := rv.(map[string]any)
@@ -613,7 +684,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				return nil
 			}
 			for key, value := range node {
-				if err := walk(path+"."+key, rightPath+"."+key, value, other[key], ids, times, lStart, rStart); err != nil {
+				if err := walk(path+"."+key, rightPath+"."+key, value, other[key], ids, times, lStart, rStart, lOp, rOp); err != nil {
 					return err
 				}
 			}
@@ -624,12 +695,12 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			}
 			for index := range node {
 				suffix := "[" + strconv.Itoa(index) + "]"
-				if err := walk(path+suffix, rightPath+suffix, node[index], other[index], ids, times, lStart, rStart); err != nil {
+				if err := walk(path+suffix, rightPath+suffix, node[index], other[index], ids, times, lStart, rStart, lOp, rOp); err != nil {
 					return err
 				}
 			}
 		default:
-			return bind(path, rightPath, lv, rv, ids, times, lStart, rStart)
+			return bind(path, rightPath, lv, rv, ids, times, lStart, rStart, lOp, rOp)
 		}
 		return nil
 	}
@@ -658,7 +729,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			!answer.Window.Start.IsZero() && !other.Window.Start.IsZero() {
 			lStart, rStart = answer.Window.Start, other.Window.Start
 		}
-		if err := walk(prefix+"$", prefix+"$", lv, rv, ids, times, lStart, rStart); err != nil {
+		if err := walk(prefix+"$", prefix+"$", lv, rv, ids, times, lStart, rStart, answer.Window.Start, other.Window.Start); err != nil {
 			return err
 		}
 		for path, source := range ids {
@@ -712,7 +783,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				continue
 			}
 			rightRoot := fmt.Sprintf("table:%s[%s]", table, other.Key)
-			if err := walk(root, rightRoot, row.Columns, other.Columns, cfg.TableIDPaths, cfg.TableTimestamps, left.Window.Start, right.Window.Start); err != nil {
+			if err := walk(root, rightRoot, row.Columns, other.Columns, cfg.TableIDPaths, cfg.TableTimestamps, left.Window.Start, right.Window.Start, left.Window.Start, right.Window.Start); err != nil {
 				return err
 			}
 		}
@@ -740,7 +811,7 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 				}
 				path := fmt.Sprintf("log:%s[%d].%s", stream, index, attr)
 				ids := map[string]string{}
-				if err := bind(path, path, value, others[index].Attrs[attr], ids, map[string]identifierTimestampBinding{}, left.Window.Start, right.Window.Start); err != nil {
+				if err := bind(path, path, value, others[index].Attrs[attr], ids, map[string]identifierTimestampBinding{}, left.Window.Start, right.Window.Start, left.Window.Start, right.Window.Start); err != nil {
 					return err
 				}
 				if source, ok := ids[path]; ok {
@@ -813,4 +884,56 @@ func r4PreparedBindProjectedAnswer(cfg *r4ComparisonConfig, left, right *r4Obser
 	leftProjection := *left
 	leftProjection.Answers = map[string]identifierObservedAnswer{answerName: left.Answers[answerName]}
 	return r4PreparedBindSources(cfg, &leftProjection, &projection)
+}
+
+// r4PreparedWrite is a stored timestamp a case watched one of its own operations write: the
+// operation, the window the case observed it over, and the value its column held once the
+// operation returned.
+type r4PreparedWrite struct {
+	Operation string
+	Window    identifierTimeWindow
+	Value     string
+}
+
+var r4PreparedWriteFacts sync.Map
+
+// r4PreparedRememberWrite records that write put its value into the stored column source names,
+// as r4PreparedSource.Source names a column.
+func r4PreparedRememberWrite(t *testing.T, obs *r4Observation, source string, write r4PreparedWrite) {
+	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
+	facts, _ := r4PreparedWriteFacts.LoadOrStore(key, &sync.Map{})
+	prior, _ := facts.(*sync.Map).Load(source)
+	writes, _ := prior.([]r4PreparedWrite)
+	facts.(*sync.Map).Store(source, append(append([]r4PreparedWrite(nil), writes...), write))
+	t.Cleanup(func() { r4PreparedWriteFacts.Delete(key) })
+}
+
+// r4PreparedWriteOf is the latest watched write that put source's value into its column.
+func r4PreparedWriteOf(obs *r4Observation, source r4PreparedSource) (r4PreparedWrite, bool) {
+	facts, ok := r4PreparedWriteFacts.Load(r4PreparedSourceKey{obs.Role, obs.Window.Start})
+	if !ok {
+		return r4PreparedWrite{}, false
+	}
+	stored, _ := facts.(*sync.Map).Load(source.Source)
+	writes, _ := stored.([]r4PreparedWrite)
+	for index := len(writes) - 1; index >= 0; index-- {
+		if r4PreparedSameTime(writes[index].Value, source.Value) {
+			return writes[index], true
+		}
+	}
+	return r4PreparedWrite{}, false
+}
+
+// r4PreparedWrittenBefore reports whether the watched write of source's value, at, ended before
+// op, the start of the operation whose bytes hold the value, which then found it stored. A watched
+// write whose window does not hold at did not generate it, and is refused.
+func r4PreparedWrittenBefore(obs *r4Observation, source r4PreparedSource, at, op time.Time) (bool, error) {
+	write, ok := r4PreparedWriteOf(obs, source)
+	if !ok {
+		return false, nil
+	}
+	if write.Window.Start.IsZero() || write.Window.End.IsZero() || !write.Window.contains(at) {
+		return false, fmt.Errorf("%s holds a value outside the window of %s, which wrote it", source.Source, write.Operation)
+	}
+	return !op.IsZero() && write.Window.End.Before(op), nil
 }
