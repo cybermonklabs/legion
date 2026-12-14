@@ -1714,11 +1714,36 @@ export async function nativeDeleteToEmptyScenario(
     }
     const writers: NativeDeleteToEmptyStates["writers"] = [];
     const stored: NativeDeleteToEmptyStates["stored"] = [];
-    const readResults = async (when: string, state: FlowSnapshot, words?: string) => {
+    const readResults = async (
+      when: string,
+      state: FlowSnapshot,
+      expected: "boundary" | "baseline",
+      words?: string
+    ) => {
       const written = bothWriters(state);
       writers.push({ when, state, written });
       evidence.add(`${when}: writers`, { ...written });
-      if (repaired) await assertWriters(editor, fixture, evidence, when);
+      // Restoring an empty pending preparation also restores prior tight spacing, whose
+      // unchanged browser reading already absorbs the child list.
+      if (repaired && expected === "baseline") {
+        const baseline = bothWriters(before);
+        evidence.add(`${when}: pre-edit baseline writers`, {
+          attribution: "the unchanged pre-edit reading, not a repaired boundary",
+          ...baseline,
+        });
+        expect(state.doc, `${when}: the complete pre-edit model, identities included`).toEqual(
+          before.doc
+        );
+        expect(state.markdown, `${when}: the exact pre-edit live bytes`).toBe(before.markdown);
+        expect(written.headless, `${when}: the exact pre-edit headless bytes`).toBe(
+          baseline.headless
+        );
+        for (const writer of ["liveReading", "headlessReading"] as const)
+          expect(
+            withoutBlockIds(written[writer]),
+            `${when}: the pre-edit ${writer}, apart from the reader's new block ids`
+          ).toEqual(withoutBlockIds(baseline[writer]));
+      } else if (repaired) await assertWriters(editor, fixture, evidence, when);
       const text = await storedDocument(page, artifact, evidence, `${when}: stored`, words, "Zed");
       stored.push({ when, text });
       if (repaired) {
@@ -1728,7 +1753,7 @@ export async function nativeDeleteToEmptyScenario(
         expectFlow(bothWriters({ ...state, markdown: text.markdown }).liveReading, fixture);
       }
     };
-    await readResults("native deletion settled before any peer edit", settled);
+    await readResults("native deletion settled before any peer edit", settled, "baseline");
     await expect
       .poll(async () => (await flowEditorSnapshot(peer.editor)).doc, {
         message: "the settled deletion never reached the second client before its later write",
@@ -1754,7 +1779,7 @@ export async function nativeDeleteToEmptyScenario(
       ).toEqual([]);
       expect(afterPeerLifecycle.emptyPreparation).toBe("idle");
     }
-    await readResults("native deletion after the later peer write", afterPeer, "peer");
+    await readResults("native deletion after the later peer write", afterPeer, "boundary", "peer");
     await page.keyboard.press("ControlOrMeta+z");
     const undone = await evidence.capture(editor, "first native Undo after native deletion");
     const undoneCaret = await caretBesideHtml(editor, fixture.html);
