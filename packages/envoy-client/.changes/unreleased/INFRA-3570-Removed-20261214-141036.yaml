@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `dispatch-execute` no longer exports `refuseOpenDecisionBlocks`, `OPEN_BLOCK_ASK_THE_HUMAN`, `OPEN_BLOCK_SETTLES`, `OPEN_BLOCK_WAIVED`, `resolveIssueDocument` or `parseDispatchRef`: the `legion` tool's `register_gate`, their one host caller, is gone. The open ask block test loses its rule for that caller, under which an answered block waited for the saved version that records its answer; `dispatch request-approval` judges each block as before.
+time: 2026-12-14T14:10:36Z
+custom:
+  Issue: INFRA-3570
