@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"math"
 	"testing"
 )
@@ -590,6 +591,17 @@ func TestContentProjection(t *testing.T) {
 			}
 			if _, err := DecisionContentDigest(nil); err == nil {
 				t.Error("DecisionContentDigest of no tree answered a digest")
+			}
+		})
+		// A node type the projection does not list must refuse, never project by omission: an
+		// unknown node left out would let two trees that differ only in it compare equal.
+		t.Run("an unlisted node type is refused", func(t *testing.T) {
+			unlisted := func() *Node { return &Node{Type: "math_block", Children: []*Node{text("x^2")}} }
+			if _, err := ContentDigest(doc(para(text("a")), unlisted())); !errors.Is(err, ErrSchema) {
+				t.Errorf("ContentDigest of a tree holding an unlisted node answered %v, want ErrSchema", err)
+			}
+			if _, err := DecisionContentDigest(typed("decision", "d-1", nil, para(text("We ship REST first.")), unlisted())); !errors.Is(err, ErrSchema) {
+				t.Errorf("DecisionContentDigest of a decision holding an unlisted node answered %v, want ErrSchema", err)
 			}
 		})
 	})
