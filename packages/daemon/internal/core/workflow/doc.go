@@ -241,7 +241,7 @@
 //     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
 //     that a failed step made, Subject "<issue>/<task>", Episode the stop effect's id, Owner the
 //     issue's Owner, WorkLimit core.NoticeBound. Until is 0. Each owe effect is followed by its open,
-//     and that stop by its open.
+//     but an owe_entry of a task Owed still holds (rule 8c), and that stop by its open.
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
 //   - moot: Moot tells the composed step an owed task's wait was withdrawn, By one of the shared
@@ -359,8 +359,9 @@
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
 //     unspent.
 //     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
-//     or is not PullRequest.Head: owe_entry of entry to r.Claim with its open, unless Owed already
-//     holds that claim, task, place and entry; either way refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     or is not PullRequest.Head: owe_entry of entry to r.Claim, at every such refusal as the engine
+//     re-sends it, with its open unless Owed already holds that claim, task, place and entry; then
+//     refuse 409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the

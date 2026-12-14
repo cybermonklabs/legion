@@ -125,10 +125,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if !owes(s.Owed, r.Claim, entry) {
-				step, _ := stepAt(t, entry.Place)
-				st.owe(EffectOweEntry, Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place,
-					Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack})
+			step, _ := stepAt(t, entry.Place)
+			owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
+			if owes(s.Owed, r.Claim, entry) {
+				st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
+			} else {
+				st.owe(EffectOweEntry, owe)
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
 		}

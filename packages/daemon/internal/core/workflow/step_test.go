@@ -671,9 +671,9 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name: "a stale entry owes the current entry's task once and answers the refusal",
-			control: "the stale-entry branch emits the refusal alone; and, at the second event, owe_entry is emitted while " +
-				"Owed still holds that claim's task of the entry",
+			name: "a stale entry owes the current entry's task at every refusal, as the engine re-sends it, and opens its wait once",
+			control: "the stale-entry branch emits the refusal alone; or, at the second event, owe_entry is not sent again " +
+				"while Owed still holds that claim's task of the entry; or it opens a second wait",
 			start: staleTester(),
 			steps: []step{
 				{NewReport(200, stale), with(staleTester(), func(s *State) {
@@ -682,13 +682,13 @@ func sequences() []sequence {
 				}), []Effect{oweStale(1), openStep(2, staleSubject, 1), refuse(3, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 				{NewReport(300, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 4
-				}), []Effect{refuse(4, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
-				{NewDelivered(350, 1), refused(staleTester(), 5), []Effect{closeStep(5, staleSubject, 1, OutcomeDelivered)}},
+					s.LastEffect = 5
+				}), []Effect{oweStale(4), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+				{NewDelivered(350, 1), refused(staleTester(), 6), []Effect{closeStep(6, staleSubject, 1, OutcomeDelivered)}},
 				{NewReport(400, stale), with(staleTester(), func(s *State) {
-					s.Owed = []Owed{{Effect: 6, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 8
-				}), []Effect{oweStale(6), openStep(7, staleSubject, 6), refuse(8, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+					s.Owed = []Owed{{Effect: 7, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
+					s.LastEffect = 9
+				}), []Effect{oweStale(7), openStep(8, staleSubject, 7), refuse(9, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 			},
 		},
 		{

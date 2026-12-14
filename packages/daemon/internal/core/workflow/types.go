@@ -432,7 +432,6 @@ type Handoff struct {
 const (
 	NoticePhaseFinished      = "phase-finished"
 	NoticeTaskStopped        = "task-stopped"
-	NoticeLateReport         = "late-report"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
 	NoticePullRequestBlocked = "pr-blocked"
