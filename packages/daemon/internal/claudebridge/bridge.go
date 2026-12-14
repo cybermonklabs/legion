@@ -116,8 +116,9 @@ type delivery struct {
 	// held marks a frame no record holds, which the bridge keeps queued to hand over once a
 	// record can be written (holdUnrecorded).
 	held bool
-	// line is the exact frame a restart hands over again from its handover record (C1), nil for
-	// every delivery an inbox line brought.
+	// line is the exact frame the bridge hands over: from a handover record a restart hands over
+	// again (C1), or from the held record of a line saved behind undecided input (saveBehind,
+	// restoreHeld); nil for every other delivery an inbox line brought.
 	line []byte
 	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
 	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
@@ -127,9 +128,12 @@ type delivery struct {
 	dispatchRead bool
 	// owned marks a person's Send's own line of claude-envoy 7.3.0 whose client the bridge has
 	// answered already and which sends no other line of it: one refused while it was undecided
-	// (holdUndecided), or a frame of it a restart hands over once more (recoverAttempt). Where
-	// evidence decides Claude Code did not take it, the bridge hands it over once more (offerAgain).
-	owned bool
+	// (holdUndecided) or while it was saved behind undecided input (saveBehind), or a frame of it a
+	// restart hands over once more (recoverAttempt, restoreHeld). Where evidence decides Claude
+	// Code did not take it, the bridge hands it over once more (offerAgain). saving marks a line
+	// whose held record is being made durable (saveBehind).
+	owned  bool
+	saving bool
 }
 
 // wireID is the id d's client wrote its line under: the card's own, for a card answered as its
@@ -187,7 +191,9 @@ type bridge struct {
 	arrivals uint64
 	// settling is the stops whose turn ended while what they withdraw waits for the transcript's
 	// read (awaitsTranscript), in the order they were pressed; reconciled settles them.
-	settling []*turnStop
+	// withdrawing is the withdrawals of stops that wait for their records (pendingWithdrawal).
+	settling    []*turnStop
+	withdrawing []*pendingWithdrawal
 	// offered is every native UUID the bridge has written to Claude Code as a user message
 	// (sendQueued), for the bridge's life: Claude Code may have written a row of each whatever an
 	// echo or a read said since, a read that failed or found nothing included, so it is evidence of
@@ -211,6 +217,11 @@ type bridge struct {
 	// and withdrawals the end of each read and of each wait before one.
 	cardReads   map[string]*cardRead
 	withdrawals chan cardReadEnd
+	// replies is each Send the opened journal holds withdrawn whose withdrawal Dispatch is being
+	// told of (replyWithdrawals), by Dispatch message, with how many tries in a row failed, and
+	// replied the end of each try and of each wait before one.
+	replies map[string]int
+	replied chan replyEnd
 	// handed is the evidence of each frame with a native UUID the bridge wrote, until it is
 	// decided (evidence.go); lifecycleSeen is this Claude Code having reported a lifecycle state of
 	// one. pending is the deliveries whose step ended and whose read found no row, which wait for
@@ -423,6 +434,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	stop := make(chan struct{})
 	defer close(stop)
 	b.stop, b.expiries, b.journalDone, b.withdrawals = stop, make(chan frameExpiry), make(chan error), make(chan cardReadEnd)
+	b.replied = make(chan replyEnd)
 	// The capture records in the journal and Claude Code's environment names it, so the journal
 	// is opened, and the capture started, before Claude Code starts. What the open decides
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
@@ -576,6 +588,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.pending, b.undecided, b.handed, b.cardReads = nil, nil, nil, nil
 			b.taking, b.unechoed, b.covered, b.queue = nil, nil, 0, nil
 			b.oldestBoundKnown = false
+			b.dropWithdrawals(errClaudeExited)
 			b.dropStop("", errClaudeExited)
 			for _, p := range b.settling {
 				b.abandonStop(p, "", errClaudeExited)
@@ -666,12 +679,16 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.recoverJournal()
 		case end := <-b.withdrawals:
 			b.cardReadEnded(end)
+		case end := <-b.replied:
+			b.replyEnded(end)
 		case <-b.stopBound():
 			b.dropStop("not_taken", nil)
 		case snapshot := <-b.reading:
 			b.reconciled(snapshot)
 		case <-b.settleBound():
 			b.expireSettling()
+		case <-b.recordBound():
+			b.expireRecordWait()
 		case <-b.unechoedBound():
 			b.expireUnechoed()
 		case <-b.retryRead:
@@ -962,10 +979,11 @@ func (b *bridge) deliver(d delivery) {
 // sendable is whether the oldest queued delivery can be Claude Code's next user message. One
 // with a native UUID waits for the transcript's snapshot to load (reconciled) and for a journal
 // that records (journalWritable), and every one waits while a stop whose turn has ended may still
-// withdraw it (settling), while a frame's record is being made durable (recording), and behind a
-// frame Claude Code may still hold (framesHold).
+// withdraw it (settling) or waits for the record of a withdrawal (withdrawing), while a frame's
+// record is being made durable (recording), behind a frame Claude Code may still hold
+// (framesHold), and while its own held record is being made durable (saveBehind).
 func (b *bridge) sendable() bool {
-	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || b.framesHold() {
+	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving {
 		return false
 	}
 	return b.queue[0].uuid == "" || b.native != nil && b.journalWritable() && b.recovered
@@ -1121,6 +1139,64 @@ func (b *bridge) holdUnrecorded(d *delivery, err error) bool {
 	d.held = true
 	b.hold(*d, HeldRecordUnsaved)
 	return true
+}
+
+// saveBehind saves d, a queued line held behind input Claude Code has not decided (framesHold),
+// where its plugin has no undecided handling of its own: claude-envoy 7.3.0's line of a person's
+// Send, with no take_receipts mark and no UUID of its own. That client writes none of its later
+// deliveries while a line waits for its answer, so a Send behind d would never reach the bridge,
+// and would show the person a delivery that never happened. Once the journal holds d's exact
+// frame durable (JournalHeld), d's line is refused plainly, which counts toward no give-up
+// (refuseHeld), and d keeps its place, owned: the bridge hands that frame over once nothing holds
+// it back, or the next bridge does from the record (restoreHeld). While the journal does not
+// record, d stays pending, and is saved once it records again.
+func (b *bridge) saveBehind(d *delivery) {
+	if d.receipts || !d.derived || d.message == "" || d.answer == nil || d.saving || !b.journalWritable() {
+		return
+	}
+	line, err := userLine(d.content, d.blocks, d.uuid)
+	if err != nil {
+		return
+	}
+	id, seq := d.id, d.seq
+	d.saving = true
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalHeld, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line}},
+		durable: func() {
+			q := b.savingAt(seq)
+			if q == nil {
+				return
+			}
+			q.saving, q.line = false, line
+			b.log.Printf("Envoy delivery %s waits behind an input Claude Code has not decided, its frame saved: its line is refused, and the bridge hands that frame over itself", id)
+			b.refuseHeld(*q)
+			q.answer, q.owned = nil, true
+			b.startQueued()
+		},
+		unwritable: func(err error) bool {
+			if q := b.savingAt(seq); q != nil {
+				q.saving = false
+			}
+			b.log.Printf("Envoy delivery %s stays pending behind an input Claude Code has not decided: its frame could not be saved: %v", id, err)
+			return false
+		}})
+}
+
+// savingAt is the delivery of arrival seq whose held record is being made durable, queued or
+// held by a withdrawal that waits for its record, and nil where none is.
+func (b *bridge) savingAt(seq uint64) *delivery {
+	for i := range b.queue {
+		if b.queue[i].seq == seq && b.queue[i].saving {
+			return &b.queue[i]
+		}
+	}
+	for _, w := range b.withdrawing {
+		for i := range w.lines {
+			if l := &w.lines[i]; l.d.seq == seq && l.d.saving {
+				return &l.d
+			}
+		}
+	}
+	return nil
 }
 
 // beginRun marks a turn running and tells the daemon it began. prompt is the request id of the

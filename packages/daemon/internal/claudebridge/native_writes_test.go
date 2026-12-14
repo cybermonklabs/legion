@@ -455,23 +455,55 @@ func (r *rig) holdTranscriptIn(project string) string {
 const unreadableProject = "~unreadable"
 
 // transcriptRead waits for the bridge to open the held transcript at path and answers its write
-// end, which the test holds open so that the bridge's read waits on it. A write-only open that
-// does not wait succeeds only once a reader holds the pipe, so its success is the bridge's read
-// under way. The cleanup closes the write end, which ends a read still waiting whatever the test's
-// outcome, so the rig's own cleanup can end the bridge.
+// end, which the test holds open so that the bridge's read waits on it. It opens that end once,
+// write-only and waiting: the open returns once a reader holds the pipe, so its return is the
+// bridge's read under way, and it counts as a writer from its start, so the bridge's read never
+// finds the pipe without one. A non-blocking open retried until a reader came would not do:
+// gVisor before its commit d6786915 counts each one that fails as a writer that opened and closed,
+// so a read whose open overlaps one returns at once, reads to EOF and closes, and leaves no reader
+// for any later open. The cleanup closes the write end, which ends a read still waiting whatever
+// the test's outcome, so the rig's own cleanup can end the bridge; where no reader came, a
+// non-blocking read-only open first ends the write-only open's wait.
 func (r *rig) transcriptRead(path string) *os.File {
 	r.t.Helper()
-	var writer *os.File
+	type writeEnd struct {
+		file *os.File
+		err  error
+	}
+	opened := make(chan writeEnd, 1)
+	go func() {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		opened <- writeEnd{file, err}
+	}()
+	var end *writeEnd
+	r.t.Cleanup(func() {
+		if end == nil {
+			reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				r.t.Errorf("end the wait of the held transcript's write-only open: %v", err)
+				return
+			}
+			e := <-opened
+			_ = reader.Close()
+			end = &e
+		}
+		if end.file != nil {
+			_ = end.file.Close()
+		}
+	})
 	r.waitFor("the bridge to open the native transcript", func() bool {
-		file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
+		select {
+		case e := <-opened:
+			end = &e
+			return true
+		default:
 			return false
 		}
-		writer = file
-		return true
 	})
-	r.t.Cleanup(func() { _ = writer.Close() })
-	return writer
+	if end.err != nil {
+		r.t.Fatal(end.err)
+	}
+	return end.file
 }
 
 // finishTranscript writes rows to the held transcript and closes it, which ends the bridge's read.
@@ -1703,8 +1735,10 @@ func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
 	r.release("stop-result")
 	r.endPrompt("prompt", true)
 	// The read is still held. A Stop that waited for it passes its bound here and is answered
-	// not_taken, withdrawing nothing; one that settled at its result has its answer already.
-	clock.raise(turnStopTimeout)
+	// not_taken, withdrawing nothing; one that settled at its result is answered once the journal
+	// holds the withdrawal of the delivery's line, which carries no take_receipts mark, durable: a
+	// local sync, which a bound raised at once on the clock would outrun (stopAnsweredOrBound).
+	r.stopAnsweredOrBound(clock, "stop")
 	c.stopAnswer("stop", "stopped", "dispatch-queued")
 	person.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
 	finishTranscript(t, reading, "")

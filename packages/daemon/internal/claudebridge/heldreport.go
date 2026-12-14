@@ -52,7 +52,8 @@ type HeldAttempt struct {
 // count of zero clears no attempt hold. After restart the bridge reports its journal's state.
 //
 // It is also the bridge's one reader of Dispatch's record of a Send's withdrawal (Withdrawal),
-// with the same credential.
+// and its one writer of claude-envoy 7.3.0's reply for a Send it withdrew that Dispatch never
+// heard of (WithdrawalReply), with the same credential.
 type HeldReporter interface {
 	// Attempt reports a's hold, or clears it with HeldNone.
 	Attempt(a HeldAttempt, reason HeldReason)
@@ -71,6 +72,13 @@ type HeldReporter interface {
 	// envelope is envelope (withdrawnHere), or why it could not be read. It returns at once; the
 	// read runs apart, within heldReportTimeout.
 	Withdrawal(message, envelope string) <-chan WithdrawalRead
+	// WithdrawalReply reads Dispatch's record of message, a Send the bridge withdrew for reason,
+	// and where it shows no attempt of this session withdrawn or refused (withdrawn), posts
+	// claude-envoy 7.3.0's reply for such a Send (withdrawalReply) to the reply route, as this
+	// session, on the one attempt this session accepted that nothing settled (holds), and on
+	// none where the record names none or several. It answers, once, on the channel it returns.
+	// It returns at once; the read and the post run apart, each within heldReportTimeout.
+	WithdrawalReply(message, reason string) <-chan WithdrawalReplied
 	// Close ends every attempt's and message's report in flight, drops those queued and sends
 	// nothing after; the session's count in flight or queued, the newest the bridge asked for,
 	// it gives until heldCloseTimeout on the clock to be sent first. It returns once nothing of
@@ -83,6 +91,14 @@ type HeldReporter interface {
 type WithdrawalRead struct {
 	Withdrawn bool
 	Err       error
+}
+
+// WithdrawalReplied is what WithdrawalReply did: Attempt is the attempt it posted the reply on,
+// 0 where Dispatch's record left none to post it on, and Err why the record could not be read or
+// Dispatch did not take the post, which says nothing of what Dispatch holds.
+type WithdrawalReplied struct {
+	Attempt int
+	Err     error
 }
 
 // HeldReporterConfig is where held reports go: Dispatch, the bridge's own Claude Code session
@@ -195,6 +211,13 @@ type heldSessionBody struct {
 	Reason HeldReason `json:"reason,omitempty"`
 }
 
+// heldReplyBody is the body of a session's error reply to one attempt of a message.
+type heldReplyBody struct {
+	Actor   heldActor `json:"actor"`
+	Attempt int       `json:"attempt"`
+	Error   string    `json:"error"`
+}
+
 func (r *heldReports) Attempt(a HeldAttempt, reason HeldReason) {
 	if r == nil || reason == HeldOutputUnsaved {
 		return
@@ -282,6 +305,61 @@ func (r *heldReports) Withdrawal(message, envelope string) <-chan WithdrawalRead
 		answer <- read
 	}()
 	return answer
+}
+
+func (r *heldReports) WithdrawalReply(message, reason string) <-chan WithdrawalReplied {
+	answer := make(chan WithdrawalReplied, 1)
+	if r == nil {
+		answer <- WithdrawalReplied{Err: errNoHeldDispatch}
+		return answer
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		answer <- WithdrawalReplied{Err: errHeldClosed}
+		return answer
+	}
+	r.running++
+	go func() {
+		defer r.done()
+		answer <- r.replyWithdrawn(message, reason)
+	}()
+	return answer
+}
+
+// replyWithdrawn is WithdrawalReply's read of message and its post.
+func (r *heldReports) replyWithdrawn(message, reason string) WithdrawalReplied {
+	deliveries, err := r.readDeliveries(message, "reply")
+	if err != nil {
+		return WithdrawalReplied{Err: err}
+	}
+	var open []heldDelivery
+	for _, d := range deliveries {
+		switch {
+		case d.SessionID != r.session:
+		case d.withdrawn():
+			return WithdrawalReplied{}
+		case d.holds(r.session):
+			open = append(open, d)
+		}
+	}
+	if len(open) != 1 {
+		r.logOnce("reply", fmt.Sprintf("open %d", min(len(open), 2)),
+			"message %s, which the bridge withdrew, has %d attempts this session accepted and nothing settled, so no reply of the withdrawal is posted", message, len(open))
+		return WithdrawalReplied{}
+	}
+	// The body is a struct of strings and an int, which always encodes.
+	body, _ := json.Marshal(heldReplyBody{Actor: r.actor(), Attempt: open[0].Attempt, Error: withdrawalReply(reason)})
+	status, answer, err := r.call(r.ctx, http.MethodPost, r.base+"/api/v1/messages/"+url.PathEscape(message)+"/reply", body, 0)
+	switch {
+	case err != nil:
+		r.logOnce("reply", failureKind(err), "could not post the withdrawal of message %s to Dispatch: %v", message, err)
+		return WithdrawalReplied{Err: err}
+	case status/100 != 2:
+		r.logOnce("reply", refusalKind(status, answer), "Dispatch refused the withdrawal of message %s: %d %s", message, status, strings.TrimSpace(string(answer)))
+		return WithdrawalReplied{Err: fmt.Errorf("Dispatch refused the reply to message %s: %d", message, status)}
+	}
+	return WithdrawalReplied{Attempt: open[0].Attempt}
 }
 
 func (r *heldReports) Close() {
@@ -491,15 +569,22 @@ func (d heldDelivery) heldHere(session string) bool {
 // withdrawn that no stopped answer of its own named (bridgeWithdrew, src/envoy-channel-server.ts).
 const legacyWithdrawalRefusal = "Claude Code did not run this message: the Legion bridge withdrew it"
 
+// withdrawalReply is that reply, for a Send the bridge withdrew for reason, word for word.
+func withdrawalReply(reason string) string {
+	return legacyWithdrawalRefusal + " (" + reason + "). Send it again to run it."
+}
+
 // withdrawnHere is whether d is the attempt of this session whose Envoy envelope is envelope, and
-// Dispatch's record shows it withdrawn: a stop's answer named it (withdrawn_at), or claude-envoy
-// 7.3.0 failed it with its refusal of a Send the bridge withdrew, which a failed attempt carries
-// as the host's own outcome only where Dispatch did not expire it itself (write_receipt_expired_at,
-// packages/envoy/internal/dispatch/model).
+// Dispatch's record shows it withdrawn.
 func (d heldDelivery) withdrawnHere(session, envelope string) bool {
-	if d.SessionID != session || d.EnvelopeID == nil || *d.EnvelopeID != envelope {
-		return false
-	}
+	return d.SessionID == session && d.EnvelopeID != nil && *d.EnvelopeID == envelope && d.withdrawn()
+}
+
+// withdrawn is whether Dispatch's record shows d withdrawn: a stop's answer named it
+// (withdrawn_at), or claude-envoy 7.3.0 failed it with its refusal of a Send the bridge withdrew,
+// which a failed attempt carries as the host's own outcome only where Dispatch did not expire it
+// itself (write_receipt_expired_at, packages/envoy/internal/dispatch/model).
+func (d heldDelivery) withdrawn() bool {
 	return d.WithdrawnAt != nil || d.State == "failed" && d.WriteReceiptExpiredAt == nil && d.Error != nil &&
 		strings.HasPrefix(*d.Error, legacyWithdrawalRefusal)
 }

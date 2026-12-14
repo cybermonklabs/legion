@@ -35,7 +35,8 @@ package claudebridge
 // handover of an unsettled delivery names, and the newest capture_start, whose capture may
 // still be running and hand over later. A delivery is settled when the restored transcript
 // holds it (the predicate answers true) or a decided record says taken or not_taken; a replay's
-// decided record (written) and an owed record settle nothing.
+// decided record (written) and an owed record settle nothing. A held record goes with its
+// settled delivery, and once a withdrawn record names its message.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -126,6 +127,13 @@ const (
 	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
 	// with them and never handed over. No record settles it, so every rewrite keeps it.
 	JournalWithdrawn JournalKind = "withdrawn"
+	// JournalHeld is a line of a person's Send that the bridge holds behind an input Claude Code
+	// has not decided, from a plugin with no undecided handling of its own (claude-envoy 7.3.0),
+	// saved before the line is refused: ID, UUID, LegacyUUID, Message and Line, its exact frame.
+	// The next bridge hands Line over once, in record order, where no handover of its attempt and
+	// no withdrawn record of its message follows. A rewrite drops it with its settled attempt, and
+	// once a withdrawn record names its message.
+	JournalHeld JournalKind = "held"
 )
 
 const (
@@ -228,13 +236,15 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a withdrawn record needs its delivery id and Dispatch message")
 		}
 		return nil
-	case JournalHandover, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck:
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
 		}
 		switch {
-		case r.Kind == JournalHandover && len(r.Line) == 0:
-			return errors.New("a handover record needs its stdin line")
+		case (r.Kind == JournalHandover || r.Kind == JournalHeld) && len(r.Line) == 0:
+			return fmt.Errorf("a %s record needs its stdin line", r.Kind)
+		case r.Kind == JournalHeld && r.Message == "":
+			return errors.New("a held record needs its Dispatch message")
 		case r.Kind == JournalRefused && r.Count < 1:
 			return errors.New("a refused record needs its refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
@@ -552,13 +562,15 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]uint64, waiti
 	return owed, waiting
 }
 
-// keptJournal is entries less those of settled deliveries, or all of them where holds fails.
+// keptJournal is entries less those of settled deliveries, and less each held record of a message
+// a withdrawn record names, or all of them where holds fails.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
 	}
 	_, waiting := receiptsOwed(entries)
 	decided := make(map[JournalAttempt]bool)
+	withdrawn := make(map[string]bool)
 	var order []JournalAttempt
 	for _, entry := range entries {
 		r := entry.record
@@ -570,6 +582,9 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 		if r.Kind == JournalDecided && (r.Outcome == JournalOutcomeTaken || r.Outcome == JournalOutcomeNotTaken) {
 			decided[JournalAttempt{ID: r.ID, UUID: r.UUID}] = true
+		}
+		if r.Kind == JournalWithdrawn {
+			withdrawn[r.Message] = true
 		}
 	}
 	settled := make(map[JournalAttempt]bool, len(order))
@@ -608,6 +623,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case JournalCaptureStart:
 			if captures[r.CaptureID] || i == newestCapture {
+				kept = append(kept, entry)
+			}
+		case JournalHeld:
+			if !withdrawn[r.Message] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
 		default:

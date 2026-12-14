@@ -1179,17 +1179,24 @@ func (c *advanceClock) fireDue() {
 	c.timers = waiting
 }
 
+// time is the clock's time.
+func (c *advanceClock) time() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
 // undecidedReleasedSend starts a fresh session reporting to held on clock, and hands claude-envoy
-// 7.3.0's line of a person's Send to Claude Code, which leaves it queued at its step's end with no
-// result naming it, so 30 s on the clock later the evidence rule leaves it undecided. It answers
-// the rig and the one connection 7.3.0 writes its deliveries on, one at a time, once the bridge
-// has refused that line, with the clock 30 s past the step's end: 7.3.0 knows no undecided
-// answer, and while its line waits for an answer it writes no later delivery.
-func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock) (*rig, *inboxClient) {
+// 7.3.0's line of a person's Send to Claude Code, which plays script, leaving it queued at its
+// step's end with no result naming it, so 30 s on the clock later the evidence rule leaves it
+// undecided. It answers the rig and the one connection 7.3.0 writes its deliveries on, one at a
+// time, once the bridge has refused that line, with the clock 30 s past the step's end: 7.3.0
+// knows no undecided answer, and while its line waits for an answer it writes no later delivery.
+func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, script string) (*rig, *inboxClient) {
 	t.Helper()
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
 	chain := r.dialInbox()
-	chain.writeLine(releasedSendLine(releasedCardMessage, releasedUndecidedScript))
+	chain.writeLine(releasedSendLine(releasedCardMessage, script))
 	r.stepEnds()
 	r.logged("Envoy delivery " + releasedCardMessage + " waits for the native transcript: its step ended without its echo")
 	chain.noAnswer()
@@ -1199,35 +1206,131 @@ func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock) (*
 	return r, chain
 }
 
-// While a claude-envoy 7.3.0 Send is undecided, the bridge refuses its own line plainly, keeping
-// its obligation, so 7.3.0's one chain of deliveries moves on: a later Send reaches the bridge and
-// is reported waiting behind the undecided one, with the undecided one held, while the clock still
-// shows the 30 s since the undecided Send's step ended. Once evidence decides it, the undecided
-// Send is taken, never written again, and the later one follows: Claude Code reads each exact
-// frame once.
-func TestAnUndecidedReleasedSendIsRefusedSoTheSendBehindItReachesTheBridge(t *testing.T) {
+// releasedThirdMessage is a Send that comes after releasedLaterMessage; releasedLaterEvent is the
+// Envoy event of claude-envoy 7.3.0's card of releasedLaterMessage; and releasedStuckScript is a
+// Send the fake Claude Code leaves queued at its step's end and never runs, so the evidence rule
+// leaves it undecided for good.
+const (
+	releasedThirdMessage = "7c2e5d1a-3b4f-4a6e-8d9c-0e1f2a3b4c5d"
+	releasedLaterEvent   = "5d0c2b7a9e8f41c3b6a4d2e0f1c3b5a7"
+	releasedStuckScript  = "script queued,init,assistant,result:none:1"
+)
+
+// While a claude-envoy 7.3.0 Send F is undecided, the bridge refuses its own line plainly, keeping
+// its obligation, so 7.3.0's one chain of deliveries moves on: a later Send G reaches the bridge,
+// is reported waiting behind the undecided one, and its line is refused plainly once the journal
+// holds G's exact frame durable, so the Send H behind it reaches the bridge in turn and is held the
+// same way. 7.3.0 accepted G and H at the start of F's 30 s wait for evidence, and each is reported
+// waiting behind within 30 s of that on the clock. Once evidence decides F, F is taken, never
+// written again, and the bridge hands G and then H over from the frames it saved, each once and
+// exactly; neither refusal counts toward a give-up. Left pending, G would hold H back in 7.3.0,
+// which would show H as delivered.
+func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
-	r, chain := undecidedReleasedSend(t, held, clock)
-	chain.writeLine(releasedSendLine(releasedLaterMessage, "say the later Send"))
-	r.logged("Envoy delivery " + releasedLaterMessage + " waits behind an input Claude Code has not decided")
-	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldBehindUndecided})
-	r.reported(held, heldCall{method: "Message", message: releasedLaterMessage, reason: HeldBehindUndecided})
-	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+	r, chain := undecidedReleasedSend(t, held, clock, releasedUndecidedScript)
+	accepted := clock.time() - unreadBound
+	sends := []struct{ message, body string }{{releasedLaterMessage, "say the later Send"}, {releasedThirdMessage, "say the third Send"}}
+	for _, send := range sends {
+		chain.writeLine(releasedSendLine(send.message, send.body))
+		r.logged("Envoy delivery " + send.message + " waits behind an input Claude Code has not decided")
+		r.reported(held, heldCall{method: "Message", message: send.message, reason: HeldBehindUndecided})
+		chain.plainlyRefused(send.message)
+		waited := clock.time() - accepted
+		t.Logf("Send %s reached the bridge and was reported waiting behind %v on the clock after 7.3.0 accepted it at the start of F's wait for evidence", send.message, waited)
+		if waited > unreadBound {
+			t.Fatalf("Send %s was reported waiting behind %v after its wait began, past %v", send.message, waited, unreadBound)
+		}
+		frame, err := userLine(send.body, nil, send.message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record := r.journalHolds(JournalHeld, send.message); record == nil || !bytes.Equal(record.Line, frame) || record.Message != send.message {
+			t.Fatalf("the journal holds %+v of Send %s, want its exact frame saved before its line was refused", record, send.message)
+		}
+	}
+	r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
 	r.release("start")
 	r.release("end")
-	if got := chain.answer(); got != (InboxAnswer{ID: releasedLaterMessage, OK: true}) {
-		t.Fatalf("the later Send got %+v, want taken", got)
-	}
+	// The undecided Send runs in a turn Claude Code starts by itself, and the two behind it in one
+	// turn of the bridge's.
+	r.stepEnds()
+	r.stepEnds()
 	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone})
+	r.reported(held, heldCall{method: "Message", message: releasedThirdMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
-	recorded := r.recorded()
-	if r.writes(releasedCardMessage) != 1 || !strings.Contains(recorded, releasedFrame(t, releasedUndecidedScript, releasedCardMessage)) ||
-		r.writes(releasedLaterMessage) != 1 || !strings.Contains(recorded, releasedFrame(t, "say the later Send", releasedLaterMessage)) {
-		t.Fatalf("want each Send's exact frame once:\n%s", claudeRead(recorded))
+	r.quiet()
+	read := claudeRead(r.recorded())
+	later, third := releasedFrame(t, "say the later Send", releasedLaterMessage), releasedFrame(t, "say the third Send", releasedThirdMessage)
+	if r.writes(releasedCardMessage) != 1 || !strings.Contains(r.recorded(), releasedFrame(t, releasedUndecidedScript, releasedCardMessage)) ||
+		r.writes(releasedLaterMessage) != 1 || r.writes(releasedThirdMessage) != 1 ||
+		!strings.Contains(r.recorded(), later) || !strings.Contains(r.recorded(), third) ||
+		strings.Index(r.recorded(), later) > strings.Index(r.recorded(), third) {
+		t.Fatalf("want each Send's exact frame once, the later Send before the third:\n%s", read)
 	}
-	if refused := r.journalHolds(JournalRefused, releasedCardMessage); refused != nil {
-		t.Fatalf("the refusal of the undecided Send's line counted toward its give-up: %+v", refused)
+	for _, message := range []string{releasedCardMessage, releasedLaterMessage, releasedThirdMessage} {
+		if refused := r.journalHolds(JournalRefused, message); refused != nil {
+			t.Fatalf("a refusal of Send %s's line counted toward its give-up: %+v", message, refused)
+		}
+	}
+}
+
+// A stop while the bridge holds G, a claude-envoy 7.3.0 Send saved behind an undecided one,
+// withdraws G once the journal holds that durable, naming it, and G never reaches Claude Code: not
+// in that process, and not after a restart, where the journal holds G withdrawn and G's card is
+// answered withdrawn.
+func TestAStopWithdrawsAReleasedSendSavedBehindAnUndecidedOne(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r, chain := undecidedReleasedSend(t, held, clock, releasedStuckScript)
+	chain.writeLine(releasedSendLine(releasedLaterMessage, "say must not run"))
+	chain.plainlyRefused(releasedLaterMessage)
+	turn := r.beginStopPrompt(toolStop)
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	stop.stopAnswer("stop", "stopped", releasedLaterMessage)
+	r.endPrompt("prompt", true)
+	if r.journalHolds(JournalWithdrawn, releasedLaterMessage) == nil {
+		t.Fatal("the stop answered with no withdrawn record of the Send it named")
+	}
+	r.quiet()
+	again := r.restarted()
+	cards := again.dialInbox()
+	cards.writeLine(releasedCardLine(releasedLaterEvent, releasedCard(releasedLaterEvent, releasedLaterMessage, "say must not run")))
+	cards.withdrawnAnswer(releasedLaterEvent)
+	again.quiet()
+	if read := claudeRead(r.recorded()) + claudeRead(again.recorded()); strings.Contains(read, "must not run") {
+		t.Fatalf("Claude Code read the withdrawn Send or its card:\n%s", read)
+	}
+}
+
+// A crash once the journal holds G, a claude-envoy 7.3.0 Send saved behind an undecided one: G's
+// line was refused, and so was its card twice, and 7.3.0's relay settled at its notice, so nothing
+// but the bridge's record still holds G. The next bridge hands G over once, its exact frame, with
+// the undecided Send held.
+func TestAReleasedSendSavedBehindAnUndecidedOneIsHandedOverOnceAfterACrash(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r, chain := undecidedReleasedSend(t, held, clock, releasedStuckScript)
+	chain.writeLine(releasedSendLine(releasedLaterMessage, "say the later Send"))
+	reason := chain.plainlyRefused(releasedLaterMessage)
+	card := releasedCardLine(releasedLaterEvent, releasedCard(releasedLaterEvent, releasedLaterMessage, "say the later Send"))
+	for range 2 {
+		chain.writeLine(card)
+		reason = chain.plainlyRefused(releasedLaterEvent)
+	}
+	chain.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedLaterEvent, "say the later Send", "the Legion inbox refused delivery "+releasedLaterEvent+": "+reason)))
+	chain.withdrawnAnswer(releasedNoticeID)
+	again := r.crashed(&journalFiles{}, nil, nil)
+	if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return again.writes(releasedLaterMessage) == 1 }) {
+		t.Fatalf("after the crash Claude Code never read the Send the bridge saved: it is lost:\n%s\nthe bridge logged:\n%s", claudeRead(again.recorded()), again.log)
+	}
+	again.stepEnds()
+	again.quiet()
+	if n := again.writes(releasedLaterMessage); n != 1 || !strings.Contains(again.recorded(), releasedFrame(t, "say the later Send", releasedLaterMessage)) {
+		t.Fatalf("after the crash Claude Code read the saved Send %d times, want its exact frame once:\n%s", n, claudeRead(again.recorded()))
+	}
+	if n := again.writes(releasedCardMessage); n != 0 {
+		t.Fatalf("after the crash Claude Code read the undecided Send %d times", n)
 	}
 }
 
@@ -1238,7 +1341,7 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendBehindItReachesTheBridge(t *te
 // once. The card's refusals count nothing toward the Send's give-up.
 func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
-	r, chain := undecidedReleasedSend(t, held, clock)
+	r, chain := undecidedReleasedSend(t, held, clock, releasedUndecidedScript)
 	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedUndecidedScript))
 	var reason string
 	for range 2 {

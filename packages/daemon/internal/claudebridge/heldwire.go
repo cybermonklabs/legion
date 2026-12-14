@@ -83,13 +83,15 @@ func (b *bridge) retireHeld(d delivery) {
 	b.reportSession()
 }
 
-// holdBehind counts every queued frame, including agents, while Claude Code may still hold one.
+// holdBehind counts every queued frame, including agents, while Claude Code may still hold one,
+// and saves each line whose client waits on it with every later delivery (saveBehind).
 func (b *bridge) holdBehind() {
-	if b.cfg.Held == nil || !b.framesHold() {
+	if !b.framesHold() {
 		return
 	}
-	for _, d := range b.queue {
-		b.hold(d, HeldBehindUndecided)
+	for i := range b.queue {
+		b.saveBehind(&b.queue[i])
+		b.hold(b.queue[i], HeldBehindUndecided)
 	}
 }
 

@@ -13,8 +13,8 @@ import (
 	"testing"
 )
 
-// heldCall is one call a fakeHeld took: Attempt, Message, Session, Withdrawal or Close, with its
-// arguments.
+// heldCall is one call a fakeHeld took: Attempt, Message, Session, Withdrawal, WithdrawalReply or
+// Close, with its arguments.
 type heldCall struct {
 	method   string
 	attempt  HeldAttempt
@@ -22,6 +22,7 @@ type heldCall struct {
 	envelope string
 	count    int
 	reason   HeldReason
+	why      string
 }
 
 // fakeHeld is a HeldReporter that keeps every call, in order. Its Withdrawal answers what
@@ -57,6 +58,12 @@ func (f *fakeHeld) Withdrawal(message, envelope string) <-chan WithdrawalRead {
 	f.add(heldCall{method: "Withdrawal", message: message, envelope: envelope})
 	answer := make(chan WithdrawalRead, 1)
 	answer <- read
+	return answer
+}
+func (f *fakeHeld) WithdrawalReply(message, reason string) <-chan WithdrawalReplied {
+	f.add(heldCall{method: "WithdrawalReply", message: message, why: reason})
+	answer := make(chan WithdrawalReplied, 1)
+	answer <- WithdrawalReplied{}
 	return answer
 }
 func (f *fakeHeld) Close() { f.add(heldCall{method: "Close"}) }
@@ -435,7 +442,8 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	}
 }
 
-// Stop retires local holds without clearing attempts before Dispatch stores the withdrawal.
+// Stop retires local holds without clearing attempts before Dispatch stores the withdrawal. The
+// line carries no take_receipts mark, so its withdrawal waits for its durable record.
 func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -449,6 +457,7 @@ func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			held := &fakeHeld{}
 			b := &bridge{cfg: Config{Held: held}, log: log.New(io.Discard, "", 0)}
+			withTestJournal(t, b)
 			line, attempt := guardedSend(t, "send", "dispatch-send", 6, sendScript)
 			answer := make(chan InboxAnswer, 1)
 			d := delivery{id: "send", uuid: line["uuid"].(string), legacy: line["legacy_uuid"].(string), message: "dispatch-send", answer: answer}
@@ -460,6 +469,9 @@ func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 				p.taking = []delivery{d}
 			}
 			b.settleStop(p)
+			if row.queued {
+				settleJournal(t, b)
+			}
 			if got := <-answer; got != row.want {
 				t.Fatalf("the Send was answered %+v, want %+v", got, row.want)
 			}

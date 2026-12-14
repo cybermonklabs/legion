@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A restarted bridge decides each frame an earlier bridge of the session handed over and left
@@ -38,9 +40,11 @@ import (
 // still lives: a second Claude Code on the same session would be a second actor.
 
 // attemptState is what the durable journal holds of one attempt, and what the restart decided:
-// outcome, and decided once the record of a taken outcome is durable.
+// outcome, and decided once the record of a taken outcome is durable. held is the record of its
+// line saved behind undecided input (JournalHeld).
 type attemptState struct {
 	handover *JournalRecord
+	held     *JournalRecord
 	earlier  bool // its newest handover came before this bridge's start
 	taken    bool
 	refused  int
@@ -77,6 +81,8 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 		case JournalHandover:
 			s := state(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.handover, s.earlier = &r, b.journal == nil || !b.recovered
+		case JournalHeld:
+			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).held = &r
 		case JournalTake:
 			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).taken = true
 		case JournalDecided:
@@ -239,6 +245,7 @@ func (b *bridge) recoverJournal() {
 		return
 	}
 	b.recovered = true
+	b.restoreHeld()
 	if len(open) > 0 {
 		read, err := b.cfg.readForRecovery()
 		for _, a := range open {
@@ -248,6 +255,39 @@ func (b *bridge) recoverJournal() {
 	}
 	b.reportRecovered()
 	b.startQueued()
+}
+
+// restoreHeld queues, at the queue's head in record order, each line an earlier bridge saved
+// behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew. Its
+// line was refused, so its client sends no other line of it, and only the bridge still delivers
+// it. The hold behind that input lasts until the next start, and this Claude Code holds none of
+// it, so each is handed over once, its exact frame, and held until its take is durable (hold).
+func (b *bridge) restoreHeld() {
+	var saved []*JournalRecord
+	for _, s := range b.attempts {
+		if h := s.held; h != nil && s.handover == nil {
+			if _, withdrawn := b.withdrawnSends[h.Message]; !withdrawn {
+				saved = append(saved, h)
+			}
+		}
+	}
+	if len(saved) == 0 {
+		return
+	}
+	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
+	restored := make([]delivery, 0, len(saved))
+	for _, h := range saved {
+		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: true, message: h.Message, line: h.Line, owned: true}
+		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
+		b.hold(d, HeldBehindUndecided)
+		restored = append(restored, d)
+	}
+	b.queue = slices.Insert(b.queue, 0, restored...)
+	// No inbox line starts the read of the transcript that a frame with a native UUID waits for
+	// (sendable), as one does for a delivery (deliver), so the restored frames start it.
+	if b.native == nil && b.reading == nil {
+		b.readNative()
+	}
 }
 
 // recoverAttempt decides one attempt (C1 to C4).
@@ -377,7 +417,9 @@ func (b *bridge) answeredReplayed(d *delivery) bool {
 
 // cardHold is what an attempt of a person's Send holds of a card of its message (answeredAsCard).
 // A card is answered from the attempt of its message that holds the most: one taken, since the
-// message reached Claude Code, before one still held, before one refused or given up.
+// message reached Claude Code, before one still held, before one refused or given up. A line the
+// bridge saved behind undecided input and still holds queued (cardBehind) holds more than the same
+// line merely queued (cardHeld).
 type cardHold int
 
 const (
@@ -387,6 +429,7 @@ const (
 	cardOwed
 	cardReplayed
 	cardHeld
+	cardBehind
 	cardUndecided
 	cardWritten
 	cardDeciding
@@ -547,13 +590,13 @@ func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 // second time. Where the bridge holds an attempt of the Send (heldAttempt) the card is answered as
 // a line of that attempt is instead, by its own id (serveInbox): taken once the attempt's take is
 // durable; refused as that attempt's line is where no read decided it (unread) or its client gave
-// it up; refused plainly where the attempt is undecided, owed or handed over once more, which
-// leaves the attempt as it is (refuseHeld), since an unanswered card would hold back every later
-// delivery of that client; and otherwise no answer until the attempt is decided, at most its
-// bound, which answers the card with it (settleWaiting). A card of a Send a stop withdrew is
-// answered withdrawn again. Any other card is answered from Dispatch's record of its Send's
-// withdrawal (readCardWithdrawal), where the pane names a Dispatch, and handed over as any card
-// is where nothing withdrew it.
+// it up; refused plainly where the attempt is undecided, owed, handed over once more or saved
+// behind undecided input, which leaves the attempt as it is (refuseHeld), since an unanswered card
+// would hold back every later delivery of that client; and otherwise no answer until the attempt
+// is decided, at most its bound, which answers the card with it (settleWaiting). A card of a Send a
+// stop withdrew is answered withdrawn again. Any other card is answered from Dispatch's record of
+// its Send's withdrawal (readCardWithdrawal), where the pane names a Dispatch, and handed over as
+// any card is where nothing withdrew it.
 func (b *bridge) answeredAsCard(d delivery) bool {
 	if !d.derived || d.message != "" {
 		return false
@@ -589,7 +632,7 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 		line.respond(errGivenUp)
 	case cardUnread:
 		b.refuseUnread(line)
-	case cardOwed, cardReplayed, cardUndecided:
+	case cardOwed, cardReplayed, cardBehind, cardUndecided:
 		b.refuseHeld(line)
 	case cardHeld, cardDeciding:
 		b.pending = append(b.pending, line)
@@ -624,12 +667,14 @@ func (b *bridge) cardHoldOf(uuid string, s *attemptState) cardHold {
 		return cardWritten
 	case s != nil && s.outcome == recoveredReplayed:
 		return cardReplayed
+	case s != nil && s.held != nil && slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == uuid && q.owned }):
+		return cardBehind
 	case slices.ContainsFunc(b.pending, same):
 		return cardHeld
 	case unread:
 		return cardUnread
 	case handed != nil, b.recordingUUID == uuid, slices.ContainsFunc(b.queue, same), slices.ContainsFunc(b.taking, same),
-		slices.ContainsFunc(b.unechoed, same),
+		slices.ContainsFunc(b.unechoed, same), b.withholds(uuid),
 		slices.ContainsFunc(b.settling, func(p *turnStop) bool { return slices.ContainsFunc(p.taking, same) }):
 		return cardHeld
 	}
@@ -708,20 +753,9 @@ func (b *bridge) cardReadEnded(end cardReadEnd) {
 		b.startCardRead(end.id, c.message)
 	case end.read.Err != nil:
 		c.failed++
-		wait := min(rereadDelay<<min(c.failed-1, 5), unreadBound)
+		wait := readBackoff(c.failed)
 		b.log.Printf("Envoy delivery %s is held: Dispatch's record of Dispatch message %s cannot be read, so whether a stop withdrew it is unknown: %v; it is read again in %v", end.id, c.message, end.read.Err, wait)
-		after, ends, stop := b.cfg.clock().After(wait), b.withdrawals, b.stop
-		go func() {
-			select {
-			case <-after:
-			case <-stop:
-				return
-			}
-			select {
-			case ends <- cardReadEnd{id: end.id, retry: true}:
-			case <-stop:
-			}
-		}()
+		sendAfter(b.cfg.clock(), b.stop, wait, b.withdrawals, cardReadEnd{id: end.id, retry: true})
 	case end.read.Withdrawn:
 		delete(b.cardReads, end.id)
 		reason := "Dispatch records that a stop withdrew Dispatch message " + c.message
@@ -738,6 +772,89 @@ func (b *bridge) cardReadEnded(end cardReadEnd) {
 			card.dispatchRead = true
 			b.deliver(card)
 		}
+	}
+}
+
+// readBackoff is how long after its failed-th failure in a row a read or post of Dispatch's is
+// made again: rereadDelay, doubling to unreadBound.
+func readBackoff(failed int) time.Duration {
+	return min(rereadDelay<<min(failed-1, 5), unreadBound)
+}
+
+// sendAfter hands v to the loop on ch once wait has passed on clock, unless stop closes first.
+func sendAfter[T any](clock Clock, stop <-chan struct{}, wait time.Duration, ch chan<- T, v T) {
+	after := clock.After(wait)
+	go func() {
+		select {
+		case <-after:
+			send(ch, stop, v)
+		case <-stop:
+		}
+	}()
+}
+
+// replyEnd is the end of a reply to Dispatch of the withdrawal of message, or, with retry, of the
+// wait before it is made again.
+type replyEnd struct {
+	message string
+	replied WithdrawalReplied
+	retry   bool
+}
+
+// replyWithdrawals has Dispatch, for each Send that records, the opened journal, hold withdrawn,
+// hear of the withdrawal where it has not (HeldReporter.WithdrawalReply). A bridge that died once
+// the withdrawal was durable, before the stop's answer or claude-envoy 7.3.0's reply reached
+// Dispatch, left the Send there accepted with no word, though no line or card of it is handed over
+// again (answeredWithdrawn). A read or post that fails is made again on the clock (readBackoff);
+// nothing waits for it.
+func (b *bridge) replyWithdrawals(records []JournalRecord) {
+	if b.cfg.Held == nil {
+		return
+	}
+	for _, r := range records {
+		if _, replying := b.replies[r.Message]; r.Kind != JournalWithdrawn || replying {
+			continue
+		}
+		if b.replies == nil {
+			b.replies = make(map[string]int)
+		}
+		b.replies[r.Message] = 0
+		b.startReply(r.Message)
+	}
+}
+
+// startReply makes the reply of message's withdrawal apart from the loop, which takes its end from
+// replied.
+func (b *bridge) startReply(message string) {
+	replying, ends, stop := b.cfg.Held.WithdrawalReply(message, b.withdrawnSends[message]), b.replied, b.stop
+	go func() {
+		select {
+		case replied := <-replying:
+			send(ends, stop, replyEnd{message: message, replied: replied})
+		case <-stop:
+		}
+	}()
+}
+
+// replyEnded takes the end of a reply of a withdrawal, or of the wait before it is made again.
+func (b *bridge) replyEnded(end replyEnd) {
+	failed, replying := b.replies[end.message]
+	switch {
+	case !replying:
+	case end.retry:
+		b.startReply(end.message)
+	case end.replied.Err != nil:
+		failed++
+		b.replies[end.message] = failed
+		wait := readBackoff(failed)
+		b.log.Printf("could not post the withdrawal of Dispatch message %s to Dispatch: %v; it is tried again in %v", end.message, end.replied.Err, wait)
+		sendAfter(b.cfg.clock(), b.stop, wait, b.replied, replyEnd{message: end.message, retry: true})
+	case end.replied.Attempt > 0:
+		delete(b.replies, end.message)
+		b.log.Printf("posted to Dispatch that the bridge withdrew attempt %d of Dispatch message %s", end.replied.Attempt, end.message)
+	default:
+		delete(b.replies, end.message)
+		b.log.Printf("Dispatch's record of Dispatch message %s shows its withdrawal, or no one attempt of this session to post it to: nothing is posted", end.message)
 	}
 }
 

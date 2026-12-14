@@ -675,3 +675,79 @@ func TestHeldWithdrawalIsDispatchsRecordOfTheCardsAttempt(t *testing.T) {
 		}
 	})
 }
+
+// WithdrawalReply reads Dispatch's record of a message the bridge withdrew, as the bridge's session,
+// and, where it shows no attempt of this session withdrawn or refused, posts claude-envoy 7.3.0's
+// reply for a Send the bridge withdrew to the reply route, as the session, naming the one attempt
+// this session accepted that nothing settled. It posts nothing where the record shows the
+// withdrawal already, or names no such attempt or several; a read or a post Dispatch refuses is an
+// error, which the bridge tries again.
+func TestHeldWithdrawalReplyPostsToTheOneOpenAttempt(t *testing.T) {
+	t.Parallel()
+	const (
+		refusal = `"error":"Claude Code did not run this message: the Legion bridge withdrew it (withdrawn by a stop of turn t). Send it again to run it."`
+		reply   = `{"actor":{"id":"bridge-session","kind":"session"},"attempt":2,"error":"Claude Code did not run this message: the Legion bridge withdrew it (withdrawn by a stop of turn t). Send it again to run it."}`
+	)
+	attempt := func(n int, session, fields string) string {
+		return fmt.Sprintf(`{"attempt":%d,"session_id":%q,"envelope_id":"card","accepted_at":"2026-12-14T00:00:00Z","accepted_as":"user_turn",%s}`, n, session, fields)
+	}
+	open := attempt(2, "bridge-session", `"state":"sent"`)
+	for _, row := range []struct {
+		name       string
+		deliveries string
+		read, post int
+		posted     bool
+		failed     bool
+	}{
+		{name: "accepted and unsettled", deliveries: open, posted: true},
+		{name: "beside a settled earlier attempt", deliveries: attempt(1, "bridge-session", `"state":"failed","error":"the session closed"`) + "," + open, posted: true},
+		{name: "a stop's answer named it", deliveries: attempt(2, "bridge-session", `"state":"sent","withdrawn_at":"2026-12-14T00:00:01Z"`)},
+		{name: "7.3.0 posted the bridge's withdrawal", deliveries: attempt(2, "bridge-session", `"state":"failed",`+refusal)},
+		{name: "an earlier attempt withdrawn", deliveries: attempt(1, "bridge-session", `"state":"sent","withdrawn_at":"2026-12-14T00:00:01Z"`) + "," + open},
+		{name: "answered", deliveries: attempt(2, "bridge-session", `"state":"sent","reply_id":"reply"`)},
+		{name: "two open attempts", deliveries: attempt(1, "bridge-session", `"state":"sent"`) + "," + open},
+		{name: "another session's attempt", deliveries: attempt(2, "other-session", `"state":"sent"`)},
+		{name: "Dispatch refuses the read", read: http.StatusServiceUnavailable, failed: true},
+		{name: "Dispatch refuses the post", deliveries: open, post: http.StatusServiceUnavailable, posted: true, failed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+				switch status := map[string]int{http.MethodGet: row.read, http.MethodPost: row.post}[r.Method]; {
+				case status != 0:
+					http.Error(w, `{"code":"UNAVAILABLE"}`, status)
+				case r.Method == http.MethodGet:
+					_, _ = fmt.Fprintf(w, `{"id":"message","deliveries":[%s],"replies":[]}`, row.deliveries)
+				default:
+					_, _ = io.WriteString(w, `{"attempt":2,"state":"failed"}`)
+				}
+			})
+			r := newTestHeldReporter(t, server, io.Discard, nil)
+			got := testwait.Receive(t, "the reply's end", r.WithdrawalReply("message", "withdrawn by a stop of turn t"))
+			if (got.Err != nil) != row.failed || got.Attempt != map[bool]int{true: 2}[row.posted && !row.failed] {
+				t.Fatalf("WithdrawalReply = %+v, want failed %v and attempt 2 named only where posted", got, row.failed)
+			}
+			read := testwait.Receive(t, "the read", requests)
+			if read.method != http.MethodGet || read.path != "/api/v2/messages/message" || read.query != "session=bridge-session" {
+				t.Fatalf("the read was %s %s?%s, want GET /api/v2/messages/message?session=bridge-session", read.method, read.path, read.query)
+			}
+			untilHeldIdle(t, r)
+			if !row.posted {
+				requireNoRequest(t, requests, "nothing is to post")
+				return
+			}
+			post := testwait.Receive(t, "the reply", requests)
+			if post.path != "/api/v1/messages/message/reply" || post.query != "" {
+				t.Fatalf("the reply went to %s?%s, want /api/v1/messages/message/reply", post.path, post.query)
+			}
+			requireHeldBody(t, post, reply)
+			requireNoRequest(t, requests, "the reply is posted once")
+		})
+	}
+	t.Run("a pane that names no Dispatch", func(t *testing.T) {
+		t.Parallel()
+		if got := testwait.Receive(t, "the reply's end", NewHeldReporter(HeldReporterConfig{}).WithdrawalReply("message", "withdrawn")); got.Err == nil || got.Attempt != 0 {
+			t.Fatal("WithdrawalReply with no Dispatch answered nil, want why nothing was posted")
+		}
+	})
+}

@@ -159,6 +159,38 @@ func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
 	}
 }
 
+// A held record of a line saved behind undecided input stays while its attempt is unsettled and
+// its message withdrawn by no record, and a rewrite drops it once a withdrawn record names its
+// message, keeping the withdrawn record, or once its attempt is settled. A held record without its
+// exact frame or its message is refused.
+func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
+	t.Parallel()
+	held := func(id string) JournalRecord {
+		return JournalRecord{Kind: JournalHeld, ID: id, UUID: "attempt-" + id, Message: "message-" + id, Line: []byte("stdin " + id + "\n")}
+	}
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"),
+		JournalRecord{Kind: JournalWithdrawn, ID: "withdrawn", UUID: "attempt-withdrawn", Message: "message-withdrawn", Reason: "withdrawn by a stop of turn t"})
+	for _, bad := range []JournalRecord{{Kind: JournalHeld, ID: "x", UUID: "attempt-x", Message: "message-x"}, {Kind: JournalHeld, ID: "x", UUID: "attempt-x", Line: []byte("stdin x\n")}} {
+		if err := j.Append(bad); err == nil {
+			t.Fatalf("a held record was taken without its frame or message: %+v", bad)
+		}
+	}
+	if err := j.Rewrite(opts.Holds); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, r := range journalRead(t, opts.Path) {
+		if r.Kind != JournalCheckpoint {
+			kept = append(kept, string(r.Kind)+" "+r.ID)
+		}
+	}
+	if want := []string{"held waiting", "withdrawn withdrawn"}; !slices.Equal(kept, want) {
+		t.Fatalf("the rewrite kept %q, want %q", kept, want)
+	}
+}
+
 func TestJournalFailingPredicateDropsNothing(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
