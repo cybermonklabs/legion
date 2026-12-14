@@ -332,17 +332,25 @@ describe("label-tree", () => {
       `${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}\nroot=$1 here=$2 rig_files=$3 work=$4 maps=$4/maps\nshift 4\ncmd_label_tree "$@"`,
       [repo, scenarios, rigFiles, work, ...args]
     );
+  /** A label checkout's skill-scenarios directory, holding the text controls/drops/drop.txt
+   * ("drop me\n") and the manifest controls/NAME of the one line LINE; it and the manifest's path. */
+  function labelFiles(name: string, line: string): { files: string; manifest: string } {
+    const files = fresh("label-files");
+    mkdirSync(path.join(files, "controls/drops"), { recursive: true });
+    writeFileSync(path.join(files, "controls/drops/drop.txt"), "drop me\n");
+    const manifest = path.join(files, `controls/${name}`);
+    writeFileSync(manifest, line);
+    return { files, manifest };
+  }
 
   // Catches: an arm's manifest whose drop texts are read from the rig's own directory, where the
   // label checkout's texts are not, and a head label that needs a manifest of its own.
   test("label-tree takes its manifest's files from the directory it is given, and `-` makes the commit's tree as it is", () => {
     const repo = repository({ "b.md": "keep\ndrop me\nkeep too\n", "a.txt": "a\n" });
-    // The label checkout's skill-scenarios directory: the manifest and the text it drops.
-    const files = fresh("label-files");
-    mkdirSync(path.join(files, "controls/drops"), { recursive: true });
-    writeFileSync(path.join(files, "controls/drops/drop.txt"), "drop me\n");
-    const manifest = path.join(files, "controls/owner-cases-E.txt");
-    writeFileSync(manifest, "drop b.md controls/drops/drop.txt\n");
+    const { files, manifest } = labelFiles(
+      "owner-cases-E.txt",
+      "drop b.md controls/drops/drop.txt\n"
+    );
     const rigFiles = fresh("rig-files");
 
     const work = fresh("work");
@@ -379,15 +387,13 @@ describe("label-tree", () => {
 
   // Catches: a drop or replace whose target file the commit does not hold, refused with the last
   // line of the reader's stack trace (`Bun v1.4.4 (Linux x64)`) as its reason, so the refusal
-  // never names the file that is missing. The role rebuild of #7574 deleted the targets of two
-  // forward controls, and their Job refusals named nothing more.
+  // never names the file that is missing.
   test("a manifest line whose target file the commit does not hold refuses the tree, naming that file", () => {
     const repo = repository({ "b.md": "keep\ndrop me\n" });
-    const files = fresh("label-files");
-    mkdirSync(path.join(files, "controls/drops"), { recursive: true });
-    writeFileSync(path.join(files, "controls/drops/drop.txt"), "drop me\n");
-    const manifest = path.join(files, "controls/forward-gone.txt");
-    writeFileSync(manifest, "drop gone/b.md controls/drops/drop.txt\n");
+    const { files, manifest } = labelFiles(
+      "forward-gone.txt",
+      "drop gone/b.md controls/drops/drop.txt\n"
+    );
 
     const work = fresh("work");
     const refused = labelTree(repo.dir, files, work, ["ctl-gone", repo.commit, manifest, files]);
@@ -396,6 +402,17 @@ describe("label-tree", () => {
       `line 1 of ${manifest} (drop gone/b.md controls/drops/drop.txt) does not apply: the label tree holds no file gone/b.md`
     );
     expect(existsSync(path.join(work, "label-trees/ctl-gone"))).toBe(false);
+
+    // A replace line meets the same refusal.
+    writeFileSync(manifest, "replace gone/b.md controls/drops/drop.txt controls/drops/drop.txt\n");
+    const replaced = labelTree(repo.dir, files, fresh("work"), [
+      "ctl-gone",
+      repo.commit,
+      manifest,
+      files,
+    ]);
+    expect(replaced.code).toBe(1);
+    expect(replaced.stderr).toContain("does not apply: the label tree holds no file gone/b.md");
 
     // The control: the same manifest line on the file the commit holds builds the tree.
     writeFileSync(manifest, "drop b.md controls/drops/drop.txt\n");
