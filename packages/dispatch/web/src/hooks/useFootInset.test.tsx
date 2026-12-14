@@ -6,7 +6,6 @@ import { nextFrame } from "../__tests__/frames";
 import {
   CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
-  FOOT_SCROLL_PADDING_PROPERTY,
   footPassNow,
   MARK_ATTRIBUTE,
   useFootInset,
@@ -483,11 +482,6 @@ test("the frame's pass gives a float whose box stands as it was the same end roo
 // scrollport to 1rem above the floats found over it. The float's band reaches 64px up from the
 // screen's bottom edge, so a scroller whose lower edge is that edge takes 80px.
 
-/** The scroll padding the document element holds for the document's scroller. */
-function documentScrollPadding(): string {
-  return document.documentElement.style.getPropertyValue(FOOT_SCROLL_PADDING_PROPERTY);
-}
-
 test("a float over a column stuck at the height of the screen gives the column a bottom scroll padding to 1rem above the float, which goes with its mark", async () => {
   const height = window.innerHeight;
   boxes = { cards: { bottom: 300, top: 0 }, margin: { bottom: height, top: 0 } };
@@ -510,7 +504,6 @@ test("a float over a column stuck at the height of the screen gives the column a
     const margin = screen.getByTestId("margin");
     expect(margin).toHaveAttribute(MARK_ATTRIBUTE);
     expect(margin.style.getPropertyValue("scroll-padding-bottom")).toBe("80px");
-    expect(documentScrollPadding()).toBe("");
     view.rerender(page(false));
     expect(margin).not.toHaveAttribute(MARK_ATTRIBUTE);
     expect(margin.style.getPropertyValue("scroll-padding-bottom")).toBe("");
@@ -532,65 +525,6 @@ test("a scroller whose lower edge lies below the screen takes a scroll padding o
       room: style.getPropertyValue(CLEARANCE_PROPERTY) || style.paddingBottom,
       scroll: style.getPropertyValue("scroll-padding-bottom"),
     }).toEqual({ room: "80px", scroll: "280px" });
-  });
-});
-
-// The document element scrolls the content of the element that states the document scrolls it,
-// so a scroll padding on `main` would hold nothing back: the document's scroller's goes on the
-// document element, which the root's `scroll-padding-bottom` rules read (`styles.css`).
-test("a float over a line of main gives the document element the scroll padding, and main none, and takes it away with main's mark", async () => {
-  boxes = { line: { bottom: window.innerHeight, top: window.innerHeight - 20 } };
-  under = "line";
-  const view = render(<PageGivingWay float />);
-  const main = screen.getByTestId("main");
-  try {
-    await nextFrame();
-    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
-    expect(documentScrollPadding()).toBe("80px");
-    expect(main.style.getPropertyValue("scroll-padding-bottom")).toBe("");
-    view.rerender(<PageGivingWay float={false} />);
-    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
-    expect(documentScrollPadding()).toBe("");
-  } finally {
-    view.unmount();
-  }
-});
-
-/** The new issue page's frame column, a column flexbox the document scrolls, ending with the box
- *  to write in, sticky to its foot at `order: 1` (`slots/foot.tsx`), an element of the foot's
- *  page layer. */
-function FrameColumnWithBox() {
-  const box = useRef<HTMLElement>(null);
-  useFootInset(box, true, "page");
-  return (
-    <div
-      data-testid="column"
-      style={{ display: "flex", flexDirection: "column" }}
-      {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-    >
-      <p data-testid="row">The outline's last row.</p>
-      <section
-        data-testid="foot-box"
-        ref={box}
-        style={{ bottom: 0, order: 1, position: "sticky", top: "auto" }}
-      />
-    </div>
-  );
-}
-
-// The box stands 0-56px up from the screen's bottom edge and the float rides 1rem above it, at
-// 72-120px. The column's room goes above the box, 1rem above the float less the box's top, 80px;
-// the scroll padding reaches from the screen's bottom edge, past the box, to 1rem above the
-// float: 136px.
-test("a float over the frame's column above its box sticky to the foot gives the document element a scroll padding past the box to 1rem above the float", async () => {
-  boxes = { "foot-box": { bottom: window.innerHeight, top: window.innerHeight - 56 } };
-  under = "row";
-  await afterAPass(<FrameColumnWithBox />, () => {
-    const column = screen.getByTestId("column");
-    expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
-    expect(column.style.getPropertyValue(CLEARANCE_PROPERTY)).toBe("80px");
-    expect(column.style.getPropertyValue("scroll-padding-bottom")).toBe("");
-    expect(documentScrollPadding()).toBe("136px");
   });
 });
 
