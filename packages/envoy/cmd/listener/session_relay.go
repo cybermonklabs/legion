@@ -1363,26 +1363,29 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 	}
 	// A pull of the run that itself ended and that the run keeps (relayRun.lost) is detached
-	// here, on its connection when that is connected, before the restart reads the consumer. The
+	// here, on its connection once that is connected, before the restart reads the consumer. The
 	// relay's loop waited for that connection to come back, holding nothing, before it called this
-	// restart (relayReconnected), so the detach makes no wait for it, and its wait for its drain,
-	// bounded as a restart's calls are (relayRestartCallBudget), holds neither the session's lock
-	// nor the restart's turn. A reconnect subscribes the kept pull's inbox again on the new
-	// connection, so a pull request of it the server still holds can take a message again, into
-	// that subscription. Detached before the read, a message it took there is queued in the pull and
-	// awaits an ack at the server when the restart reads the consumer, so the restart sees it in
-	// NumAckPending and creates the consumer again at its floor, which delivers it again at once;
-	// and at the read this connection's subscription reaches no request of the pull. The detach
-	// takes away only that subscription, not the old connection's, so the restart below is
+	// restart (relayReconnected), but the connection can drop and come back again before this
+	// point, so the detach waits for it again (SessionPull.WaitConnected); that wait and the wait
+	// for its drain, bounded as a restart's calls are (relayRestartCallBudget), hold neither the
+	// session's lock nor the restart's turn. A reconnect subscribes the kept pull's inbox again on
+	// the new connection, so a pull request of it the server still holds can take a message again,
+	// into that subscription. Detached before the read, a message it took there is queued in the
+	// pull and awaits an ack at the server when the restart reads the consumer, so the restart sees
+	// it in NumAckPending and creates the consumer again at its floor, which delivers it again at
+	// once; and at the read this connection's subscription reaches no request of the pull. The
+	// detach takes away only that subscription, not the old connection's, so the restart below is
 	// bus.SessionConsumers.RestartAtFloorDroppingRequests, as restart's doc says. A pull whose
-	// connection is not connected, down again or closed, is not detached: a restart whose read
-	// answers the loss then returns relayReconnected, and the next one detaches it once the relay's
-	// wait has found the connection back; no reconnect subscribes a closed connection's inbox again.
-	// The detach's error is not read here: a hand-over's Release answers it. The keep of a listed
-	// consumer above needs none of this: it is the run's first restart, before any pull of it ended.
-	if run.lost != nil && run.lost.Connected() {
+	// connection does not come back within the budget, or was closed, is not detached: a restart
+	// whose read answers the loss then returns relayReconnected, and the next one detaches it; no
+	// reconnect subscribes a closed connection's inbox again. The detach's error is not read here: a
+	// hand-over's Release answers it. The keep of a listed consumer above needs none of this: it is
+	// the run's first restart, before any pull of it ended.
+	if run.lost != nil {
 		detachCtx, cancelDetach := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-		_ = run.lost.Detach(detachCtx)
+		if run.lost.WaitConnected(detachCtx) {
+			_ = run.lost.Detach(detachCtx)
+		}
 		cancelDetach()
 	}
 	// The restart takes a turn (relayRestartLimit) first and its session's lock second, and only
