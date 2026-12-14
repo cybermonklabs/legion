@@ -20,14 +20,13 @@ import (
 // of a paced wake true and that failed (writeAgainUntilMade): long enough that a database which
 // stopped answering is not asked every second, and short beside the hour Envoy keeps a role's
 // message. It is the wait of every such write the daemon makes; a test of the retry sets one of
-// milliseconds in its place (catchUpPacing.retry, projectPause.retry).
+// milliseconds in its place (catchUpPacing.retry).
 const wakeWriteRetry = 15 * time.Second
 
 // writeAgainUntilMade makes again a write that has just failed, every wait until it succeeds or ctx
 // ends, telling failed each further failure. It is for the writes that follow a change in the wake
 // pacing's queues and that nothing else makes before the next boot: the join and the let-out that
-// give a held catch-up its due moment (catchUpPacing), and the stop and the start of a resume's
-// stuck clock (projectPause.writeResumeClock). wait is wakeWriteRetry in the daemon. write bounds
+// give a held catch-up its due moment (catchUpPacing). wait is wakeWriteRetry in the daemon. write bounds
 // its own try. It blocks, so a caller inside a machine's decision, a commit's hook or the pacer's
 // turn runs it on a goroutine of its own.
 func writeAgainUntilMade(ctx context.Context, wait time.Duration, write func(context.Context) error, failed func(error)) {

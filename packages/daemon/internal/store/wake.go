@@ -239,6 +239,39 @@ func (s *Store) ClaimStatesIn(ctx context.Context, project, issue string) (Claim
 	return states, nil
 }
 
+// IssuesReleasedForWait is the set of those of keys whose issue the daemon records as waiting on
+// another issue: the mark admission writes when it takes a started issue's admission slot back
+// for that wait, and clears when it gives the issue a slot again (issues.released_for_wait_at,
+// record.Store.ReleaseSlotForWait and ClearReleasedForWait). keys are Dispatch issue keys, the
+// issues table's primary key, which is unique across projects: so the read names no project, and
+// the primary key's index serves it however many issues the table holds. No keys make no query.
+//
+// The silence sweep reads it once a pass, for the issues of its silent claims (internal/daemon's
+// tellSilentPhaseWorkers), and passes over a quiet worker of such an issue inside
+// workflow.WaitSilenceBound, so a worker that waits costs the pass no fact transaction a minute.
+// The handler stays the rule: it reads the mark again inside its fact's own transaction, through
+// workflow.SilenceBound.
+func (s *Store) IssuesReleasedForWait(ctx context.Context, keys []string) (map[string]bool, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	return ReadOnly(ctx, s.pool, fmt.Sprintf("read which of %d issues wait on another issue", len(keys)), func(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
+		rows, err := tx.Query(ctx, `select key from issues where key = any($1) and released_for_wait_at is not null`, keys)
+		if err != nil {
+			return nil, fmt.Errorf("read which of %d issues wait on another issue: %w", len(keys), err)
+		}
+		keyed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("read which of %d issues wait on another issue: %w", len(keys), err)
+		}
+		waiting := make(map[string]bool, len(keyed))
+		for _, key := range keyed {
+			waiting[key] = true
+		}
+		return waiting, nil
+	})
+}
+
 // PodRecords is the pod tables of one project as a caller outside the store reads and writes
 // them: the claims a listener's report names and their message marks. It derives the project
 // token the claim-keyed tables hold (claim.ProjectToken) once, from the project key its caller

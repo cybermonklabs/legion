@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -376,9 +375,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	deployment := daemon.Deployment(cfg)
 	for _, gap := range deployment.OpenFromConfiguration() {
 		fmt.Fprintln(stdout, gap.OpenLine())
-	}
-	if setting, unavailable := pause.Unavailable(cfg); unavailable {
-		fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
 	}
 	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
 		fmt.Fprintln(stdout, line)
@@ -1519,7 +1515,6 @@ func branchRefusedLines(issues map[string]api.Issue) []string {
 var strandedPhrases = map[api.StrandedMove]string{
 	api.StrandedResume:           "resume",
 	api.StrandedSuspendedWorkers: "suspended workers, each brought back as its suspendedBy calls for (legion claims list --json)",
-	api.StrandedReleasedNoResume: "released, woken over ten minutes ago and the pod never came back",
 	api.StrandedRetry:            "failed, retry",
 	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission",
 }
@@ -1527,9 +1522,7 @@ var strandedPhrases = map[api.StrandedMove]string{
 // strandedSummary is the one line an operator reads for the claims nothing will wake: how many,
 // and each by issue and role under the move that brings it back (api.StrandedClaim.Move, which the
 // boot's log line groups by too). A suspended phase worker's move is the troubleshooting page's "A
-// tree does not move after a restart" for its suspendedBy, which `legion claims list --json` shows;
-// a released one is a pod whose wake was taken and whose replacement never took a turn, which is
-// the daemon's own log of that wake to read, not a suspension to lift.
+// tree does not move after a restart" for its suspendedBy, which `legion claims list --json` shows.
 func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {
 	if len(stranded) == 0 {
 		return "claims nothing will wake: none"

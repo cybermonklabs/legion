@@ -859,11 +859,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		// The project's pause runs its stops on this runtime's outbox, so
-		// it is built with the workflow, before supervision: the machines are handed its flag, its
-		// stop transaction and its let-out stamp (openSupervision), and the boot loads its flag
-		// before any claim is restored (supervision.start).
-		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log)
+		// The project's pause runs its stops on this runtime's outbox, so it is built with the
+		// workflow, before supervision: the machines are handed its flag and its stop transaction
+		// (openSupervision), and the boot loads its flag before any claim is restored
+		// (supervision.start).
+		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log)
 		if err != nil {
 			workflow.stop()
 			st.Close()
@@ -1018,20 +1018,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
 		plan.nats.log(log)
-		// The open of the uncounted runs, the repair of the open production checks, the three
-		// probes and the cutover repair after them run one after another on this goroutine, so they
-		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
-		// ctx.
+		// The open of the pause `start_paused` asks for, the open of the uncounted runs, the repair
+		// of the open production checks and the three probes after them run one after another on
+		// this goroutine, so they share one hold mark (a sequential flow); whether the daemon is
+		// stopping is still read from ctx.
 		probing := store.WithTransactionTracking(ctx)
+		var err error
+		if cfg.StartPaused {
+			err = workflow.pauses.openStartPause(probing)
+		}
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
 		// admission pass, and before any fact, so the settle of each fact ends such a run as an
 		// open run, and a fact its agent's request applies waits for that agent's stream. It is
 		// one Postgres transaction with a bound of its own, and a failure of it stops the boot as
 		// the reconcile's own transaction's does.
-		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
-		err := workflow.openUncountedRuns(opening)
-		cancelOpening()
+		if err == nil {
+			opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			err = workflow.openUncountedRuns(opening)
+			cancelOpening()
+		}
 		// The repair of the open production checks (repairOpenChecks, which runs
 		// workflow.Engine.RepairOpenChecks) runs beside the open of the uncounted runs and for the
 		// same reason: before the listing's reconcile, whose leaves read a check's generation, and
@@ -1070,18 +1076,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
-		}
-		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
-		// own (repairCutoverMergers): after the listing's reconcile,
-		// which is the boot's first admission pass, and after the roots' catch-up, and before attach
-		// and the consumers, so no consumer's fact and no wake of this boot comes before it. It is
-		// one Postgres transaction, and a failure of it stops the boot as the reconcile's own
-		// transaction's does; its bound is its own, so a database that stops answering cannot hang
-		// the boot.
-		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, programbound.Of(&bootTimeout))
-			err = workflow.repairCutoverMergers(repair)
-			cancelRepair()
 		}
 		if err != nil {
 			s.stop()
@@ -3338,8 +3332,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PaneDataDirs: paneDataDirs(rt, cfg),
 	}
 	if pauses != nil {
-		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
-			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
+		sup.deps.Paused, sup.deps.PauseStopped = pauses.service.Paused, pauses.stopped
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
@@ -3664,7 +3657,7 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // this boot makes meets the gate. While the project is paused, the boot then asks the stop of each
 // live claim but the controller's that the pause has not stopped (projectPause.askBootStops), and
 // the relaunches and the stale-plugin pass below meet the gate, so the boot launches nothing but
-// the controller (R5). A boot that cannot read the pause, or cannot ask those stops, does not
+// the controller. A boot that cannot read the pause, or cannot ask those stops, does not
 // start: it would launch roles a pause holds.
 func (s *supervision) start(boot context.Context, settle func() error) error {
 	var open store.Pause
@@ -3673,11 +3666,6 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		var err error
 		if open, paused, err = s.pauses.service.Load(boot); err != nil {
 			return fmt.Errorf("read whether the project is paused: %w", err)
-		}
-		// Before any claim is restored, so the machines that park a launch again stop its
-		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
-		if err := s.pauses.startStoppedResumeClocks(boot); err != nil {
-			return err
 		}
 	}
 	if err := s.holdRecordedSessions(boot); err != nil {
@@ -4471,7 +4459,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PromptAgents:       promptAgents(p.roleReferences),
 		CapabilityReported: s.capabilityReported,
 		RoleHoldersChanged: roleHoldersChanged,
-		ReleaseRecords:     st,
 		ClaimActivity:      st,
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
@@ -4526,7 +4513,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		// transaction refuses nothing but itself a second connection.
 		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
 		defer cancel()
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
+		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), s.log)
 		if p.strandedReported != nil {
 			p.strandedReported()
 		}
@@ -5200,23 +5187,18 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against;
-	// a source a test builds by hand reads the wall clock.
+	// The state's now is the daemon's one clock; a source a test builds by hand reads the wall
+	// clock.
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
 	}
 	// What nothing will wake, judged before the projection and handed to it: an issue whose
 	// claim is stranded carries that answer on its own view (api.WhyView), and the judgement is
-	// the daemon's own over the store, the gated steps and the released wakes, which
-	// internal/projection may not read. It is read through tx like every other durable fact
-	// here, so the body is still one snapshot, and it is what the state serves as
-	// `strandedClaims` below.
-	resumes, err := strandedReleaseWakes(ctx, s.store, tx, s.projectToken, claims, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, claims, resumes, now)
+	// the daemon's own over the store and the gated steps, which internal/projection may not
+	// read. It is read through tx like every other durable fact here, so the body is still one
+	// snapshot, and it is what the state serves as `strandedClaims` below.
+	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, claims)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -5240,8 +5222,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// The slots reading names the cap beside the slots in use, and reads each holder's roles
 	// through the statement the tick's own reading reads them through, the one that holds when a
 	// suspended or a retired claim stopped and what start of each claim is on its way: each start
-	// row the outbox holds that names the claim, and a released pod's wake of it
-	// (record.Store.HolderClaims).
+	// row the outbox holds that names the claim (record.Store.HolderClaims).
 	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
@@ -5386,11 +5367,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	resumes, err := strandedReleaseWakes(ctx, s.store, tx, s.projectToken, issueClaims, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims, resumes, now)
+	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims)
 	if err != nil {
 		return api.State{}, nil, err
 	}

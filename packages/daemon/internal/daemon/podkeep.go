@@ -512,7 +512,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 			return false, err
 		}
 		decline, err := noReaderDecline(issue, cmp.Or(read.role, claim.RoleArchitect), store.PodReleaseUpdateRound, at, noReader, kept,
-			roundNoReaderFacts(round, reasons, read, group)...)
+			roundNoReaderFacts(round, reasons, group)...)
 		if err != nil {
 			return false, err
 		}

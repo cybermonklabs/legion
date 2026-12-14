@@ -1,4 +1,4 @@
--- 20261214082524_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
+-- 20261214120300_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
 --
 -- The daemon no longer releases an issue pod that a claim holds for idle time, arms no backstop,
 -- pairs no wake with a release, and holds no pod for a project pause. This drops the tables only
@@ -16,6 +16,9 @@
 -- resume are deleted, and so is the mark of every idle release in flight, since no executor of
 -- this release runs them.
 --
+-- The way back does not restore the other tables: the release before creates none of them again,
+-- so a rollback past this migration runs the down migrations of the ones that made them.
+--
 -- The way back, run with every daemon stopped before a release that knows the source `released`
 -- boots, restores the constraint and the empty tables that release reads. The claims this
 -- migration moved stay suspended by the daemon, which that release resumes by its own rule.
@@ -26,11 +29,8 @@
 -- alter table issue_releases add column if not exists wake_row bigint not null default 0, add column if not exists suspended text[] not null default '{}';
 -- alter table pod_replacements add column if not exists pause_hold_id bigint;
 -- create table if not exists listener_reports (project text primary key, ready_at timestamptz not null);
--- delete from schema_version where version=20261214082524;
+-- delete from schema_version where version=20261214120300;
 -- commit;
---
--- The other tables are not restored by the way back: the release before creates none of them
--- again, so a rollback past this migration runs the down migrations of the ones that made them.
 update claims set suspended_by = 'daemon' where suspended_by = 'released';
 alter table claims drop constraint if exists claims_suspended_by_check;
 alter table claims add constraint claims_suspended_by_check

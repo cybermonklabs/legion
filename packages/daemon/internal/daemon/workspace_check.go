@@ -89,7 +89,7 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 		// what it makes, so the release is cancelled before the read, and the pass decides the
 		// pod again.
 		hold, why := releaseHold(decision.Cause)
-		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
+		return r.cancelRelease(ctx, row.Issue, hold, why)
 	}
 	// The read's moment is taken before it starts, so a turn that starts while it runs is a turn
 	// after the decline it may record (pods.IdleDecline.Stands).
@@ -103,7 +103,7 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox: the release's check read another pod than the one the release was marked over; the read is discarded and the release cancelled",
 			"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "markedPod", payload.PodUID, "readPod", readPodOf(work, failed))
 		hold, why := releaseHold(store.ReleaseCauseOvertaken)
-		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
+		return r.cancelRelease(ctx, row.Issue, hold, why)
 	}
 	if failed != nil || work.HoldsWork() {
 		return r.declineRelease(ctx, row.Issue, payload, readAt, work, failed)
@@ -961,8 +961,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 				return nil
 			}
 		}
-		declined, err := r.trees.DeclineIssueRelease(ctx, r.project, issue, decline, r.releaseResume(issue, payload.Tree), record.OutOfWorkflow,
-			r.pausedCancel())
+		declined, err := r.trees.DeclineIssueRelease(ctx, r.project, issue, decline)
 		if err != nil {
 			return err
 		}

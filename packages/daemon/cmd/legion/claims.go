@@ -378,17 +378,13 @@ func openCallWord(step *api.StepView) string {
 	return fmt.Sprintf("%s %s since %s", step.Tool, step.CallID, step.StartedAt.UTC().Format(time.RFC3339))
 }
 
-// claimStateWord is the claim's state as the line prints it: `suspended:released` for a claim whose
-// agent the idle release suspended, `suspended:controller` for one whose agent the project's
-// controller suspended through its own tool, a suspension its `resume_agent` lifts as well as the
-// operator's, and the state itself for every other claim, whose suspendedBy the operator reads
-// with --json. A plain `suspended` is therefore the operator's own suspension, or the daemon's.
+// claimStateWord is the claim's state as the line prints it: `suspended:controller` for a claim
+// whose agent the project's controller suspended through its own tool, a suspension its
+// `resume_agent` lifts as well as the operator's, and the state itself for every other claim,
+// whose suspendedBy the operator reads with --json. A plain `suspended` is therefore the
+// operator's own suspension, or the daemon's.
 func claimStateWord(c api.OperatorClaim) string {
-	if c.State != string(supervise.StateSuspended) {
-		return c.State
-	}
-	switch supervise.SuspendSource(c.SuspendedBy) {
-	case supervise.SuspendedByReleased, supervise.SuspendedByController:
+	if c.State == string(supervise.StateSuspended) && supervise.SuspendSource(c.SuspendedBy) == supervise.SuspendedByController {
 		return c.State + ":" + c.SuspendedBy
 	}
 	return c.State
