@@ -478,9 +478,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	recordBacked := writes && req.Report != ""
 	treeGeneration, pass := position.treeGeneration, position.pass
-	// One phase's completion is identified by where the issue stands — its generation, phase, and
-	// pass through that phase — with the role, the entry its claim serves and what it reported: the
-	// commit and the verdict. A retried call for the same phase is the same fact; the next phase's
+	// One phase's completion is identified by the phase it is of (of: the phase of the run its claim
+	// runs or last ran, else the phase its task stands in), the issue's generation and the pass
+	// through that phase, with the role, the entry its claim serves and what it reported: the
+	// commit and the verdict. A retried call for the same phase is the same fact, also once the
+	// completion moved the issue on and its answer was lost: the retry is of the same phase, so it
+	// is answered as already received, and its record is written again under the same key, which
+	// Dispatch replays rather than writing a second; the next phase's
 	// completion at the same commit (the implementer's retro, standing on its implementing pass's
 	// last push) is a different one, since the phase and the role are in the key; and so is a
 	// second report of the same phase naming another verdict — the tester's corrected pass or fail —
@@ -509,8 +513,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	//
 	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
 	// task is in the key before it, so a new task at pass 0 takes no key an earlier task of the
-	// issue used. The phase in the key is that task's own, so two tasks' completions of one role and
-	// one pass take two keys, and for a plan of one task it is the issue's, as before tasks.
+	// issue used, and two tasks' completions of one role and one pass take two keys.
 	//
 	// The step a fail names its task's return to (returnTo) ends the key when the completion
 	// names one, for the reason the verdict is in it: the workflow commits its refusal of a step it
@@ -534,23 +537,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	// The handoff record is keyed by the same identity with the phase the completion is of in place
-	// of the phase its task stands in (recordID): a completion whose answer was lost after it moved
-	// the issue on is sent again where the task stands in the next phase, a key of its own, and the
-	// workflow refuses it as of a phase whose completion stands (leftItsPhase); written under the
-	// first send's record key, it writes no second record, where Dispatch replays the first.
-	completionKey := func(at phase.Phase) string {
-		key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), at, counted,
-			entry, req.Commit, req.Verdict)
-		if req.ReturnTo != nil {
-			key += fmt.Sprintf(":%d", *req.ReturnTo)
-		}
-		if len(req.FailedTasks) > 0 {
-			key += failedTasksKey(req.FailedTasks)
-		}
-		return key
+	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
+		entry, req.Commit, req.Verdict)
+	if req.ReturnTo != nil {
+		eventID += fmt.Sprintf(":%d", *req.ReturnTo)
 	}
-	eventID, recordID := completionKey(stands), completionKey(of)
+	if len(req.FailedTasks) > 0 {
+		eventID += failedTasksKey(req.FailedTasks)
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -568,7 +562,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// completion stands whatever Dispatch says now.
 	if applied[eventID] {
 		if recordBacked {
-			if _, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, recordID); refusal != nil && refusal.Code == retryChangedCode {
+			if _, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID); refusal != nil && refusal.Code == retryChangedCode {
 				s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 				return
 			}
@@ -602,7 +596,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The record is written last of every fence this route runs, so a completion any of them
 	// refuses writes nothing to Dispatch, and before the fact, which names the record written.
 	if recordBacked && !recovered {
-		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, recordID)
+		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID)
 		if refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
@@ -708,27 +702,26 @@ func reportRefusal(report string, writes, required bool, what, word string) *int
 }
 
 // handoffRecordKey is the Idempotency-Key of the handoff record a completion writes:
-// legion-handoff- and the lower-case hex SHA-256 of the completion's record key (answerCompletion's
-// recordID, its event key at the phase it is of), so every retry of one completion writes under
-// one key, within IdempotencyKeyMax.
-func handoffRecordKey(recordID string) string {
-	sum := sha256.Sum256([]byte(recordID))
+// legion-handoff- and the lower-case hex SHA-256 of the completion's event key, so every retry of
+// one completion writes under one key, within IdempotencyKeyMax.
+func handoffRecordKey(eventID string) string {
+	sum := sha256.Sum256([]byte(eventID))
 	return "legion-handoff-" + hex.EncodeToString(sum[:])
 }
 
 // writeHandoffRecord writes report as issue's handoff record of word, under session, the session
-// the completing claim registered, keyed by the completion's record key (handoffRecordKey), and
+// the completing claim registered, keyed by the completion's event key (handoffRecordKey), and
 // answers the record Dispatch holds, as the store would keep it (storetext.Strings). Dispatch
 // replays the record for a retry of the same report and refuses the same key with another report
 // (KEY_REUSED): HANDOFF_RETRY_CHANGED, 409. Any other failure is DISPATCH_WRITE_FAILED, 502, after
 // which the same completion sent again writes under the same key. A write whose answer was lost
 // (KEY_COMMITTED) answers the phase's newest record where session wrote it
 // (dispatch.HTTPClient.WriteHandoff).
-func (s *server) writeHandoffRecord(r *http.Request, issue, word, session, report, recordID string) (dispatch.Handoff, *intake.Refusal) {
+func (s *server) writeHandoffRecord(r *http.Request, issue, word, session, report, eventID string) (dispatch.Handoff, *intake.Refusal) {
 	if s.dispatch == nil {
 		return dispatch.Handoff{}, &intake.Refusal{Status: http.StatusInternalServerError, Code: "DISPATCH_UNAVAILABLE", Message: "Dispatch is unavailable"}
 	}
-	written, err := s.dispatch.WriteHandoff(r.Context(), dispatch.HandoffWrite{Issue: issue, Phase: word, Session: session, Body: report, Key: handoffRecordKey(recordID)})
+	written, err := s.dispatch.WriteHandoff(r.Context(), dispatch.HandoffWrite{Issue: issue, Phase: word, Session: session, Body: report, Key: handoffRecordKey(eventID)})
 	if err == nil {
 		return storetext.Strings(written), nil
 	}

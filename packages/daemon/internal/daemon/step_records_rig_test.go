@@ -970,6 +970,35 @@ func handoffReport(issue, session, word string) string {
 	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 }
 
+// writeHandoff is writeHandoffBodyOf the walk's issue, its body handoffReport's. The live drivers
+// that still write a record as the agent (tasks_joined_live_test.go) call it.
+func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
+	r.t.Helper()
+	return r.writeHandoffBodyOf(r.key, session, word, handoffReport(r.key, session, word))
+}
+
+// writeHandoffBodyOf writes issue's handoff record of word under session with body, as
+// `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
+// The live drivers that still write a record as the agent call it.
+func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
+	t := r.t
+	t.Helper()
+	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
+		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("write the %s handoff of %s as %s = %d %s, want 201", word, issue, session, status, answer)
+	}
+	var written struct {
+		ID      string `json:"id"`
+		Version int    `json:"version"`
+	}
+	if err := json.Unmarshal(answer, &written); err != nil || written.ID == "" {
+		t.Fatalf("decode the written handoff %s: %v", answer, err)
+	}
+	return written.ID, written.Version
+}
+
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 	r.t.Helper()
 	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)

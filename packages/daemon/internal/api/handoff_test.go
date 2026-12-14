@@ -451,11 +451,10 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 // and the daemon writes the record itself under the claim's session, keyed by the completion, then
 // applies the completion naming that record. The step moves on, and the tester's task carries the
 // report verbatim with its phase word, the record's version, its author and its head. The same
-// completion sent again once it moved the issue on - after a lost answer - is written under the
-// first send's record key, so Dispatch replays the first record and no second one is written, and
-// the workflow answers it HANDOFF_NOT_CURRENT_PHASE, since the implementer's completion of
-// implementing stands (leftItsPhase); sent again with another report it is HANDOFF_RETRY_CHANGED.
-// Neither moves anything.
+// completion sent again once it moved the issue on - after a lost answer - is of the same phase,
+// so it takes the same key: it is answered HANDOFF_ALREADY_RECORDED, and its record written again
+// under that key is the first, which Dispatch replays, so no second record is written. Sent again
+// with another report it is HANDOFF_RETRY_CHANGED. Neither moves anything.
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -491,7 +490,7 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 		}
 	}
 
-	refused(t, complete(report), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+	refused(t, complete(report), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	refused(t, complete(`{"head":"`+headSHA+`","note":"reworded"}`), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
 	if len(h.handoffs.written) != 1 {
 		t.Fatalf("the completion sent again wrote %d records, want the first alone", len(h.handoffs.written))

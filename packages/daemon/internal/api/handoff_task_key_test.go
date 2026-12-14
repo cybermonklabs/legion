@@ -111,8 +111,10 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", state: record.TaskStopped, place: 2, pass: 4})
 				holdForTheStop(t, h, "LEGION-210")
 			},
-			// The issue is held for the stop, so the key names the phase it stands in, held.
-			want: "handoff:LEGION-210:1:1:1:tester:held:a:4:0::pass",
+			// The issue is held for the stop, and the key names the phase the completion is of, the
+			// tester's run's testing, so the same report sent again names the same key wherever the
+			// issue stands.
+			want: "handoff:LEGION-210:1:1:1:tester:testing:a:4:0::pass",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

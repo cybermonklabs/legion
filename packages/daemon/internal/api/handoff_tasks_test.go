@@ -347,14 +347,14 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 // so a worker whose task moved on completes the run the move ended. Its completion is of the task
 // of its claim's latest stored run at this generation (record.Store.RunOfClaim).
 //   - A tester whose task moved back to its implementer's step. The late completion of a plan of
-//     one task (LEGION-212) is taken as before, keyed by its issue's phase and its task's pass, and
-//     now names its task; that of a plan of two tasks that no task needs, so that none merges
-//     (LEGION-211), is taken as task a's, keyed by a's phase and a's pass.
+//     one task (LEGION-212) is taken as before, keyed by the phase it is of, its run's testing, and
+//     its task's pass, and now names its task; that of a plan of two tasks that no task needs, so
+//     that none merges (LEGION-211), is taken as task a's, keyed by testing and a's pass.
 //   - A reviewer, whose report comes after its review moved its task: it records its handoff,
 //     submits its review, then completes. Task a of LEGION-227 and LEGION-228 is `implementer
 //     reviewer`, its review the reviewer's own claim's, and task m, which needs a, merges
 //     (seedReviewedTasks); a's review asked for changes, which moved a back to its implementer's
-//     step. The reviewer's report is taken as a's, keyed by a's phase and a's pass, never as m's:
+//     step. The reviewer's report is taken as a's, keyed by its run's reviewing and a's pass, never as m's:
 //     on LEGION-227, where m is `implementer tester`, it would be read on m's walk and pull
 //     request; on LEGION-228, where m is `implementer tester reviewer` and m's review is
 //     reviewer-2's, it would be refused HANDOFF_NOT_THE_STEPS_WORKER.
@@ -395,10 +395,10 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 		word, verdict string
 		want          string
 	}{
-		{one, claim.RoleTester, "test", "pass", "handoff:" + one + ":1:1:1:tester:implementing:a:2:0::pass"},
-		{several, claim.RoleTester, "test", "pass", "handoff:" + several + ":1:1:1:tester:implementing:a:3:0::pass"},
-		{reviewed, claim.RoleReviewer, "review", "", "handoff:" + reviewed + ":1:1:1:reviewer:implementing:a:1:0::"},
-		{reviewedTwice, claim.RoleReviewer, "review", "", "handoff:" + reviewedTwice + ":1:1:1:reviewer:implementing:a:1:0::"},
+		{one, claim.RoleTester, "test", "pass", "handoff:" + one + ":1:1:1:tester:testing:a:2:0::pass"},
+		{several, claim.RoleTester, "test", "pass", "handoff:" + several + ":1:1:1:tester:testing:a:3:0::pass"},
+		{reviewed, claim.RoleReviewer, "review", "", "handoff:" + reviewed + ":1:1:1:reviewer:reviewing:a:1:0::"},
+		{reviewedTwice, claim.RoleReviewer, "review", "", "handoff:" + reviewedTwice + ":1:1:1:reviewer:reviewing:a:1:0::"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			worker := newLiveClaim(t, h, tc.key, tc.role)
@@ -415,7 +415,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reported after the task moved", Verdict: tc.verdict,
 				Report: written}))
 			if got, want := completionKeys(t, h, tc.key), tc.want; len(got) != 1 || got[0] != want {
-				t.Fatalf("the completion keys of %s = %q, want [%q]: the late completion is of task a, at the phase a stands in", tc.key, got, want)
+				t.Fatalf("the completion keys of %s = %q, want [%q]: the late completion is of task a, at the phase its run is of", tc.key, got, want)
 			}
 			applied := facts.recorded()
 			if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "a" || fact.Role != tc.role {
@@ -429,18 +429,19 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 	}
 }
 
-// A completion of a task of a plan of several whose agent runs no step is keyed and judged where
-// that task stands (record.StandingOfTask), never where the issue stands: task a of LEGION-219
-// stands at its implementer's step, so the issue stands in implementing, and task b was stopped at
-// its tester's step at pass 2, which holds b from testing for the stop. The tester's report of the
-// run the stop ended, which the tester's claim ran on b's step, is keyed by b's standing, held,
-// and b's pass, and names task b; sent again, it is refused in words that name held and task b.
+// A completion of a task of a plan of several whose agent runs no step is keyed by that task and
+// judged where that task stands (record.StandingOfTask), never where the issue stands: task a of
+// LEGION-219 stands at its implementer's step, so the issue stands in implementing, and task b was
+// stopped at its tester's step at pass 2, which holds b from testing for the stop. The tester's
+// report of the run the stop ended, which the tester's claim ran on b's step, is keyed by the phase
+// it is of, its run's testing, and b's pass, and names task b; sent again, it is refused in words
+// that name where b stands, held, and task b.
 //
 // The fault it catches is a completion of a task whose agent runs no step read at the issue's
 // phase, so its key and its phase checks are those of another task's step (its control:
 // handoffPosition leaving pos.issue the issue itself for a plan of several tasks, in place of
-// record.StandingOfTask, under which the completion is keyed implementing).
-func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *testing.T) {
+// record.StandingOfTask, under which the completion is keyed as task a's).
+func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-219"
 	ctx, records := context.Background(), record.NewStore()
@@ -494,8 +495,8 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	written := tester.report("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:0::pass"; len(got) != 1 || got[0] != want {
-		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, which its stop holds", key, got, want)
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:b:2:0::pass"; len(got) != 1 || got[0] != want {
+		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, at the phase its run is of", key, got, want)
 	}
 	applied := facts.recorded()
 	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "b" {
