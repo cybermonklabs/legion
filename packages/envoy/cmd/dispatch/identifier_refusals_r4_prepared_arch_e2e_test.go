@@ -1,0 +1,733 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+func init() {
+	for _, name := range []string{
+		"new-facts", "null-digest", "raw-digest", "reprojection", "cr-lf-equivalent", "same-commit", "same-tree",
+		"api-tree", "reference-head", "delivery-live", "exact-paths",
+	} {
+		registerR4Case(r4Case{
+			Name: "architecture-title/" + name, PRow: "P13", DRows: []string{"D22", "D38"},
+			Run: func(t *testing.T, h *identifierRefusalsHarness) { r4PreparedArchTitle(t, h, name) },
+		})
+	}
+}
+
+type r4PreparedArchRepo struct {
+	commit      string
+	treeSHA     string
+	files       map[string][]byte
+	treeErrCode int
+	treeErrBody string
+}
+
+type r4PreparedArchGitHub struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	repos  map[string]*r4PreparedArchRepo
+	// hold, while set, keeps every installation token request waiting until it is closed.
+	hold  chan struct{}
+	trees map[string]int
+}
+
+func r4PreparedNewArchGitHub(t *testing.T) *r4PreparedArchGitHub {
+	t.Helper()
+	g := &r4PreparedArchGitHub{repos: map[string]*r4PreparedArchRepo{}, trees: map[string]int{}}
+	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
+	return g
+}
+
+func (g *r4PreparedArchGitHub) setRepo(full string, state *r4PreparedArchRepo) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.repos[full] = state
+}
+
+// holdTokens holds every installation token request until release: a sync resolves its token
+// before it stamps its head lookup, so a held flight is one any caller that asks before release
+// takes its answer from.
+func (g *r4PreparedArchGitHub) holdTokens() (release func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	hold := make(chan struct{})
+	g.hold = hold
+	return func() {
+		g.mu.Lock()
+		g.hold = nil
+		g.mu.Unlock()
+		close(hold)
+	}
+}
+
+func (g *r4PreparedArchGitHub) treeReads(repo string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.trees[repo]
+}
+
+func (g *r4PreparedArchGitHub) resetTreeReads() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.trees = map[string]int{}
+}
+
+func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	writeJSON := func(status int, payload any) {
+		body, _ := json.Marshal(payload)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}
+	switch {
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation"):
+		writeJSON(http.StatusOK, map[string]any{
+			"id": 1, "app_slug": "r4p-arch",
+			"permissions": map[string]string{"contents": "read"},
+		})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+		g.mu.Lock()
+		hold := g.hold
+		g.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		writeJSON(http.StatusCreated, map[string]any{
+			"token":      "ghs_r4p_arch",
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"):
+		rest := strings.TrimPrefix(r.URL.Path, "/repos/")
+		parts := strings.SplitN(rest, "/", 3)
+		if len(parts) < 3 {
+			writeJSON(http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		full, tail := parts[0]+"/"+parts[1], parts[2]
+		g.mu.Lock()
+		state := g.repos[full]
+		g.mu.Unlock()
+		if state == nil {
+			writeJSON(http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		switch {
+		case strings.HasPrefix(tail, "commits/"):
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte(state.commit))
+		case strings.HasPrefix(tail, "git/trees/"):
+			g.mu.Lock()
+			g.trees[full]++
+			g.mu.Unlock()
+			if state.treeErrCode != 0 {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(state.treeErrCode)
+				_, _ = w.Write([]byte(state.treeErrBody))
+				return
+			}
+			entries := make([]map[string]any, 0, len(state.files))
+			for name, content := range state.files {
+				sum := sha256.Sum256(content)
+				entries = append(entries, map[string]any{
+					"path": name, "mode": "100644", "type": "blob",
+					"sha": hex.EncodeToString(sum[:20]), "size": len(content),
+				})
+			}
+			writeJSON(http.StatusOK, map[string]any{"sha": state.treeSHA, "truncated": false, "tree": entries})
+		case strings.HasPrefix(tail, "git/blobs/"):
+			wantSHA := strings.TrimPrefix(tail, "git/blobs/")
+			for _, content := range state.files {
+				sum := sha256.Sum256(content)
+				if hex.EncodeToString(sum[:20]) == wantSHA {
+					writeJSON(http.StatusOK, map[string]any{
+						"encoding": "base64",
+						"content":  base64.StdEncoding.EncodeToString(content),
+					})
+					return
+				}
+			}
+			writeJSON(http.StatusNotFound, map[string]any{"message": "Not Found"})
+		default:
+			writeJSON(http.StatusNotFound, map[string]any{"message": "Not Found"})
+		}
+	default:
+		writeJSON(http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}
+}
+
+func r4PreparedSeedArchSource(t *testing.T, s *r4PreparedStack, project, repo string, priorError *string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'ada@example.test') on conflict (key) do nothing`, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool.Exec(ctx, `
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_error)
+		values ($1, $2, 'main', 1, '{"kind":"session","id":"0195d1a0-3242-7000-8000-00000000e2e1"}', $3)
+		on conflict (project_key, repo) do update set last_error = excluded.last_error`,
+		project, repo, priorError); err != nil {
+		t.Fatalf("%s seed architecture_sources: %v", s.Role, err)
+	}
+}
+
+func r4PreparedArchNote(titleYAML string, paths []string, prose string) []byte {
+	var b strings.Builder
+	b.WriteString("---\n")
+	fmt.Fprintf(&b, "title: %s\n", titleYAML)
+	if len(paths) > 0 {
+		b.WriteString("paths:\n")
+		for _, p := range paths {
+			fmt.Fprintf(&b, "  - %q\n", p)
+		}
+	}
+	b.WriteString("---\n\n")
+	b.WriteString(prose)
+	b.WriteByte('\n')
+	return []byte(b.String())
+}
+
+func r4PreparedComponentDigest(title, prose string, paths []string) string {
+	if paths == nil {
+		paths = []string{}
+	}
+	encoded, _ := json.Marshal(struct {
+		Title     string   `json:"title"`
+		Prose     string   `json:"prose"`
+		Parent    string   `json:"parent"`
+		External  bool     `json:"external"`
+		Paths     []string `json:"paths"`
+		DependsOn []string `json:"depends_on"`
+	}{title, prose, "", false, paths, []string{}})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+const (
+	r4PreparedArchTitleProject = "R4AT"
+	r4PreparedArchTitleRepo    = "acme/arch-title"
+	r4PreparedArchTitleProse   = "Component summary."
+)
+
+// r4PreparedArchSeedTime is the made_at and changed_at a case seeds on existing facts rows, which
+// no sync of the case can stamp.
+var r4PreparedArchSeedTime = time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+
+// r4PreparedArchTitleComponent is one note of the case's model: its id, the YAML double-quoted
+// title the note spells, the title that spelling decodes to, and its path selectors.
+type r4PreparedArchTitleComponent struct {
+	id, titleYAML, title string
+	paths                []string
+}
+
+// r4PreparedArchTitleComponents are the case's notes: engine's title decodes a lone CR and
+// carries exact file, directory and glob selectors that decode one too; the others are the title
+// controls, of which mixed alone holds a lone CR.
+func r4PreparedArchTitleComponents() []r4PreparedArchTitleComponent {
+	return []r4PreparedArchTitleComponent{
+		{"engine", `"R4ATTITLEA\rR4ATTITLEB"`, "R4ATTITLEA\rR4ATTITLEB", []string{"pkg/exact\rfile.go", "pkg/dir\rowner", "pkg/glob\r*.go"}},
+		{"ctl-plain", `"R4ATPLAIN"`, "R4ATPLAIN", nil},
+		{"ctl-lf", `"R4ATLF\nTAIL"`, "R4ATLF\nTAIL", nil},
+		{"ctl-crlf", `"R4ATCRLF\r\nTAIL"`, "R4ATCRLF\r\nTAIL", nil},
+		{"ctl-mixed", `"R4ATMIX\r\r\nTAIL"`, "R4ATMIX\r\r\nTAIL", nil},
+		{"ctl-literal", `"R4ATLIT\\rTAIL"`, `R4ATLIT\rTAIL`, nil},
+	}
+}
+
+func r4PreparedArchTitleFiles(engineYAML string) map[string][]byte {
+	files := map[string][]byte{}
+	for _, component := range r4PreparedArchTitleComponents() {
+		titleYAML := component.titleYAML
+		if component.id == "engine" && engineYAML != "" {
+			titleYAML = engineYAML
+		}
+		files[component.id+".md"] = r4PreparedArchNote(titleYAML, component.paths, r4PreparedArchTitleProse)
+	}
+	return files
+}
+
+// r4PreparedSeedDeliveryIssue makes the case's components part of the delivery timeline: the
+// timeline names the components of each project whose issue a pull request in its window names.
+// The pull request's times are the case's own, so B and H store the same ones.
+func r4PreparedSeedDeliveryIssue(t *testing.T, s *r4PreparedStack, mergedAt time.Time) {
+	t.Helper()
+	key := r4PreparedCreateIssue(t, s, "R4 delivery issue")
+	if _, err := s.Pool.Exec(context.Background(), `
+		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+		values ('acme/widgets', 1, 'feat: R4 delivery', 'https://github.com/acme/widgets/pull/1', 'octocat', $1, $2, $3)`,
+		mergedAt.Add(-time.Hour), mergedAt, key); err != nil {
+		t.Fatalf("%s seed delivery pull request: %v", s.Role, err)
+	}
+}
+
+func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, method, path string) httpAnswer {
+	t.Helper()
+	win := identifierTimeWindow{Start: time.Now()}
+	ans := s.call(t, credPersonalPerson, method, path, "", nil)
+	win.End = time.Now()
+	r4PreparedObserveAnswer(obs, name, method, ans, win)
+	return ans
+}
+
+// r4PreparedFactsState names a facts time by what stamped it: the case's seed, the first sync, a
+// later step of the case, or an instant before the case.
+func r4PreparedFactsState(at, firstSync, secondStep time.Time) string {
+	switch {
+	case at.Equal(r4PreparedArchSeedTime):
+		return "seed"
+	case !secondStep.IsZero() && !at.Before(secondStep):
+		return "second-step"
+	case !at.Before(firstSync):
+		return "first-sync"
+	}
+	return "before"
+}
+
+// r4PreparedObserveArchModel adds the projected model to obs: every component row, each facts
+// row as whether its digest is the digest of that component's stored fields and what stamped its
+// times, every snapshot's files, and the events appended after lastEvent.
+func r4PreparedObserveArchModel(t *testing.T, obs *r4Observation, s *r4PreparedStack, lastEvent int64, firstSync, secondStep time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	components := r4PreparedObserveRows(t, obs, "components", []string{"id"}, s, `
+		select row_to_json(r)::text from (
+			select id, title, prose, parent, external, paths from components where project_key = $1 order by id
+		) r`, r4PreparedArchTitleProject)
+	stored := map[string]map[string]any{}
+	for _, row := range components {
+		stored[fmt.Sprint(row["id"])] = row
+	}
+	rows, err := s.Pool.Query(ctx, `select id, digest, made_at, changed_at from component_facts where project_key = $1 order by id`, r4PreparedArchTitleProject)
+	if err != nil {
+		t.Fatalf("%s read component_facts: %v", s.Role, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var digest *string
+		var madeAt, changedAt time.Time
+		if err := rows.Scan(&id, &digest, &madeAt, &changedAt); err != nil {
+			t.Fatal(err)
+		}
+		component := stored[id]
+		title, _ := component["title"].(string)
+		prose, _ := component["prose"].(string)
+		var paths []string
+		if raw, ok := component["paths"].([]any); ok {
+			paths = []string{}
+			for _, p := range raw {
+				paths = append(paths, fmt.Sprint(p))
+			}
+		}
+		r4PreparedObserveRow(obs, "component_facts", "id="+id, map[string]any{
+			"digest_of_stored_fields": digest != nil && *digest == r4PreparedComponentDigest(title, prose, paths),
+			"digest_null":             digest == nil,
+			"made_at":                 r4PreparedFactsState(madeAt, firstSync, secondStep),
+			"changed_at":              r4PreparedFactsState(changedAt, firstSync, secondStep),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	r4PreparedObserveRows(t, obs, "architecture_snapshots", []string{"commit"}, s, `
+		select row_to_json(r)::text from (
+			select commit, files from architecture_snapshots where project_key = $1 order by id
+		) r`, r4PreparedArchTitleProject)
+	r4PreparedObserveRows(t, obs, "events", []string{"id"}, s, `
+		select row_to_json(r)::text from (
+			select id, type, actor, payload, notify, seq, project_key, issue_key from events where id > $1 order by id
+		) r`, lastEvent)
+}
+
+// r4PreparedObserveLiveTimeline adds the live socket's timeline snapshot frame as answer "live
+// timeline": the first frame a timeline subscription is sent carries the whole timeline body the
+// hub derived, component titles included (api/delivery_live_diff.go, snapshot).
+func r4PreparedObserveLiveTimeline(t *testing.T, obs *r4Observation, s *r4PreparedStack) {
+	t.Helper()
+	conn := r4PreparedOpenDeliveryLive(t, s)
+	win := identifierTimeWindow{Start: time.Now()}
+	_ = conn.SetReadDeadline(time.Now().Add(r4PreparedWait))
+	for {
+		var frame struct {
+			Type string          `json:"type"`
+			Body json.RawMessage `json:"body"`
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("%s read the live timeline snapshot: %v", s.Role, err)
+		}
+		if frame.Type == "error" {
+			t.Fatalf("%s the live timeline subscription was refused", s.Role)
+		}
+		if frame.Type != "snapshot" {
+			continue
+		}
+		win.End = time.Now()
+		r4PreparedObserveAnswer(obs, "live timeline", http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: frame.Body}, win)
+		return
+	}
+}
+
+// r4PreparedObserveReferenceHead records the reference read of a comment that mentions engine: a
+// component node answers no text of its own (refs.loadComponentNodes sets no whole text), so the
+// title a reference shows is the excerpt of the component at the far end of the mention edge.
+func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4PreparedStack) string {
+	t.Helper()
+	issueKey := r4PreparedCreateIssue(t, s, "R4 component reference")
+	commented := s.call(t, credPersonalPerson, http.MethodPost, "/api/v1/issues/"+url.PathEscape(issueKey)+"/comments",
+		r4PreparedJSON(t, map[string]any{
+			"body":  "See dispatch://" + r4PreparedArchTitleProject + "/component/engine for the engine.",
+			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		}), nil)
+	if commented.status/100 != 2 {
+		t.Fatalf("%s comment naming the component status=%d code=%s", s.Role, commented.status, commented.code())
+	}
+	from := "dispatch://" + issueKey + "/comment/" + r4PreparedFindID(t, commented.body)
+	r4PreparedObserveRows(t, obs, "reference_comment", []string{"issue_key"}, s, `
+		select row_to_json(r)::text from (select issue_key, id::text as id from comments where issue_key = $1) r`, issueKey)
+	var head string
+	r4PreparedPoll(t, s.Role+" mention edge from the comment to the component", r4PreparedWait, func() (string, bool) {
+		refs := r4PreparedObserveCall(t, obs, "references", s, http.MethodGet, "/api/v1/references?from="+url.QueryEscape(from))
+		if refs.status != http.StatusOK {
+			return fmt.Sprintf("status=%d code=%s", refs.status, refs.code()), false
+		}
+		var resp struct {
+			Edges []struct {
+				Node struct {
+					Kind string `json:"kind"`
+					ID   string `json:"id"`
+				} `json:"node"`
+				Excerpt *struct {
+					Text string `json:"text"`
+				} `json:"excerpt"`
+			} `json:"edges"`
+		}
+		if err := json.Unmarshal(refs.body, &resp); err != nil {
+			return "decode: " + err.Error(), false
+		}
+		for _, edge := range resp.Edges {
+			if edge.Node.Kind == "component" && edge.Node.ID == r4PreparedArchTitleProject+"/engine" && edge.Excerpt != nil {
+				head = edge.Excerpt.Text
+				return "", true
+			}
+		}
+		return fmt.Sprintf("edges=%d, none to the component with an excerpt", len(resp.Edges)), false
+	})
+	return head
+}
+
+// r4PreparedArchTitleView is B's observation as H's contract expects it where only the facts
+// predicate's input differs: H judges a change on the prepared digest, so a facts row B left at
+// its seed because B's raw digest equalled the seeded raw one takes H's change-time update, and a
+// row B moved because a title changed only from a lone CR to LF stays where H leaves it.
+func r4PreparedArchTitleView(name string, base *r4Observation) *r4Observation {
+	view := *base
+	view.Tables = map[string][]r4TableRow{}
+	for table, rows := range base.Tables {
+		for _, row := range rows {
+			if table == "component_facts" && row.Key == "id=engine" {
+				columns := map[string]any{}
+				for column, value := range row.Columns {
+					columns[column] = value
+				}
+				switch {
+				case name == "raw-digest" && columns["changed_at"] == "seed":
+					columns["changed_at"] = "first-sync"
+				case name == "cr-lf-equivalent" && columns["changed_at"] == "second-step":
+					columns["changed_at"] = "first-sync"
+				}
+				row = r4TableRow{Key: row.Key, Columns: columns}
+			}
+			view.Tables[table] = append(view.Tables[table], row)
+		}
+	}
+	return &view
+}
+
+func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string) {
+	roles := r4PreparedRolesOf(h)
+	gh := r4PreparedNewArchGitHub(t)
+	mergedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	syncPath := "/api/v1/projects/" + r4PreparedArchTitleProject + "/architecture-sources/acme/arch-title/sync"
+	engine := r4PreparedArchTitleComponents()[0]
+
+	// run answers each write's own appended event ids beside the observation, which compatibility
+	// list v1's WB-1 holds B's write_recipients to.
+	run := func(role r4PreparedRole) (*r4Observation, string, map[string][]int64) {
+		obs := r4PreparedNewObservation(role.Name)
+		gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{
+			commit: idRefGitHubCommit, treeSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: r4PreparedArchTitleFiles(""),
+		})
+		// A listener answers the interests read that names the sync event's audience; without one
+		// write_recipients reads unknown (api/write_recipients.go, writeRecipients).
+		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archtitle-" + name, Listener: true})
+		defer s.stop(t)
+		r4PreparedSeedArchSource(t, s, r4PreparedArchTitleProject, r4PreparedArchTitleRepo, nil)
+		if name == "delivery-live" {
+			r4PreparedSeedCauseFamily(t, s, githubreads.DeliveryReconcile)
+		}
+		if name == "null-digest" || name == "raw-digest" {
+			var seedDigest *string
+			if name == "raw-digest" {
+				d := r4PreparedComponentDigest(engine.title, "\n"+r4PreparedArchTitleProse+"\n", engine.paths)
+				seedDigest = &d
+			}
+			if _, err := s.Pool.Exec(context.Background(), `
+				insert into component_facts (project_key, id, made_at, changed_at, digest)
+				values ($1, 'engine', $2, $2, $3)`, r4PreparedArchTitleProject, r4PreparedArchSeedTime, seedDigest); err != nil {
+				t.Fatalf("seed component_facts: %v", err)
+			}
+		}
+		s.quiesce(t, role.Name+" before the first sync")
+		lastEvent := r4PreparedLastEventID(t, s)
+		answerEvents := map[string][]int64{}
+		firstSync := time.Now()
+		if ans := r4PreparedObserveCall(t, obs, "sync-1", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
+			t.Fatalf("%s architecture title first sync status=%d code=%s", role.Name, ans.status, ans.code())
+		}
+		answerEvents["sync-1"] = r4PreparedEventIDsBetween(t, s, lastEvent, r4PreparedLastEventID(t, s))
+		var secondStep time.Time
+		second := func(commit, treeSHA, engineYAML string) {
+			gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{commit: commit, treeSHA: treeSHA, files: r4PreparedArchTitleFiles(engineYAML)})
+			secondStep = time.Now()
+			before := r4PreparedLastEventID(t, s)
+			if ans := r4PreparedObserveCall(t, obs, "sync-2", s, http.MethodPost, syncPath); ans.status != http.StatusOK {
+				t.Errorf("%s architecture title second sync status=%d code=%s", role.Name, ans.status, ans.code())
+			}
+			answerEvents["sync-2"] = r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
+		}
+		switch name {
+		case "reprojection":
+			second(idRefGitHubRollbackCommit, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", `"R4ATNEW\rTITLE"`)
+		case "cr-lf-equivalent":
+			second(idRefGitHubRollbackCommit, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", `"R4ATTITLEA\nR4ATTITLEB"`)
+		case "same-commit":
+			second(idRefGitHubCommit, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "")
+		case "same-tree":
+			second(idRefGitHubRollbackCommit, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "")
+		}
+		var head string
+		switch name {
+		case "api-tree":
+			r4PreparedObserveCall(t, obs, "tree v1", s, http.MethodGet, "/api/v1/projects/"+r4PreparedArchTitleProject+"/architecture")
+			r4PreparedObserveCall(t, obs, "tree v2", s, http.MethodGet, "/api/v2/projects/"+r4PreparedArchTitleProject+"/architecture")
+		case "delivery-live":
+			r4PreparedSeedDeliveryIssue(t, s, mergedAt)
+			r4PreparedObserveCall(t, obs, "timeline", s, http.MethodGet, "/api/v2/delivery/timeline")
+			r4PreparedObserveLiveTimeline(t, obs, s)
+		case "reference-head":
+			head = r4PreparedObserveReferenceHead(t, obs, s)
+		}
+		s.quiesce(t, role.Name+" after the syncs")
+		r4PreparedObserveArchModel(t, obs, s, lastEvent, firstSync, secondStep)
+		r4PreparedEvidence(t, []string{"D22", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), "head="+r4PreparedShape(head))
+		return obs, head, answerEvents
+	}
+
+	var wObs, bObs *r4Observation
+	var bEvents map[string][]int64
+	if roles.Warning != nil {
+		wObs, _, _ = run(*roles.Warning)
+	}
+	if roles.Base != nil {
+		bObs, _, bEvents = run(*roles.Base)
+	}
+	hObs, hHead, _ := run(roles.Head)
+
+	var engineRow, factsRow map[string]any
+	for _, row := range hObs.Tables["components"] {
+		if row.Key == "id=engine" {
+			engineRow = row.Columns
+		}
+	}
+	for _, row := range hObs.Tables["component_facts"] {
+		if row.Key == "id=engine" {
+			factsRow = row.Columns
+		}
+	}
+	if engineRow == nil || factsRow == nil {
+		t.Fatalf("architecture-title/%s: H projected no engine component or facts row", name)
+	}
+	var paths []string
+	for _, p := range engineRow["paths"].([]any) {
+		paths = append(paths, fmt.Sprint(p))
+	}
+	if !slices.Equal(paths, engine.paths) {
+		t.Errorf("architecture-title/%s: the exact file, directory and glob selectors changed", name)
+	}
+	if factsRow["digest_of_stored_fields"] != true && name != "null-digest" {
+		t.Errorf("architecture-title/%s: component_facts.digest is not the digest of the stored title, prose and paths", name)
+	}
+	if name == "reference-head" && (hHead == "" || !strings.HasPrefix(fmt.Sprint(engineRow["title"]), strings.TrimSuffix(hHead, "…"))) {
+		t.Errorf("architecture-title/reference-head: the reference head is not derived from the stored title (%s)", r4PreparedShape(hHead))
+	}
+	if name == "same-commit" || name == "same-tree" {
+		synced := 0
+		for _, row := range hObs.Tables["events"] {
+			if row.Columns["type"] == "architecture.synced" {
+				synced++
+			}
+		}
+		if synced != 1 {
+			t.Errorf("architecture-title/%s: %d architecture.synced events, want only the first sync's", name, synced)
+		}
+	}
+	if bObs == nil {
+		if title, _ := engineRow["title"].(string); r4PreparedHoldsLoneCR(title) {
+			t.Errorf("architecture-title/%s: P stored component title holds a raw lone CR", name)
+		}
+		if live, ok := hObs.Answers["live timeline"]; ok && r4PreparedJSONHoldsLoneCR(live.Body) {
+			t.Errorf("architecture-title/%s: P live timeline frame holds a raw lone CR", name)
+		}
+		return
+	}
+
+	baseline := r4PreparedArchTitleView(name, bObs)
+	var permitted []r4PermittedTransform
+	seen := map[string]bool{}
+	for _, row := range bObs.Tables["components"] {
+		if title, _ := row.Columns["title"].(string); !seen[title] {
+			seen[title] = true
+			permitted = append(permitted, r4PreparedPermitCopies("P13-title", baseline, title)...)
+		}
+	}
+	var wToB r4ComparisonConfig
+	if wObs != nil {
+		// The project event reaches no session: compatibility list v1's known-event, no-recipient
+		// pattern, each write naming the events B appended for it.
+		wToB.AnswerConfigs = map[string]identifierComparisonConfig{}
+		for answer, ids := range bEvents {
+			want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
+			wToB.AnswerConfigs[answer] = identifierComparisonConfig{CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}
+		}
+	}
+	bToH := r4ComparisonConfig{Permitted: permitted}
+	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {
+		t.Errorf("architecture-title/%s: B-to-H generated values do not pair: %v", name, err)
+	}
+	if wObs != nil {
+		if err := r4PreparedArchTitleDeclare(&wToB, wObs, bObs); err != nil {
+			t.Errorf("architecture-title/%s: W-to-B generated values do not pair: %v", name, err)
+		}
+	}
+	r4PreparedCompare(t, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
+}
+
+// r4PreparedArchTitleTimelineDays is the window GET /api/v2/delivery/timeline answers when the
+// read names none: seven days ending at the read.
+const r4PreparedArchTitleTimelineDays = 7
+
+// r4PreparedArchTitleDeclare declares the values each program generated that the generic binder
+// cannot pair whole: the reference comment's id inside the reference answer's refs, which each
+// side must hold as its own stored comment id with every other byte equal, and the timeline
+// window's from, which must be its own to less the default window on each side.
+func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observation) error {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	commentOf := func(obs *r4Observation) string {
+		rows := obs.Tables["reference_comment"]
+		if len(rows) != 1 {
+			return ""
+		}
+		id, _ := rows[0].Columns["id"].(string)
+		return id
+	}
+	if leftComment, rightComment := commentOf(left), commentOf(right); leftComment != "" && rightComment != "" && leftComment != rightComment {
+		lb, lerr := decodeStrictJSON(left.Answers["references"].Body)
+		rb, rerr := decodeStrictJSON(right.Answers["references"].Body)
+		if lerr == nil && rerr == nil {
+			answerCfg := cfg.AnswerConfigs["references"]
+			if answerCfg.IDPaths == nil {
+				answerCfg.IDPaths = map[string]string{}
+			}
+			var walk func(path string, l, r any) error
+			walk = func(path string, l, r any) error {
+				switch lv := l.(type) {
+				case string:
+					rv, ok := r.(string)
+					if !ok || !strings.Contains(lv, leftComment) || rv != strings.ReplaceAll(lv, leftComment, rightComment) {
+						return nil
+					}
+					answerCfg.IDPaths[path] = "stored reference comment id"
+					return cfg.IDBinder.BindPair(lv, rv, "stored reference comment id")
+				case map[string]any:
+					rv, _ := r.(map[string]any)
+					for key, member := range lv {
+						if err := walk(path+"."+key, member, rv[key]); err != nil {
+							return err
+						}
+					}
+				case []any:
+					rv, _ := r.([]any)
+					for index := range min(len(lv), len(rv)) {
+						if err := walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index]); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+			if err := walk("$", lb, rb); err != nil {
+				return err
+			}
+			cfg.AnswerConfigs["references"] = answerCfg
+		}
+	}
+	windowFrom := func(obs *r4Observation, answer, member string) (time.Time, bool) {
+		var body map[string]any
+		if json.Unmarshal(obs.Answers[answer].Body, &body) != nil {
+			return time.Time{}, false
+		}
+		window := body
+		for _, key := range strings.Split(member, ".") {
+			window, _ = window[key].(map[string]any)
+		}
+		to, _ := window["to"].(string)
+		at, err := time.Parse(time.RFC3339Nano, to)
+		return at.AddDate(0, 0, -r4PreparedArchTitleTimelineDays), err == nil
+	}
+	for _, answer := range []string{"timeline", "live timeline"} {
+		for _, member := range []string{"window", "measures.window"} {
+			leftFrom, lok := windowFrom(left, answer, member)
+			rightFrom, rok := windowFrom(right, answer, member)
+			if !lok || !rok {
+				continue
+			}
+			answerCfg := cfg.AnswerConfigs[answer]
+			if answerCfg.TimestampPaths == nil {
+				answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+			}
+			answerCfg.TimestampPaths["$."+member+".from"] = identifierTimestampBinding{
+				SourceColumn: "window to less the default window", LeftExpected: leftFrom, RightExpected: rightFrom, Preexisting: true,
+			}
+			cfg.AnswerConfigs[answer] = answerCfg
+		}
+	}
+	return nil
+}

@@ -1,0 +1,16 @@
+------WebKitFormBoundary45ae8d99e41e46cb9557940627f11f36
+Content-Disposition: form-data; name="name"
+
+CLIMAA
+CLIMBB.txt
+------WebKitFormBoundary45ae8d99e41e46cb9557940627f11f36
+Content-Disposition: form-data; name="actor"
+
+{"kind":"session","id":"0195d1a0-3242-7000-8000-00000000c1e0","origin":{"cwd":"/work/tmp/TestCaptureIdentifierClientsOnce1586931803/003","machine":"legion-rt-2xssf-bdhgg","host":"omp"}}
+------WebKitFormBoundary45ae8d99e41e46cb9557940627f11f36
+Content-Disposition: form-data; name="file"; filename="CLIMAA%0DCLIMBB.txt"
+Content-Type: text/plain;charset=utf-8
+
+A synthetic byte fixture.
+
+------WebKitFormBoundary45ae8d99e41e46cb9557940627f11f36--

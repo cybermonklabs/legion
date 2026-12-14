@@ -1,0 +1,1 @@
+{"actor":{"id":"capture-recorder-session","kind":"session"},"check":"k1","commit":"0123456789abcdef0123456789abcdef01234567","negative_control":"Broke what the check proves and the run failed.","screenshots":["\rdispatch://KAAB-1/artifact/shot-png"],"verdict":"pass"}

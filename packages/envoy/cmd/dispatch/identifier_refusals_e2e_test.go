@@ -1,0 +1,3546 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+const (
+	idRefModeEnv               = "IDENTIFIER_REFUSALS_E2E_MODE"
+	idRefDispatchBinEnv        = "IDENTIFIER_REFUSALS_E2E_DISPATCH_BIN"
+	idRefDispatchCommitEnv     = "IDENTIFIER_REFUSALS_E2E_DISPATCH_COMMIT"
+	idRefDispatchCLIEnv        = "IDENTIFIER_REFUSALS_E2E_DISPATCH_CLI"
+	idRefBaseBinEnv            = "IDENTIFIER_REFUSALS_E2E_BASE_BIN"
+	idRefBaseCommitEnv         = "IDENTIFIER_REFUSALS_E2E_BASE_COMMIT"
+	idRefBaseCLIEnv            = "IDENTIFIER_REFUSALS_E2E_BASE_CLI"
+	idRefWarningBinEnv         = "IDENTIFIER_REFUSALS_E2E_WARNING_BIN"
+	idRefWarningCommitEnv      = "IDENTIFIER_REFUSALS_E2E_WARNING_COMMIT"
+	idRefWarningCLIEnv         = "IDENTIFIER_REFUSALS_E2E_WARNING_CLI"
+	idRefListenerBinEnv        = "IDENTIFIER_REFUSALS_E2E_LISTENER_BIN"
+	idRefBaseListenerBinEnv    = "IDENTIFIER_REFUSALS_E2E_BASE_LISTENER_BIN"
+	idRefWarningListenerBinEnv = "IDENTIFIER_REFUSALS_E2E_WARNING_LISTENER_BIN"
+	idRefWAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_W_APIHOST_BIN"
+	idRefBAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_B_APIHOST_BIN"
+	idRefHAPIHostBinEnv        = "IDENTIFIER_REFUSALS_E2E_H_APIHOST_BIN"
+	idRefPreStageSeedBinEnv    = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_BIN"
+	idRefPreStageSeedCommitEnv = "IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_COMMIT"
+	idRefIssuerBinEnv          = "IDENTIFIER_REFUSALS_E2E_ISSUER_BIN"
+	idRefEvidenceDirEnv        = "IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR"
+	idRefManifestEnv           = "IDENTIFIER_REFUSALS_E2E_MANIFEST"
+	idRefDevSelectorEnv        = "IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR"
+)
+
+const (
+	idRefModeComplete    = "complete"
+	idRefModeWarningOnly = "warning-only"
+	idRefModeProduction  = "production"
+
+	idRefCanonicalOrigin      = "https://a.example.test"
+	idRefCanonicalHost        = "a.example.test"
+	idRefPersonEmail          = "ada@example.test"
+	idRefPersonGroup          = "identifier-refusals-e2e-people"
+	idRefListenerAudience     = "envoy-listener-e2e"
+	idRefDispatchPrincipal    = "system:serviceaccount:e2e:dispatch"
+	idRefListenerAPIToken     = "identifier-refusals-listener-api-token"
+	idRefSharedAgentSess      = "0195d1a0-3242-7000-8000-00000000e2e1"
+	idRefBrokerSession        = "0195d1a0-3242-7000-8000-00000000e2e2"
+	idRefProjectKey           = "IDRF"
+	idRefGitHubOwner          = "acme"
+	idRefGitHubRepo           = "widgets"
+	idRefGitHubFullRepo       = "acme/widgets"
+	idRefGitHubInstallationID = int64(1)
+	idRefGitHubBranch         = "main"
+	idRefGitHubCommit         = "1111111111111111111111111111111111111111"
+	idRefGitHubRollbackCommit = "2222222222222222222222222222222222222222"
+)
+
+var idRefFullCommitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func loadIdentifierInventory(t *testing.T) identifierInventoryFile {
+	t.Helper()
+	path := filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", "identifier-inventory.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read identifier inventory %s: %v", path, err)
+	}
+	var inv identifierInventoryFile
+	if err := json.Unmarshal(data, &inv); err != nil {
+		t.Fatalf("decode identifier inventory %s: %v", path, err)
+	}
+	if len(inv.Entries) == 0 {
+		t.Fatalf("identifier inventory %s holds no entries", path)
+	}
+	return inv
+}
+
+// Entry builders and subtest families are registered from the other
+// identifier_refusals_*_e2e_test.go files through init(), so one file per inventory row or family
+// owns its requests.
+
+type identifierEntryKey struct {
+	Method  string
+	Pattern string
+	Field   string
+	Branch  string
+}
+
+func (e identifierInventoryEntry) key() identifierEntryKey {
+	return identifierEntryKey{
+		Method:  e.Method,
+		Pattern: e.Pattern,
+		Field:   e.Field,
+		Branch:  e.Branch,
+	}
+}
+
+type identifierCredentialKind string
+
+const (
+	credPersonCookie    identifierCredentialKind = "person-cookie"
+	credPersonalPerson  identifierCredentialKind = "personal-person"
+	credPersonalRead    identifierCredentialKind = "personal-read"
+	credBrokerPerson    identifierCredentialKind = "broker-person"
+	credSharedAgent     identifierCredentialKind = "shared-agent"
+	credUnauthenticated identifierCredentialKind = "unauthenticated"
+)
+
+type identifierBuiltRequest struct {
+	Method                 string
+	Path                   string
+	Body                   string
+	Headers                http.Header
+	Credential             identifierCredentialKind
+	UserAgent              string
+	IdempotencyKey         string
+	SideTokens             []identifierSideTokenPair
+	StructuredExceptions   []identifierStructuredException
+	ExtraTables            []string
+	ExpectWarning          bool
+	ExpectedWarningRoute   string
+	ExpectedWarningField   string
+	IDPaths                map[string]string
+	TimestampPaths         map[string]identifierTimestampBinding
+	HeadVolatileTimestamps []string
+	R4Permissions          []identifierR4Permission
+	WToHCompatRules        []identifierCompatibilityRule
+	DeriveETag             func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
+	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	AfterComparison        func(t *testing.T, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
+	AfterWToHComparison    func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
+	inventoryEffects       *identifierRequestEffectDelta
+}
+
+type identifierCaseEnv struct {
+	Stack   *identifierRoleStack
+	Project string
+	Form    string
+	Seq     int64
+}
+
+type identifierEntryBuilder func(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest
+
+type registeredEntryBuilder struct {
+	ID      string
+	Key     identifierEntryKey
+	Forms   []string
+	Builder identifierEntryBuilder
+}
+
+type identifierFamilyHook struct {
+	Name            string
+	Modes           []string
+	Implemented     bool
+	NeedsUpgradedDB bool
+	Run             func(t *testing.T, h *identifierRefusalsHarness)
+}
+
+type identifierWarningSeedHook struct {
+	Name string
+	Seed func(t *testing.T, w *identifierRoleStack)
+}
+
+type identifierStackEnvContributor func(t *testing.T, role string, env map[string]string)
+
+type identifierStackOptions struct {
+	DatabaseURL string
+	GitHub      bool
+	DisableNATS bool
+	// inventoryPhase names the boot in the difference inventory when it is not a fresh start
+	// (a newer build migrating an older build's database).
+	inventoryPhase string
+}
+
+var (
+	idRefRegistryMu       sync.Mutex
+	idRefEntryBuilders    map[string]registeredEntryBuilder
+	idRefEntryBuildersByK map[identifierEntryKey]string
+	idRefFamilyOrder      []string
+	idRefFamilies         map[string]identifierFamilyHook
+	idRefWarningSeedHooks []identifierWarningSeedHook
+	idRefStackEnvHooks    []identifierStackEnvContributor
+	idRefGitHubEntries    map[string]bool
+)
+
+func registerIdentifierEntryBuilder(id string, key identifierEntryKey, forms []string, builder identifierEntryBuilder) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if id == "" || builder == nil {
+		panic("registerIdentifierEntryBuilder requires non-empty id and non-nil builder")
+	}
+	if idRefEntryBuilders == nil {
+		idRefEntryBuilders = map[string]registeredEntryBuilder{}
+	}
+	if idRefEntryBuildersByK == nil {
+		idRefEntryBuildersByK = map[identifierEntryKey]string{}
+	}
+	if _, dup := idRefEntryBuilders[id]; dup {
+		panic("duplicate identifier entry builder id: " + id)
+	}
+	if prev, dup := idRefEntryBuildersByK[key]; dup {
+		panic(fmt.Sprintf("duplicate identifier entry builder key %+v: %s and %s", key, prev, id))
+	}
+	if len(forms) == 0 {
+		panic(fmt.Sprintf("registerIdentifierEntryBuilder(%s): must register at least one inventory form name", id))
+	}
+	seen := map[string]bool{}
+	for _, f := range forms {
+		if !isKnownIdentifierForm(f) {
+			panic(fmt.Sprintf("registerIdentifierEntryBuilder(%s): unknown form %q (allowed vocabulary: %v)", id, f, knownIdentifierForms))
+		}
+		if seen[f] {
+			panic(fmt.Sprintf("registerIdentifierEntryBuilder(%s): duplicate form %q", id, f))
+		}
+		seen[f] = true
+	}
+	idRefEntryBuilders[id] = registeredEntryBuilder{
+		ID:      id,
+		Key:     key,
+		Forms:   slices.Clone(forms),
+		Builder: builder,
+	}
+	idRefEntryBuildersByK[key] = id
+}
+
+func registerIdentifierGitHubEntries(ids ...string) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if idRefGitHubEntries == nil {
+		idRefGitHubEntries = map[string]bool{}
+	}
+	for _, id := range ids {
+		if id == "" {
+			panic("registerIdentifierGitHubEntries requires non-empty entry IDs")
+		}
+		idRefGitHubEntries[id] = true
+	}
+}
+
+func registerIdentifierFamily(hook identifierFamilyHook) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if idRefFamilies == nil {
+		idRefFamilies = map[string]identifierFamilyHook{}
+	}
+	idRefFamilyOrder = registerIdentifierByName(idRefFamilies, idRefFamilyOrder, hook.Name, hook,
+		func(h identifierFamilyHook) bool { return h.Implemented })
+}
+
+func registerIdentifierWarningSeeder(name string, seed func(t *testing.T, w *identifierRoleStack)) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if seed == nil {
+		panic("registerIdentifierWarningSeeder requires a non-nil seed")
+	}
+	idRefWarningSeedHooks = append(idRefWarningSeedHooks, identifierWarningSeedHook{Name: name, Seed: seed})
+}
+
+func registerIdentifierStackEnv(fn identifierStackEnvContributor) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if fn == nil {
+		panic("registerIdentifierStackEnv requires a non-nil contributor")
+	}
+	idRefStackEnvHooks = append(idRefStackEnvHooks, fn)
+}
+
+func init() {
+	// Every family the check requires starts unimplemented, so inventory/every-entry-ran names
+	// a family whose file is missing instead of the run passing without it.
+	allModes := []string{idRefModeComplete, idRefModeProduction}
+	completeOnly := []string{idRefModeComplete}
+	for _, spec := range []struct {
+		name  string
+		modes []string
+	}{
+		{"legacy", allModes},
+		{"whole-set", allModes},
+		{"reads", allModes},
+		{"upload-clients", allModes},
+		{"keyed", allModes},
+		{"keyed/legacy-refusal-replay", allModes},
+		{"structured-member", allModes},
+		{"stored-identifier", allModes},
+		{"client", allModes},
+		{"mixed-build", completeOnly},
+		{"free-text", allModes},
+		{"logs", allModes},
+		{"main-control", completeOnly},
+		{"r4", allModes},
+	} {
+		registerIdentifierFamily(identifierFamilyHook{
+			Name:        spec.name,
+			Modes:       spec.modes,
+			Implemented: false,
+		})
+	}
+}
+
+type identifierCoverageTracker struct {
+	mu                   sync.Mutex
+	warningRan           map[string]map[string]bool
+	warningNotApplicable map[string]map[string]bool
+	refusalRan           map[string]map[string]bool
+	familiesRan          map[string]bool
+}
+
+func newIdentifierCoverageTracker() *identifierCoverageTracker {
+	return &identifierCoverageTracker{
+		warningRan:           map[string]map[string]bool{},
+		warningNotApplicable: map[string]map[string]bool{},
+		refusalRan:           map[string]map[string]bool{},
+		familiesRan:          map[string]bool{},
+	}
+}
+
+func (c *identifierCoverageTracker) recordWarning(id, form string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.warningRan[id] == nil {
+		c.warningRan[id] = map[string]bool{}
+	}
+	c.warningRan[id][form] = true
+}
+
+func (c *identifierCoverageTracker) recordWarningNotApplicable(id, form string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.warningNotApplicable[id] == nil {
+		c.warningNotApplicable[id] = map[string]bool{}
+	}
+	c.warningNotApplicable[id][form] = true
+}
+func (c *identifierCoverageTracker) recordRefusal(id, form string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refusalRan[id] == nil {
+		c.refusalRan[id] = map[string]bool{}
+	}
+	c.refusalRan[id][form] = true
+}
+
+func (c *identifierCoverageTracker) recordFamily(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.familiesRan[name] = true
+}
+
+type identifierRoleInput struct {
+	Role           string
+	DispatchBin    string
+	DispatchCommit string
+	DispatchCLI    string
+	ListenerBin    string
+	APIHostBin     string
+}
+
+type identifierSeedBuildInput struct {
+	Bin    string
+	Commit string
+}
+
+type identifierRefusalsInputs struct {
+	Mode               string
+	Warning            identifierRoleInput
+	Base               identifierRoleInput
+	Head               identifierRoleInput
+	PreStageSeed       identifierSeedBuildInput
+	WarningSeedAPIHost identifierSeedBuildInput
+	IssuerBin          string
+	EvidenceDir        string
+	Manifest           string
+	DevSelector        string
+}
+
+func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
+	t.Helper()
+	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
+		t.Fatalf("%s is required (missing inputs fail before any pass)", storetest.DatabaseURLEnv)
+	}
+	mode := strings.TrimSpace(os.Getenv(idRefModeEnv))
+	if mode == "" {
+		mode = idRefModeComplete
+	}
+	switch mode {
+	case idRefModeComplete, idRefModeWarningOnly, idRefModeProduction:
+	default:
+		t.Fatalf("%s=%q is invalid; want %q, %q or %q", idRefModeEnv, mode, idRefModeComplete, idRefModeWarningOnly, idRefModeProduction)
+	}
+
+	in := identifierRefusalsInputs{
+		Mode:        mode,
+		IssuerBin:   strings.TrimSpace(os.Getenv(idRefIssuerBinEnv)),
+		EvidenceDir: strings.TrimSpace(os.Getenv(idRefEvidenceDirEnv)),
+		Manifest:    strings.TrimSpace(os.Getenv(idRefManifestEnv)),
+		DevSelector: strings.TrimSpace(os.Getenv(idRefDevSelectorEnv)),
+	}
+	if in.EvidenceDir == "" {
+		in.EvidenceDir = t.TempDir()
+	}
+	if in.IssuerBin != "" {
+		in.IssuerBin = requireExecutableFile(t, idRefIssuerBinEnv, in.IssuerBin)
+	}
+
+	loadRole := func(role, binEnv, commitEnv, cliEnv, listenerEnv, apihostEnv string) identifierRoleInput {
+		commit := strings.TrimSpace(os.Getenv(commitEnv))
+		if !idRefFullCommitRe.MatchString(commit) {
+			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for role %s", commitEnv, commit, role)
+		}
+		return identifierRoleInput{
+			Role:           role,
+			DispatchBin:    requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
+			DispatchCommit: commit,
+			DispatchCLI:    requireReadableFile(t, cliEnv, strings.TrimSpace(os.Getenv(cliEnv))),
+			ListenerBin:    requireExecutableFile(t, listenerEnv, strings.TrimSpace(os.Getenv(listenerEnv))),
+			APIHostBin:     requireExecutableFile(t, apihostEnv, strings.TrimSpace(os.Getenv(apihostEnv))),
+		}
+	}
+	loadSeedBuild := func(label, binEnv, commitEnv string) identifierSeedBuildInput {
+		commit := strings.TrimSpace(os.Getenv(commitEnv))
+		if !idRefFullCommitRe.MatchString(commit) {
+			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for %s", commitEnv, commit, label)
+		}
+		return identifierSeedBuildInput{
+			Bin:    requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
+			Commit: commit,
+		}
+	}
+
+	switch mode {
+	case idRefModeWarningOnly:
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv)
+	case idRefModeProduction:
+		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
+		in.WarningSeedAPIHost = loadSeedBuild("warning-stage fixture seeder", idRefWAPIHostBinEnv, idRefWarningCommitEnv)
+	case idRefModeComplete:
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv)
+		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv)
+		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
+		in.WarningSeedAPIHost = identifierSeedBuildInput{Bin: in.Warning.APIHostBin, Commit: in.Warning.DispatchCommit}
+	}
+	return in
+}
+
+func requireExecutableFile(t *testing.T, envName, raw string) string {
+	t.Helper()
+	if raw == "" {
+		t.Fatalf("%s is required and must name an executable file", envName)
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", envName, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		t.Fatalf("%s=%s: %v", envName, abs, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("%s=%s is not an executable regular file", envName, abs)
+	}
+	return abs
+}
+
+func requireReadableFile(t *testing.T, envName, raw string) string {
+	t.Helper()
+	if raw == "" {
+		t.Fatalf("%s is required and must name a readable file", envName)
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", envName, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		t.Fatalf("%s=%s: %v", envName, abs, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s=%s is not a regular file", envName, abs)
+	}
+	return abs
+}
+
+func hashFileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open %s for sha256: %v", path, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatalf("hash %s: %v", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func verifyRunningProcessExecutable(t *testing.T, label string, pid int, binaryPath string) string {
+	t.Helper()
+	wantSHA := hashFileSHA256(t, binaryPath)
+	if runtime.GOOS == "linux" {
+		procExe := fmt.Sprintf("/proc/%d/exe", pid)
+		gotSHA := hashFileSHA256(t, procExe)
+		if gotSHA != wantSHA {
+			t.Fatalf("%s pid=%d /proc/%d/exe sha256=%s differs from binary %s sha256=%s", label, pid, pid, gotSHA, binaryPath, wantSHA)
+		}
+	}
+	return wantSHA
+}
+
+type listenerProxyCall struct {
+	Method string
+	Path   string
+	Status int
+}
+
+type listenerCutRule struct {
+	method     string
+	pathPrefix string
+	afterCount int
+	seen       int
+	fired      chan struct{}
+}
+
+// identifierListenerProxy fronts a real native envoy-listener so tests count every
+// request/send and can arm a deterministic count/barrier-triggered cut after N reads.
+type identifierListenerProxy struct {
+	server        *httptest.Server
+	mu            sync.Mutex
+	calls         []listenerProxyCall
+	totalRequests atomic.Int64
+	sendRequests  atomic.Int64
+	cutRule       *listenerCutRule
+}
+
+func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierListenerProxy {
+	t.Helper()
+	parsed, err := url.Parse(targetURL)
+	if err != nil {
+		t.Fatalf("parse listener target %s: %v", targetURL, err)
+	}
+	lp := &identifierListenerProxy{}
+	rp := httputil.NewSingleHostReverseProxy(parsed)
+	lp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lp.totalRequests.Add(1)
+		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/messages") {
+			lp.sendRequests.Add(1)
+		}
+		if lp.shouldCut(r) {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rp.ServeHTTP(rec, r)
+		lp.mu.Lock()
+		lp.calls = append(lp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
+		lp.mu.Unlock()
+	}))
+	t.Cleanup(lp.server.Close)
+	return lp
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// ArmCutAfter drops the connection deterministically once afterCount matching requests
+// have already passed; callers wait on the returned channel instead of sleeping.
+func (lp *identifierListenerProxy) ArmCutAfter(method, pathPrefix string, afterCount int) <-chan struct{} {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	fired := make(chan struct{})
+	lp.cutRule = &listenerCutRule{
+		method:     method,
+		pathPrefix: pathPrefix,
+		afterCount: afterCount,
+		fired:      fired,
+	}
+	return fired
+}
+
+func (lp *identifierListenerProxy) ClearCut() {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	lp.cutRule = nil
+}
+
+func (lp *identifierListenerProxy) shouldCut(r *http.Request) bool {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	rule := lp.cutRule
+	if rule == nil {
+		return false
+	}
+	if (rule.method == "" || rule.method == r.Method) && strings.HasPrefix(r.URL.Path, rule.pathPrefix) {
+		rule.seen++
+		if rule.seen > rule.afterCount {
+			select {
+			case <-rule.fired:
+			default:
+				close(rule.fired)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (lp *identifierListenerProxy) URL() string { return lp.server.URL }
+
+type nativeListenerProcess struct {
+	*cmdtest.Process
+	port      int
+	binarySHA string
+}
+
+func (l *nativeListenerProcess) url(path string) string {
+	return "http://127.0.0.1:" + strconv.Itoa(l.port) + path
+}
+
+func startNativeListenerProcess(t *testing.T, role, binary, natsURL, issuerURL string) *nativeListenerProcess {
+	t.Helper()
+	bustest.ProvisionURL(t, natsURL, 1)
+	held := cmdtest.HoldPort(t)
+	cmd := exec.Command(binary)
+	home := t.TempDir()
+	cmd.Dir = home
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PORT=" + strconv.Itoa(held.Port),
+		"ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=idref-" + strings.ToLower(role),
+		"NATS_URLS=" + natsURL,
+		"ENVOY_API_TOKEN=" + idRefListenerAPIToken,
+		"ENVOY_OIDC_ISSUER=" + issuerURL,
+		"ENVOY_OIDC_AUDIENCE=" + idRefListenerAudience,
+		"ENVOY_DISPATCH_PRINCIPAL=" + idRefDispatchPrincipal,
+		// The listener stores an absent agent's wake before acknowledging its delivery,
+		// rather than leaving that write for the production 60s retry window.
+		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s",
+		"ENVOY_CONSUMER_NAMES=fixed",
+	}
+	held.Pass(cmd, "ENVOY_LISTEN_FD")
+	proc := &nativeListenerProcess{
+		Process: cmdtest.Start(t, "envoy-listener-"+role, cmd),
+		port:    held.Port,
+	}
+	waitNativeListenerHealthy(t, role, proc, binary)
+	return proc
+}
+
+func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerProcess, binary string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	client := &http.Client{Timeout: 2 * time.Second}
+	var lastErr error
+	for time.Now().Before(deadline) {
+		select {
+		case <-proc.Exited:
+			t.Fatalf("native listener %s exited before healthy:\n%s", role, proc.Output.String())
+		default:
+		}
+		resp, err := client.Get(proc.url("/healthz"))
+		if err != nil {
+			lastErr = err
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			hz, parseErr := parseNativeListenerHealthz(body)
+			if parseErr == nil && hz.Status == "healthy" && hz.OIDC && hz.SessionCacheReady {
+				proc.binarySHA = verifyRunningProcessExecutable(t, "envoy-listener-"+role, proc.Cmd.Process.Pid, binary)
+				return
+			}
+			lastErr = fmt.Errorf("healthz not ready: status=%d err=%v body=%s", resp.StatusCode, parseErr, string(body))
+		} else {
+			lastErr = fmt.Errorf("healthz HTTP %d: %s", resp.StatusCode, string(body))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("native listener %s never became healthy (%v):\n%s", role, lastErr, proc.Output.String())
+}
+
+type githubProxyCall struct {
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	BodySHA256 string `json:"body_sha256"`
+	Status     int    `json:"status"`
+}
+
+type brokerRelayCall struct {
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	BodySHA256 string `json:"body_sha256"`
+	Status     int    `json:"status"`
+}
+
+type identifierBrokerFront struct {
+	server         *httptest.Server
+	stub           *ciphertokentest.StubBroker
+	introspections atomic.Int64
+	relays         atomic.Int64
+	mu             sync.Mutex
+	handlers       map[string]http.HandlerFunc
+	calls          []brokerRelayCall
+}
+
+func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) *identifierBrokerFront {
+	t.Helper()
+	target, err := url.Parse(stub.Server.URL)
+	if err != nil {
+		t.Fatalf("parse stub broker URL: %v", err)
+	}
+	rp := httputil.NewSingleHostReverseProxy(target)
+	bf := &identifierBrokerFront{
+		stub:     stub,
+		handlers: map[string]http.HandlerFunc{},
+	}
+	bf.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ciphertoken.IntrospectPath {
+			bf.introspections.Add(1)
+			rp.ServeHTTP(w, r)
+			return
+		}
+		bodyBytes, _ := io.ReadAll(r.Body)
+		sum := sha256.Sum256(bodyBytes)
+		bf.relays.Add(1)
+		bf.mu.Lock()
+		handler := bf.handlers[r.Method+" "+r.URL.Path]
+		bf.mu.Unlock()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		if handler != nil {
+			r.Body = io.NopCloser(strings.NewReader(string(bodyBytes)))
+			handler(rec, r)
+		} else {
+			rec.Header().Set("Content-Type", "application/json")
+			rec.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(rec, `{"code":"NOT_FOUND","error":"no broker relay fixture registered"}`)
+		}
+		bf.mu.Lock()
+		bf.calls = append(bf.calls, brokerRelayCall{
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			BodySHA256: hex.EncodeToString(sum[:]),
+			Status:     rec.status,
+		})
+		bf.mu.Unlock()
+	}))
+	t.Cleanup(bf.server.Close)
+	return bf
+}
+
+func (bf *identifierBrokerFront) URL() string { return bf.server.URL }
+
+func (bf *identifierBrokerFront) RegisterRelay(method, path string, handler http.HandlerFunc) {
+	bf.mu.Lock()
+	defer bf.mu.Unlock()
+	key := strings.ToUpper(method) + " " + path
+	if handler == nil {
+		delete(bf.handlers, key)
+		return
+	}
+	bf.handlers[key] = handler
+}
+
+func (bf *identifierBrokerFront) RelayCount() int64 { return bf.relays.Load() }
+
+func (bf *identifierBrokerFront) IntrospectionCount() int64 { return bf.introspections.Load() }
+
+func (bf *identifierBrokerFront) RelayCalls() []brokerRelayCall {
+	bf.mu.Lock()
+	defer bf.mu.Unlock()
+	return slices.Clone(bf.calls)
+}
+
+type identifierExternalProbes struct {
+	ListenerProxy    *identifierListenerProxy
+	ListenerNATS     *identifierNATSProxy
+	Broker           *ciphertokentest.StubBroker
+	BrokerFront      *identifierBrokerFront
+	GitHubURL        string
+	GitHubRequests   *atomic.Int64
+	githubMu         sync.Mutex
+	githubCalls      []githubProxyCall
+	AgentStreamStops *atomic.Int64
+	BlobStore        *filestest.S3
+	BlobBucket       string
+	NATSConn         *natsgo.Conn
+	NATSJetStream    natsgo.JetStreamContext
+	ListenerDurable  string
+}
+
+func (p *identifierExternalProbes) GitHubCalls() []githubProxyCall {
+	p.githubMu.Lock()
+	defer p.githubMu.Unlock()
+	return slices.Clone(p.githubCalls)
+}
+
+func (p *identifierExternalProbes) recordGitHubCall(c githubProxyCall) {
+	p.githubMu.Lock()
+	defer p.githubMu.Unlock()
+	p.githubCalls = append(p.githubCalls, c)
+}
+
+var defaultSnapshotTables = []string{
+	"issues",
+	"near_copy_checks",
+	"events",
+	"graph_tuples",
+	"graph_nodes",
+	"request_keys",
+	"request_key_steps",
+	"message_send_request_keys",
+}
+
+func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	snap, err := captureEffectSnapshotResult(ctx, pool, probes, extraTables, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+// Inventory collection returns errors instead of changing the caller's test verdict.
+func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool) (identifierEffectSnapshot, error) {
+	tableSet := map[string]struct{}{}
+	for _, tbl := range defaultSnapshotTables {
+		tableSet[tbl] = struct{}{}
+	}
+	for _, tbl := range extraTables {
+		if tbl != "" && isSafeSQLIdent(tbl) {
+			tableSet[tbl] = struct{}{}
+		}
+	}
+	tables := make([]string, 0, len(tableSet))
+	for tbl := range tableSet {
+		tables = append(tables, tbl)
+	}
+	slices.Sort(tables)
+
+	snap := identifierEffectSnapshot{
+		Tables: map[string]string{},
+		Counts: map[string]int{},
+		Probes: map[string]int64{},
+		Rows:   map[string]identifierSnapshotTable{},
+	}
+
+	for _, tbl := range tables {
+		var exists bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl).Scan(&exists)
+		if err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("check table %s existence: %w", tbl, err)
+		}
+		if !exists {
+			continue
+		}
+		pkRows, err := pool.Query(ctx, `
+			SELECT a.attname
+			FROM pg_index i
+			JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+			WHERE i.indrelid = (quote_ident('public') || '.' || quote_ident($1))::regclass
+			  AND i.indisprimary
+			ORDER BY array_position(i.indkey, a.attnum)`, tbl)
+		if err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("read primary key of %s: %w", tbl, err)
+		}
+		var pkCols []string
+		for pkRows.Next() {
+			var col string
+			if err := pkRows.Scan(&col); err != nil {
+				pkRows.Close()
+				return identifierEffectSnapshot{}, fmt.Errorf("scan primary key column of %s: %w", tbl, err)
+			}
+			pkCols = append(pkCols, col)
+		}
+		pkRows.Close()
+		if err := pkRows.Err(); err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("iterate primary key columns of %s: %w", tbl, err)
+		}
+
+		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT row_to_json(r)::text FROM %s r ORDER BY 1`, tbl))
+		if err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("snapshot table %s: %w", tbl, err)
+		}
+		h := sha256.New()
+		count := 0
+		rowMap := map[string]map[string]json.RawMessage{}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				rows.Close()
+				return identifierEffectSnapshot{}, fmt.Errorf("scan snapshot row of %s: %w", tbl, err)
+			}
+			_, _ = h.Write([]byte(line))
+			_, _ = h.Write([]byte{'\n'})
+			count++
+			var cols map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(line), &cols); err != nil {
+				rows.Close()
+				return identifierEffectSnapshot{}, fmt.Errorf("decode snapshot row of %s: %w", tbl, err)
+			}
+			rowKey, err := identifierSnapshotRowKey(pkCols, cols)
+			if err != nil {
+				rows.Close()
+				return identifierEffectSnapshot{}, fmt.Errorf("key snapshot row of %s: %w", tbl, err)
+			}
+			rowMap[rowKey] = cols
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return identifierEffectSnapshot{}, fmt.Errorf("iterate snapshot rows of %s: %w", tbl, err)
+		}
+		snap.Tables[tbl] = hex.EncodeToString(h.Sum(nil))
+		snap.Counts[tbl] = count
+		snap.Rows[tbl] = identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap}
+	}
+	if probes != nil {
+		if probes.ListenerProxy != nil {
+			snap.Probes["listener_requests"] = probes.ListenerProxy.totalRequests.Load()
+			snap.Probes["listener_sends"] = probes.ListenerProxy.sendRequests.Load()
+		}
+		if probes.BrokerFront != nil {
+			snap.Probes["broker_relays"] = probes.BrokerFront.RelayCount()
+		}
+		if probes.GitHubRequests != nil {
+			calls := probes.GitHubCalls()
+			snap.Probes["github_requests"] = probes.GitHubRequests.Load()
+			for _, call := range calls {
+				snap.GitHubCalls = append(snap.GitHubCalls, identifierSnapshotGitHubCall{Method: call.Method, Path: call.Path, Status: call.Status})
+			}
+		}
+		if probes.AgentStreamStops != nil {
+			snap.Probes["agent_stream_stops"] = probes.AgentStreamStops.Load()
+		}
+		if probes.BlobStore != nil {
+			snap.Probes["blob_writes"] = int64(len(probes.BlobStore.Requests()))
+		}
+		if probes.NATSJetStream != nil {
+			info, err := probes.NATSJetStream.StreamInfo(bus.Stream, natsgo.Context(ctx))
+			if err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+				return identifierEffectSnapshot{}, fmt.Errorf("read the notification stream: %w", err)
+			}
+			if info != nil {
+				snap.Probes["nats_stream_head"] = int64(info.State.LastSeq)
+			} else {
+				snap.Probes["nats_stream_head"] = 0
+			}
+			snap.StreamName = bus.Stream
+			snap.StreamSubjectAt = func(seq uint64) (string, error) {
+				msg, err := probes.NATSJetStream.GetMsg(bus.Stream, seq)
+				if err != nil {
+					return "", err
+				}
+				return msg.Subject, nil
+			}
+		}
+	}
+	if calls {
+		snap.Calls = captureIdentifierProbeCalls(probes)
+	}
+	return snap, nil
+}
+
+func isSafeSQLIdent(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func assertEffectSnapshotEqual(t *testing.T, label string, before, after identifierEffectSnapshot) {
+	t.Helper()
+	diffs := identifierSnapshotTableDiffs(before, after, nil)
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, nil)...)
+	if len(diffs) > 0 {
+		t.Errorf("%s: refusal caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
+	}
+}
+
+type identifierSharedRig struct {
+	pool              *x509.CertPool
+	caPEM             []byte
+	serving           tls.Certificate
+	broker            *ciphertokentest.StubBroker
+	brokerFront       *identifierBrokerFront
+	brokerAccountFile string
+	agentCaller       *ciphertokentest.Caller
+	brokerPersonToken string
+	issuerURL         string
+	clientID          string
+	clientSecret      string
+	listenerTokenFile string
+	signingKey        string
+	githubPEM         string
+	dutyMu            sync.Mutex
+	dutyHolders       map[string]*identifierDutyHolder
+}
+
+type identifierDutyHolder struct {
+	conn  *pgx.Conn
+	users int
+}
+
+func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig {
+	t.Helper()
+	authority, err := proxyrulestest.NewAuthority("identifier-refusals e2e CA")
+	if err != nil {
+		t.Fatalf("create CA: %v", err)
+	}
+	leaf, _, err := authority.Leaf([]string{idRefCanonicalHost})
+	if err != nil {
+		t.Fatalf("create leaf cert: %v", err)
+	}
+	secretBytes := make([]byte, 16)
+	if _, err := rand.Read(secretBytes); err != nil {
+		t.Fatal(err)
+	}
+	clientID := "dispatch-idref-canonical"
+	clientSecret := hex.EncodeToString(secretBytes)
+
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "client.secret")
+	if err := os.WriteFile(secretFile, []byte(clientSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listenerTokenFile := filepath.Join(dir, "dispatch-listener.token")
+
+	if issuerBin == "" {
+		issuerBin = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-oidc-issuer", Dir: "../dev-oidc-issuer"})
+	}
+	cmd := exec.Command(issuerBin,
+		"--code-flow", clientID+"="+secretFile+"="+idRefCanonicalOrigin+"/auth/callback",
+		"--sign-in-as", idRefPersonEmail,
+		"--sign-in-group", idRefPersonGroup,
+		"--token", idRefListenerAudience+"="+idRefDispatchPrincipal+"="+listenerTokenFile,
+	)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}
+	issuerProc := cmdtest.Start(t, "dev-oidc-issuer", cmd)
+	issuerProc.WaitForOutput(t, "issuer listening url=")
+	m := e2eIssuerListening.FindStringSubmatch(issuerProc.Output.String())
+	if m == nil {
+		t.Fatalf("dev-oidc-issuer printed no listening URL:\n%s", issuerProc.Output.String())
+	}
+	// Wait until dev-oidc-issuer has written Dispatch's listener identity token file.
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if info, err := os.Stat(listenerTokenFile); err == nil && info.Size() > 0 {
+			break
+		}
+	}
+	if info, err := os.Stat(listenerTokenFile); err != nil || info.Size() == 0 {
+		t.Fatalf("dev-oidc-issuer did not populate listener token file %s", listenerTokenFile)
+	}
+
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	brokerToken := "idref-broker-person-token"
+	broker.Says(brokerToken, ciphertoken.Introspection{
+		Active:       true,
+		Session:      idRefBrokerSession,
+		Person:       idRefPersonEmail,
+		ProjectScope: ciphertoken.ProjectScopePerson,
+		Scope:        "dispatch.write",
+		ExpiresAt:    time.Now().Add(2 * time.Hour).Unix(),
+		ClientID:     ciphertoken.ExchangeClientID,
+		Thumbprint:   caller.JKT(),
+	})
+	_, githubPEM := githubapptest.Key(t)
+
+	return &identifierSharedRig{
+		pool:              authority.Pool(),
+		caPEM:             authority.CertificatePEM(),
+		serving:           *leaf,
+		broker:            broker,
+		brokerFront:       startIdentifierBrokerFront(t, broker),
+		brokerAccountFile: writeFile(t, "idref-broker-account-token", "idref-dispatch-broker-account\n"),
+		agentCaller:       caller,
+		brokerPersonToken: brokerToken,
+		issuerURL:         m[1],
+		clientID:          clientID,
+		clientSecret:      clientSecret,
+		listenerTokenFile: listenerTokenFile,
+		signingKey:        multiprocessSigningKey,
+		githubPEM:         githubPEM,
+	}
+}
+
+type identifierCredentials struct {
+	PersonCookie        *http.Cookie
+	PersonalPersonToken string
+	PersonalReadToken   string
+}
+
+type identifierRoleStack struct {
+	Role               string
+	Input              identifierRoleInput
+	Rig                *identifierSharedRig
+	DatabaseURL        string
+	Pool               *pgxpool.Pool
+	NATSServer         *testnats.Server
+	NATSURL            string
+	Listener           *nativeListenerProcess
+	Probes             *identifierExternalProbes
+	Process            *dispatchProcess
+	BinarySHA          string
+	Health             dispatchHealthzSnapshot
+	FrontDoor          string
+	HTTPClient         *http.Client
+	DirectHTTP         *http.Client
+	Creds              identifierCredentials
+	natsDisabled       bool
+	listenerSessionsMu sync.Mutex
+	listenerSessions   map[string]bool
+	stopped            bool
+	startupDur         time.Duration
+	dutyLeaseConn      *pgx.Conn
+	githubWindowStart  time.Time
+	listenerReadyMu    sync.Mutex
+	listenerReadyCount int
+	listenerReadyAt    time.Time
+}
+
+func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
+	t.Helper()
+	return startIdentifierRoleStackWith(t, role, input, rig, identifierStackOptions{DatabaseURL: databaseURL})
+}
+
+func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
+	t.Helper()
+	startPhase := opts.inventoryPhase
+	if startPhase == "" {
+		startPhase = "start"
+	}
+	identifierInventoryPhase(t, startPhase)
+	t0 := time.Now()
+	databaseURL := opts.DatabaseURL
+	if databaseURL == "" {
+		databaseURL = storetest.Empty(t)
+	}
+	natsSrv, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	nc, err := natsgo.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("%s connect NATS: %v", role, err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("%s jetstream: %v", role, err)
+	}
+
+	listenerNATS := newIdentifierNATSProxy(t, natsURL)
+	listener := startNativeListenerProcess(t, role, input.ListenerBin, listenerNATS.URL(), rig.issuerURL)
+	listenerProxy := startIdentifierListenerProxy(t, listener.url(""))
+
+	probes := &identifierExternalProbes{
+		ListenerProxy:    listenerProxy,
+		ListenerNATS:     listenerNATS,
+		Broker:           rig.broker,
+		BrokerFront:      rig.brokerFront,
+		GitHubRequests:   new(atomic.Int64),
+		AgentStreamStops: new(atomic.Int64),
+		NATSConn:         nc,
+		NATSJetStream:    js,
+		ListenerDurable:  bus.ListenerDurable("idref-" + strings.ToLower(role)),
+	}
+	ghURL := startIdentifierGitHubStandIn(t, probes)
+	probes.GitHubURL = ghURL
+	blobBucket := "idref-" + strings.ToLower(role) + "-blobs"
+	blobStore := filestest.NewS3Server(t, blobBucket)
+	probes.BlobStore = blobStore
+	probes.BlobBucket = blobBucket
+	s3Endpoint := *blobStore.Config().BaseEndpoint
+	noneAWS := filepath.Join(t.TempDir(), "aws-none")
+
+	env := map[string]string{
+		"DISPATCH_IDENTITY":                          "cookie",
+		"DISPATCH_SERVER_URL":                        idRefCanonicalOrigin,
+		"DISPATCH_SIGNIN_ISSUER":                     rig.issuerURL,
+		"DISPATCH_SIGNIN_CLIENT_ID":                  rig.clientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET":              rig.clientSecret,
+		"DISPATCH_SIGNIN_GROUP":                      idRefPersonGroup,
+		"DISPATCH_AGENT_SECRETS_URL":                 rig.brokerFront.URL(),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  rig.brokerAccountFile,
+		"ENVOY_URL":                                  listenerProxy.URL(),
+		"ENVOY_ACCOUNT_TOKEN_FILE":                   rig.listenerTokenFile,
+		"DISPATCH_GITHUB_API_BASE":                   ghURL,
+		"DISPATCH_FILE_STORE_BUCKET":                 blobBucket,
+		"DISPATCH_TEST_EMBEDDER_OFF":                 "1",
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        "24h",
+		"DISPATCH_TEST_CI_RECONCILE_AT_START":        "0",
+		"DISPATCH_TEST_REDELIVERY_INTERVAL":          "24h",
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  "24h",
+		"DISPATCH_TEST_RECONCILE_AT_START":           "0",
+		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   "24h",
+		"DISPATCH_TEST_EDIT_NOTICE_QUIET":            "24h",
+		"AWS_ENDPOINT_URL_S3":                        s3Endpoint,
+		"AWS_REGION":                                 "us-east-1",
+		"AWS_ACCESS_KEY_ID":                          "test",
+		"AWS_SECRET_ACCESS_KEY":                      "test",
+		"AWS_CONFIG_FILE":                            noneAWS,
+		"AWS_SHARED_CREDENTIALS_FILE":                noneAWS,
+		"AWS_EC2_METADATA_DISABLED":                  "true",
+	}
+	if opts.GitHub {
+		env["DISPATCH_APP_CLIENT_ID"] = "Iv1.idrefe2e"
+		env["DISPATCH_APP_PEM_B64"] = rig.githubPEM
+	}
+	idRefRegistryMu.Lock()
+	envHooks := slices.Clone(idRefStackEnvHooks)
+	idRefRegistryMu.Unlock()
+	for _, contribute := range envHooks {
+		contribute(t, role, env)
+	}
+
+	dispatchNATSURL := natsURL
+	if opts.DisableNATS {
+		dispatchNATSURL = ""
+		env["DISPATCH_TEST_HOOKS"] = "1"
+	}
+	proc := startDispatchProcessWith(t, databaseURL, dispatchOptions{
+		Binary:        input.DispatchBin,
+		NATSURL:       dispatchNATSURL,
+		SkipProvision: true,
+		SigningKey:    rig.signingKey,
+		Env:           env,
+		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+	})
+	proc.waitHealthy(t)
+	binarySHA := verifyRunningProcessExecutable(t, "envoy-dispatch-"+role, proc.Cmd.Process.Pid, input.DispatchBin)
+	health := verifyDispatchProcessHealth(t, role, proc, input.DispatchCommit)
+
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("%s open pgxpool: %v", role, err)
+	}
+	t.Cleanup(pool.Close)
+
+	backendURL, err := url.Parse(proc.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontDoor := startTLSFrontDoor(t, rig.serving, backendURL)
+	httpClient := newFrontDoorClient(t, rig.pool, frontDoor, nil)
+	directClient := &http.Client{
+		Transport:     &http.Transport{DisableCompression: true},
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	t.Cleanup(func() { directClient.Transport.(*http.Transport).CloseIdleConnections() })
+
+	stack := &identifierRoleStack{
+		Role:             role,
+		Input:            input,
+		Rig:              rig,
+		DatabaseURL:      databaseURL,
+		Pool:             pool,
+		NATSServer:       natsSrv,
+		NATSURL:          natsURL,
+		Listener:         listener,
+		Probes:           probes,
+		Process:          proc,
+		BinarySHA:        binarySHA,
+		Health:           health,
+		FrontDoor:        frontDoor,
+		HTTPClient:       httpClient,
+		DirectHTTP:       directClient,
+		natsDisabled:     opts.DisableNATS,
+		listenerSessions: map[string]bool{},
+		startupDur:       time.Since(t0),
+	}
+
+	stack.holdIdleDuties(t)
+	if opts.GitHub {
+		stack.awaitGitHubStartReading(t)
+	}
+	stack.awaitListenerReadyReport(t)
+	stack.Creds = stack.signInAndMintTokens(t)
+	identifierInventoryPhase(t, startPhase)
+	stack.ensureSeedProject(t, idRefProjectKey)
+	stack.ensureListenerSession(t, idRefSharedAgentSess)
+	stack.ensureListenerSession(t, idRefBrokerSession)
+
+	t.Logf("role %s ready in %s: dispatch_commit=%s dispatch_exe_sha256=%s listener_exe_sha256=%s schema_version=%d",
+		role, stack.startupDur.Round(time.Millisecond), stack.Health.Commit, stack.BinarySHA[:12], stack.Listener.binarySHA[:12], stack.Health.SchemaVersion)
+	t.Logf("role %s background settings: app=%t settle_delay=2s listener_agent_wait=0s ci_reconcile=%s ci_at_start=%s redelivery=%s delivery_reconcile=%s delivery_at_start=%s architecture_at_start=%s maintenance=%s edit_notice_quiet=%s",
+		role, opts.GitHub, env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"], env["DISPATCH_TEST_CI_RECONCILE_AT_START"], env["DISPATCH_TEST_REDELIVERY_INTERVAL"],
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"], env["DISPATCH_TEST_RECONCILE_AT_START"], env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"],
+		env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"], env["DISPATCH_TEST_EDIT_NOTICE_QUIET"])
+
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("[%s] dispatch log tail:\n%s", role, tailLines(proc.Output.String(), 40))
+		}
+	})
+	identifierInventoryPhase(t, "ready")
+	return stack
+}
+
+func (s *identifierRoleStack) stop(t *testing.T) {
+	t.Helper()
+	if s == nil || s.stopped {
+		return
+	}
+	s.stopped = true
+	if s.Process != nil {
+		select {
+		case <-s.Process.Exited:
+		default:
+			s.Process.Terminate(t)
+			s.Process.WaitExit(t, "stop role "+s.Role)
+		}
+	}
+	if s.Listener != nil {
+		select {
+		case <-s.Listener.Exited:
+		default:
+			s.Listener.Terminate(t)
+			s.Listener.WaitExit(t, "stop listener "+s.Role)
+		}
+	}
+	s.releaseIdleDuties()
+	if s.Pool != nil {
+		s.Pool.Close()
+		s.Pool = nil
+	}
+}
+
+func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
+	t.Helper()
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	if s.Rig.dutyHolders == nil {
+		s.Rig.dutyHolders = map[string]*identifierDutyHolder{}
+	}
+	if holder := s.Rig.dutyHolders[s.DatabaseURL]; holder != nil {
+		holder.users++
+		s.dutyLeaseConn = holder.conn
+		t.Logf("role %s shares idle duty lease holder_backend_pid=%d", s.Role, holder.conn.PgConn().PID())
+		t.Cleanup(s.releaseIdleDuties)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, s.DatabaseURL)
+	if err != nil {
+		t.Fatalf("%s open background duty lease holder: %v", s.Role, err)
+	}
+	held := false
+	defer func() {
+		if !held {
+			_ = conn.Close(context.Background())
+		}
+	}()
+	// duty.Exclusive uses this two-key session lock on both W and B/H.
+	// Holding the real lease also waits for any boot pass to release it.
+	// Holding settlement-resumption keeps un-armed doc_settlements_pending rows
+	// (such as RebuildDocument's recordLatestEditSource, docs/rebuild.go:299 on W)
+	// from waking on the 1-minute resumption timer inside a later case window.
+	// The block-index object pass periodically gives older fixture rows their graph nodes and
+	// tuples. Its real lease waits out an active pass and keeps that unrelated writer outside
+	// every request window, as block_index_lease_test.go does for measured process windows.
+	for _, name := range []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index"} {
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
+			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
+		}
+		t.Logf("role %s idle duty lease held: duty=%s holder_backend_pid=%d", s.Role, name, conn.PgConn().PID())
+	}
+	s.dutyLeaseConn = conn
+	s.Rig.dutyHolders[s.DatabaseURL] = &identifierDutyHolder{conn: conn, users: 1}
+	held = true
+	t.Cleanup(s.releaseIdleDuties)
+}
+
+func (s *identifierRoleStack) releaseIdleDuties() {
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	if s.dutyLeaseConn == nil {
+		return
+	}
+	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	holder.users--
+	if holder.users == 0 {
+		_ = holder.conn.Close(context.Background())
+		delete(s.Rig.dutyHolders, s.DatabaseURL)
+	}
+	s.dutyLeaseConn = nil
+}
+
+func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		listed := slices.ContainsFunc(s.Probes.GitHubCalls(), func(call githubProxyCall) bool {
+			return call.Method == http.MethodGet && call.Path == "/app/installations" && call.Status == http.StatusNotFound
+		})
+		if listed && strings.Contains(s.Process.Output.String(), `"msg":"github_rate_reading"`) {
+			var hasRateLimits bool
+			if err := s.Pool.QueryRow(context.Background(), `SELECT to_regclass('public.github_rate_limits') IS NOT NULL`).Scan(&hasRateLimits); err != nil {
+				t.Fatalf("%s check github_rate_limits table: %v", s.Role, err)
+			}
+			if hasRateLimits {
+				var holds int
+				if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM github_rate_limits WHERE scope = 'app' AND until > now()`).Scan(&holds); err != nil {
+					t.Fatalf("%s read App hold after start reading: %v", s.Role, err)
+				}
+				if holds != 0 {
+					t.Fatalf("%s start rate reading left %d live App holds", s.Role, holds)
+				}
+			}
+			t.Logf("role %s App group start reading finished: GET /app/installations status=404 live_app_holds=0 next_reading=10m", s.Role)
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s start rate reading did not finish within 30s", s.Role)
+}
+
+// cmd/listener unconditionally publishes a listener_ready wake report on
+// notifications.legion.wake at boot and every listenerReadyInterval (5m;
+// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2528 on HEAD).
+const idRefListenerReadyInterval = 5 * time.Minute
+
+func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
+	for line := range strings.SplitSeq(log, "\n") {
+		if !strings.Contains(line, "legion wake report published") && !strings.Contains(line, "legion wake report was already stored") {
+			continue
+		}
+		if !strings.Contains(line, `"kind":"listener_ready"`) && !strings.Contains(line, "kind=listener_ready") {
+			continue
+		}
+		count++
+		if strings.HasPrefix(strings.TrimSpace(line), "{") {
+			var rec struct {
+				Time string `json:"time"`
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err == nil && rec.Time != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, rec.Time); err == nil {
+					lastAt = parsed
+				}
+			}
+		} else if fields := parseSlogTextLine(line); fields["time"] != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, fields["time"]); err == nil {
+				lastAt = parsed
+			}
+		}
+	}
+	return count, lastAt
+}
+
+func (s *identifierRoleStack) awaitListenerReadyReport(t *testing.T) {
+	t.Helper()
+	if s == nil || s.Listener == nil || s.natsDisabled {
+		return
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > 0 {
+			if at.IsZero() {
+				at = time.Now()
+			}
+			s.listenerReadyMu.Lock()
+			s.listenerReadyCount = count
+			s.listenerReadyAt = at
+			s.listenerReadyMu.Unlock()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s native listener did not publish initial listener_ready wake report within 15s", s.Role)
+}
+
+func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id string, input identifierRoleInput, testHook bool) *identifierRoleStack {
+	t.Helper()
+	// W's database must outlive its entry process: later W-to-H callbacks bind
+	// source columns through a read-only pool, never by restarting W.
+	db := storetest.Empty(h.ownerT(t))
+	started := time.Now()
+	s := startIdentifierRoleStackWith(t, input.Role, input, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: true, DisableNATS: testHook})
+	s.githubWindowStart = started
+	t.Cleanup(func() {
+		elapsed := time.Since(started)
+		t.Logf("App entry group %s role=%s elapsed=%s window=10m", id, s.Role, elapsed.Round(time.Millisecond))
+		if elapsed >= 10*time.Minute {
+			t.Errorf("App entry group %s role=%s outlasted its rate-reading window: %s", id, s.Role, elapsed)
+		}
+		s.stop(t)
+	})
+	return s
+}
+
+func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes) string {
+	t.Helper()
+	repoBase := "/repos/" + idRefGitHubOwner + "/" + idRefGitHubRepo
+	installTokenPath := fmt.Sprintf("/app/installations/%d/access_tokens", idRefGitHubInstallationID)
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		sum := sha256.Sum256(bodyBytes)
+		bodySHA := hex.EncodeToString(sum[:])
+		probes.GitHubRequests.Add(1)
+
+		status := http.StatusOK
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == repoBase+"/installation":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"id":%d,"app_slug":"idref-e2e","permissions":{"contents":"read","actions":"read","checks":"read","pull_requests":"read","metadata":"read"}}`, idRefGitHubInstallationID)
+		case r.Method == http.MethodPost && r.URL.Path == installTokenPath:
+			status = http.StatusCreated
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_idref","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case r.Method == http.MethodGet && r.URL.Path == repoBase:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"id":101,"full_name":%q,"default_branch":%q,"private":false}`, idRefGitHubFullRepo, idRefGitHubBranch)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/commits/") && strings.HasSuffix(r.URL.Path, "/pulls"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/commits/") && strings.HasSuffix(r.URL.Path, "/check-runs"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":0,"check_runs":[]}`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/commits/"):
+			ref := strings.TrimPrefix(r.URL.Path, repoBase+"/commits/")
+			sha := ref
+			if ref == idRefGitHubBranch {
+				sha = idRefGitHubCommit
+			}
+			if sha == idRefGitHubCommit || sha == idRefGitHubRollbackCommit || idRefFullCommitRe.MatchString(sha) {
+				if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
+					w.Header().Set("Content-Type", "text/plain")
+					_, _ = io.WriteString(w, sha)
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(w, `{"sha":%q}`, sha)
+				}
+			} else {
+				status = http.StatusNotFound
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			}
+		case r.Method == http.MethodGet && (r.URL.Path == repoBase+"/branches/"+idRefGitHubBranch || r.URL.Path == repoBase+"/git/ref/heads/"+idRefGitHubBranch):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"name":%q,"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"},"commit":{"sha":%q}}`, idRefGitHubBranch, idRefGitHubBranch, idRefGitHubCommit, idRefGitHubCommit)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoBase+"/contents/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":"","sha":%q,"path":%q}`, idRefGitHubCommit, strings.TrimPrefix(r.URL.Path, repoBase+"/contents/"))
+		default:
+			status = http.StatusNotFound
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}
+		probes.recordGitHubCall(githubProxyCall{
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			BodySHA256: bodySHA,
+			Status:     status,
+		})
+	}})
+}
+
+func verifyDispatchProcessHealth(t *testing.T, role string, proc *dispatchProcess, wantCommit string) dispatchHealthzSnapshot {
+	t.Helper()
+	resp, err := http.Get(proc.url("/healthz"))
+	if err != nil {
+		t.Fatalf("%s GET /healthz: %v", role, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s read /healthz: %v", role, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("%s /healthz status=%d body=%s", role, resp.StatusCode, string(body))
+	}
+	snap, err := parseDispatchHealthz(body)
+	if err != nil {
+		t.Fatalf("%s parse /healthz: %v (body=%s)", role, err, string(body))
+	}
+	if !snap.OK || !snap.DB || !snap.IdempotencyKeys {
+		t.Fatalf("%s /healthz not healthy: %+v", role, snap)
+	}
+	if snap.Commit != wantCommit {
+		t.Fatalf("%s /healthz commit=%q, want %q", role, snap.Commit, wantCommit)
+	}
+	return snap
+}
+
+func startTLSFrontDoor(t *testing.T, cert tls.Certificate, backend *url.URL) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, Timeout: 10 * time.Second}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(backend)
+			pr.Out.Host = pr.In.Host
+			pr.Out.Header.Set("X-Forwarded-Proto", "https")
+		},
+		Transport: &http.Transport{DialContext: dialer.DialContext, DisableCompression: true},
+	}
+	srv := &http.Server{
+		Handler:           proxy,
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() { _ = srv.ServeTLS(ln, "", "") }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().String()
+}
+
+func newFrontDoorClient(t *testing.T, pool *x509.CertPool, frontDoor string, jar http.CookieJar) *http.Client {
+	t.Helper()
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig:    &tls.Config{RootCAs: pool},
+		DisableCompression: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if host, port, err := net.SplitHostPort(addr); err == nil && port == "443" && strings.EqualFold(host, idRefCanonicalHost) {
+				addr = frontDoor
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{
+		Jar:           jar,
+		Transport:     tr,
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCredentials {
+	t.Helper()
+	identifierInventoryPhase(t, "sign-in")
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, jar)
+	var startResp httpAnswer
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		startResp = doHTTPRequest(t, browser, http.MethodGet, idRefCanonicalOrigin+"/auth/start", "", http.Header{"User-Agent": {"idref-signin"}}, "")
+		if startResp.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			break
+		}
+	}
+	if startResp.status != http.StatusFound {
+		t.Fatalf("%s /auth/start status=%d body=%s", s.Role, startResp.status, string(startResp.body))
+	}
+	authz := doHTTPRequest(t, browser, http.MethodGet, startResp.header.Get("Location"), "", http.Header{"User-Agent": {"idref-signin"}}, "")
+	if authz.status != http.StatusFound {
+		t.Fatalf("%s issuer authorize status=%d body=%s", s.Role, authz.status, string(authz.body))
+	}
+	cb := doHTTPRequest(t, browser, http.MethodGet, authz.header.Get("Location"), "", http.Header{"User-Agent": {"idref-signin"}}, "")
+	var sessionCookie *http.Cookie
+	for _, c := range (&http.Response{Header: cb.header}).Cookies() {
+		if c.Name == "dsession" && c.Value != "" && c.MaxAge >= 0 {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatalf("%s /auth/callback produced no dsession cookie (status=%d)", s.Role, cb.status)
+	}
+
+	mintPersonal := func(scope string) string {
+		h := http.Header{
+			"Cookie":     {sessionCookie.Name + "=" + sessionCookie.Value},
+			"Origin":     {idRefCanonicalOrigin},
+			"User-Agent": {"idref-mint-" + scope},
+		}
+		ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/me/agent-tokens"), idRefCanonicalHost, h,
+			fmt.Sprintf(`{"name":"idref-%s","scopes":[%q]}`, scope, scope))
+		if ans.status != http.StatusCreated {
+			t.Fatalf("%s mint personal %s token: status=%d body=%s", s.Role, scope, ans.status, string(ans.body))
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
+			t.Fatalf("%s decode minted %s token: err=%v body=%s", s.Role, scope, err, string(ans.body))
+		}
+		return out.Token
+	}
+
+	return identifierCredentials{
+		PersonCookie:        sessionCookie,
+		PersonalPersonToken: mintPersonal("person"),
+		PersonalReadToken:   mintPersonal("read"),
+	}
+}
+
+func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
+	t.Helper()
+	h := s.credentialHeaders(t, credPersonalPerson, http.MethodPost, "/api/v1/projects")
+	h.Set("User-Agent", "idref-seed-project-"+s.Role)
+	body, _ := json.Marshal(map[string]any{
+		"key":              key,
+		"name":             "Identifier Refusals Seed",
+		"default_assignee": idRefPersonEmail,
+		"actor":            map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
+	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/projects"), idRefCanonicalHost, h, string(body))
+	if ans.status != http.StatusCreated && ans.status != http.StatusConflict {
+		t.Fatalf("%s seed project %s: status=%d body=%s", s.Role, key, ans.status, string(ans.body))
+	}
+}
+
+// ensureListenerSession registers sessionID on this stack's native listener directly (bypassing
+// ListenerProxy so probes stay zero) and waits until GET /v1/sessions lists it.
+func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID string) {
+	t.Helper()
+	if s == nil || s.Listener == nil || sessionID == "" {
+		return
+	}
+	s.listenerSessionsMu.Lock()
+	if s.listenerSessions == nil {
+		s.listenerSessions = map[string]bool{}
+	}
+	if s.listenerSessions[sessionID] {
+		s.listenerSessionsMu.Unlock()
+		return
+	}
+	s.listenerSessionsMu.Unlock()
+
+	body, err := json.Marshal(map[string]any{
+		"session_id":      sessionID,
+		"dir":             "/work/idref",
+		"title":           "idref-listener-session",
+		"topics":          []string{},
+		"self_subscribed": true,
+		"delivery": map[string]any{
+			"consumer": true,
+			"epoch":    "idref",
+		},
+	})
+	if err != nil {
+		t.Fatalf("%s marshal listener subscribe for %s: %v", s.Role, sessionID, err)
+	}
+	h := http.Header{
+		"Authorization": {"Bearer " + idRefListenerAPIToken},
+		"Content-Type":  {"application/json"},
+	}
+	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/interests/subscribe"), "", h, string(body))
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s register listener session %s: status=%d body=%s", s.Role, sessionID, ans.status, string(ans.body))
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		list := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
+		if list.status == http.StatusOK {
+			if sessions, parseErr := parseNativeListenerSessions(list.body); parseErr == nil {
+				for _, sess := range sessions {
+					if sess.SessionID == sessionID {
+						s.listenerSessionsMu.Lock()
+						s.listenerSessions[sessionID] = true
+						s.listenerSessionsMu.Unlock()
+						return
+					}
+				}
+			}
+		}
+		last = fmt.Sprintf("status=%d body=%s", list.status, string(list.body))
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s listener never listed session %s within 15s (%s)", s.Role, sessionID, last)
+}
+
+// quiesce waits up to 20s for background outbox publishing and delivery retries on this stack to
+// settle before taking an effect snapshot or cross-build comparison read. No columns are excluded
+// from table fingerprints; if background work stays busy past the deadline, the case fails naming
+// exactly what remained busy.
+func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
+	t.Helper()
+	identifierInventoryPhase(t, "")
+	if s == nil || s.Pool == nil || s.stopped {
+		return
+	}
+	if err := s.quiesceResult(context.Background(), label, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool) error {
+	if s == nil || s.Pool == nil || s.stopped {
+		return fmt.Errorf("quiesce unavailable stack")
+	}
+	var hasCommentDeliveries, hasMessageDeliveries, hasFallbackCopies, hasDutyHolds bool
+	for _, table := range []struct {
+		name string
+		has  *bool
+	}{
+		{"comment_deliveries", &hasCommentDeliveries},
+		{"message_deliveries", &hasMessageDeliveries},
+		{"comment_fallback_copies", &hasFallbackCopies},
+		{"duty_holds", &hasDutyHolds},
+	} {
+		err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, table.name).Scan(table.has)
+		if strict && err != nil {
+			return fmt.Errorf("%s quiesce (%s) check %s table: %w", s.Role, label, table.name, err)
+		}
+	}
+
+	var hasEvents, hasSettlements, hasArtifactDeletions, hasAskRewrites bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.events') IS NOT NULL`).Scan(&hasEvents); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check events table: %w", s.Role, label, err)
+	}
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.doc_settlements_pending') IS NOT NULL`).Scan(&hasSettlements); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check settlement table: %w", s.Role, label, err)
+	}
+	if hasSettlements {
+		if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.artifact_deletions') IS NOT NULL`).Scan(&hasArtifactDeletions); err != nil {
+			return fmt.Errorf("%s quiesce (%s) check artifact_deletions table: %w", s.Role, label, err)
+		}
+	}
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
+	}
+	start := time.Now()
+	deadline := start.Add(20 * time.Second)
+	var busy []string
+	for {
+		busy = busy[:0]
+		if hasAskRewrites {
+			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
+			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:23) before writing
+			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48, 666-685).
+			var rewriting int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check ask_rewrites: %w", s.Role, label, err)
+			}
+			if rewriting > 0 {
+				if rewriteDeadline := start.Add(90 * time.Second); rewriteDeadline.After(deadline) {
+					deadline = rewriteDeadline
+				}
+				busy = append(busy, fmt.Sprintf("ask_rewrites(rewriting: %d)", rewriting))
+			}
+		}
+		if hasSettlements {
+			// Live edits and restores arm a 2s settle timer (DefaultSettle, docs/service.go:73)
+			// that clears doc_settlements_pending. RebuildDocument writes doc_settlements_pending
+			// via recordLatestEditSource (docs/rebuild.go:299) without arming a timer; because
+			// holdIdleDuties holds settlement-resumption, rows older than 5s cannot wake mid-case.
+			var pending int
+			var oldest *time.Time
+			settlementQuery := `SELECT count(*), min(marked_at) FROM doc_settlements_pending WHERE marked_at > now() - interval '5 seconds'`
+			if hasArtifactDeletions {
+				settlementQuery = `
+				SELECT count(*), min(p.marked_at) FROM doc_settlements_pending p
+				WHERE p.marked_at > now() - interval '5 seconds'
+				  AND NOT EXISTS (SELECT FROM artifact_deletions d
+					WHERE d.artifact_id = p.artifact_id AND d.deleted_at IS NOT NULL)`
+			}
+			if err := s.Pool.QueryRow(ctx, settlementQuery).Scan(&pending, &oldest); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check settlements: %w", s.Role, label, err)
+			}
+			if pending != 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
+			}
+			var activeSettle int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND query ILIKE '%doc_settlements_pending%'`).Scan(&activeSettle); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active settlement queries: %w", s.Role, label, err)
+			}
+			if activeSettle > 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending(active queries: %d)", activeSettle))
+			}
+		}
+		if !s.natsDisabled && hasEvents {
+			// The outbox (internal/dispatch/outbox/batch_read.go readBatchSQL) publishes every
+			// non-pending event that is fresh or due again, whatever its notify column. An event
+			// backing off until a later next_attempt_at is not in flight, and a case that makes
+			// one must not hang here; a retry inside a case window is reported by the snapshot diff.
+			var unpublished int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM events
+				WHERE published_at IS NULL
+				  AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+				  AND (payload ->> 'pending') IS DISTINCT FROM 'true'`).Scan(&unpublished); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check events: %w", s.Role, label, err)
+			}
+			if unpublished > 0 {
+				busy = append(busy, fmt.Sprintf("events(unpublished due non-pending rows: %d)", unpublished))
+			}
+		}
+		if hasCommentDeliveries {
+			var pending int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check comment_deliveries: %w", s.Role, label, err)
+			}
+			if pending > 0 {
+				busy = append(busy, fmt.Sprintf("comment_deliveries(pending: %d)", pending))
+			}
+		}
+		if hasMessageDeliveries {
+			var pending int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM message_deliveries WHERE state = 'pending'`).Scan(&pending); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check message_deliveries: %w", s.Role, label, err)
+			}
+			if pending > 0 {
+				busy = append(busy, fmt.Sprintf("message_deliveries(pending: %d)", pending))
+			}
+		}
+		if !s.natsDisabled && hasFallbackCopies {
+			var unsettled int
+			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM comment_fallback_copies WHERE settled_at IS NULL`).Scan(&unsettled); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check comment_fallback_copies: %w", s.Role, label, err)
+			}
+			if unsettled > 0 {
+				busy = append(busy, fmt.Sprintf("comment_fallback_copies(unsettled: %d)", unsettled))
+			}
+		}
+		if !s.natsDisabled && hasDutyHolds {
+			var activeOutboxTx int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND (query ILIKE '%duty_holds%' OR query ILIKE '%published_at%' OR query ILIKE '%comment_deliveries%' OR query ILIKE '%message_deliveries%')`).Scan(&activeOutboxTx); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active outbox/delivery queries: %w", s.Role, label, err)
+			}
+			if activeOutboxTx > 0 {
+				busy = append(busy, fmt.Sprintf("outbox/delivery active queries: %d", activeOutboxTx))
+			}
+		}
+		if s.Probes != nil && s.Probes.GitHubRequests != nil {
+			if started, finished := s.Probes.GitHubRequests.Load(), int64(len(s.Probes.GitHubCalls())); started != finished {
+				busy = append(busy, fmt.Sprintf("GitHub calls(in flight: %d)", started-finished))
+			}
+		}
+		if s.Probes != nil && s.Probes.ListenerDurable != "" {
+			info, err := s.Probes.NATSJetStream.ConsumerInfo(bus.Stream, s.Probes.ListenerDurable, natsgo.Context(ctx))
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) read listener durable %s: %w", s.Role, label, s.Probes.ListenerDurable, err)
+			}
+			if info.NumPending != 0 || info.NumAckPending != 0 {
+				busy = append(busy, fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
+			}
+		}
+		if s.Listener != nil && !s.natsDisabled {
+			s.listenerReadyMu.Lock()
+			if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > s.listenerReadyCount {
+				s.listenerReadyCount = count
+				if !at.IsZero() {
+					s.listenerReadyAt = at
+				} else {
+					s.listenerReadyAt = time.Now()
+				}
+			}
+			readyAt := s.listenerReadyAt
+			readyCount := s.listenerReadyCount
+			s.listenerReadyMu.Unlock()
+			if !readyAt.IsZero() {
+				nextReady := readyAt.Add(idRefListenerReadyInterval)
+				if until := time.Until(nextReady); until <= 20*time.Second {
+					if readyDeadline := nextReady.Add(15 * time.Second); readyDeadline.After(deadline) {
+						deadline = readyDeadline
+					}
+					busy = append(busy, fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
+				}
+			}
+		}
+		if len(busy) == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
+	t.Helper()
+	h := http.Header{}
+	switch kind {
+	case credPersonCookie:
+		h.Set("Cookie", s.Creds.PersonCookie.Name+"="+s.Creds.PersonCookie.Value)
+		h.Set("Origin", idRefCanonicalOrigin)
+	case credPersonalPerson:
+		h.Set("Authorization", "Bearer "+s.Creds.PersonalPersonToken)
+	case credPersonalRead:
+		h.Set("Authorization", "Bearer "+s.Creds.PersonalReadToken)
+	case credBrokerPerson:
+		signed := s.Rig.agentCaller.Signed(t, method, idRefCanonicalOrigin+path, s.Rig.brokerPersonToken)
+		h.Set("Authorization", signed.Header.Get("Authorization"))
+		h.Set("DPoP", signed.Header.Get("DPoP"))
+	case credSharedAgent:
+		h.Set("Authorization", "Bearer "+dispatchTestAgentToken)
+	case credUnauthenticated:
+	default:
+		t.Fatalf("unknown credential kind %q", kind)
+	}
+	return h
+}
+
+func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest) (httpAnswer, identifierTimeWindow, []string) {
+	t.Helper()
+	ans, _, win, lines := s.sendBuiltWithTE(t, req)
+	return ans, win, lines
+}
+
+func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string) {
+	t.Helper()
+	identifierInventoryPhase(t, "request")
+	for _, tok := range req.SideTokens {
+		identifierInventoryProtect(tok.Left, tok.Right)
+	}
+	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
+		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
+	}
+	h := s.credentialHeaders(t, req.Credential, req.Method, req.Path)
+	for k, vals := range req.Headers {
+		h[k] = slices.Clone(vals)
+	}
+	if req.UserAgent != "" {
+		h.Set("User-Agent", req.UserAgent)
+	}
+	if req.IdempotencyKey != "" {
+		h.Set("Idempotency-Key", req.IdempotencyKey)
+	}
+	if req.inventoryEffects != nil {
+		capture := s.beginInventoryEffectCapture(req.ExtraTables)
+		defer func() {
+			*req.inventoryEffects = *s.finishInventoryEffectCapture(capture, req.ExtraTables)
+		}()
+	}
+	beforeLogLen := len(s.Process.Output.String())
+	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
+	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
+	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
+	if req.UserAgent != "" {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			out := s.Process.Output.String()
+			if beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], req.UserAgent) {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	out := s.Process.Output.String()
+	var slice string
+	if beforeLogLen <= len(out) {
+		slice = out[beforeLogLen:]
+	}
+	parsed, err := parseDispatchLogOutput([]byte(slice))
+	if err != nil {
+		t.Fatalf("%s parse request logs: %v", s.Role, err)
+	}
+	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
+}
+
+func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow) *identifierObservedAnswer {
+	t.Helper()
+	if !strings.EqualFold(headReq.Method, http.MethodHead) {
+		return nil
+	}
+	if len(headAns.body) != 0 {
+		t.Errorf("%s: HEAD response carried %d body bytes, want 0", label, len(headAns.body))
+	}
+	s.quiesce(t, label+" before paired GET")
+	beforeGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
+	getReq := headReq
+	getReq.inventoryEffects = nil
+	getReq.Method = http.MethodGet
+	if getReq.UserAgent != "" {
+		getReq.UserAgent += "-paired-get"
+	}
+	getAns, getTE, getWin, _ := s.sendBuiltWithTE(t, getReq)
+	afterGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
+	assertReadSnapshotUnchanged(t, label+" (paired GET)", beforeGET, afterGET)
+
+	if headAns.status != getAns.status {
+		t.Errorf("%s: HEAD status=%d does not equal paired GET status=%d", label, headAns.status, getAns.status)
+	}
+	getObs := &identifierObservedAnswer{
+		Method:           http.MethodGet,
+		Status:           getAns.status,
+		Header:           getAns.header,
+		TransferEncoding: getTE,
+		Body:             getAns.body,
+		Window:           getWin,
+		BuildCommit:      s.Health.Commit,
+	}
+	headObs := identifierObservedAnswer{
+		Method:                 http.MethodHead,
+		Status:                 headAns.status,
+		Header:                 headAns.header,
+		Body:                   headAns.body,
+		Window:                 headWindow,
+		HeadVolatileTimestamps: headReq.HeadVolatileTimestamps,
+	}
+	diffs, bindings := checkHEADContentLengthAgainstPairedGET(label, headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
+	for _, d := range diffs {
+		t.Errorf("%s", d)
+	}
+	for _, b := range bindings {
+		t.Logf("%s: %s %s", label, b.Kind, b.Source)
+	}
+	return getObs
+}
+
+// assertReadSnapshotUnchanged requires every database table and write-effect probe to remain
+// identical across a paired GET (read-only queries to listener/broker/GitHub are permitted).
+func assertReadSnapshotUnchanged(t *testing.T, label string, before, after identifierEffectSnapshot) {
+	t.Helper()
+	diffs := identifierSnapshotTableDiffs(before, after, nil)
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, map[string]bool{
+		"listener_requests": true, "broker_relays": true, "github_requests": true,
+	})...)
+	if len(diffs) > 0 {
+		t.Errorf("%s: paired GET caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
+	}
+}
+
+func doHTTPRequest(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) httpAnswer {
+	t.Helper()
+	ans, _ := doHTTPRequestWithTE(t, client, method, target, host, header, body)
+	return ans
+}
+
+func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) (httpAnswer, []string) {
+	t.Helper()
+	identifierInventoryPhase(t, "")
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, target, r)
+	if err != nil {
+		t.Fatalf("new request %s %s: %v", method, target, err)
+	}
+	if body != "" && header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, vals := range header {
+		req.Header[k] = slices.Clone(vals)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, target, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s read body: %v", method, target, err)
+	}
+	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
+}
+
+func tailLines(text string, n int) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) <= n {
+		return text
+	}
+	return strings.Join(lines[len(lines)-n:], "\n")
+}
+
+type identifierRefusalsHarness struct {
+	Inputs           identifierRefusalsInputs
+	Inventory        identifierInventoryFile
+	ByID             map[string]identifierInventoryEntry
+	Rig              *identifierSharedRig
+	Coverage         *identifierCoverageTracker
+	topT             *testing.T
+	stackMu          sync.Mutex
+	WarningDB        string
+	Warning          *identifierRoleStack
+	warningSeeded    bool
+	Base             *identifierRoleStack
+	Head             *identifierRoleStack
+	UpgradedDB       string
+	Upgraded         *identifierRoleStack
+	hookStacks       map[string]*identifierRoleStack
+	warningReadPools map[string]*pgxpool.Pool
+	githubWarnings   map[string]*identifierRoleStack
+	baseOnDB         map[string]*identifierRoleStack
+	warningMu        sync.Mutex
+	warningAnswers   map[string]identifierObservedAnswer
+	warningSources   map[string]*identifierRoleStack
+	refusalForms     map[string]bool
+	caseCounter      atomic.Int64
+}
+
+func (h *identifierRefusalsHarness) nextUserAgent(prefix string) string {
+	n := h.caseCounter.Add(1)
+	return fmt.Sprintf("l3242-%s-%d", prefix, n)
+}
+
+func (h *identifierRefusalsHarness) ownerT(fallback *testing.T) *testing.T {
+	if h.topT != nil {
+		return h.topT
+	}
+	return fallback
+}
+
+func (h *identifierRefusalsHarness) recordWarningAnswer(id, form string, obs identifierObservedAnswer) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.warningAnswers == nil {
+		h.warningAnswers = map[string]identifierObservedAnswer{}
+	}
+	h.warningAnswers[id+"/"+form] = obs
+}
+
+func (h *identifierRefusalsHarness) warningAnswer(id, form string) (identifierObservedAnswer, bool) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	obs, ok := h.warningAnswers[id+"/"+form]
+	return obs, ok
+}
+
+// recordWarningSource keeps the W stack whose database holds id/form's W rows, which the
+// refusal-build W-to-B comparison reads its source columns from.
+func (h *identifierRefusalsHarness) recordWarningSource(id, form string, stack *identifierRoleStack) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.warningSources == nil {
+		h.warningSources = map[string]*identifierRoleStack{}
+	}
+	h.warningSources[id+"/"+form] = stack
+}
+
+func (h *identifierRefusalsHarness) markRefusalForm(id, form string) {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	if h.refusalForms == nil {
+		h.refusalForms = map[string]bool{}
+	}
+	h.refusalForms[id+"/"+form] = true
+}
+
+// warningOnlyForms lists the warning-build forms that no refusal-build case ran, so none has a
+// W-to-B comparison.
+func (h *identifierRefusalsHarness) warningOnlyForms() []string {
+	h.warningMu.Lock()
+	defer h.warningMu.Unlock()
+	var only []string
+	for key := range h.warningAnswers {
+		if !h.refusalForms[key] {
+			only = append(only, key)
+		}
+	}
+	slices.Sort(only)
+	return only
+}
+
+// recordRefusalBuildWToB compares the W answer warning-build stored for id/form with the B answer
+// this refusal-build case observed, for the difference inventory alone: the result is recorded,
+// never asserted, and a database read that fails leaves its value unbound (a recorded
+// difference) rather than failing the case. req holds the declarations the case's B-to-H
+// comparison bound, B on the left.
+func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, form string, req identifierBuiltRequest, bObs identifierObservedAnswer, base *identifierRoleStack, effects *identifierRequestEffectDelta) {
+	t.Helper()
+	if !identifierInventoryEnabled() {
+		return
+	}
+	wObs, ok := h.warningAnswer(id, form)
+	if !ok {
+		identifierInventoryNotComparedReason(t, "w-answer-not-observed", "warning-build stored no W answer for this form")
+		return
+	}
+	bObs.RequestEffects = effects
+	defer func() {
+		h.warningMu.Lock()
+		obs := h.warningAnswers[id+"/"+form]
+		obs.RequestEffects = nil
+		h.warningAnswers[id+"/"+form] = obs
+		h.warningMu.Unlock()
+	}()
+	h.warningMu.Lock()
+	wStack := h.warningSources[id+"/"+form]
+	h.warningMu.Unlock()
+	wPool, wErr := h.readPool(t, wStack)
+	stored := func(side, source string, value any) bool {
+		table, column, ok := strings.Cut(source, ".")
+		if !ok || !isSafeSQLIdent(table) || !isSafeSQLIdent(column) {
+			return false
+		}
+		pool := base.Pool
+		if side == "W" {
+			if wErr != nil {
+				return false
+			}
+			pool = wPool
+		}
+		if pool == nil {
+			return false
+		}
+		query, arg := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s::text = $1)`, table, column), any(fmt.Sprint(value))
+		if tv, isTime := value.(time.Time); isTime {
+			query, arg = fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s = $1)`, table, column), tv
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var found bool
+		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
+	}
+	_ = compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, req.IDPaths, req.TimestampPaths, req.WToHCompatRules, req.DeriveETag, stored))
+}
+
+func (h *identifierRefusalsHarness) seedWarningOnce(t *testing.T, w *identifierRoleStack) {
+	t.Helper()
+	if h.warningSeeded {
+		return
+	}
+	idRefRegistryMu.Lock()
+	seeders := slices.Clone(idRefWarningSeedHooks)
+	idRefRegistryMu.Unlock()
+	for _, s := range seeders {
+		s.Seed(t, w)
+	}
+	h.warningSeeded = true
+}
+
+func (h *identifierRefusalsHarness) ensureWarningStack(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Warning != nil && !h.Warning.stopped {
+		return h.Warning
+	}
+	if h.WarningDB != "" {
+		t.Fatalf("refusing to restart W on already-used database: W must never boot on a DB migrated beyond W")
+	}
+	owner := h.ownerT(t)
+	h.WarningDB = storetest.Empty(owner)
+	h.Warning = startIdentifierRoleStack(owner, "W", h.Inputs.Warning, h.Rig, h.WarningDB)
+	return h.Warning
+}
+
+// Legacy fixtures use a separate W database: App-backed seeders must not enable
+// periodic GitHub work on the long-lived row stack or change its source bindings.
+func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Upgraded != nil && !h.Upgraded.stopped {
+		return h.Upgraded
+	}
+	owner := h.ownerT(t)
+	// Run W seeding inline rather than inside a subtest so focused -run selectors
+	// that omit a synthetic subtest name still seed before migrating to H-upgraded.
+	func() {
+		db := storetest.Empty(owner)
+		started := time.Now()
+		w := startIdentifierRoleStackWith(owner, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: true})
+		w.githubWindowStart = started
+		defer func() {
+			elapsed := time.Since(started)
+			w.stop(t)
+			t.Logf("App entry group legacy-warning-seed role=%s elapsed=%s window=10m", w.Role, elapsed.Round(time.Millisecond))
+			if elapsed >= 10*time.Minute {
+				t.Errorf("App entry group legacy-warning-seed role=%s outlasted its rate-reading window: %s", w.Role, elapsed)
+			}
+		}()
+		h.UpgradedDB = db
+		h.seedWarningOnce(t, w)
+		w.quiesce(t, "legacy W seeds")
+	}()
+	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
+	return h.Upgraded
+}
+
+// ensureBaseOn starts a migration-compatible B process on an existing database (e.g.
+// h.UpgradedDB or h.Head.DatabaseURL), owned by the top-level test and memoised per db.
+func (h *identifierRefusalsHarness) ensureBaseOn(t *testing.T, db string) *identifierRoleStack {
+	t.Helper()
+	if db == "" {
+		t.Fatalf("ensureBaseOn requires a non-empty database URL")
+	}
+	if h.Inputs.Mode != idRefModeComplete {
+		t.Fatalf("ensureBaseOn requires complete mode (B inputs), got mode=%q", h.Inputs.Mode)
+	}
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Base != nil && !h.Base.stopped && h.Base.DatabaseURL == db {
+		return h.Base
+	}
+	if h.baseOnDB == nil {
+		h.baseOnDB = map[string]*identifierRoleStack{}
+	}
+	if existing := h.baseOnDB[db]; existing != nil && !existing.stopped {
+		return existing
+	}
+	owner := h.ownerT(t)
+	stack := startIdentifierRoleStack(owner, fmt.Sprintf("B-on-%d", len(h.baseOnDB)+1), h.Inputs.Base, h.Rig, db)
+	h.baseOnDB[db] = stack
+	return stack
+}
+
+func (h *identifierRefusalsHarness) ensureBaseStack(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Base != nil && !h.Base.stopped {
+		return h.Base
+	}
+	owner := h.ownerT(t)
+	h.Base = startIdentifierRoleStack(owner, "B", h.Inputs.Base, h.Rig, "")
+	return h.Base
+}
+
+func (h *identifierRefusalsHarness) ensureHeadStack(t *testing.T) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.Head != nil && !h.Head.stopped {
+		return h.Head
+	}
+	owner := h.ownerT(t)
+	h.Head = startIdentifierRoleStack(owner, h.Inputs.Head.Role, h.Inputs.Head, h.Rig, "")
+	return h.Head
+}
+
+func (h *identifierRefusalsHarness) ensureHookStack(t *testing.T, role string) *identifierRoleStack {
+	t.Helper()
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.hookStacks == nil {
+		h.hookStacks = map[string]*identifierRoleStack{}
+	}
+	if existing := h.hookStacks[role]; existing != nil && !existing.stopped {
+		return existing
+	}
+	var input identifierRoleInput
+	switch role {
+	case "W":
+		input = h.Inputs.Warning
+	case "B":
+		if h.Inputs.Mode != idRefModeComplete {
+			t.Fatalf("ensureHookStack(B) requires complete mode, got %q", h.Inputs.Mode)
+		}
+		input = h.Inputs.Base
+	case "H", "P":
+		input = h.Inputs.Head
+	default:
+		t.Fatalf("ensureHookStack: unknown role %q", role)
+	}
+	owner := h.ownerT(t)
+	stack := startIdentifierRoleStackWith(owner, role+"-hook", input, h.Rig, identifierStackOptions{DisableNATS: true})
+	h.hookStacks[role] = stack
+	return stack
+}
+
+// Comparison callbacks need W's source columns even after W's process has stopped;
+// App-backed entries retain their own isolated database rather than restarting W.
+func (h *identifierRefusalsHarness) warningReadStack(t *testing.T, entryID string) *identifierRoleStack {
+	t.Helper()
+	w := h.Warning
+	if h.githubWarnings[entryID] != nil {
+		w = h.githubWarnings[entryID]
+	}
+	if w == nil {
+		return nil
+	}
+	if w.Pool != nil {
+		return w
+	}
+	pool, err := h.readPool(t, w)
+	if err != nil {
+		t.Fatalf("open read pool on warning DB: %v", err)
+	}
+	return &identifierRoleStack{
+		Role: w.Role, Input: w.Input, Rig: w.Rig, DatabaseURL: w.DatabaseURL,
+		Pool: pool, Health: w.Health, Creds: w.Creds, stopped: true,
+	}
+}
+
+// readPool returns s's pool while s runs, and once s has stopped a pool on its database that the
+// top-level test owns. Every App-backed entry keeps a W database of its own, so each read pool
+// holds at most two connections and lets idle ones close.
+func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStack) (*pgxpool.Pool, error) {
+	if s == nil {
+		return nil, fmt.Errorf("no stack recorded")
+	}
+	if s.Pool != nil {
+		return s.Pool, nil
+	}
+	h.stackMu.Lock()
+	defer h.stackMu.Unlock()
+	if h.warningReadPools == nil {
+		h.warningReadPools = map[string]*pgxpool.Pool{}
+	}
+	pool := h.warningReadPools[s.DatabaseURL]
+	if pool == nil {
+		cfg, err := pgxpool.ParseConfig(s.DatabaseURL)
+		if err != nil {
+			return nil, err
+		}
+		cfg.MaxConns = 2
+		cfg.MaxConnIdleTime = 10 * time.Second
+		pool, err = pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			return nil, err
+		}
+		h.ownerT(t).Cleanup(pool.Close)
+		h.warningReadPools[s.DatabaseURL] = pool
+	}
+	return pool, nil
+}
+
+func TestIdentifierRefusalsLive(t *testing.T) {
+	inputs := loadIdentifierRefusalsInputs(t)
+	inv := loadIdentifierInventory(t)
+	identifierInventoryStart(t, map[string]string{
+		"mode":                   inputs.Mode,
+		"warning_commit":         inputs.Warning.DispatchCommit,
+		"base_commit":            inputs.Base.DispatchCommit,
+		"head_commit":            inputs.Head.DispatchCommit,
+		"non_proof_dev_selector": inputs.DevSelector,
+	})
+	identifierInventoryProtect(idRefPersonEmail, idRefPersonGroup, idRefListenerAPIToken, idRefSharedAgentSess, idRefBrokerSession,
+		idRefProjectKey, idRefGitHubOwner, idRefGitHubRepo, idRefGitHubFullRepo, idRefDispatchPrincipal, idRefCanonicalHost)
+	byID := make(map[string]identifierInventoryEntry, len(inv.Entries))
+	for _, e := range inv.Entries {
+		byID[e.ID] = e
+	}
+
+	slotsNeeded := 2
+	if inputs.Mode == idRefModeComplete {
+		// Up to H, B, Upgraded H, B-on-DB, and NATS-less hook stacks can run at once.
+		slotsNeeded = 7
+	}
+	dispatchSlots.reserve(t, slotsNeeded)
+
+	rig := newIdentifierSharedRig(t, inputs.IssuerBin)
+	h := &identifierRefusalsHarness{
+		topT:       t,
+		Inputs:     inputs,
+		Inventory:  inv,
+		ByID:       byID,
+		Rig:        rig,
+		Coverage:   newIdentifierCoverageTracker(),
+		baseOnDB:   map[string]*identifierRoleStack{},
+		hookStacks: map[string]*identifierRoleStack{},
+	}
+	t.Cleanup(func() {
+		h.stackMu.Lock()
+		extraBases := make([]*identifierRoleStack, 0, len(h.baseOnDB))
+		for _, s := range h.baseOnDB {
+			extraBases = append(extraBases, s)
+		}
+		extraHooks := make([]*identifierRoleStack, 0, len(h.hookStacks))
+		for _, s := range h.hookStacks {
+			extraHooks = append(extraHooks, s)
+		}
+		h.stackMu.Unlock()
+		for _, s := range extraHooks {
+			s.stop(t)
+		}
+		for _, s := range extraBases {
+			s.stop(t)
+		}
+		h.Head.stop(t)
+		h.Base.stop(t)
+		h.Upgraded.stop(t)
+		h.Warning.stop(t)
+	})
+	idRefRegistryMu.Lock()
+	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
+	maps.Copy(builders, idRefEntryBuilders)
+	githubEntries := maps.Clone(idRefGitHubEntries)
+	familyOrder := slices.Clone(idRefFamilyOrder)
+	families := make(map[string]identifierFamilyHook, len(idRefFamilies))
+	maps.Copy(families, idRefFamilies)
+	idRefRegistryMu.Unlock()
+
+	builderIDs := make([]string, 0, len(builders))
+	for id := range builders {
+		builderIDs = append(builderIDs, id)
+	}
+	slices.Sort(builderIDs)
+
+	// Validate every registered builder's forms against its inventory entry before running cases.
+	formSpecs := map[string]map[string]identifierFormSpec{}
+	for _, id := range builderIDs {
+		reg := builders[id]
+		entry, ok := byID[id]
+		if !ok {
+			continue
+		}
+		if entry.Unreachable {
+			t.Fatalf("unreachable inventory entry %s must not register a request builder (%s)", id, entry.NoControl)
+		}
+		perEntry := make(map[string]identifierFormSpec, len(reg.Forms))
+		for _, form := range reg.Forms {
+			spec, err := classifyIdentifierForm(entry, byID, form)
+			if err != nil {
+				t.Fatalf("invalid form registration for %s: %v", id, err)
+			}
+			perEntry[form] = spec
+		}
+		formSpecs[id] = perEntry
+	}
+
+	// 1. warning-build/<id>/<form> runs on W BEFORE any newer build touches W's DB.
+	// Entries with warningBuild "absent" or "ignores" run under warning-build/not-applicable/<id>/<form>
+	// as observed evidence only (never counted as warning passes).
+	if inputs.Mode == idRefModeWarningOnly || inputs.Mode == idRefModeComplete {
+		w := h.ensureWarningStack(t)
+		t.Run("warning-build", func(t *testing.T) {
+			runWarningEntry := func(t *testing.T, id string, reg registeredEntryBuilder, entry identifierInventoryEntry, applicable bool) {
+				entryStack := w
+				if githubEntries[id] {
+					entryStack = h.startGitHubEntryStack(t, id, inputs.Warning, entry.TestHook)
+					if h.githubWarnings == nil {
+						h.githubWarnings = map[string]*identifierRoleStack{}
+					}
+					h.githubWarnings[id] = entryStack
+				}
+				for _, form := range reg.Forms {
+					spec := formSpecs[id][form]
+					t.Run(form, func(t *testing.T) {
+						identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer to B")
+						caseStart := time.Now()
+						target := entryStack
+						if entry.TestHook && !githubEntries[id] {
+							target = h.ensureHookStack(t, "W")
+						}
+						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseCounter.Add(1)}
+						req := reg.Builder(t, env, entry, form)
+						if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
+							req.inventoryEffects = &identifierRequestEffectDelta{}
+						}
+						if req.UserAgent == "" {
+							req.UserAgent = h.nextUserAgent("w-" + id + "-" + form)
+						}
+						var before identifierEffectSnapshot
+						if applicable && spec.Class == formClassCompat {
+							target.quiesce(t, "W before "+id+"/"+form)
+							before = captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
+						}
+						ans, win, logLines := target.sendBuilt(t, req)
+						logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+						if err != nil {
+							t.Fatalf("parse W logs: %v", err)
+						}
+						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps}
+						wObs.RequestEffects = req.inventoryEffects
+						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
+							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
+						}
+						h.recordWarningAnswer(id, form, wObs)
+						h.recordWarningSource(id, form, target)
+
+						if !applicable {
+							h.Coverage.recordWarningNotApplicable(id, spec.CanonicalForm)
+							t.Logf("observed warning-build/not-applicable/%s/%s (warningBuild=%s warningSince=%s status=%d warnings=%d in %s)",
+								id, form, entry.warningBuildMode(), entry.WarningSince, ans.status, len(logs.Warnings), time.Since(caseStart).Round(time.Millisecond))
+							return
+						}
+
+						switch spec.Class {
+						case formClassControl, formClassAnsweredBy:
+							if ans.status != spec.WarningStatus {
+								t.Fatalf("W %s %s (%s, class=%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, string(ans.body))
+							}
+							if spec.WarningCode != "" {
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ans.body) != 0 {
+										t.Fatalf("W %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
+									}
+									assertWarningLogCount(t, "W", id, form, logs, req)
+									t.Logf("observed warning-build/%s/%s HEAD refused on W as %d (expected code=%s; noControl=%s)",
+										id, form, ans.status, spec.WarningCode, entry.NoControl)
+								} else {
+									rb, err := parseRefusalBody(ans.body)
+									if err != nil {
+										t.Fatalf("W %s (%s): warningCode refusal body invalid: %v", id, form, err)
+									}
+									if rb.Code != spec.WarningCode {
+										t.Fatalf("W %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+									}
+									assertWarningLogCount(t, "W", id, form, logs, req)
+									t.Logf("observed warning-build/%s/%s refused on W as %d %s (not accepted/stored; noControl=%s)",
+										id, form, ans.status, rb.Code, entry.NoControl)
+								}
+							} else {
+								assertWarningLogCount(t, "W", id, form, logs, req)
+							}
+						case formClassCompat:
+							if ans.status != spec.Compat.Status {
+								t.Fatalf("W %s %s (%s, compat): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.Compat.Status, string(ans.body))
+							}
+							if strings.EqualFold(req.Method, http.MethodHead) {
+								if len(ans.body) != 0 {
+									t.Fatalf("W %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
+								}
+							} else if spec.Compat.Code != "" {
+								rb, err := parseRefusalBody(ans.body)
+								if err != nil {
+									t.Fatalf("W %s (%s): compat refusal body invalid: %v", id, form, err)
+								}
+								if rb.Code != spec.Compat.Code {
+									t.Fatalf("W %s (%s): compat code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
+								}
+							}
+							after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
+							assertCompatEffectSnapshot(t, "W "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+							if strings.EqualFold(req.Method, http.MethodHead) {
+								wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans, win)
+								h.recordWarningAnswer(id, form, wObs)
+							}
+						case formClassOrdinary:
+							if ans.status != spec.WarningStatus {
+								t.Fatalf("W %s %s (%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.WarningStatus, string(ans.body))
+							}
+							if len(logs.Warnings) != 0 {
+								t.Errorf("W %s (%s): ordinary form must emit 0 identifier warnings, got %d", id, form, len(logs.Warnings))
+							}
+						case formClassLineEndings:
+							if len(logs.Warnings) != 0 {
+								t.Errorf("W %s (%s): %s form must emit 0 identifier warnings, got %d", id, form, form, len(logs.Warnings))
+							}
+						}
+
+						if req.AfterWarningWrite != nil {
+							req.AfterWarningWrite(t, target, ans)
+						}
+						h.Coverage.recordWarning(id, spec.CanonicalForm)
+						t.Logf("case warning-build/%s/%s finished in %s (class=%s status=%d warnings=%d)", id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
+					})
+				}
+			}
+
+			var notApplicableIDs []string
+			for _, id := range builderIDs {
+				reg := builders[id]
+				entry, ok := byID[id]
+				if !ok {
+					continue
+				}
+				if entry.warningBuildMode() != "reads" {
+					notApplicableIDs = append(notApplicableIDs, id)
+					continue
+				}
+				t.Run(id, func(t *testing.T) {
+					runWarningEntry(t, id, reg, entry, true)
+				})
+			}
+			if len(notApplicableIDs) > 0 {
+				t.Run("not-applicable", func(t *testing.T) {
+					for _, id := range notApplicableIDs {
+						reg := builders[id]
+						entry := byID[id]
+						t.Run(id, func(t *testing.T) {
+							runWarningEntry(t, id, reg, entry, false)
+						})
+					}
+				})
+			}
+		})
+	}
+
+	// W's row database stays at W for later source-column reads.
+	if h.Warning != nil && !h.Warning.stopped && inputs.Mode == idRefModeComplete {
+		h.Warning.stop(t)
+	}
+	if hookW := h.hookStacks["W"]; hookW != nil && !hookW.stopped && inputs.Mode == idRefModeComplete {
+		hookW.stop(t)
+	}
+
+	// 2. refusal-build/<id>/<form> runs on H (with B acceptance baseline and B-to-H comparison in complete mode).
+	if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
+		head := h.ensureHeadStack(t)
+		var base *identifierRoleStack
+		if inputs.Mode == idRefModeComplete {
+			base = h.ensureBaseStack(t)
+		}
+		t.Run("refusal-build", func(t *testing.T) {
+			for _, id := range builderIDs {
+				reg := builders[id]
+				entry, ok := byID[id]
+				if !ok {
+					continue
+				}
+				t.Run(id, func(t *testing.T) {
+					entryHead, entryBase := head, base
+					if githubEntries[id] {
+						entryHead = h.startGitHubEntryStack(t, id, inputs.Head, entry.TestHook)
+						if inputs.Mode == idRefModeComplete {
+							entryBase = h.startGitHubEntryStack(t, id, inputs.Base, entry.TestHook)
+						}
+					}
+					for _, form := range reg.Forms {
+						spec := formSpecs[id][form]
+						t.Run(form, func(t *testing.T) {
+							if inputs.Mode == idRefModeComplete {
+								h.markRefusalForm(id, form)
+							} else {
+								identifierInventoryNotComparedReason(t, "no-w-or-b-in-mode", "production mode runs P alone")
+							}
+							caseStart := time.Now()
+							targetHead := entryHead
+							targetBase := entryBase
+							if entry.TestHook && !githubEntries[id] {
+								targetHead = h.ensureHookStack(t, h.Inputs.Head.Role)
+								if inputs.Mode == idRefModeComplete {
+									targetBase = h.ensureHookStack(t, "B")
+								}
+							}
+							env := &identifierCaseEnv{Stack: targetHead, Project: idRefProjectKey, Form: form, Seq: h.caseCounter.Add(1)}
+							req := reg.Builder(t, env, entry, form)
+							if req.UserAgent == "" {
+								req.UserAgent = h.nextUserAgent("h-" + id + "-" + form)
+							}
+
+							switch spec.Class {
+							case formClassControl, formClassAnsweredBy:
+								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								if ans.status != spec.HeadStatus {
+									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
+								}
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ans.body) != 0 {
+										t.Errorf("%s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
+									}
+								} else {
+									rb, parseErr := parseRefusalBody(ans.body)
+									if parseErr != nil {
+										t.Errorf("%s (%s): response is not a valid refusal body: %v", id, form, parseErr)
+									} else {
+										if rb.Code != spec.HeadCode {
+											t.Errorf("%s (%s): refusal code=%q, want %q", id, form, rb.Code, spec.HeadCode)
+										}
+										fieldWord := inventoryFieldWord(spec.RefusalField)
+										lowErr := strings.ToLower(rb.Error)
+										if !strings.Contains(lowErr, strings.ToLower(fieldWord)) || !strings.Contains(lowErr, "lone carriage return") || !strings.Contains(lowErr, "remove") {
+											t.Errorf("%s (%s): refusal error must name field %q, say 'lone carriage return' and say 'remove'", id, form, fieldWord)
+										}
+									}
+								}
+								if req.IdempotencyKey != "" && ans.header.Get("Idempotency-Key") != "" {
+									t.Errorf("%s (%s): new pre-claim refusal must not echo Idempotency-Key", id, form)
+								}
+								if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
+									CaseID:               id + "/" + form,
+									Tokens:               req.SideTokens,
+									StructuredExceptions: req.StructuredExceptions,
+								}); len(findings) != 0 {
+									t.Errorf("%s (%s): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
+								}
+								assertEffectSnapshotEqual(t, id+"/"+form, before, after)
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans, headWindow)
+								}
+
+								// Every entry (including warningBuild absent/ignores) asserts B's warning-only acceptance + warning line.
+								if inputs.Mode == idRefModeComplete && targetBase != nil {
+									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
+									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if identifierInventoryEnabled() {
+										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									}
+									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
+									ansBase, baseWindow, baseLogsRaw := targetBase.sendBuilt(t, baseReq)
+									var basePairedGET *identifierObservedAnswer
+									if strings.EqualFold(baseReq.Method, http.MethodHead) {
+										basePairedGET = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow)
+									}
+									if ansBase.status != spec.WarningStatus {
+										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
+									}
+									if spec.WarningCode != "" {
+										if strings.EqualFold(baseReq.Method, http.MethodHead) {
+											if len(ansBase.body) != 0 {
+												t.Errorf("B %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ansBase.body))
+											}
+										} else {
+											rb, parseErr := parseRefusalBody(ansBase.body)
+											if parseErr != nil {
+												t.Errorf("B %s (%s): warningCode refusal body invalid: %v", id, form, parseErr)
+											} else if rb.Code != spec.WarningCode {
+												t.Errorf("B %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+											} else {
+												t.Logf("observed B/%s/%s refused as %d %s (not accepted/stored; noControl=%s)",
+													id, form, ansBase.status, rb.Code, entry.NoControl)
+											}
+										}
+									}
+									baseLogs, err := parseDispatchLogOutput([]byte(strings.Join(baseLogsRaw, "\n")))
+									if err != nil {
+										t.Errorf("B %s (%s): parse logs: %v", id, form, err)
+									} else {
+										assertWarningLogCount(t, "B", id, form, baseLogs, baseReq)
+									}
+									h.recordRefusalBuildWToB(t, id, form, req, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}, targetBase, baseReq.inventoryEffects)
+								}
+
+							case formClassCompat:
+								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
+								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								ansHead, winHead, logLines := targetHead.sendBuilt(t, req)
+								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
+								if ansHead.status != spec.Compat.Status {
+									t.Errorf("%s %s (%s, compat): status=%d, want %d", req.Method, req.Path, form, ansHead.status, spec.Compat.Status)
+								}
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ansHead.body) != 0 {
+										t.Errorf("%s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ansHead.body))
+									}
+								} else if spec.Compat.Code != "" {
+									rb, parseErr := parseRefusalBody(ansHead.body)
+									if parseErr != nil {
+										t.Errorf("%s (%s, compat): refusal body invalid: %v", id, form, parseErr)
+									} else if rb.Code != spec.Compat.Code {
+										t.Errorf("%s (%s, compat): code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
+									}
+								}
+								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead)
+								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
+									CaseID:               id + "/" + form,
+									Tokens:               req.SideTokens,
+									StructuredExceptions: req.StructuredExceptions,
+								}); len(findings) != 0 {
+									t.Errorf("%s (%s, compat): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
+								}
+
+								if inputs.Mode == idRefModeComplete && targetBase != nil {
+									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
+									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if identifierInventoryEnabled() {
+										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									}
+									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
+									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
+									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
+									if ansBase.status != spec.Compat.Status {
+										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
+									}
+									binder := newIdentifierIDBinder()
+									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
+									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
+									if req.AfterComparison != nil {
+										cbLeft, cbRight := ansBase, ansHead
+										if basePairedGET != nil && headPairedGET != nil {
+											cbLeft = httpAnswer{status: basePairedGET.Status, header: basePairedGET.Header, body: basePairedGET.Body}
+											cbRight = httpAnswer{status: headPairedGET.Status, header: headPairedGET.Header, body: headPairedGET.Body}
+										}
+										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
+									}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}
+									cmpRes := compareIdentifierAnswers(
+										baseObs,
+										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps},
+										identifierComparisonConfig{
+											Mode:           compareBToH,
+											IDBinder:       binder,
+											IDPaths:        req.IDPaths,
+											TimestampPaths: req.TimestampPaths,
+											R4Permissions:  req.R4Permissions,
+											DeriveETag:     req.DeriveETag,
+										},
+									)
+									if !cmpRes.Equal {
+										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
+									}
+									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase, baseReq.inventoryEffects)
+								}
+
+							case formClassOrdinary, formClassLineEndings:
+								ansHead, winHead, headLogsRaw := targetHead.sendBuilt(t, req)
+								if spec.Class == formClassOrdinary && ansHead.status != spec.HeadStatus {
+									t.Fatalf("%s (%s) on %s: status=%d, want %d", id, form, targetHead.Role, ansHead.status, spec.HeadStatus)
+								}
+								headLogs, err := parseDispatchLogOutput([]byte(strings.Join(headLogsRaw, "\n")))
+								if err != nil {
+									t.Errorf("%s (%s) parse %s logs: %v", id, form, targetHead.Role, err)
+								} else if len(headLogs.Warnings) != 0 {
+									t.Errorf("%s (%s) on %s: %s form emitted %d identifier warnings, want 0", id, form, targetHead.Role, form, len(headLogs.Warnings))
+								}
+
+								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead)
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps}
+								if inputs.Mode == idRefModeComplete && targetBase != nil {
+									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
+									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if identifierInventoryEnabled() {
+										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									}
+									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
+									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
+									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase, winBase)
+									if spec.Class == formClassOrdinary && ansBase.status != spec.WarningStatus {
+										t.Errorf("B %s (%s): status=%d, want %d", id, form, ansBase.status, spec.WarningStatus)
+									}
+
+									binder := newIdentifierIDBinder()
+									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
+									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
+									if req.AfterComparison != nil {
+										cbLeft, cbRight := ansBase, ansHead
+										if basePairedGET != nil && headPairedGET != nil {
+											cbLeft = httpAnswer{status: basePairedGET.Status, header: basePairedGET.Header, body: basePairedGET.Body}
+											cbRight = httpAnswer{status: headPairedGET.Status, header: headPairedGET.Header, body: headPairedGET.Body}
+										}
+										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
+									}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps}
+									cmpRes := compareIdentifierAnswers(
+										baseObs,
+										headObs,
+										identifierComparisonConfig{
+											Mode:           compareBToH,
+											IDBinder:       binder,
+											IDPaths:        req.IDPaths,
+											TimestampPaths: req.TimestampPaths,
+											R4Permissions:  req.R4Permissions,
+											DeriveETag:     req.DeriveETag,
+										},
+									)
+									if !cmpRes.Equal {
+										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
+									}
+									h.recordRefusalBuildWToB(t, id, form, req, baseObs, targetBase, baseReq.inventoryEffects)
+								}
+								if inputs.Mode == idRefModeComplete && len(req.WToHCompatRules) > 0 {
+									if wObs, ok := h.warningAnswer(id, form); ok {
+										wBinder := newIdentifierIDBinder()
+										targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
+										if req.AfterWToHComparison != nil {
+											cbW, cbH := wObs, headObs
+											if wObs.PairedGET != nil && headObs.PairedGET != nil {
+												cbW, cbH = *wObs.PairedGET, *headObs.PairedGET
+											}
+											req.AfterWToHComparison(t, &req, h.warningReadStack(t, id), targetHead, cbW, cbH, wBinder)
+										}
+										wCmp := compareIdentifierAnswers(wObs, headObs, identifierComparisonConfig{
+											Mode:           compareWToH,
+											IDBinder:       wBinder,
+											IDPaths:        req.IDPaths,
+											TimestampPaths: req.TimestampPaths,
+											CompatRules:    req.WToHCompatRules,
+											R4Permissions:  req.R4Permissions,
+											DeriveETag:     req.DeriveETag,
+										})
+										if !wCmp.Equal {
+											t.Errorf("%s (%s) W-to-H comparison failed:\n  %s", id, form, strings.Join(wCmp.Differences, "\n  "))
+										}
+									}
+								}
+							}
+
+							h.Coverage.recordRefusal(id, spec.CanonicalForm)
+							t.Logf("case refusal-build/%s/%s finished in %s (class=%s)", id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class)
+						})
+					}
+				})
+			}
+		})
+	}
+
+	// Pre-start the upgraded W->H DB on top-level t when any implemented family requests it.
+	if inputs.Mode == idRefModeComplete {
+		for _, name := range familyOrder {
+			fam := families[name]
+			if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) {
+				h.ensureUpgradedFromWarning(t)
+				break
+			}
+		}
+	}
+
+	// 3. Registered subtest families (legacy, whole-set, reads, upload-clients, keyed, etc.).
+	for _, name := range familyOrder {
+		fam := families[name]
+		if !slices.Contains(fam.Modes, inputs.Mode) {
+			continue
+		}
+		if !fam.Implemented || fam.Run == nil {
+			continue
+		}
+		t.Run(fam.Name, func(t *testing.T) {
+			identifierInventoryPhase(t, "family")
+			fam.Run(t, h)
+			h.Coverage.recordFamily(fam.Name)
+		})
+	}
+
+	// 4. inventory/every-entry-ran: requires every entry to have a builder with all required
+	// control, compat, answeredBy, ordinary, lf and crlf forms registered and executed.
+	t.Run("inventory", func(t *testing.T) {
+		t.Run("every-entry-ran", func(t *testing.T) {
+			var missingBuilders []string
+			var missingForms []string
+			var keyMismatches []string
+			var unrunWarning []string
+			var unrunRefusal []string
+			var orphanBuilders []string
+			var unimplementedFamilies []string
+			var unreachableEntries []string
+			var unreachableWithoutReason []string
+
+			for _, entry := range inv.Entries {
+				reg, hasBuilder := builders[entry.ID]
+				if entry.Unreachable {
+					if hasBuilder {
+						orphanBuilders = append(orphanBuilders, fmt.Sprintf("%s is marked unreachable (%s) and must not register a builder", entry.ID, entry.NoControl))
+					}
+					if strings.TrimSpace(entry.NoControl) == "" {
+						unreachableWithoutReason = append(unreachableWithoutReason, entry.ID)
+					} else {
+						unreachableEntries = append(unreachableEntries, fmt.Sprintf("%s: %s", entry.ID, entry.NoControl))
+					}
+					identifierInventoryNotCompared("inventory/"+entry.ID, "unreachable-entry", entry.NoControl)
+					continue
+				}
+				if !hasBuilder {
+					missingBuilders = append(missingBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch))
+					identifierInventoryNotCompared("inventory/"+entry.ID, "not-built-at-head", "no registered builder")
+					continue
+				}
+				if reg.Key != entry.key() {
+					keyMismatches = append(keyMismatches, fmt.Sprintf("%s: builder key=%+v inventory key=%+v", entry.ID, reg.Key, entry.key()))
+				}
+				registeredCanonical := map[string]bool{}
+				for _, spec := range formSpecs[entry.ID] {
+					registeredCanonical[spec.CanonicalForm] = true
+				}
+				for _, reqForm := range requiredFormsForEntry(entry) {
+					if !registeredCanonical[reqForm] {
+						missingForms = append(missingForms, fmt.Sprintf("%s/%s", entry.ID, reqForm))
+						identifierInventoryNotCompared("inventory/"+entry.ID+"/"+reqForm, "not-built-at-head", "required form not registered")
+					}
+					if inputs.Mode == idRefModeWarningOnly || inputs.Mode == idRefModeComplete {
+						if entry.warningBuildMode() == "reads" {
+							if !h.Coverage.warningRan[entry.ID][reqForm] {
+								unrunWarning = append(unrunWarning, fmt.Sprintf("%s/%s", entry.ID, reqForm))
+								identifierInventoryNotCompared("warning-build/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in warning-build")
+							}
+						} else if !h.Coverage.warningNotApplicable[entry.ID][reqForm] {
+							unrunWarning = append(unrunWarning, fmt.Sprintf("%s/%s(not-applicable)", entry.ID, reqForm))
+							identifierInventoryNotCompared("warning-build/not-applicable/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in warning-build")
+						}
+					}
+					if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
+						if !h.Coverage.refusalRan[entry.ID][reqForm] {
+							unrunRefusal = append(unrunRefusal, fmt.Sprintf("%s/%s", entry.ID, reqForm))
+							identifierInventoryNotCompared("refusal-build/"+entry.ID+"/"+reqForm, "did-not-run", "required form did not run in refusal-build")
+						}
+					}
+				}
+			}
+
+			for _, id := range builderIDs {
+				if _, exists := byID[id]; !exists {
+					reg := builders[id]
+					orphanBuilders = append(orphanBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", id, reg.Key.Method, reg.Key.Pattern, reg.Key.Field, reg.Key.Branch))
+				}
+			}
+
+			for _, name := range familyOrder {
+				fam := families[name]
+				if !slices.Contains(fam.Modes, inputs.Mode) {
+					continue
+				}
+				if !fam.Implemented {
+					unimplementedFamilies = append(unimplementedFamilies, fam.Name)
+					identifierInventoryNotCompared("family/"+fam.Name, "not-built-at-head", "family not implemented")
+				}
+			}
+
+			if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
+				if only := h.warningOnlyForms(); len(only) > 0 {
+					for _, key := range only {
+						identifierInventoryNotCompared("warning-build/"+key, "ran-only-in-warning-build", "no refusal-build case observed B for this form")
+					}
+					t.Logf("%d warning-build forms have no refusal-build case, so no W-to-B comparison: %s", len(only), strings.Join(only, ", "))
+				}
+			}
+
+			if len(missingBuilders) > 0 {
+				t.Errorf("%d inventory entries lack a registered builder (first 20): %s", len(missingBuilders), strings.Join(missingBuilders[:min(20, len(missingBuilders))], "; "))
+			}
+			if len(missingForms) > 0 {
+				t.Errorf("%d required inventory forms are not registered (first 20): %s", len(missingForms), strings.Join(missingForms[:min(20, len(missingForms))], ", "))
+			}
+			if len(keyMismatches) > 0 {
+				t.Errorf("%d builders disagree with inventory key: %s", len(keyMismatches), strings.Join(keyMismatches, "; "))
+			}
+			if len(unrunWarning) > 0 {
+				t.Errorf("%d required forms did not run in warning-build (first 20): %s", len(unrunWarning), strings.Join(unrunWarning[:min(20, len(unrunWarning))], ", "))
+			}
+			if len(unrunRefusal) > 0 {
+				t.Errorf("%d required forms did not run in refusal-build (first 20): %s", len(unrunRefusal), strings.Join(unrunRefusal[:min(20, len(unrunRefusal))], ", "))
+			}
+			if len(orphanBuilders) > 0 {
+				t.Errorf("%d registered builders have no inventory entry: %s", len(orphanBuilders), strings.Join(orphanBuilders, "; "))
+			}
+			if len(unimplementedFamilies) > 0 {
+				t.Errorf("%d required subtest families are not yet implemented: %s", len(unimplementedFamilies), strings.Join(unimplementedFamilies, ", "))
+			}
+			if len(unreachableWithoutReason) > 0 {
+				t.Errorf("%d unreachable inventory entries lack noControl evidence: %s", len(unreachableWithoutReason), strings.Join(unreachableWithoutReason, ", "))
+			}
+			if len(unreachableEntries) > 0 {
+				t.Logf("%d unreachable inventory entries recorded with noControl evidence (not skipped):\n  %s",
+					len(unreachableEntries), strings.Join(unreachableEntries, "\n  "))
+			}
+		})
+	})
+}
+
+func assertWarningLogCount(t *testing.T, role, id, form string, logs parsedDispatchLogs, req identifierBuiltRequest) {
+	t.Helper()
+	if req.ExpectWarning {
+		if len(logs.Warnings) != 1 {
+			t.Errorf("%s %s (%s): got %d identifier warnings, want 1", role, id, form, len(logs.Warnings))
+			return
+		}
+		warn := logs.Warnings[0]
+		if req.ExpectedWarningRoute != "" && warn.Route != req.ExpectedWarningRoute {
+			t.Errorf("%s %s (%s): warning route=%q, want %q", role, id, form, warn.Route, req.ExpectedWarningRoute)
+		}
+		if req.ExpectedWarningField != "" && warn.Field != req.ExpectedWarningField {
+			t.Errorf("%s %s (%s): warning field=%q, want %q", role, id, form, warn.Field, req.ExpectedWarningField)
+		}
+		if findings := scanDispatchLogLines([]string{warn.Raw}, identifierLeakScanConfig{CaseID: id + "/" + form, Tokens: req.SideTokens}); len(findings) != 0 {
+			t.Errorf("%s warning line leaked identifier: %s", role, formatLeakFindingsSummary(findings))
+		}
+	} else if len(logs.Warnings) != 0 {
+		t.Errorf("%s %s (%s): expected 0 identifier warnings, got %d", role, id, form, len(logs.Warnings))
+	}
+}
+
+func assertCompatEffectSnapshot(t *testing.T, label string, before, after identifierEffectSnapshot, compat identifierInventoryCompat, idempotencyKey string) {
+	t.Helper()
+	allowedTables := map[string]bool{}
+	allowedProbes := map[string]bool{}
+	for _, eff := range compat.Effects {
+		switch {
+		case strings.HasPrefix(eff, "events:"):
+			allowedTables["events"] = true
+			allowedProbes["nats_stream_head"] = true
+		case eff == "tuples":
+			allowedTables["graph_tuples"] = true
+			allowedTables["graph_nodes"] = true
+		case eff == "blobs":
+			allowedProbes["blob_writes"] = true
+		case strings.HasPrefix(eff, "github:"):
+			allowedProbes["github_requests"] = true
+		case strings.HasPrefix(eff, "listener:"):
+			allowedProbes["listener_requests"] = true
+			allowedProbes["listener_sends"] = true
+		case strings.HasPrefix(eff, "broker:"):
+			allowedProbes["broker_relays"] = true
+		case eff == "stream:stop":
+			allowedProbes["agent_stream_stops"] = true
+		case eff == "request_keys":
+			allowedTables["request_keys"] = true
+			allowedTables["request_key_steps"] = true
+			allowedTables["message_send_request_keys"] = true
+		default:
+			allowedTables[eff] = true
+		}
+	}
+	if idempotencyKey != "" && compat.KeyStoresAnswer {
+		allowedTables["request_keys"] = true
+		if after.Counts["request_keys"] <= before.Counts["request_keys"] {
+			t.Errorf("%s: compat keyStoresAnswer=true with Idempotency-Key expected request_keys row stored (before=%d after=%d)",
+				label, before.Counts["request_keys"], after.Counts["request_keys"])
+		}
+	}
+	diffs := identifierSnapshotTableDiffs(before, after, allowedTables)
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, allowedProbes)...)
+	if len(diffs) > 0 {
+		t.Errorf("%s: compat form caused disallowed side effects:\n  %s", label, strings.Join(diffs, "\n  "))
+	}
+}
+func inventoryFieldWord(field string) string {
+	w := strings.TrimPrefix(field, "?")
+	w = strings.TrimPrefix(w, "form:")
+	w = strings.TrimPrefix(w, "path:")
+	w = strings.TrimSuffix(w, "[]")
+	return w
+}
+
+func captureR4TableRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumns, columns []string, whereSQL string, args ...any) []r4TableRow {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	if !isSafeSQLIdent(table) {
+		t.Fatalf("captureR4TableRows: invalid table %q", table)
+	}
+	if len(pkColumns) == 0 || len(columns) == 0 {
+		t.Fatalf("captureR4TableRows(%s): pkColumns and columns must be non-empty", table)
+	}
+	selectSet := map[string]bool{}
+	var selectCols []string
+	for _, c := range append(slices.Clone(pkColumns), columns...) {
+		if !isSafeSQLIdent(c) {
+			t.Fatalf("captureR4TableRows(%s): invalid column %q", table, c)
+		}
+		if !selectSet[c] {
+			selectSet[c] = true
+			selectCols = append(selectCols, `"`+c+`"`)
+		}
+	}
+	orderCols := make([]string, len(pkColumns))
+	for i, c := range pkColumns {
+		orderCols[i] = `"` + c + `"`
+	}
+	query := fmt.Sprintf(`SELECT row_to_json(r)::text FROM (SELECT %s FROM "%s"`, strings.Join(selectCols, ", "), table)
+	if strings.TrimSpace(whereSQL) != "" {
+		query += " WHERE " + whereSQL
+	}
+	query += " ORDER BY " + strings.Join(orderCols, ", ") + ") r"
+
+	rows, err := pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("captureR4TableRows(%s): %v", table, err)
+	}
+	defer rows.Close()
+
+	var out []r4TableRow
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("captureR4TableRows(%s) scan: %v", table, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("captureR4TableRows(%s) decode: %v", table, err)
+		}
+		obj, ok := decoded.(map[string]any)
+		if !ok {
+			t.Fatalf("captureR4TableRows(%s): row_to_json returned %T", table, decoded)
+		}
+		pkParts := make([]string, len(pkColumns))
+		for i, c := range pkColumns {
+			pkParts[i] = fmt.Sprintf("%s=%v", c, obj[c])
+		}
+		cols := make(map[string]any, len(columns))
+		for _, c := range columns {
+			cols[c] = obj[c]
+		}
+		out = append(out, r4TableRow{Key: strings.Join(pkParts, ","), Columns: cols})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("captureR4TableRows(%s) rows: %v", table, err)
+	}
+	return out
+}
+
+func captureR4Probes(t *testing.T, probes *identifierExternalProbes) map[string]int64 {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	out := map[string]int64{}
+	if probes == nil {
+		return out
+	}
+	if probes.ListenerProxy != nil {
+		out["listener_requests"] = probes.ListenerProxy.totalRequests.Load()
+		out["listener_sends"] = probes.ListenerProxy.sendRequests.Load()
+	}
+	if probes.BrokerFront != nil {
+		out["broker_relays"] = probes.BrokerFront.RelayCount()
+	}
+	if probes.GitHubRequests != nil {
+		out["github_requests"] = probes.GitHubRequests.Load()
+	}
+	if probes.AgentStreamStops != nil {
+		out["agent_stream_stops"] = probes.AgentStreamStops.Load()
+	}
+	if probes.BlobStore != nil {
+		out["blob_writes"] = int64(len(probes.BlobStore.Requests()))
+	}
+	if probes.NATSJetStream != nil {
+		out["nats_stream_head"] = int64(streamHead(t, probes.NATSJetStream))
+	}
+	return out
+}
+
+func r4ProbeDelta(before, after map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(after))
+	for k, av := range after {
+		out[k] = av - before[k]
+	}
+	return out
+}
+
+// The before snapshot lives for one request only. After collection keeps changed rows and
+// call/counter deltas, not the accumulated databases or any probe-reading closure.
+type identifierInventoryEffectCapture struct {
+	before  identifierEffectSnapshot
+	failure *identifierRequestEffectDelta
+}
+
+func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string) identifierInventoryEffectCapture {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	if err := s.quiesceResult(ctx, "inventory before request", true); err != nil {
+		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-quiesce", err)}
+	}
+	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	if err != nil {
+		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-snapshot", err)}
+	}
+	return identifierInventoryEffectCapture{before: snap}
+}
+
+func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, tables []string) *identifierRequestEffectDelta {
+	if c.failure != nil {
+		return c.failure
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	if err := s.quiesceResult(ctx, "inventory after request", true); err != nil {
+		return identifierFailedEffects("after-quiesce", err)
+	}
+	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
+	if err != nil {
+		return identifierFailedEffects("after-snapshot", err)
+	}
+	delta, err := identifierRequestEffectsDelta(c.before, after)
+	if err != nil {
+		return identifierFailedEffects("delta", err)
+	}
+	return delta
+}
+
+func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]map[string]any {
+	out := map[string][]map[string]any{}
+	if probes == nil {
+		return out
+	}
+	if lp := probes.ListenerProxy; lp != nil {
+		lp.mu.Lock()
+		out["listener"] = make([]map[string]any, 0, len(lp.calls))
+		for _, call := range lp.calls {
+			out["listener"] = append(out["listener"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+		}
+		lp.mu.Unlock()
+	}
+	if probes.BrokerFront != nil {
+		out["broker"] = []map[string]any{}
+		for _, call := range probes.BrokerFront.RelayCalls() {
+			out["broker"] = append(out["broker"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+		}
+	}
+	if probes.GitHubRequests != nil {
+		out["github"] = []map[string]any{}
+		for _, call := range probes.GitHubCalls() {
+			out["github"] = append(out["github"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+		}
+	}
+	if probes.BlobStore != nil {
+		out["blob"] = []map[string]any{}
+		for _, request := range probes.BlobStore.Requests() {
+			out["blob"] = append(out["blob"], map[string]any{"request": fmt.Sprint(request)})
+		}
+	}
+	return out
+}

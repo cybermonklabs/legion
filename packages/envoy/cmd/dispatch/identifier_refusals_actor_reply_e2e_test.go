@@ -1,0 +1,700 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// Verification v8 ("Qualified reply controls") qualifies each admission branch of the four
+// unbound-body actor.id reply routes separately: owner, live role holder, successor, W
+// failed/unpinned against B kept-pin, and, on the v1 message reply, the definition writer. Each
+// branch is seeded through real API and listener admission, never SQL owners. The guard-removal
+// mutant this family kills is H without the actor.id lone-CR refusal in bearerSessionActor's
+// unbound branch (where main only warns, server.go:1882): every branch's fresh H case on the same
+// reply path then answers 403 REPLY_FORBIDDEN and stores a key instead of 400 ACTOR_KIND.
+
+const (
+	actorReplyRoleW         = "W-reply"
+	actorReplyRoleB         = "B-reply"
+	actorReplyRoleH         = "H-reply"
+	actorReplyLegionProject = "ar1rpkeep"
+	actorReplyKeptRoleBase  = "legion-ar1rpkeep-ar1rpk-"
+)
+
+func init() {
+	registerIdentifierStackEnv(func(t *testing.T, role string, env map[string]string) {
+		if role != actorReplyRoleW && role != actorReplyRoleB && role != actorReplyRoleH {
+			return
+		}
+		// The valid-definition-writer branch requires Define's model group to be configured so
+		// POST /api/v2/definitions records its definition, writer and side question; a dead
+		// loopback endpoint fails only the provider call, matching the reply-path capture driver.
+		keyFile := filepath.Join(t.TempDir(), "reply-define-model-key")
+		if err := os.WriteFile(keyFile, []byte("idref-unused-define-key\n"), 0o600); err != nil {
+			t.Fatalf("write define model key file: %v", err)
+		}
+		env["DISPATCH_REWRITE_DEFINE_MODEL_KIND"] = "anthropic"
+		env["DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT"] = "http://127.0.0.1:1"
+		env["DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT"] = "idref-define-model"
+		env["DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE"] = keyFile
+		env["DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE"] = "50000000"
+	})
+
+	registerIdentifierFamily(identifierFamilyHook{
+		Name:        "reply-controls",
+		Modes:       []string{idRefModeComplete},
+		Implemented: true,
+		Run:         runIdentifierReplyControlsFamily,
+	})
+}
+
+type actorReplyRoute struct {
+	entryID string
+	name    string
+	comment bool
+	v2      bool
+	path    func(id string) string
+}
+
+var actorReplyRoutes = []actorReplyRoute{
+	{
+		entryID: "r01-post-api-v1-messages-id-reply-actor-id",
+		name:    "reply-message-v1",
+		path:    func(id string) string { return "/api/v1/messages/" + id + "/reply" },
+	},
+	{
+		entryID: "r01-post-api-v2-messages-id-replies-actor-id",
+		name:    "reply-message-v2",
+		v2:      true,
+		path:    func(id string) string { return "/api/v2/messages/" + id + "/replies" },
+	},
+	{
+		entryID: "r01-post-api-v1-comments-id-reply-actor-id",
+		name:    "reply-comment-v1",
+		comment: true,
+		path:    func(id string) string { return "/api/v1/comments/" + id + "/reply" },
+	},
+	{
+		entryID: "r01-post-api-v2-comments-id-replies-actor-id",
+		name:    "reply-comment-v2",
+		comment: true,
+		v2:      true,
+		path:    func(id string) string { return "/api/v2/comments/" + id + "/replies" },
+	},
+}
+
+type actorReplySeed struct {
+	itemID  string
+	replier string
+}
+
+type actorReplyObs struct {
+	req identifierBuiltRequest
+	ans httpAnswer
+	win identifierTimeWindow
+}
+
+func runIdentifierReplyControlsFamily(t *testing.T, h *identifierRefusalsHarness) {
+	inv := actorRowLoadInventory()
+	wStack := startIdentifierRoleStackWith(t, actorReplyRoleW, h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
+	t.Cleanup(func() { wStack.stop(t) })
+	bStack := startIdentifierRoleStackWith(t, actorReplyRoleB, h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
+	t.Cleanup(func() { bStack.stop(t) })
+	hStack := startIdentifierRoleStackWith(t, actorReplyRoleH, h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
+	t.Cleanup(func() { hStack.stop(t) })
+
+	for ri, rt := range actorReplyRoutes {
+		entry, ok := inv[rt.entryID]
+		if !ok {
+			t.Fatalf("inventory missing reply route %s", rt.entryID)
+		}
+		branches := []string{"owner", "role", "successor", "kept"}
+		if rt.name == "reply-message-v1" {
+			branches = append(branches, "definition")
+		}
+		for _, branch := range branches {
+			t.Run(rt.name+"/"+branch, func(t *testing.T) {
+				runActorReplyBranch(t, h, ri+1, rt, entry, branch, wStack, bStack, hStack)
+			})
+		}
+	}
+}
+
+func runActorReplyBranch(
+	t *testing.T,
+	h *identifierRefusalsHarness,
+	routeIdx int,
+	rt actorReplyRoute,
+	entry identifierInventoryEntry,
+	branch string,
+	wStack, bStack, hStack *identifierRoleStack,
+) {
+	baseSeq := h.caseCounter.Add(100) - 99
+	sources := actorRowMessageSources
+	if rt.comment {
+		sources = actorRowCommentSources
+	}
+	if branch == "definition" {
+		sources = append(append([]actorRowSource(nil), actorRowMessageSources...), actorRowID("definitions", "id"))
+	}
+
+	bObs := map[string]actorReplyObs{}
+	hObs := map[string]actorReplyObs{}
+
+	drive := func(t *testing.T, stack *identifierRoleStack, isW, isH bool) {
+		t.Helper()
+		baseEnv := &identifierCaseEnv{Stack: stack, Project: idRefProjectKey, Form: "ordinary", Seq: baseSeq}
+		c := actorRowNewCase(t, baseEnv, entry, "ordinary")
+		seeded := seedActorReplyBranch(c, routeIdx, rt, branch)
+		extraTables := actorReplyExtraTables(c, branch)
+		if branch == "kept" {
+			actorReplyAssertAttemptState(t, stack, rt.comment, seeded.itemID, isW, false, seeded.replier)
+		}
+
+		preKeys := actorReplyReadKeyRows(t, stack)
+
+		// The lone-CR probes run before the ordinary reply, so they meet the branch's seeded,
+		// unanswered state. H's fresh-refusal assertions run against every build: on H they must
+		// pass; on W and B, whose observed answer is the later 403 REPLY_FORBIDDEN stored under
+		// its key, they must fail.
+		for fi, form := range []string{"leading", "interior", "trailing"} {
+			t.Run(stack.Role+"/lone-cr-"+form, func(t *testing.T) {
+				val, tokens := actorReplyFormValue(seeded.replier, form)
+				key := fmt.Sprintf("ar1-rp-%s-%s-%d-%d", rt.name, branch, baseSeq, fi+1)
+				req := actorReplyBuildReq(t, c, baseSeq+int64(fi+1), rt, seeded.itemID, val, key, tokens, sources, extraTables)
+				req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
+
+				stack.quiesce(t, stack.Role+" before "+rt.name+"/"+branch+"/"+form)
+				before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extraTables)
+				eventsBefore := actorReplyEventCount(t, stack)
+				ans, _, logLines := stack.sendBuilt(t, req)
+				stack.quiesce(t, stack.Role+" after "+rt.name+"/"+branch+"/"+form)
+				after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extraTables)
+				eventsAfter := actorReplyEventCount(t, stack)
+
+				actorReplyAssertPreexistingKeysUnchanged(t, stack, preKeys)
+				violations := actorReplyCheckFreshHRefusal(rt.name+"/"+branch+"/"+form, req, ans, logLines, before, after, eventsBefore, eventsAfter)
+				if branch == "kept" {
+					actorReplyAssertAttemptState(t, stack, rt.comment, seeded.itemID, isW, false, seeded.replier)
+				}
+
+				if isH {
+					for _, v := range violations {
+						t.Errorf("H fresh %s/%s (%s): %s", rt.name, branch, form, v)
+					}
+					return
+				}
+
+				if ans.status != http.StatusForbidden {
+					t.Errorf("%s %s/%s (%s): status=%d, want 403", stack.Role, rt.name, branch, form, ans.status)
+				}
+				rb, err := parseRefusalBody(ans.body)
+				if err != nil {
+					t.Errorf("%s %s/%s (%s): refusal body invalid: %v", stack.Role, rt.name, branch, form, err)
+				} else if rb.Code != "REPLY_FORBIDDEN" {
+					t.Errorf("%s %s/%s (%s): code=%q, want REPLY_FORBIDDEN", stack.Role, rt.name, branch, form, rb.Code)
+				}
+				actorReplyAssertStoredKeyRow(t, stack, key, http.StatusForbidden, "REPLY_FORBIDDEN", ans.body)
+				if len(violations) == 0 {
+					t.Errorf("%s %s/%s (%s): H refusal/no-effect assertions unexpectedly passed against %s's observed later refusal",
+						stack.Role, rt.name, branch, form, stack.Role)
+				} else {
+					t.Logf("observed %s %s/%s/%s: no accepted W/B form; refused 403 REPLY_FORBIDDEN with stored key row; H assertions rejected it (%d failures)",
+						stack.Role, rt.name, branch, form, len(violations))
+				}
+			})
+		}
+
+		for li, form := range []string{"lf", "crlf"} {
+			stepSeq := baseSeq + 10 + int64(li)
+			val, _ := actorReplyFormValue(seeded.replier, form)
+			key := fmt.Sprintf("ar1-rp-%s-%s-%d-%s", rt.name, branch, baseSeq, form)
+			req := actorReplyBuildReq(t, c, stepSeq, rt, seeded.itemID, val, key, nil, sources, extraTables)
+			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
+			ans, win, logLines := stack.sendBuilt(t, req)
+			logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+			if err != nil {
+				t.Errorf("%s %s/%s (%s) parse logs: %v", stack.Role, rt.name, branch, form, err)
+			} else if len(logs.Warnings) != 0 {
+				t.Errorf("%s %s/%s (%s) emitted %d warnings, want 0", stack.Role, rt.name, branch, form, len(logs.Warnings))
+			}
+			obs := actorReplyObs{req: req, ans: ans, win: win}
+			if !isW {
+				if isH {
+					hObs[form] = obs
+				} else {
+					bObs[form] = obs
+				}
+			}
+		}
+
+		wantFirst, wantRepeat := http.StatusCreated, http.StatusOK
+		if branch == "definition" {
+			wantFirst, wantRepeat = http.StatusAccepted, http.StatusAccepted
+		}
+		firstKey := fmt.Sprintf("ar1-rp-%s-%s-%d-first", rt.name, branch, baseSeq)
+		repeatKey := fmt.Sprintf("ar1-rp-%s-%s-%d-repeat", rt.name, branch, baseSeq)
+		steps := []struct {
+			name       string
+			seq        int64
+			key        string
+			wantStatus int
+		}{
+			{"first", baseSeq + 20, firstKey, wantFirst},
+			{"replay", baseSeq + 21, firstKey, wantFirst},
+			{"repeat", baseSeq + 22, repeatKey, wantRepeat},
+		}
+		for _, st := range steps {
+			req := actorReplyBuildReq(t, c, st.seq, rt, seeded.itemID, seeded.replier, st.key, nil, sources, extraTables)
+			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + st.name)
+			ans, win, logLines := stack.sendBuilt(t, req)
+			if ans.status != st.wantStatus {
+				t.Fatalf("%s %s/%s (%s): status=%d, want %d (body=%s)", stack.Role, rt.name, branch, st.name, ans.status, st.wantStatus, string(ans.body))
+			}
+			logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+			if err != nil {
+				t.Errorf("%s %s/%s (%s) parse logs: %v", stack.Role, rt.name, branch, st.name, err)
+			} else if len(logs.Warnings) != 0 {
+				t.Errorf("%s %s/%s (%s) emitted %d warnings, want 0", stack.Role, rt.name, branch, st.name, len(logs.Warnings))
+			}
+			obs := actorReplyObs{req: req, ans: ans, win: win}
+			if !isW {
+				if isH {
+					hObs[st.name] = obs
+				} else {
+					bObs[st.name] = obs
+				}
+			}
+		}
+		if branch == "kept" {
+			actorReplyAssertAttemptState(t, stack, rt.comment, seeded.itemID, isW, true, seeded.replier)
+		}
+	}
+
+	drive(t, wStack, true, false)
+	drive(t, bStack, false, false)
+	drive(t, hStack, false, true)
+
+	for _, step := range []string{"lf", "crlf", "first", "replay", "repeat"} {
+		t.Run("compare-b-to-h/"+step, func(t *testing.T) {
+			bo, bok := bObs[step]
+			ho, hok := hObs[step]
+			if !bok || !hok {
+				t.Fatalf("missing B or H observation for %s/%s/%s", rt.name, branch, step)
+			}
+			bStack.quiesce(t, "B before reply compare "+rt.name+"/"+branch+"/"+step)
+			hStack.quiesce(t, "H before reply compare "+rt.name+"/"+branch+"/"+step)
+			binder := newIdentifierIDBinder()
+			if ho.req.AfterComparison != nil {
+				ho.req.AfterComparison(t, &ho.req, bStack, hStack, bo.ans, ho.ans, binder)
+			}
+			res := compareIdentifierAnswers(
+				identifierObservedAnswer{Method: bo.req.Method, Status: bo.ans.status, Header: bo.ans.header, Body: bo.ans.body, Window: bo.win, BuildCommit: bStack.Health.Commit},
+				identifierObservedAnswer{Method: ho.req.Method, Status: ho.ans.status, Header: ho.ans.header, Body: ho.ans.body, Window: ho.win, BuildCommit: hStack.Health.Commit},
+				identifierComparisonConfig{
+					Mode:           compareBToH,
+					IDBinder:       binder,
+					IDPaths:        ho.req.IDPaths,
+					TimestampPaths: ho.req.TimestampPaths,
+				},
+			)
+			if !res.Equal {
+				t.Errorf("%s/%s (%s) B-to-H comparison failed:\n  %s", rt.name, branch, step, strings.Join(res.Differences, "\n  "))
+			}
+		})
+	}
+}
+
+func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, branch string) actorReplySeed {
+	c.t.Helper()
+	sid := func(who string) string {
+		return fmt.Sprintf("ar1-rp%d-%s-%s", routeIdx, branch, who)
+	}
+	sendDirect := func(session string) string {
+		ans := c.seedCall(http.MethodPost, "/api/v1/agents/"+url.PathEscape(session)+"/messages", map[string]any{
+			"body":     "Reply branch direct message.",
+			"delivery": "btw",
+		}, credPersonCookie, http.StatusCreated)
+		id := actorRowExtractID(c.t, ans.body)
+		c.recordSeed("messages.id", id)
+		return id
+	}
+	sendIssueTarget := func(issueKey, target string) string {
+		if rt.comment {
+			ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+				"body":     "Reply branch comment.",
+				"mentions": []map[string]string{{"target": target}},
+				"delivery": "btw",
+			}, credPersonCookie, http.StatusCreated)
+			id := actorRowExtractID(c.t, ans.body)
+			c.recordSeed("comments.id", id)
+			return id
+		}
+		ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
+			"body":     "Reply branch issue message.",
+			"target":   target,
+			"delivery": "btw",
+		}, credPersonCookie, http.StatusCreated)
+		id := actorRowExtractID(c.t, ans.body)
+		c.recordSeed("messages.id", id)
+		return id
+	}
+
+	switch branch {
+	case "owner":
+		owner := sid("owner")
+		c.registerListenerSession(owner, []string{"notifications.team.ar1rp"})
+		if rt.comment {
+			issue := c.seedIssue()
+			return actorReplySeed{itemID: sendIssueTarget(issue.Key, "session:"+owner), replier: owner}
+		}
+		return actorReplySeed{itemID: sendDirect(owner), replier: owner}
+
+	case "role":
+		oldHolder, newHolder := sid("old"), sid("new")
+		role := fmt.Sprintf("ar1rprole-%d", routeIdx)
+		c.registerListenerSession(oldHolder, []string{"notifications.team.ar1rp"})
+		c.registerListenerSession(newHolder, []string{"notifications.team.ar1rp"})
+		actorReplySetRole(c.t, c.stack, oldHolder, role, "")
+		issue := c.seedIssue()
+		itemID := sendIssueTarget(issue.Key, "role:"+role)
+		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
+		actorReplySetRole(c.t, c.stack, newHolder, role, "")
+		return actorReplySeed{itemID: itemID, replier: newHolder}
+
+	case "successor":
+		oldSess, newSess := sid("old"), sid("new")
+		role := fmt.Sprintf("ar1rpsucc-%d", routeIdx)
+		c.registerListenerSession(oldSess, []string{"notifications.team.ar1rp"})
+		c.registerListenerSession(newSess, []string{"notifications.team.ar1rp"})
+		var itemID string
+		if rt.comment {
+			issue := c.seedIssue()
+			itemID = sendIssueTarget(issue.Key, "session:"+oldSess)
+		} else {
+			itemID = sendDirect(oldSess)
+		}
+		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
+		actorReplySetRole(c.t, c.stack, newSess, role, oldSess)
+		return actorReplySeed{itemID: itemID, replier: newSess}
+
+	case "kept":
+		newHolder := sid("new")
+		role := fmt.Sprintf("%s%d-planner", actorReplyKeptRoleBase, routeIdx)
+		c.registerListenerSession(newHolder, []string{"notifications.team.ar1rp"})
+		actorReplySetLegionProjectAnswering(c.t, c.stack, actorReplyLegionProject)
+		issue := c.seedIssue()
+		itemID := sendIssueTarget(issue.Key, "role:"+role)
+		// Wait until the unheld mention or message attempt has settled (failed on W, queued on
+		// B/H) before the holder claims the role, or the claim takes the send as a live holder.
+		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
+		actorReplySetRole(c.t, c.stack, newHolder, role, "")
+		return actorReplySeed{itemID: itemID, replier: newHolder}
+
+	case "definition":
+		writer := sid("writer")
+		c.registerListenerSession(writer, []string{"notifications.team.ar1rp"})
+		issue := c.seedIssue()
+		askAns := c.seedCall(http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+			"question": "Should the reply branch frobnicate the widget store today?",
+			"options":  []map[string]any{{"label": "Yes"}, {"label": "No"}},
+			"actor":    actorRowSession(writer),
+		}, credSharedAgent, http.StatusCreated)
+		askID := actorRowExtractID(c.t, askAns.body)
+		c.recordSeed("asks.id", askID)
+		defAns := c.seedCall(http.MethodPost, "/api/v2/definitions", map[string]any{
+			"ask_id": askID,
+			"words":  []string{"frobnicate"},
+		}, credPersonCookie, http.StatusCreated)
+		defID := actorRowExtractID(c.t, defAns.body)
+		c.recordSeed("definitions.id", defID)
+		var storedWriter, storedQuestion string
+		if err := c.stack.Pool.QueryRow(context.Background(),
+			`SELECT coalesce(writer, ''), coalesce(agent_question, '') FROM definitions WHERE id = $1::uuid`, defID).Scan(&storedWriter, &storedQuestion); err != nil {
+			c.t.Fatalf("%s read seeded definition %s: %v", c.stack.Role, defID, err)
+		}
+		if storedWriter != writer || storedQuestion == "" {
+			c.t.Fatalf("%s seeded definition %s has writer=%q question_len=%d, want writer=%q and non-empty question",
+				c.stack.Role, defID, storedWriter, len(storedQuestion), writer)
+		}
+		return actorReplySeed{itemID: defID, replier: writer}
+
+	default:
+		c.t.Fatalf("unknown reply branch %q", branch)
+		return actorReplySeed{}
+	}
+}
+
+func actorReplyBuildReq(
+	t *testing.T,
+	c *actorRowCase,
+	seq int64,
+	rt actorReplyRoute,
+	itemID, actorID, idempotencyKey string,
+	tokens []identifierSideTokenPair,
+	sources []actorRowSource,
+	extraTables []string,
+) identifierBuiltRequest {
+	t.Helper()
+	stepCase := *c
+	stepCase.t = t
+	stepCase.env = &identifierCaseEnv{Stack: c.stack, Project: c.env.Project, Form: "ordinary", Seq: seq}
+	stepCase.form = "ordinary"
+	stepCase.actorID = actorID
+	stepCase.sideTokens = tokens
+	req := stepCase.built(actorRowReq{
+		path: rt.path(itemID),
+		body: map[string]any{
+			"attempt": 1,
+			"body":    "Authorized reply branch answer.",
+			"actor":   actorRowSession(actorID),
+		},
+		sources: sources,
+	})
+	req.IdempotencyKey = idempotencyKey
+	req.ExtraTables = extraTables
+	return req
+}
+
+func actorReplyFormValue(replier, form string) (string, []identifierSideTokenPair) {
+	mid := len(replier) / 2
+	switch form {
+	case "leading":
+		return "\r" + replier, []identifierSideTokenPair{{FieldID: "actor.id", Right: replier}}
+	case "interior":
+		return replier[:mid] + "\r" + replier[mid:], []identifierSideTokenPair{{FieldID: "actor.id", Left: replier[:mid], Right: replier[mid:]}}
+	case "trailing":
+		return replier + "\r", []identifierSideTokenPair{{FieldID: "actor.id", Left: replier}}
+	case "lf":
+		return replier[:mid] + "\n" + replier[mid:], nil
+	case "crlf":
+		return replier[:mid] + "\r\n" + replier[mid:], nil
+	default:
+		return replier, nil
+	}
+}
+
+func actorReplyExtraTables(c *actorRowCase, branch string) []string {
+	tables := append(append([]string(nil), c.extraTables()...),
+		"message_deliveries", "comment_deliveries", "request_keys", "request_key_steps", "message_send_request_keys")
+	if branch == "definition" {
+		tables = append(tables, "definitions")
+	}
+	return tables
+}
+
+func actorReplyCheckFreshHRefusal(
+	caseID string,
+	req identifierBuiltRequest,
+	ans httpAnswer,
+	logLines []string,
+	before, after identifierEffectSnapshot,
+	eventsBefore, eventsAfter int,
+) []string {
+	var out []string
+	if ans.status != http.StatusBadRequest {
+		out = append(out, fmt.Sprintf("status=%d, want 400", ans.status))
+	}
+	rb, err := parseRefusalBody(ans.body)
+	if err != nil {
+		out = append(out, fmt.Sprintf("response is not a valid refusal body: %v", err))
+	} else {
+		if rb.Code != "ACTOR_KIND" {
+			out = append(out, fmt.Sprintf("code=%q, want ACTOR_KIND", rb.Code))
+		}
+		low := strings.ToLower(rb.Error)
+		if !strings.Contains(low, "actor.id") || !strings.Contains(low, "lone carriage return") || !strings.Contains(low, "remove") {
+			out = append(out, "error must name actor.id, say 'lone carriage return' and say 'remove'")
+		}
+	}
+	if req.IdempotencyKey != "" && ans.header.Get("Idempotency-Key") != "" {
+		out = append(out, "refusal echoed Idempotency-Key")
+	}
+	if eventsBefore != eventsAfter {
+		out = append(out, fmt.Sprintf("events count changed: before=%d after=%d", eventsBefore, eventsAfter))
+	}
+	out = append(out, identifierSnapshotTableDiffs(before, after, nil)...)
+	out = append(out, identifierSnapshotProbeDiffs(before, after, nil)...)
+	if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
+		CaseID: caseID,
+		Tokens: req.SideTokens,
+	}); len(findings) != 0 {
+		out = append(out, "layered R4 scanner detected leak: "+formatLeakFindingsSummary(findings))
+	}
+	return out
+}
+
+func actorReplyAssertStoredKeyRow(t *testing.T, stack *identifierRoleStack, key string, wantStatus int, wantCode string, respBody []byte) {
+	t.Helper()
+	wantSum := sha256.Sum256(respBody)
+	rows, err := stack.Pool.Query(context.Background(), `
+		SELECT status, response, recovery IS NULL, committed_at IS NULL, leased_at IS NULL
+		FROM request_keys WHERE idempotency_key = $1
+	`, key)
+	if err != nil {
+		t.Fatalf("%s read request_keys for %s: %v", stack.Role, key, err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		n++
+		var status *int
+		var raw []byte
+		var recoveryNil, committedNil, leasedNil bool
+		if err := rows.Scan(&status, &raw, &recoveryNil, &committedNil, &leasedNil); err != nil {
+			t.Fatalf("%s scan request_keys: %v", stack.Role, err)
+		}
+		if status == nil || *status != wantStatus {
+			t.Errorf("%s stored key status=%v, want %d", stack.Role, status, wantStatus)
+		}
+		rb, err := parseRefusalBody(raw)
+		if err != nil || rb.Code != wantCode {
+			t.Errorf("%s stored key code=%q (err=%v), want %s", stack.Role, rb.Code, err, wantCode)
+		}
+		gotSum := sha256.Sum256(raw)
+		if gotSum != wantSum {
+			t.Errorf("%s stored key body sha256=%x != response sha256=%x", stack.Role, gotSum[:6], wantSum[:6])
+		}
+		if !recoveryNil || !committedNil || !leasedNil {
+			t.Errorf("%s stored 4xx key state recoveryNil=%v committedNil=%v leasedNil=%v, want all true",
+				stack.Role, recoveryNil, committedNil, leasedNil)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%s stored %d request_keys rows for %s, want 1", stack.Role, n, key)
+	}
+}
+
+func actorReplyReadKeyRows(t *testing.T, stack *identifierRoleStack) map[string]string {
+	t.Helper()
+	rows, err := stack.Pool.Query(context.Background(),
+		`SELECT login || '|' || idempotency_key, row_to_json(r)::text FROM request_keys r`)
+	if err != nil {
+		t.Fatalf("%s snapshot request_keys: %v", stack.Role, err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			t.Fatalf("%s scan request_keys snapshot: %v", stack.Role, err)
+		}
+		sum := sha256.Sum256([]byte(v))
+		out[k] = hex.EncodeToString(sum[:])
+	}
+	return out
+}
+
+func actorReplyAssertPreexistingKeysUnchanged(t *testing.T, stack *identifierRoleStack, before map[string]string) {
+	t.Helper()
+	after := actorReplyReadKeyRows(t, stack)
+	for k, prev := range before {
+		if cur, ok := after[k]; !ok || cur != prev {
+			t.Errorf("%s pre-existing request_keys row changed or disappeared", stack.Role)
+		}
+	}
+}
+
+func actorReplyEventCount(t *testing.T, stack *identifierRoleStack) int {
+	t.Helper()
+	var n int
+	if err := stack.Pool.QueryRow(context.Background(), `SELECT count(*) FROM events`).Scan(&n); err != nil {
+		t.Fatalf("%s count events: %v", stack.Role, err)
+	}
+	return n
+}
+
+func actorReplyAttemptRow(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) (state, session string) {
+	t.Helper()
+	q := `SELECT state, coalesce(session_id, '') FROM message_deliveries WHERE message_id = $1::uuid AND attempt = 1`
+	if comment {
+		q = `SELECT state, coalesce(session_id, '') FROM comment_deliveries WHERE comment_id = $1::uuid AND attempt = 1`
+	}
+	if err := stack.Pool.QueryRow(context.Background(), q, itemID).Scan(&state, &session); err != nil {
+		t.Fatalf("%s read attempt 1 of %s: %v", stack.Role, itemID, err)
+	}
+	return state, session
+}
+
+func actorReplyAwaitAttemptSettled(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		state, _ := actorReplyAttemptRow(t, stack, comment, itemID)
+		if state != "pending" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s attempt 1 of %s stayed pending for 30s", stack.Role, itemID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func actorReplyAssertAttemptState(t *testing.T, stack *identifierRoleStack, comment bool, itemID string, isW, afterReply bool, replier string) {
+	t.Helper()
+	state, session := actorReplyAttemptRow(t, stack, comment, itemID)
+	switch {
+	case !afterReply && isW:
+		if state != "failed" || session != "" {
+			t.Errorf("W kept attempt before reply: state=%q session=%q, want failed and empty", state, session)
+		}
+	case !afterReply && !isW:
+		if state != "queued" || session != "" {
+			t.Errorf("%s kept attempt before reply: state=%q session=%q, want queued and empty", stack.Role, state, session)
+		}
+	case afterReply && isW:
+		if state != "sent" || session != "" {
+			t.Errorf("W kept attempt after reply: state=%q session=%q, want sent and empty", state, session)
+		}
+	case afterReply && !isW:
+		if state != "sent" || session != replier {
+			t.Errorf("%s kept attempt after reply: state=%q session=%q, want sent and pinned to replier", stack.Role, state, session)
+		}
+	}
+}
+
+func actorReplySetRole(t *testing.T, stack *identifierRoleStack, sessionID, role, previous string) {
+	t.Helper()
+	body := map[string]any{"session_id": sessionID, "role": role}
+	if previous != "" {
+		body["previous_session_id"] = previous
+	}
+	h := http.Header{
+		"Authorization": {"Bearer " + idRefListenerAPIToken},
+		"Content-Type":  {"application/json"},
+	}
+	ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/roles/set"), "", h, actorRowMarshal(t, body))
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s POST /v1/roles/set (%s): status=%d body=%s", stack.Role, role, ans.status, string(ans.body))
+	}
+}
+
+func actorReplySetLegionProjectAnswering(t *testing.T, stack *identifierRoleStack, project string) {
+	t.Helper()
+	h := http.Header{
+		"Authorization": {"Bearer " + idRefListenerAPIToken},
+		"Content-Type":  {"application/json"},
+	}
+	body := actorRowMarshal(t, map[string]any{
+		"answering":  true,
+		"updated_at": time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+	})
+	ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodPut, stack.Listener.url("/v1/legion/projects/"+project), "", h, body)
+	if ans.status != http.StatusOK && ans.status != http.StatusNoContent {
+		t.Fatalf("%s PUT /v1/legion/projects/%s: status=%d body=%s", stack.Role, project, ans.status, string(ans.body))
+	}
+}
