@@ -48,9 +48,10 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 // nothing for a kind that is no spec decision. Every outcome logs one line that pairs the
 // undelivered row with what became of its decision: sent, kept for a root that waits for its slot,
 // not relayed (on a root that is no parked tree, on a tree that hears it, on a root with no record,
-// or followed by the person's approval), or handled before under the same key, by an earlier run
-// or another row carrying the same notice, whose own line said what became of it. The line is a
-// hook of the transaction, so it is logged once the transaction has committed.
+// followed by the person's approval, or older than the decision its document keeps), or handled
+// before under the same key, by an earlier run or another row carrying the same notice, whose own
+// line said what became of it. The line is a hook of the transaction, so it is logged once the
+// transaction has committed.
 //
 // A decision that is no longer the person's word is not relayed: the records of the design
 // documents of the issue it was made on, as the record holds them now, are asked
@@ -84,6 +85,11 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
 			case outcome == record.RelayNotParked:
 				r.log.Info("outbox parked decision not relayed: its root is not parked", args...)
+			case outcome == record.RelayReplaced:
+				r.log.Info("outbox parked decision not relayed: a newer decision of its document is kept",
+					append(args, "ref", notice.Ref, "version", notice.Version)...)
+			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
+				r.log.Info("outbox parked decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
 			default:
 				r.log.Info("outbox parked decision not relayed: its tree hears it", args...)
 			}

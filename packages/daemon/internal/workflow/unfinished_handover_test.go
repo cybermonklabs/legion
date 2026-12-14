@@ -420,8 +420,9 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 func seedHandsOverDecision(t *testing.T, pool *pgxpool.Pool, issue, ref string, at time.Time) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().AddParkedDecision(context.Background(), tx, record.ParkedDecision{Issue: issue, Ref: ref,
+		_, err := record.NewStore().AddParkedDecision(context.Background(), tx, record.ParkedDecision{Issue: issue, Ref: ref,
 			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at})
+		return err
 	})
 }
 

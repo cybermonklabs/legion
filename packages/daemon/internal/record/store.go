@@ -3351,18 +3351,19 @@ func keptCounts(row, owner string) string {
 // keptNameable is keptCounts for a kept decision, read through the issues row of its own issue.
 var keptNameable = builtSQL(keptCounts("kept", "owner"))
 
-func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
-	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
+func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) (bool, error) {
+	tag, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
 		values ($1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, nullif($8::integer, 0))
 		on conflict (issue, ref) do update set decision = excluded.decision, actor = excluded.actor,
 		at = excluded.at, seq = excluded.seq, artifact = excluded.artifact, version = excluded.version,
 		claimed_by = null, held_by_claim = null, held_by_delivery = null
 		where parked_decisions.at <= excluded.at`,
 		decision.Issue, decision.Ref, string(decision.Decision), decision.Actor, decision.At, decision.Seq,
-		decision.Artifact, decision.Version); err != nil {
-		return fmt.Errorf("keep the decision %s on %s: %w", decision.Ref, decision.Issue, err)
+		decision.Artifact, decision.Version)
+	if err != nil {
+		return false, fmt.Errorf("keep the decision %s on %s: %w", decision.Ref, decision.Issue, err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }
 
 func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error) {

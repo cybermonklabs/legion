@@ -49,6 +49,8 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 		e.logOnCommit(ctx, "workflow: a session's decision on a tree waiting for its slot is not kept", args...)
 	case record.RelayNotParked:
 		e.logOnCommit(ctx, "workflow: a decision on a lingering root someone moved back into the workflow is not relayed", args...)
+	case record.RelayReplaced:
+		e.logOnCommit(ctx, "workflow: a decision older than the one its issue keeps of the same reference is not relayed", args...)
 	}
 	return nil
 }

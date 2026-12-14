@@ -56,8 +56,9 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsApprovalSupers
 					ApprovedVersion: &version, ApprovedMark: approved}); err != nil {
 					return err
 				}
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: member, Ref: ref,
+				_, err := records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: member, Ref: ref,
 					Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: tc.mark.At, Seq: tc.mark.Seq})
+				return err
 			}); err != nil {
 				t.Fatalf("keep the person's changes request beside the cached approval: %v", err)
 			}

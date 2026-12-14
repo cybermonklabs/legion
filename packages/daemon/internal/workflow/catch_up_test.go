@@ -136,8 +136,9 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
+		_, err := record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
 			Decision: record.DecisionDesignApproved, Actor: "user:alice", At: at})
+		return err
 	}); err != nil {
 		t.Fatalf("keep a decision: %v", err)
 	}
@@ -208,8 +209,9 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 					ApprovedVersion: &version, ApprovedMark: approved}); err != nil {
 					return err
 				}
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
+				_, err := records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
 					Decision: tc.decision, Actor: "user:alice", At: tc.mark.At, Seq: tc.mark.Seq})
+				return err
 			}); err != nil {
 				t.Fatalf("keep the person's decision beside the cached approval: %v", err)
 			}

@@ -31,7 +31,7 @@ func TestAChangesRequestKeptOnARootInTheBacklogIsNotNamedOnceThePersonsApprovalH
 	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-ROOT", Ref: "dispatch://LEGION-ROOT/spec",
+		if _, err := record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-ROOT", Ref: "dispatch://LEGION-ROOT/spec",
 			Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: fixedNow.Add(-time.Hour)}); err != nil {
 			t.Fatalf("keep the person's changes request: %v", err)
 		}

@@ -2431,8 +2431,8 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	var catchUp int64
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-			Actor: "user:alice", At: at}))
+		keep(t, ctx, tx, records, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
+			Actor: "user:alice", At: at})
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
 			CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
 		must(t, err)
@@ -2509,8 +2509,8 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	var catchUp int64
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-			Actor: "user:alice", At: at}))
+		keep(t, ctx, tx, records, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
+			Actor: "user:alice", At: at})
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
 			CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
 		must(t, err)
@@ -2592,8 +2592,8 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	var catchUp int64
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-			Actor: "user:alice", At: at}))
+		keep(t, ctx, tx, records, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
+			Actor: "user:alice", At: at})
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
 			CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
 		must(t, err)
@@ -2800,8 +2800,8 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 				claimedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond), lease: time.Minute}
 			inTx(t, st, func(tx pgx.Tx) {
 				putRoot(t, ctx, records, tx, "LEGION-1")
-				must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-					Actor: "user:alice", At: at}))
+				keep(t, ctx, tx, records, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
+					Actor: "user:alice", At: at})
 			})
 			keeps, claimedBy := tc.queue(r)
 
@@ -3489,11 +3489,11 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 
 // A root keeps one relayed decision per Dispatch reference, the newest by its time: a later one
 // replaces it (an approval after a changes request of the same spec), an older one arriving late
-// does not. A read names them all, newest first and ties by reference, each with Dispatch's mark
-// of it, the document reviewed and its version, and leaves them; the forget of what a delivered
-// start named deletes exactly those, so a decision kept on a named reference since stays for the
-// next start to name, with the document and the version it was kept with, none where it was kept
-// with none.
+// does not, and the keep says which it did. A read names them all, newest first and ties by
+// reference, each with Dispatch's mark of it, the document reviewed and its version, and leaves
+// them; the forget of what a delivered start named deletes exactly those, so a decision kept on a
+// named reference since stays for the next start to name, with the document and the version it
+// was kept with, none where it was kept with none.
 func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -3503,16 +3503,21 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issueFixture("LEGION-210"), phase.Implementing)
 	})
-	for _, decision := range []ParkedDecision{
-		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:alice", At: t0},
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignChangesRequested, Actor: "user:alice", At: t0},
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
-			Artifact: "artifact-210", Version: 3},
-		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
-		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:carol", At: t0.Add(-time.Second)},
+	for _, tc := range []struct {
+		decision ParkedDecision
+		kept     bool
+	}{
+		{ParkedDecision{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:alice", At: t0}, true},
+		{ParkedDecision{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignChangesRequested, Actor: "user:alice", At: t0}, true},
+		{ParkedDecision{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second),
+			Seq: 12, Artifact: "artifact-210", Version: 3}, true},
+		{ParkedDecision{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)}, true},
+		{ParkedDecision{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:carol", At: t0.Add(-time.Second)}, false},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.AddParkedDecision(ctx, tx, decision))
+			if got := keep(t, ctx, tx, records, tc.decision); got != tc.kept {
+				t.Fatalf("the keep of %s's %s at %s answered kept %t, want %t", tc.decision.Actor, tc.decision.Decision, tc.decision.At, got, tc.kept)
+			}
 		})
 	}
 	var named []ParkedDecision
@@ -3547,8 +3552,10 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	})
 	// A person decides again on a reference the start named, before that start is delivered.
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-210", Ref: spec,
-			Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: t0.Add(time.Hour)}))
+		if !keep(t, ctx, tx, records, ParkedDecision{Issue: "LEGION-210", Ref: spec,
+			Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: t0.Add(time.Hour)}) {
+			t.Fatal("a newer decision on the named spec was not kept")
+		}
 		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-210", KeptDecisions{Decisions: []DecisionMark{
 			{Ref: spec, At: t0.Add(2 * time.Second)}, {Ref: ask, At: t0.Add(time.Second)}}}, 0))
 	})
@@ -3561,6 +3568,15 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 				"as it was kept", left)
 		}
 	})
+}
+
+// keep keeps decision (Store.AddParkedDecision), failing t on an error, and answers whether it was
+// kept.
+func keep(t *testing.T, ctx context.Context, tx pgx.Tx, records Store, decision ParkedDecision) bool {
+	t.Helper()
+	kept, err := records.AddParkedDecision(ctx, tx, decision)
+	must(t, err)
+	return kept
 }
 
 // The three reads keyed by a pull request's repository find the row whatever the case the name is

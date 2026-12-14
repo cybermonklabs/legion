@@ -36,6 +36,11 @@ const (
 	// workflow (admission's releaseUnslotted leaves one at in_progress): it is nobody's parked
 	// tree, so nothing is kept and nobody is told.
 	RelayNotParked
+	// RelayReplaced is a person's decision on an issue that keeps a newer decision of the same
+	// reference (Store.AddParkedDecision): an older review reaching a parked tree late, or
+	// replayed. The newer decision stays kept as it stood, claim included, and nobody is told
+	// again, since the newer decision was relayed when it was kept.
+	RelayReplaced
 )
 
 // WaitsForSlot says whether root is a root handed to Legion that waits in the line for its tree
@@ -83,6 +88,9 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue) (bool
 //     moved back into the workflow is nobody's parked tree (RelayNotParked): either keeps nothing.
 //   - Only a person decides (PersonActor): a session's write, the daemon's own included, is no
 //     decision to relay (RelayNoPerson).
+//   - A decision older than the one issue keeps of its reference is neither kept nor told
+//     (RelayReplaced): the keep is newest per reference (Store.AddParkedDecision), and the newer
+//     decision was told when it was kept.
 //   - What is kept is kept under issue, the issue it was decided on, never under a root: the tree
 //     that owes the person an answer is the tree that issue stands in whenever a start or a
 //     catch-up names it, so a child handed over into a tree of its own, a parked child a person
@@ -127,8 +135,12 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 		return RelayNoPerson, nil
 	}
 	decision.Issue = issue
-	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
+	kept, err := store.AddParkedDecision(ctx, tx, decision)
+	if err != nil {
 		return RelayNone, err
+	}
+	if !kept {
+		return RelayReplaced, nil
 	}
 	if waiting {
 		return RelayKept, nil

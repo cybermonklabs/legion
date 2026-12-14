@@ -273,8 +273,9 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			engine := engineAt(stepClock.Add(time.Hour))
 			records := record.NewStore()
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1",
+				_, err := records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1",
 					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: stepClock})
+				return err
 			})
 			// A catch-up that claims the kept decision, as one that reaches no architect would.
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
