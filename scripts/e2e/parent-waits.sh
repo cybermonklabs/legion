@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# The live proof that a parent starts no phase while a Dispatch child of it is open
-# (dispatch://INFRA-3320's check k14, R9 to R12): a root implementing in its slot, whose architect
-# sets a child under it todo with set_child_todo (POST /legion/v1/children/todo), stands in
-# awaiting_children at the next admission pass, in admission.blocked naming the child and not in
-# admission.active; its implementer, in the middle of the phase, gets one message on its own Envoy
-# role topic naming the child and saying the phase ended, and its architect one awaiting-children
-# notice; the implementer's completion of the ended phase is refused HANDOFF_NOT_CURRENT_PHASE and
-# the root stays where it is; and once the child's pull request has merged and the child is done,
-# the root stands in implementing again, and its implementer gets a start whose task names the
-# child that merged and asks for no merge of the default branch.
+# The live proof that a parent starts no phase while a Dispatch child of it is open, and that an
+# open child stops no phase already under way (dispatch://INFRA-3320's check k14, R9 to R12): a
+# root implementing in its slot, whose architect sets a child under it todo with set_child_todo
+# (POST /legion/v1/children/todo), keeps its phase, its slot and its implementer's turn, and no
+# message reaches the implementer; the implementer's completion of the phase is taken, and the root
+# then stands in awaiting_children holding the start of testing, in admission.blocked naming the
+# child and not in admission.active, and its architect gets one awaiting-children notice; and once
+# the child's pull request has merged and the child is done, the root stands in testing again, and
+# its tester gets a start whose task names the child that merged and asks for no merge of the
+# default branch.
 # A second run seeds the child at merging, then drives GitHub's merge to verifying and the
 # daemon's checks close while the mirror still shows testing. Repeated real
 # admission passes must keep the parent's phase, phase entry, slot and confirmed worker task,
@@ -95,10 +95,11 @@
 # the daemon and run the whole script; the separate retry, held-person, retry keep-rule,
 # applied-reopen and todo source controls are in docs/parent-waits.md.
 # With record.ChildOpen (packages/daemon/internal/record/children_first.go)
-# made to answer false for every child, the run fails at the driver's second step, since no
-# message reaches the implementer's role topic after set_child_todo. With the ChildOpen branch whose
-# condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the testing-echo run
-# fails, because the mirrored testing, newer than the record's retro, reads as a reopen of the
+# made to answer false for every child, the released-child run must fail at the driver's third
+# step, since the implementer's completion then moves the root into testing, not awaiting_children.
+# With the ChildOpen branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0`
+# removed, the testing-echo run fails, because the mirrored testing, newer than the record's
+# retro, reads as a reopen of the
 # committed close. The close-before-echo run passes under that mutation: its mirror shows testing
 # at the record's own sequence, so record.closedByRecord closes the child before ChildOpen reads it.
 # Replacing the todo arm's `return ClosedMemberTodo(*recorded, child.Status, child.Seq)` with

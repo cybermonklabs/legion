@@ -293,9 +293,9 @@ func (r *subArchitectLive) grandchildStep() {
 // 403 ISSUE_NOT_OWNED, in a message naming the issue and C, with nothing written to Dispatch. C's
 // architect then writes backlog in Dispatch itself on S, on T and on G, the child under its own
 // issue. The daemon sets each write back: it writes the issue's own status to Dispatch again, and
-// the issue stays in its phase. A person then moves G to backlog, and G leaves the workflow with
-// its slot freed: C waits in awaiting_children while G is open, and the failure step needs C's
-// planner at work.
+// the issue stays in its phase. After Dispatch's event of G's set-back, a person moves G to
+// backlog, and G leaves the workflow with its slot freed: C's planning goes on while G is open,
+// but its next start, implementing, which the failure step needs, waits for G.
 func (r *subArchitectLive) ownershipStep() {
 	t := r.t
 	for _, key := range []string{r.sibling, r.tree} {
@@ -329,8 +329,12 @@ func (r *subArchitectLive) ownershipStep() {
 		r.note("read back: the stand-in took the daemon's PATCH of %s back to %s, and %s is still %s", key, before.Status, key, before.Phase)
 	}
 	g := r.grandchild
+	// Without the set-back's own event, which Dispatch delivers before any later move, the daemon
+	// would read the person's backlog as an edit of the architect's backlog it last observed.
+	r.echo(g)
 	r.publishIssue(g, "backlog", r.child, nil, false)
-	r.note("drove a person's move of %s to backlog under %s: an issue.updated envelope, actor operator", g, r.child)
+	r.note("drove the event of the daemon's set-back of %s, actor %s, then a person's move of %s to backlog under %s: an issue.updated envelope, actor operator",
+		g, dispatch.DaemonSession(g), g, r.child)
 	got := r.waitFor(g+" out of the workflow in backlog", g, func(got api.Issue) bool {
 		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
 	})

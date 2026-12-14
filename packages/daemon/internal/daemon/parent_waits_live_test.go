@@ -1,14 +1,14 @@
 //go:build e2e
 
 // The live proof's driver for dispatch://INFRA-3320's check k14 (R9 to R12): a parent starts no
-// phase while a Dispatch child of it is open. A root implementing in its slot, whose architect
-// releases a child under it, stands in awaiting_children at the next admission pass, holding no
-// slot; its implementer, in the middle of the phase, is told on its own role topic that the phase
-// ended and why, and its architect gets one awaiting-children notice; a completion of the ended
-// phase is refused HANDOFF_NOT_CURRENT_PHASE while the root waits; and once the child's pull
-// request has merged and the child is done, the root goes back to the start it held,
-// implementing, and its implementer is started with a task that names the child that merged and
-// asks for no merge of the default branch.
+// phase while a Dispatch child of it is open, and an open child stops no phase already under way.
+// A root implementing in its slot, whose architect sets a child under it todo, keeps its phase, its
+// slot and its implementer's turn, and nobody is told anything. The implementer's completion of
+// the phase is taken, and the start that follows it waits: the root stands in awaiting_children
+// holding no slot, and its architect gets one awaiting-children notice. Once the child's pull
+// request has merged and the child is done, the root goes back to testing, the start it held, and
+// its tester is started with a task that names the child that merged and asks for no merge of the
+// default branch.
 //
 // A second run, in parent_waits_close_live_test.go, closes the merged child through the daemon's
 // checks while its mirror still shows testing. Real admission passes and durable outbox history
@@ -22,12 +22,12 @@
 // whole-daemon harness (startDaemonLogging, by way of liveIssueProof's boot), so the proof exercises
 // the real configuration, the real store and its migrations, the real HTTP API, the real claim
 // supervision and its worker stream, the real openWorkflow, the real JetStream consumers, the real
-// admission pass and the real outbox lanes, the role-message lane that carries the phase-ended
-// message among them. Facts enter only as production's do: Dispatch's issue envelopes on the
-// ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request envelopes on the
-// same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
-// routes for each role's registration, readiness, grants, the architect's set_child_todo and the
-// implementer's completion; and the daemon's worker stream for the implementer's turns.
+// admission pass and the real outbox lanes. Facts enter only as production's do: Dispatch's issue
+// envelopes on the ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request
+// envelopes on the same stream for the opening and the merge of the child's pull request; the
+// daemon's own HTTP routes for each role's registration, readiness, grants, the architect's
+// set_child_todo and the implementer's completion; and the daemon's worker stream for the
+// implementer's and the tester's turns.
 // The second run also applies controller observations through the supervising hook, with the
 // daemon's own mirror, workflow and admission handlers.
 // Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
@@ -95,16 +95,16 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
-// TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
+// TestParentWaitsLive drives the released-child case's four steps, from the release to the return.
 func TestParentWaitsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
 	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newParentWaitsLive(t)
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
-	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
-	r.step("step3-the-implementers-completion-of-the-ended-phase-is-refused", r.endedPhaseRefused)
-	r.step("step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child", r.rootComesBack)
+	r.step("step2-a-released-child-stops-no-phase-under-way", r.releaseStopsNothing)
+	r.step("step3-the-implementers-completion-is-taken-and-the-next-start-waits-for-the-child", r.nextStartWaits)
+	r.step("step4-the-childs-merge-and-done-take-the-root-back-to-testing-naming-the-child", r.rootComesBack)
 }
 
 // newParentWaitsLive boots the daemon over the script's broker once seed has recorded the root as
@@ -126,9 +126,9 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 
 // seed records the root through seedGatedRoot on an open pull request at parentWaitsHead, with its
 // implementer serving run 1 and no phases row, so its implementing phase stands under way with no
-// start written and not delivered: the case where admission stops a worker in the middle of its
-// phase. Its design gate is approved and its architect's claim is mid-launch for boot to relaunch.
-// seed places no child: each run's constructor seeds the child its case needs.
+// start written and not delivered: the phase an open child must not stop. Its design gate is
+// approved and its architect's claim is mid-launch for boot to relaunch. seed places no child:
+// each run's constructor seeds the child its case needs.
 func (r *parentWaitsLive) seed() {
 	r.t.Helper()
 	r.seedGatedRoot(parentWaitsHead)
@@ -212,8 +212,8 @@ func (r *parentWaitsLive) waitForState(what string, want func(api.State) bool) a
 	return r.quoted(what)
 }
 
-// implementerTopic is the Envoy role topic of the root's implementer, where a phase-ended message
-// to it is published (record.PhaseEnded, outbox's phaseEnded).
+// implementerTopic is the Envoy role topic of the root's implementer, which nothing of the child
+// reaches.
 func (r *parentWaitsLive) implementerTopic() string {
 	return notify.RoleTopicPrefix + string(r.token(claim.RoleImplementer))
 }
@@ -253,14 +253,12 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 }
 
 // Step 2. The architect sets the child todo with set_child_todo: the call writes todo to
-// Dispatch, and Dispatch's echo of that write records the child in the root's tree. The admission
-// pass of that event finds the child open under the root, whose implementer is in the middle of
-// its phase, so the root stands in awaiting_children: in admission.blocked naming the child, in
-// neither admission.active nor admission.waiting, with no slot. Its implementer gets one message
-// on its own role topic naming the child and saying its phase ended, and keeps its turn; its
-// architect gets one awaiting-children notice. The role topic is read first: with no open child,
-// nothing reaches it, and that is where a daemon that never moves the root fails this step.
-func (r *parentWaitsLive) releaseMovesTheRoot() {
+// Dispatch, and Dispatch's echo of that write records the child in the root's tree. The child is
+// open under the root, whose implementer is in the middle of its phase, and an open child stops no
+// phase under way: over liveSettle the root stays implementing in admission.active with its slot,
+// its implementer keeps its turn, no message reaches the implementer's role topic and the
+// architect gets no awaiting-children notice.
+func (r *parentWaitsLive) releaseStopsNothing() {
 	t := r.t
 	status, body := childrenTodo(r.d, r.arch.grant(), r.child)
 	if status != http.StatusOK {
@@ -272,25 +270,51 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	}
 	r.note("read back: the Dispatch stand-in took the release's status write of %s to todo", r.child)
 	r.publishIssue(r.child, "todo", r.key, true)
+	r.waitForState(r.child+" recorded in the tree of "+r.key, func(state api.State) bool {
+		return state.Issues[r.child].Tree == r.key
+	})
 
 	topic := r.implementerTopic()
-	var told []listenerPublish
-	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after the release of %s", r.key, topic, r.child), func() bool {
-		told = r.notices.acceptedOn(topic)
-		return len(told) > 0
-	})
-	message := told[0].Message
-	for _, want := range []string{
-		r.key + ": the daemon ended your implementing phase, and the issue is in awaiting_children now",
-		r.child + " (todo)",
-		"A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE).",
-		"The daemon gives the issue its next task once its children are finished.",
-	} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the implementer was told %q on %s, want it to say %q", message, topic, want)
+	deadline := time.Now().Add(liveSettle)
+	for time.Now().Before(deadline) {
+		state := r.d.state()
+		root := state.Issues[r.key]
+		if root.Phase != phase.Implementing || root.Slot == nil || !slices.Contains(state.Admission.Active, r.key) {
+			t.Fatalf("%s is %s holding slot %s, admission.active %v, within %s of %s's release; want it implementing in its slot: an open child stops no phase under way",
+				r.key, root.Phase, slotOf(root), state.Admission.Active, liveSettle, r.child)
 		}
+		if told := r.notices.acceptedOn(topic); len(told) != 0 {
+			t.Fatalf("%s took %+v after %s's release, want nothing: the implementer's phase goes on", topic, told, r.child)
+		}
+		if told := r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind)); len(told) != 0 {
+			t.Fatalf("the architect took %s notices %+v while the phase runs, want none", workflow.AwaitingChildrenNoticeKind, told)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	r.note("read back: a message on %s — %s", topic, message)
+	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
+		t.Fatalf("the implementer's claim is %s after the release, want it still working the turn it began", working.State)
+	}
+	r.quoted(fmt.Sprintf("after %s", liveSettle))
+	r.note("read back over %s: %s stayed implementing in admission.active with its slot, nothing on %s, no %s notice, and the implementer's claim still working its turn",
+		liveSettle, r.key, topic, workflow.AwaitingChildrenNoticeKind)
+}
+
+// Step 3. From the turn it kept, the implementer writes its implement record and reports its
+// completion of the phase. The daemon takes it, and the start that follows, testing, waits for the
+// open child: the root stands in awaiting_children, in admission.blocked naming the child, in
+// neither admission.active nor admission.waiting, with no slot, and its architect gets one
+// awaiting-children notice naming the start it holds and the child. The implementer ends its turn,
+// and over liveSettle nothing changes and nothing repeats.
+func (r *parentWaitsLive) nextStartWaits() {
+	t := r.t
+	handoff := r.imp.handoff("implement")
+	if status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", handoff); status != http.StatusOK {
+		t.Fatalf("the implementer's completion of implementing at %s naming record %s = %d %s %s, want 200",
+			parentWaitsHead, handoff, status, failure.Code, failure.Error)
+	}
+	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s naming its own implement record %s: 200", parentWaitsHead, handoff)
+	r.imp.endTurn()
+	r.note("drove the implementer's agent_end: its claim is idle")
 
 	state := r.waitForState(r.key+" in awaiting_children, blocked on "+r.child, func(state api.State) bool {
 		return state.Issues[r.key].Phase == phase.AwaitingChildren && slices.Contains(blockedBy(state, r.key), r.child)
@@ -300,68 +324,45 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		t.Fatalf("%s holds slot %s, admission.active %v, admission.waiting %v; want no slot and in neither list while it waits on %s",
 			r.key, slotOf(root), state.Admission.Active, state.Admission.Waiting, r.child)
 	}
-	if child := state.Issues[r.child]; child.Tree != r.key {
-		t.Fatalf("%s is recorded in the tree of %q, want %s's", r.child, child.Tree, r.key)
-	}
 	r.note("read back: %s in %s, status %s, no slot, in admission.blocked waiting on %v, in neither admission.active %v nor admission.waiting %v",
 		r.key, root.Phase, root.Status, blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
 
 	notices := r.waitArchitectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind), 1)
-	for _, want := range []string{r.key + " is in awaiting_children, holding the start of implementing", r.child + " (todo)"} {
+	for _, want := range []string{
+		r.key + " is in awaiting_children, holding the start of testing: the implementer completed implementing",
+		r.child + " (todo)",
+	} {
 		if !strings.Contains(notices[0].Payload, want) {
 			t.Fatalf("the architect's %s notice = %q, want it to say %q", workflow.AwaitingChildrenNoticeKind, notices[0].Payload, want)
 		}
 	}
 	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
 
-	// Nothing repeats either of them while the root waits, and the implementer keeps its turn.
-	time.Sleep(liveSettle)
-	if again := r.notices.acceptedOn(topic); len(again) != 1 {
-		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
+	topic := r.implementerTopic()
+	deadline := time.Now().Add(liveSettle)
+	for time.Now().Before(deadline) {
+		if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
+			t.Fatalf("%s is %s holding slot %s within %s of the wait, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	if again := r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind)); len(again) != 1 {
 		t.Fatalf("the architect took %d %s notices over %s, want the one", len(again), workflow.AwaitingChildrenNoticeKind, liveSettle)
 	}
-	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
-		t.Fatalf("the implementer's claim is %s after the move, want it still working the turn it began", working.State)
-	}
-	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
-		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
-}
-
-// Step 3. From the turn it kept, the implementer writes its implement record and reports its
-// completion of the phase the pass ended, as a worker that had not read its message would. The
-// daemon refuses it 409 HANDOFF_NOT_CURRENT_PHASE and records nothing, and the root stays in
-// awaiting_children with no slot; then the implementer ends its turn.
-func (r *parentWaitsLive) endedPhaseRefused() {
-	t := r.t
-	handoff := r.imp.handoff("implement")
-	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", handoff)
-	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the implementer's completion of implementing at %s naming record %s = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE",
-			parentWaitsHead, handoff, status, failure.Code, failure.Error)
-	}
-	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s naming its own implement record %s: %d %s — %s",
-		parentWaitsHead, handoff, status, failure.Code, failure.Error)
-	r.imp.endTurn()
-	r.note("drove the implementer's agent_end: its claim is idle")
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
-			t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if told := r.notices.acceptedOn(topic); len(told) != 0 {
+		t.Fatalf("%s took %+v, want nothing: the implementer finished its phase itself", topic, told)
 	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
-	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
+	r.note("read back over %s: %s stayed in awaiting_children with no slot, one %s notice and nothing on %s",
+		liveSettle, r.key, workflow.AwaitingChildrenNoticeKind, topic)
 }
 
 // Step 4. The child's pull request opens and merges, as GitHub's events say, and a person then
 // closes the child, as Dispatch's event says. The admission pass of that event finds no open
-// child under the root, which goes back to the start it held, implementing, takes a slot and is
-// out of admission.blocked; its implementer, idle on its own connection, is started with the task
-// it held, which now names the child that merged during the wait with its pull request, and which
-// asks for no merge of the default branch (dispatch://INFRA-3320 R12).
+// child under the root, which goes back to testing, the start it held, takes a slot and is out of
+// admission.blocked; its tester, launched for that start, is given the task the root held, which
+// now names the child that merged during the wait with its pull request, and which asks for no
+// merge of the default branch (dispatch://INFRA-3320 R12).
 func (r *parentWaitsLive) rootComesBack() {
 	t := r.t
 	childPullRequest := func(want record.PullRequestState) func(api.State) bool {
@@ -376,25 +377,24 @@ func (r *parentWaitsLive) rootComesBack() {
 	r.waitForState(fmt.Sprintf("%s's pull request #%d recorded merged", r.child, r.childPR), childPullRequest(record.PullRequestMerged))
 	r.note("read back: %s's pull request #%d recorded open, then merged", r.child, r.childPR)
 	r.publishIssue(r.child, "done", r.key, false)
-	state := r.waitForState(r.key+" back in implementing with a slot and its implementer given the entry", func(state api.State) bool {
+	state := r.waitForState(r.key+" back in testing with a slot", func(state api.State) bool {
 		root := state.Issues[r.key]
-		return state.Issues[r.child].Phase == phase.Done && root.Phase == phase.Implementing && root.Slot != nil &&
-			root.PhaseEntry > 0 && root.GivenEntry == root.PhaseEntry
+		return state.Issues[r.child].Phase == phase.Done && root.Phase == phase.Testing && root.Slot != nil
 	})
 	root := state.Issues[r.key]
 	if blocked := blockedBy(state, r.key); blocked != nil {
 		t.Fatalf("admission.blocked still names %s waiting on %v, want the wait over", r.key, blocked)
 	}
-	r.note("read back: %s done; %s in %s holding slot %s, out of admission.blocked, its implementer given entry %d",
-		r.child, r.key, root.Phase, slotOf(root), root.GivenEntry)
+	r.note("read back: %s done; %s in %s holding slot %s, out of admission.blocked", r.child, r.key, root.Phase, slotOf(root))
+	tester := r.claimant(claim.RoleTester, "ses_tester")
 	merged := fmt.Sprintf("These Dispatch children of %s merged during the wait: %s (pull request %s#%d).", r.key, r.child, liveRepo, r.childPR)
-	prompt := r.imp.takeTask(merged)
+	prompt := tester.takeTask(merged)
 	for _, unsaid := range []string{"merge the default branch", "full test round"} {
 		if strings.Contains(prompt.Message, unsaid) {
-			t.Fatalf("the implementer was prompted %q, want no %q in it: the return asks for no forward merge", prompt.Message, unsaid)
+			t.Fatalf("the tester was prompted %q, want no %q in it: the return asks for no forward merge", prompt.Message, unsaid)
 		}
 	}
-	r.note("read back: the implementer's connection was sent its start, which it took — %s", prompt.Message)
+	r.note("read back: the tester, registered on the launch the return made, was sent its start, which it took — %s", prompt.Message)
 }
 
 // publishChildPullRequest publishes GitHub's event of action on the child's pull request, from its
