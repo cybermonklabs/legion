@@ -110,6 +110,12 @@ type identifierTimestampBinding struct {
 	RightExpected   time.Time
 	ImmutableReplay bool
 	Preexisting     bool
+	// Mapped names a value of Verification v11's closed map of generated clock values
+	// (identifierMappedClockPaths). It binds only through each side's own witness of the
+	// operation that generated it, never through a window, a source column or an exact comparison.
+	Mapped       *identifierMappedClock
+	LeftWitness  *identifierClockWitness
+	RightWitness *identifierClockWitness
 }
 
 type identifierBindingRecord struct {
@@ -132,6 +138,9 @@ type identifierObservedAnswer struct {
 	Storage                map[string]string
 	Effects                map[string]int64
 	RequestEffects         *identifierRequestEffectDelta
+	// Clocks is each mapped clock value of the answer, by JSON path, with this side's witness of
+	// the operation that generated it.
+	Clocks map[string]identifierClockValue
 }
 
 type identifierEffectSnapshot struct {
@@ -403,6 +412,7 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 			}
 		}
 	}
+	cfg = identifierWitnessedClockConfig(left, right, cfg, &res)
 	compareStatus(left, right, cfg, &res)
 	pairedGETEqual := false
 	if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
@@ -1267,6 +1277,10 @@ func decodeStrictJSON(raw []byte) (any, error) {
 }
 
 func compareJSONValues(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
+	if bind, ok := cfg.TimestampPaths[path]; ok && bind.Mapped != nil {
+		compareTimestampValue(path, left, right, lObs.Window, rObs.Window, bind, res)
+		return
+	}
 	if perm, ok := r4ByPath[path]; ok {
 		if err := perm.Check(left, right); err != nil {
 			res.differ(fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err), identifierDifferenceFact{
@@ -1683,6 +1697,10 @@ func compareTimestampValue(path string, left, right any, lWin, rWin identifierTi
 		res.differ(fmt.Sprintf("%s timestamp must be RFC3339 string, got left=%T right=%T", path, left, right), identifierGeneratedFact("timestamp", path, "timestamp must be an RFC3339 string", left, right))
 		return
 	}
+	if bind.Mapped != nil {
+		compareWitnessedClock(path, ls, rs, bind, res)
+		return
+	}
 	if bind.ImmutableReplay {
 		if ls != rs {
 			res.differ(fmt.Sprintf("%s immutable replay timestamp changed: left=%q right=%q", path, ls, rs), identifierGeneratedFact("timestamp", path, "immutable replay timestamp changed", left, right))
@@ -1723,6 +1741,669 @@ func compareTimestampValue(path string, left, right any, lWin, rWin identifierTi
 	}
 	res.Bindings = append(res.Bindings, identifierBindingRecord{
 		Path: path, Kind: "timestamp", Source: bind.SourceColumn,
+	})
+}
+
+// identifierClock is the clock a generated value's producer samples.
+type identifierClock string
+
+const (
+	identifierClockProcess  identifierClock = "dispatch-process-realtime"
+	identifierClockDatabase identifierClock = "database"
+)
+
+// The two sources a witness reading may come from. The harness starts each Dispatch build as its
+// own child on the same kernel, and Go's time.Now reads CLOCK_REALTIME, which no Linux time
+// namespace offsets (time_namespaces(7)), so the harness's time.Now reads the clock the process
+// reads. A database-clock value is read against clock_timestamp() of the same instance.
+const (
+	identifierHarnessClockSource  = "harness time.Now"
+	identifierDatabaseClockSource = "select clock_timestamp()"
+)
+
+// identifierDefaultDeliveryWindow is api/delivery.go's defaultDeliveryWindow.
+const identifierDefaultDeliveryWindow = 7 * 24 * time.Hour
+
+// identifierMappedClock is one value of the closed map (identifierMappedClockPaths): its producer,
+// the clock that producer samples, the precision of its native RFC3339Nano encoding in UTC, and
+// what the producer adds to its sample before it emits it.
+type identifierMappedClock struct {
+	Clock     identifierClock `json:"clock"`
+	Producer  string          `json:"producer"`
+	Precision time.Duration   `json:"precision_ns"`
+	Offset    time.Duration   `json:"offset_ns"`
+}
+
+// identifierClockValue is one side's mapped clock value with that side's witness, nil where the
+// side captured none.
+type identifierClockValue struct {
+	identifierMappedClock
+	Witness *identifierClockWitness `json:"witness"`
+}
+
+// identifierClockReading is one reading of a witness's clock. A harness reading keeps, beside its
+// wall reading, the monotonic reading the same time.Now carried, as time since a fixed start; a
+// database reading keeps clock_timestamp()'s own text and the instance the same statement ran on.
+type identifierClockReading struct {
+	Source   string                      `json:"source"`
+	Wall     time.Time                   `json:"wall"`
+	Mono     time.Duration               `json:"mono_ns,omitempty"`
+	Raw      string                      `json:"raw,omitempty"`
+	Instance *identifierDatabaseInstance `json:"instance,omitempty"`
+}
+
+// identifierClockWitness is independent evidence of when one operation generated its clock
+// values: the producer's clock read just before the request was written and just after the whole
+// answer was read, with the alignment record of the Dispatch process that answered.
+type identifierClockWitness struct {
+	Clock       identifierClock             `json:"clock"`
+	Provenance  string                      `json:"provenance"`
+	DispatchPID int                         `json:"dispatch_pid"`
+	Before      identifierClockReading      `json:"before"`
+	After       identifierClockReading      `json:"after"`
+	WitnessDSN  *identifierDSNTarget        `json:"witness_dsn,omitempty"`
+	Alignment   *identifierProcessAlignment `json:"-"`
+}
+
+// identifierProcessAlignment is the record that aligns the harness's clock to one Dispatch
+// process's and names the database the process was given. It holds no identifier value.
+type identifierProcessAlignment struct {
+	Role                  string                     `json:"role"`
+	BuildCommit           string                     `json:"build_commit"`
+	HarnessPID            int                        `json:"harness_pid"`
+	DispatchPID           int                        `json:"dispatch_pid"`
+	DispatchPPID          int                        `json:"dispatch_ppid"`
+	HarnessTimeNamespace  string                     `json:"harness_time_namespace"`
+	DispatchTimeNamespace string                     `json:"dispatch_time_namespace"`
+	KernelRelease         string                     `json:"kernel_release"`
+	Healthz               []identifierHealthzBracket `json:"healthz"`
+	DatabaseDSN           identifierDSNTarget        `json:"database_dsn"`
+	DatabaseInstance      identifierDatabaseInstance `json:"database_instance"`
+}
+
+// identifierHealthzBracket is one GET /healthz to the process between two harness readings, with
+// the Date net/http wrote on the answer from the process's own time.Now, in whole seconds.
+type identifierHealthzBracket struct {
+	Before        identifierClockReading `json:"before"`
+	After         identifierClockReading `json:"after"`
+	WallMinusMono time.Duration          `json:"wall_minus_mono_ns"`
+	Status        int                    `json:"status"`
+	Date          string                 `json:"date"`
+}
+
+// identifierDSNTarget is where a DSN connects. Its host is kept only as a digest.
+type identifierDSNTarget struct {
+	HostSHA256 string `json:"host_sha256"`
+	Port       uint16 `json:"port"`
+	Database   string `json:"database"`
+}
+
+// identifierDatabaseInstance is the PostgreSQL instance and database a connection reached.
+type identifierDatabaseInstance struct {
+	SystemIdentifier string `json:"system_identifier"`
+	ServerAddr       string `json:"server_addr"`
+	ServerPort       int    `json:"server_port"`
+	PostmasterStart  string `json:"postmaster_start_time"`
+	Database         string `json:"database"`
+}
+
+// identifierMappedClockPaths is Verification v11's closed map of the clock values a request's
+// answer carries that no stored column holds: the process-clock samples of the HTTP delivery
+// reads and the database-clock as_of of three reads, by their producers at this head. Any other
+// route, branch or path is not in it, however its value looks.
+func identifierMappedClockPaths(method, target string) map[string]identifierMappedClock {
+	if method != http.MethodGet {
+		return nil
+	}
+	parsed, err := url.ParseRequestURI(target)
+	if err != nil {
+		return nil
+	}
+	query := parsed.Query()
+	process := func(producer string, offset time.Duration) identifierMappedClock {
+		return identifierMappedClock{Clock: identifierClockProcess, Producer: producer, Precision: time.Nanosecond, Offset: offset}
+	}
+	database := func(producer string) identifierMappedClock {
+		return identifierMappedClock{Clock: identifierClockDatabase, Producer: producer, Precision: time.Microsecond}
+	}
+	paths := map[string]identifierMappedClock{}
+	// An explicit to, and a from derived from one, stay exact: parseDeliveryWindow emits its own
+	// clock sample only for an absent to.
+	window := func(objects ...string) {
+		if query.Has("to") {
+			return
+		}
+		for _, object := range objects {
+			paths[object+".to"] = process("api/delivery.go parseDeliveryWindow: time.Now().UTC() for an absent to", 0)
+			if !query.Has("from") {
+				paths[object+".from"] = process("api/delivery.go parseDeliveryWindow: to.Add(-defaultDeliveryWindow) for an absent from", -identifierDefaultDeliveryWindow)
+			}
+		}
+	}
+	switch parsed.Path {
+	case "/api/v1/delivery/timeline", "/api/v2/delivery/timeline":
+		window("$.window", "$.measures.window")
+		paths["$.measures.computed_at"] = process("api/delivery.go (*server).getDeliveryTimeline: time.Now().UTC() after its population read", 0)
+	case "/api/v1/delivery/measures", "/api/v2/delivery/measures":
+		window("$.window")
+		paths["$.computed_at"] = process("api/delivery_measures.go (*server).getDeliveryMeasures: time.Now().UTC() after its population read", 0)
+	case "/api/v1/delivery/pipeline", "/api/v2/delivery/pipeline":
+		paths["$.computed_at"] = process("api/delivery_pipeline.go (*server).getDeliveryPipeline: time.Now().UTC() after its population read", 0)
+	case "/api/v1/me/replies", "/api/v2/me/threads", "/api/v2/asks":
+		// A supplied as_of is refused, and a refusal carries no as_of of its own.
+		if query.Has("as_of") {
+			return nil
+		}
+		switch parsed.Path {
+		case "/api/v1/me/replies":
+			paths["$.as_of"] = database("api/replies.go (*server).readMyReplies: select now() of its read-only repeatable-read transaction")
+		case "/api/v2/me/threads":
+			paths["$.as_of"] = database("api/v2_logs.go (*server).listMyThreadsV2: the AsOf of its own request's readMyReplies, select now()")
+		default:
+			paths["$.as_of"] = database("api/v2_asks.go (*server).listAsksV2: select statement_timestamp() in its read transaction, through timestampValue")
+		}
+	}
+	return paths
+}
+
+// identifierWitnessedClocks is each of mapped's paths with witness, the one bracket of the
+// operation that generated them all.
+func identifierWitnessedClocks(mapped map[string]identifierMappedClock, witness *identifierClockWitness) map[string]identifierClockValue {
+	if len(mapped) == 0 {
+		return nil
+	}
+	clocks := make(map[string]identifierClockValue, len(mapped))
+	for path, clock := range mapped {
+		clocks[path] = identifierClockValue{identifierMappedClock: clock, Witness: witness}
+	}
+	return clocks
+}
+
+// identifierWitnessedClockConfig is cfg with a witnessed binding at each path either answer names
+// as a mapped clock value, in place of any other binding of that path.
+func identifierWitnessedClockConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) identifierComparisonConfig {
+	if len(left.Clocks) == 0 && len(right.Clocks) == 0 {
+		return cfg
+	}
+	paths := make(map[string]identifierTimestampBinding, len(cfg.TimestampPaths)+len(left.Clocks)+len(right.Clocks))
+	maps.Copy(paths, cfg.TimestampPaths)
+	for _, path := range sortedMapKeys(left.Clocks, right.Clocks) {
+		l, lok := left.Clocks[path]
+		r, rok := right.Clocks[path]
+		mapped := l.identifierMappedClock
+		if !lok {
+			mapped = r.identifierMappedClock
+		}
+		if lok && rok && l.identifierMappedClock != r.identifierMappedClock {
+			res.differ(path+" the two sides name different producers for the mapped clock value", identifierDifferenceFact{
+				Kind: "witnessed-clock", Location: path, Detail: "the two sides name different producers",
+				Left: identifierFactOf(l.Producer), Right: identifierFactOf(r.Producer),
+			})
+		}
+		paths[path] = identifierTimestampBinding{Mapped: &mapped, LeftWitness: l.Witness, RightWitness: r.Witness}
+	}
+	cfg.TimestampPaths = paths
+	return cfg
+}
+
+// compareWitnessedClock binds a mapped clock value on each side through that side's own witness;
+// the two values may differ only where both are witnessed.
+func compareWitnessedClock(path, left, right string, bind identifierTimestampBinding, res *identifierComparisonResult) {
+	fail := func(detail string) {
+		res.differ(path+" "+detail, identifierGeneratedFact("witnessed-clock", path, detail, left, right))
+	}
+	if bind.LeftWitness == nil && bind.RightWitness == nil {
+		fail("mapped clock value has no witness on either side")
+		return
+	}
+	bound := true
+	for _, side := range []struct {
+		name, raw string
+		witness   *identifierClockWitness
+	}{{"left", left, bind.LeftWitness}, {"right", right, bind.RightWitness}} {
+		if err := identifierClockValueError(side.raw, *bind.Mapped, side.witness); err != nil {
+			fail(side.name + " " + err.Error())
+			bound = false
+		}
+	}
+	if bound {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{
+			Path: path, Kind: "witnessed-clock",
+			Source: bind.Mapped.Producer + "; left " + bind.LeftWitness.summary() + "; right " + bind.RightWitness.summary(),
+		})
+	}
+}
+
+// identifierClockValueError says why raw, one side's mapped clock value, does not bind through w:
+// it must be in its producer's native encoding, and the sample it was generated from must lie in
+// the witness.
+func identifierClockValueError(raw string, mapped identifierMappedClock, w *identifierClockWitness) error {
+	if w == nil {
+		return fmt.Errorf("mapped clock value has no witness")
+	}
+	if err := w.check(mapped.Clock); err != nil {
+		return err
+	}
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return fmt.Errorf("mapped clock value %q is no RFC3339 timestamp", raw)
+	}
+	if !strings.HasSuffix(raw, "Z") {
+		return fmt.Errorf("mapped clock value %s is not UTC", raw)
+	}
+	if raw != at.UTC().Format(time.RFC3339Nano) {
+		return fmt.Errorf("mapped clock value %s is not in its native RFC3339Nano encoding", raw)
+	}
+	if mapped.Precision <= 0 {
+		return fmt.Errorf("mapped clock value names no native precision")
+	}
+	if at.Nanosecond()%int(mapped.Precision) != 0 {
+		return fmt.Errorf("mapped clock value %s is finer than its native %s precision", raw, mapped.Precision)
+	}
+	sample, start, end := at.Add(-mapped.Offset), w.Before.Wall, w.After.Wall
+	interval := "[" + start.Format(time.RFC3339Nano) + ", " + end.Format(time.RFC3339Nano) + "]"
+	if sample.Before(start) {
+		// A value cut to fewer digits than its producer writes lands before the instant it was cut
+		// from, by less than one step of its last digit.
+		if unit := identifierEncodedUnit(raw); unit > mapped.Precision && sample.Add(unit).After(start) {
+			return fmt.Errorf("mapped clock value %s lost precision: written to %s, it falls before its witness %s", raw, unit, interval)
+		}
+		return fmt.Errorf("mapped clock value %s was generated before its witness %s", raw, interval)
+	}
+	if sample.After(end) {
+		return fmt.Errorf("mapped clock value %s was generated after its witness %s", raw, interval)
+	}
+	return nil
+}
+
+// identifierEncodedUnit is the step of the last fractional digit of raw, an RFC3339 time in UTC,
+// or a second where it has none.
+func identifierEncodedUnit(raw string) time.Duration {
+	unit := time.Second
+	if dot := strings.IndexByte(raw, '.'); dot >= 0 {
+		for range len(raw) - dot - len(".Z") {
+			unit /= 10
+		}
+	}
+	return unit
+}
+
+// check says why w witnesses no value its producer read from clock.
+func (w *identifierClockWitness) check(clock identifierClock) error {
+	if w.Clock != clock {
+		return fmt.Errorf("its witness reads the %s clock, not the producer's %s clock", w.Clock, clock)
+	}
+	if w.Alignment == nil {
+		return fmt.Errorf("its witness has no alignment record of the process that answered")
+	}
+	if w.Alignment.DispatchPID != w.DispatchPID {
+		return fmt.Errorf("its witness's alignment record names pid %d, not the answering pid %d", w.Alignment.DispatchPID, w.DispatchPID)
+	}
+	switch clock {
+	case identifierClockProcess:
+		if err := identifierHarnessBracketError(w.Before, w.After); err != nil {
+			return fmt.Errorf("its witness: %w", err)
+		}
+		if err := w.Alignment.processClockError(); err != nil {
+			return fmt.Errorf("its witness's alignment record of pid %d: %w", w.DispatchPID, err)
+		}
+	case identifierClockDatabase:
+		instance := w.Alignment.DatabaseInstance
+		if instance.SystemIdentifier == "" {
+			return fmt.Errorf("its witness's alignment record names no database instance")
+		}
+		for _, reading := range []identifierClockReading{w.Before, w.After} {
+			if err := identifierReadingSourceError(reading, identifierDatabaseClockSource); err != nil {
+				return fmt.Errorf("its witness: %w", err)
+			}
+			if reading.Raw == "" || reading.Instance == nil {
+				return fmt.Errorf("its witness keeps no clock_timestamp() text or instance identity")
+			}
+			if *reading.Instance != instance {
+				return fmt.Errorf("its witness read an instance identity other than the one read on the answering process's DATABASE_URL")
+			}
+		}
+		if w.WitnessDSN == nil || *w.WitnessDSN != w.Alignment.DatabaseDSN {
+			return fmt.Errorf("its witness connection does not name the host, port and database of the answering process's DATABASE_URL")
+		}
+		if w.After.Wall.Before(w.Before.Wall) {
+			return fmt.Errorf("its witness ends before it starts")
+		}
+	default:
+		return fmt.Errorf("its producer reads an unknown clock %q", clock)
+	}
+	return nil
+}
+
+// summary is the witness as a binding audit keeps it: its interval and provenance, both widths and
+// their difference for the harness clock, and for the database clock_timestamp()'s own texts and
+// the instance read beside them.
+func (w *identifierClockWitness) summary() string {
+	wall := w.After.Wall.Sub(w.Before.Wall)
+	text := fmt.Sprintf("%s pid=%d %s [%s, %s] wall_width=%s", w.Clock, w.DispatchPID, w.Provenance,
+		w.Before.Wall.Format(time.RFC3339Nano), w.After.Wall.Format(time.RFC3339Nano), wall)
+	if w.Clock == identifierClockDatabase {
+		return text + fmt.Sprintf(" raw=[%s, %s] system_identifier=%s", w.Before.Raw, w.After.Raw, w.Before.Instance.SystemIdentifier)
+	}
+	mono := w.After.Mono - w.Before.Mono
+	return text + fmt.Sprintf(" mono_width=%s wall_minus_mono=%s", mono, wall-mono)
+}
+
+// processClockError says why the record aligns no harness reading to its process's clock: the
+// process must be the harness's own child on a named kernel, and each of three /healthz answers
+// must carry a Date inside the harness's bracket of that call, both truncated to seconds.
+func (a *identifierProcessAlignment) processClockError() error {
+	if a.HarnessPID <= 0 || a.DispatchPID <= 0 {
+		return fmt.Errorf("it names no process")
+	}
+	if a.DispatchPPID != a.HarnessPID {
+		return fmt.Errorf("pid %d is the child of pid %d, not of the harness pid %d", a.DispatchPID, a.DispatchPPID, a.HarnessPID)
+	}
+	if a.KernelRelease == "" {
+		return fmt.Errorf("it names no kernel release")
+	}
+	if len(a.Healthz) != 3 {
+		return fmt.Errorf("it holds %d /healthz brackets, want 3", len(a.Healthz))
+	}
+	for i, call := range a.Healthz {
+		if err := identifierHarnessBracketError(call.Before, call.After); err != nil {
+			return fmt.Errorf("/healthz call %d: %w", i+1, err)
+		}
+		if call.Status != http.StatusOK {
+			return fmt.Errorf("/healthz call %d answered %d", i+1, call.Status)
+		}
+		date, err := http.ParseTime(call.Date)
+		if err != nil {
+			return fmt.Errorf("/healthz call %d: Date %q is no HTTP date", i+1, call.Date)
+		}
+		low, high := call.Before.Wall.Truncate(time.Second), call.After.Wall.Truncate(time.Second)
+		if date.Before(low) || date.After(high) {
+			return fmt.Errorf("/healthz call %d: Date %s is outside its bracket [%s, %s] truncated to seconds", i+1,
+				date.Format(http.TimeFormat), low.Format(http.TimeFormat), high.Format(http.TimeFormat))
+		}
+	}
+	return nil
+}
+
+// identifierHarnessBracketError says why two harness readings bound no interval. The wall and the
+// monotonic clock are read apart, so their widths differ a little; only their order is held.
+func identifierHarnessBracketError(before, after identifierClockReading) error {
+	for _, reading := range []identifierClockReading{before, after} {
+		if err := identifierReadingSourceError(reading, identifierHarnessClockSource); err != nil {
+			return err
+		}
+	}
+	if after.Wall.Before(before.Wall) {
+		return fmt.Errorf("its wall end %s is before its start %s", after.Wall.Format(time.RFC3339Nano), before.Wall.Format(time.RFC3339Nano))
+	}
+	if after.Mono < before.Mono {
+		return fmt.Errorf("its monotonic end is before its start")
+	}
+	return nil
+}
+
+func identifierReadingSourceError(reading identifierClockReading, want string) error {
+	switch {
+	case reading.Source == want:
+		return nil
+	case strings.HasPrefix(reading.Source, "$"):
+		return fmt.Errorf("a mapped output (%s) cannot witness a value", reading.Source)
+	}
+	return fmt.Errorf("reading %q is not %s", reading.Source, want)
+}
+
+// identifierDefaultWindowError checks a delivery answer to a read that named neither from nor to
+// against its producer's exact derivations within that one operation, which witness no clock:
+// every window object is the same, from is to less defaultDeliveryWindow, and the later
+// computation sample is no earlier than to.
+func identifierDefaultWindowError(root any, windows []string, computedAt string) error {
+	first, ok := identifierJSONPathValue(root, windows[0])
+	if !ok {
+		return fmt.Errorf("%s is absent", windows[0])
+	}
+	for _, path := range windows[1:] {
+		if window, ok := identifierJSONPathValue(root, path); !ok || !jsonEqualExact(first, window) {
+			return fmt.Errorf("%s is not the same window as %s", path, windows[0])
+		}
+	}
+	object, _ := first.(map[string]any)
+	fromRaw, _ := object["from"].(string)
+	toRaw, _ := object["to"].(string)
+	to, err := time.Parse(time.RFC3339Nano, toRaw)
+	if err != nil {
+		return fmt.Errorf("%s.to is no RFC3339 timestamp", windows[0])
+	}
+	if want := to.Add(-identifierDefaultDeliveryWindow).UTC().Format(time.RFC3339Nano); fromRaw != want {
+		return fmt.Errorf("%s.from %s is not its to less %s, %s", windows[0], fromRaw, identifierDefaultDeliveryWindow, want)
+	}
+	value, _ := identifierJSONPathValue(root, computedAt)
+	computedRaw, _ := value.(string)
+	computed, err := time.Parse(time.RFC3339Nano, computedRaw)
+	if err != nil {
+		return fmt.Errorf("%s is no RFC3339 timestamp", computedAt)
+	}
+	if computed.Before(to) {
+		return fmt.Errorf("%s %s is earlier than the window's to %s", computedAt, computedRaw, toRaw)
+	}
+	return nil
+}
+
+func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
+	t.Parallel()
+	const harnessPID, leftPID, rightPID = 4100, 4200, 4300
+	const timeline, asks = "/api/v2/delivery/timeline", "/api/v2/asks?waiting_on=me"
+	start := time.Date(2026, 12, 14, 6, 0, 0, 123456789, time.UTC)
+	instance := identifierDatabaseInstance{SystemIdentifier: "7400000000000000001", ServerAddr: "127.0.0.1", ServerPort: 5432,
+		PostmasterStart: "2026-12-14T05:00:00Z", Database: "clock_control"}
+	dsn := identifierDSNTarget{HostSHA256: sha256HexString("127.0.0.1"), Port: 5432, Database: "clock_control"}
+	harness := func(wall time.Time) identifierClockReading {
+		return identifierClockReading{Source: identifierHarnessClockSource, Wall: wall, Mono: time.Hour + wall.Sub(start)}
+	}
+	database := func(wall time.Time) identifierClockReading {
+		read := instance
+		return identifierClockReading{Source: identifierDatabaseClockSource, Wall: wall, Raw: wall.Format("2006-01-02 15:04:05.999999-07"), Instance: &read}
+	}
+	alignment := func(pid int) *identifierProcessAlignment {
+		record := &identifierProcessAlignment{Role: "control", BuildCommit: strings.Repeat("c", 40), HarnessPID: harnessPID, DispatchPID: pid,
+			DispatchPPID: harnessPID, HarnessTimeNamespace: "absent: no time namespace", DispatchTimeNamespace: "absent: no time namespace",
+			KernelRelease: "6.1.0-control", DatabaseDSN: dsn, DatabaseInstance: instance}
+		for call := range 3 {
+			before := start.Add(time.Duration(call-3) * time.Second)
+			record.Healthz = append(record.Healthz, identifierHealthzBracket{Before: harness(before), After: harness(before.Add(2 * time.Millisecond)),
+				Status: http.StatusOK, Date: before.Format(http.TimeFormat)})
+		}
+		return record
+	}
+	processWitness := func(pid int, from time.Time) *identifierClockWitness {
+		return &identifierClockWitness{Clock: identifierClockProcess, Provenance: "control harness bracket", DispatchPID: pid,
+			Before: harness(from), After: harness(from.Add(5 * time.Millisecond)), Alignment: alignment(pid)}
+	}
+	databaseWitness := func(pid int, from time.Time) *identifierClockWitness {
+		connected := dsn
+		return &identifierClockWitness{Clock: identifierClockDatabase, Provenance: "control clock_timestamp() bracket", DispatchPID: pid,
+			Before: database(from), After: database(from.Add(5 * time.Millisecond)), WitnessDSN: &connected, Alignment: alignment(pid)}
+	}
+	stamp := func(at time.Time) string { return at.Format(time.RFC3339Nano) }
+	encode := func(value any) []byte {
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(body, '\n')
+	}
+	timelineBody := func(to time.Time, computedAt string) []byte {
+		window := map[string]any{"from": stamp(to.Add(-identifierDefaultDeliveryWindow)), "to": stamp(to)}
+		return encode(map[string]any{"window": window, "measures": map[string]any{"window": window, "computed_at": computedAt}})
+	}
+	answer := func(target string, body []byte, witness *identifierClockWitness) identifierObservedAnswer {
+		return identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: body, Clocks: identifierWitnessedClocks(identifierMappedClockPaths(http.MethodGet, target), witness)}
+	}
+	compare := func(left, right identifierObservedAnswer) identifierComparisonResult {
+		return compareIdentifierAnswers(left, right, identifierComparisonConfig{Mode: compareBToH})
+	}
+	failsFor := func(t *testing.T, result identifierComparisonResult, reason string) {
+		t.Helper()
+		if result.Equal {
+			t.Fatalf("an unaligned value compared equal; want it refused because of %q", reason)
+		}
+		if len(result.facts) != len(result.Differences) {
+			t.Fatalf("failed with a difference no check names: %v", result.Differences)
+		}
+		for _, fact := range result.facts {
+			if fact.Kind != "witnessed-clock" || !strings.Contains(fact.Detail, reason) {
+				t.Fatalf("failed for another reason than %q: %v", reason, result.Differences)
+			}
+		}
+	}
+
+	leftStart, rightStart := start, start.Add(time.Hour)
+	leftTo, inside := leftStart.Add(time.Millisecond+11), leftStart.Add(2*time.Millisecond+7)
+	processLeft := func(computedAt string, change func(*identifierClockWitness)) identifierObservedAnswer {
+		witness := processWitness(leftPID, leftStart)
+		if change != nil {
+			change(witness)
+		}
+		return answer(timeline, timelineBody(leftTo, computedAt), witness)
+	}
+	processRight := answer(timeline, timelineBody(rightStart.Add(time.Millisecond+3), stamp(rightStart.Add(3*time.Millisecond+1))), processWitness(rightPID, rightStart))
+	leftDB, rightDB := start.Truncate(time.Microsecond), start.Truncate(time.Microsecond).Add(time.Hour)
+	asOf := func(raw string) []byte { return encode(map[string]any{"as_of": raw, "items": []any{}}) }
+	databaseLeft := func(raw string, change func(*identifierClockWitness)) identifierObservedAnswer {
+		witness := databaseWitness(leftPID, leftDB)
+		if change != nil {
+			change(witness)
+		}
+		return answer(asks, asOf(raw), witness)
+	}
+	databaseRight := answer(asks, asOf(stamp(rightDB.Add(time.Millisecond))), databaseWitness(rightPID, rightDB))
+	witnessed := func(result identifierComparisonResult) int {
+		count := 0
+		for _, binding := range result.Bindings {
+			if binding.Kind == "witnessed-clock" {
+				count++
+			}
+		}
+		return count
+	}
+
+	t.Run("process-witness-with-a-valid-alignment-record-binds", func(t *testing.T) {
+		left := processLeft(stamp(inside), nil)
+		result := compare(left, processRight)
+		if !result.Equal {
+			t.Fatalf("aligned process-clock values did not bind: %v", result.Differences)
+		}
+		if got := witnessed(result); got != 5 {
+			t.Fatalf("bound %d mapped values, want the 5 of a timeline read with no window", got)
+		}
+		for _, side := range []identifierObservedAnswer{left, processRight} {
+			root, err := decodeStrictJSON(side.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := identifierDefaultWindowError(root, []string{"$.window", "$.measures.window"}, "$.measures.computed_at"); err != nil {
+				t.Fatalf("a consistent default window failed its derivations: %v", err)
+			}
+		}
+	})
+	t.Run("database-witness-binds", func(t *testing.T) {
+		for _, target := range []string{"/api/v1/me/replies", "/api/v2/me/threads", asks} {
+			left := answer(target, asOf(stamp(leftDB.Add(2*time.Millisecond))), databaseWitness(leftPID, leftDB))
+			right := answer(target, asOf(stamp(rightDB.Add(time.Millisecond))), databaseWitness(rightPID, rightDB))
+			result := compare(left, right)
+			if !result.Equal || witnessed(result) != 1 {
+				t.Fatalf("%s: aligned database-clock as_of did not bind once: %v", target, result.Differences)
+			}
+		}
+	})
+
+	offset := time.FixedZone("", int(time.Hour/time.Second))
+	for _, control := range []struct {
+		name, reason string
+		left, right  identifierObservedAnswer
+	}{
+		{"process-value-before-its-witness", "before its witness", processLeft(stamp(leftStart.Add(-time.Nanosecond)), nil), processRight},
+		{"process-value-after-its-witness", "after its witness", processLeft(stamp(leftStart.Add(5*time.Millisecond+time.Nanosecond)), nil), processRight},
+		{"database-value-before-its-witness", "before its witness", databaseLeft(stamp(leftDB.Add(-time.Microsecond)), nil), databaseRight},
+		{"database-value-after-its-witness", "after its witness", databaseLeft(stamp(leftDB.Add(5*time.Millisecond+time.Microsecond)), nil), databaseRight},
+		{"missing-witness-on-the-left", "left mapped clock value has no witness", answer(timeline, timelineBody(leftTo, stamp(inside)), nil), processRight},
+		{"missing-witness-on-the-right", "right mapped clock value has no witness", databaseLeft(stamp(leftDB.Add(time.Millisecond)), nil),
+			identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: asOf(stamp(rightDB))}},
+		{"mapped-value-with-no-witness-at-all", "no witness on either side", answer(asks, asOf(stamp(leftDB)), nil), answer(asks, asOf(stamp(rightDB)), nil)},
+		{"non-utc-process-value", "is not UTC", processLeft(inside.In(offset).Format(time.RFC3339Nano), nil), processRight},
+		{"non-utc-database-value", "is not UTC", databaseLeft(leftDB.Add(time.Millisecond).In(offset).Format(time.RFC3339Nano), nil), databaseRight},
+		{"process-value-that-lost-precision", "lost precision", processLeft(stamp(leftStart.Add(100*time.Microsecond).Truncate(time.Millisecond)), nil), processRight},
+		{"database-value-that-lost-precision", "lost precision", databaseLeft(stamp(leftDB.Add(100*time.Microsecond).Truncate(time.Millisecond)), nil), databaseRight},
+		{"database-value-finer-than-its-microseconds", "finer than its native", databaseLeft(stamp(leftDB.Add(time.Millisecond+7)), nil), databaseRight},
+		{"alignment-record-with-a-date-outside-its-bracket", "outside its bracket", processLeft(stamp(inside), func(w *identifierClockWitness) {
+			w.Alignment.Healthz[1].Date = w.Alignment.Healthz[1].Before.Wall.Add(2 * time.Second).Format(http.TimeFormat)
+		}), processRight},
+		{"alignment-record-of-another-pid", "names pid 4999", processLeft(stamp(inside), func(w *identifierClockWitness) {
+			w.Alignment = alignment(4999)
+		}), processRight},
+		{"alignment-record-of-a-process-the-harness-did-not-start", "not of the harness pid", processLeft(stamp(inside), func(w *identifierClockWitness) {
+			w.Alignment.DispatchPPID = 1
+		}), processRight},
+		{"process-witness-whose-wall-end-is-before-its-start", "wall end", processLeft(stamp(inside), func(w *identifierClockWitness) {
+			w.After.Wall = w.Before.Wall.Add(-time.Nanosecond)
+		}), processRight},
+		{"database-witness-offered-for-a-process-value", "not the producer's dispatch-process-realtime clock",
+			answer(timeline, timelineBody(leftTo, stamp(inside)), databaseWitness(leftPID, leftStart)), processRight},
+		{"stored-column-time-offered-as-the-database-witness", "is not select clock_timestamp()", databaseLeft(stamp(leftDB.Add(time.Millisecond)), func(w *identifierClockWitness) {
+			w.Before.Source, w.After.Source = "asks.created_at", "asks.created_at"
+		}), databaseRight},
+		{"database-witness-of-another-instance", "instance identity", databaseLeft(stamp(leftDB.Add(time.Millisecond)), func(w *identifierClockWitness) {
+			w.After.Instance.SystemIdentifier = "7400000000000000002"
+		}), databaseRight},
+		{"database-witness-on-another-database", "host, port and database", databaseLeft(stamp(leftDB.Add(time.Millisecond)), func(w *identifierClockWitness) {
+			other := *w.WitnessDSN
+			other.Database = "another_database"
+			w.WitnessDSN = &other
+		}), databaseRight},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			failsFor(t, compare(control.left, control.right), control.reason)
+		})
+	}
+	t.Run("mapped-output-offered-as-the-witness-of-computed-at", func(t *testing.T) {
+		left := processLeft(stamp(inside), nil)
+		value := left.Clocks["$.measures.computed_at"]
+		offered := *value.Witness
+		output := identifierClockReading{Source: "$.window.to", Wall: leftTo}
+		offered.Before, offered.After = output, output
+		value.Witness = &offered
+		left.Clocks["$.measures.computed_at"] = value
+		failsFor(t, compare(left, processRight), "a mapped output ($.window.to) cannot witness")
+	})
+	t.Run("default-window-derivations", func(t *testing.T) {
+		for _, control := range []struct {
+			name, reason string
+			change       func(root map[string]any)
+		}{
+			{"from-is-not-to-less-168-hours", "is not its to less", func(root map[string]any) {
+				for _, object := range []map[string]any{root["window"].(map[string]any), root["measures"].(map[string]any)["window"].(map[string]any)} {
+					object["from"] = stamp(leftTo.Add(-identifierDefaultDeliveryWindow - time.Nanosecond))
+				}
+			}},
+			{"window-objects-differ", "is not the same window", func(root map[string]any) {
+				root["measures"].(map[string]any)["window"].(map[string]any)["to"] = stamp(leftTo.Add(time.Nanosecond))
+			}},
+			{"computed-at-before-to", "earlier than the window's to", func(root map[string]any) {
+				root["measures"].(map[string]any)["computed_at"] = stamp(leftTo.Add(-time.Nanosecond))
+			}},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				root, err := decodeStrictJSON(timelineBody(leftTo, stamp(inside)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				control.change(root.(map[string]any))
+				err = identifierDefaultWindowError(root, []string{"$.window", "$.measures.window"}, "$.measures.computed_at")
+				if err == nil || !strings.Contains(err.Error(), control.reason) {
+					t.Fatalf("an inconsistent default window gave %v, want a refusal because of %q", err, control.reason)
+				}
+			})
+		}
 	})
 }
 

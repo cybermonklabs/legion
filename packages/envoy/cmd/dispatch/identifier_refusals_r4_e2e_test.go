@@ -696,6 +696,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	proc.waitHealthy(t)
 	binarySHA := verifyRunningProcessExecutable(t, "envoy-dispatch-"+opts.Role, proc.Cmd.Process.Pid, opts.Input.DispatchBin)
 	health := verifyDispatchProcessHealth(t, opts.Role, proc, opts.Input.DispatchCommit)
+	alignment := identifierRecordProcessAlignment(t, opts.Role, opts.Input.DispatchCommit, proc)
 
 	pool, err := pgxpool.New(context.Background(), dbURL)
 	if err != nil {
@@ -738,12 +739,13 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 			NATSConn:         nc,
 			NATSJetStream:    js,
 		},
-		Process:    proc,
-		BinarySHA:  binarySHA,
-		Health:     health,
-		FrontDoor:  frontDoor,
-		HTTPClient: httpClient,
-		DirectHTTP: directClient,
+		Process:        proc,
+		BinarySHA:      binarySHA,
+		Health:         health,
+		ClockAlignment: alignment,
+		FrontDoor:      frontDoor,
+		HTTPClient:     httpClient,
+		DirectHTTP:     directClient,
 	}
 	stack.Creds = stack.signInAndMintTokens(t)
 	if !opts.SkipSeedProject {

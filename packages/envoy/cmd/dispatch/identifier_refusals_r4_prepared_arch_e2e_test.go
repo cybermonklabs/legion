@@ -291,9 +291,14 @@ func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4P
 		path = r4PreparedDeliveryReadPath(t, path)
 	}
 	win := identifierTimeWindow{Start: time.Now()}
+	bracket := s.beginClockBracket(t, method, path)
 	ans := s.call(t, credPersonalPerson, method, path, "", nil)
+	clocks := bracket.end(t)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, name, method, ans, win)
+	answer := obs.Answers[name]
+	answer.Clocks = clocks
+	obs.Answers[name] = answer
 	r4PreparedObserveSources(t, obs, s)
 	return ans
 }
