@@ -27,6 +27,7 @@ const draws = "data-draws-nothing";
 const reads = "shared-ui-reads-no-data";
 const production = "production-imports-no-test";
 const packageExit = "no-relative-package-exit";
+const editorRule = "editor-stack-in-widget";
 const circular = "no-circular";
 
 interface ConfigRule {
@@ -141,6 +142,12 @@ const reverseAliases = [
     from: `${web}/components/alias.ts`,
     written: "zz-rq",
     to: "node_modules/@tanstack/react-query/build/legacy/index.cjs",
+  },
+  {
+    rule: editorRule,
+    from: `${web}/features/a/alias.ts`,
+    written: "zz-yjs",
+    to: "node_modules/yjs/index.js",
   },
 ];
 
@@ -278,6 +285,16 @@ const reactQuery = "node_modules/@tanstack/react-query";
 const reactQueryEntry = `${reactQuery}/build/legacy/index.cjs`;
 const reactDOMTypes = "node_modules/@types/react-dom";
 const envoy = "packages/envoy/x.json";
+/** One module of each editor-stack family, by the name an import writes, and where it resolves. */
+const editorStack: Readonly<Record<string, string>> = {
+  "prosemirror-model": "node_modules/prosemirror-model/index.js",
+  yjs: "node_modules/yjs/index.js",
+  "y-prosemirror": "node_modules/y-prosemirror/index.js",
+  "y-protocols/awareness": "node_modules/y-protocols/awareness.js",
+  "@milkdown/core": "node_modules/@milkdown/core/index.js",
+  "@hocuspocus/provider": "node_modules/@hocuspocus/provider/index.js",
+};
+const editorTypes = "node_modules/@types/prosemirror-zz";
 const cipher = "packages/cipher-client/src/x.ts";
 
 const webImports: readonly (readonly [string, string, string?])[] = [
@@ -341,6 +358,20 @@ const importRows: ImportRow[] = [
     to: reactQueryEntry,
     written: "@tanstack/react-query",
     rules: [reads],
+  },
+  ...Object.entries(editorStack).flatMap(([written, to]): ImportRow[] => [
+    { from: `${web}/features/a/editor-use.ts`, to, written, rules: [editorRule] },
+    { from: `${web}/features/a/editor-use.test.ts`, to, written, rules: [editorRule] },
+    { from: `${web}/features/doc/editor.ts`, to, written, rules: [] },
+    { from: `${editor}/src/editor-use.ts`, to, written, rules: [] },
+  ]),
+  {
+    from: `${web}/features/a/editor-use.ts`,
+    to: `${editorTypes}/index.d.ts`,
+    written: "prosemirror-zz",
+    statement: "import type { P } from",
+    kind: "type-only",
+    rules: [editorRule],
   },
   { from: `${web}/package-exit.ts`, to: envoy, rules: [packageExit] },
   { from: `${dispatch}/e2e/x.ts`, to: cipher, rules: [packageExit] },
@@ -407,6 +438,23 @@ const npmFiles = {
     main: "build/legacy/index.cjs",
   }),
   [reactQueryEntry]: "exports.useQuery = () => undefined;",
+  ...Object.fromEntries(
+    Object.values(editorStack).flatMap((path) => {
+      const name = path
+        .split("/")
+        .slice(1, path.includes("/@") ? 3 : 2)
+        .join("/");
+      const directory = `node_modules/${name}`;
+      return [
+        [`${directory}/package.json`, JSON.stringify({ name, main: "index.js" })],
+        [path, "module.exports = {};"],
+      ];
+    })
+  ),
+  [`${editorTypes}/package.json`]: JSON.stringify({
+    name: "@types/prosemirror-zz",
+    types: "index.d.ts",
+  }),
 };
 
 function expectImport(modules: readonly CruiseModule[], row: ImportRow): void {
