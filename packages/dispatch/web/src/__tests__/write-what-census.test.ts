@@ -90,7 +90,7 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ],
   [
     "features/inbox/useAskSnooze.tsx#useAskSnoozeMany",
-    'ids.length === 1 ? "the snooze of 1 ask" : `the snooze of ${ids.length} asks`',
+    "until === null ? SNOOZE_STOPPED_WORDS.unsnooze : SNOOZE_STOPPED_WORDS.snooze",
   ],
   ["features/inbox/useInboxDismiss.ts#write", "dismissWhat"],
   ["features/issue-page/DecisionActions.tsx#keep", fallback],

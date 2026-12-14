@@ -1821,8 +1821,8 @@ test.each([
   const changed = resend === "same address, edited text";
   const retry = (state === "stopped" || state === "interrupted") && !moved && !changed && !aged;
   const kept = !retry && (state !== "refused" || moved);
-  // A send the reader stopped, or whose key ran out, is in Pending changes from the stop on,
-  // beside the dialog's own note (spec R1); a refused or interrupted one is on the dialog alone.
+  // A send the reader stopped, or whose key ran out, may have landed: it is in Pending changes from
+  // the stop on, beside the dialog's own note. A refused or interrupted one is on the dialog alone.
   const stoppedHere = state === "stopped" || state === "expired";
   // A comment's own words (`SEND_KIND_WORDS`): what may have been posted, or was not sent.
   const note = {
@@ -2692,7 +2692,8 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
       answer.resolve(message(planner.session_id, body, [attempt(planner.session_id, "sent")]))
     );
     expect(pane.getByRole("region", { name: "Where your message went" })).toBeVisible();
-    // The switch Compose stopped stays kept and unclaimed, for Retry or Discard (spec R1).
+    // The switch Compose stopped may have landed, so it stays kept and unclaimed for Retry or
+    // Discard.
     expect(writes.rows()).toMatchObject([
       { status: "late", target: "session:reviewer-session" },
       {

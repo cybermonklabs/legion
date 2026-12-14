@@ -526,7 +526,7 @@ async function execute(model: Model, run: Run, action: Action): Promise<void> {
       const id = pending.attempt.pressId;
       const press = model.presses.get(id);
       // Only a surface that still awaits its own press shows an inline refusal and ends the
-      // write there (R3); one a Retry from Pending changes made again stays with its refusal.
+      // write there; one a Retry from Pending changes made again stays with its refusal.
       if (
         (action.outcome === "refused" || action.outcome === "conflict") &&
         (press?.mode === "quiet" ||
@@ -587,8 +587,8 @@ async function execute(model: Model, run: Run, action: Action): Promise<void> {
       const login = action.otherLogin ? otherLogin : model.login;
       if (rows.some((row) => row.storageRefused || stopped(row)))
         expect(page.unload.asks()).toBe(true);
-      // Past R2's warning a reload loses only the writes storage refused: any other press must
-      // still be in storage (R1).
+      // Past the storage-refused warning a reload loses only the writes storage refused: a kept
+      // write leaves storage only when it lands or ends, so any other press must still be there.
       for (const press of model.presses.values()) {
         if (login !== undefined && press.login !== login) discard(model, press.id, "other login");
         else if (!kept.has(press.id) && tab.row(press.id)?.storageRefused === true)

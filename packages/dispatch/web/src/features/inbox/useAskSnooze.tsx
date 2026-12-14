@@ -339,7 +339,8 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       // optimistic write with `pending` raised and no row rolled back. No caller sends an empty
       // id, so this is where that stays true rather than a case to handle.
       const writeOf = ids.map((id) => ({ id, request: askSnoozeRequest(id, until) }));
-      const what = ids.length === 1 ? "the snooze of 1 ask" : `the snooze of ${ids.length} asks`;
+      // Each write carries one ask's snooze, so each names only that, as a row's own snooze does.
+      const what = until === null ? SNOOZE_STOPPED_WORDS.unsnooze : SNOOZE_STOPPED_WORDS.snooze;
       setPending((count) => count + 1);
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
