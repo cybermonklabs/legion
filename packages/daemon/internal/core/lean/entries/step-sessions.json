@@ -29,7 +29,28 @@
       "target": "FuzzStepAgreesWithLean"
     }
   },
-  "theorems": [],
+  "theorems": [
+    {
+      "name": "Sessions.state_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_state_decode_encode"
+    },
+    {
+      "name": "Sessions.event_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_event_decode_encode"
+    },
+    {
+      "name": "Sessions.effect_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_effect_decode_encode"
+    },
+    {
+      "name": "Sessions.limits_decode_encode",
+      "module": "Cores.Sessions.Codec",
+      "test": "TestLean_limits_decode_encode"
+    }
+  ],
   "faults": [
     {
       "id": "l7-idle-release",
