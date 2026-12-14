@@ -27,7 +27,7 @@ export function sameOutputFile(path: string): string | undefined {
   const parts = path.split("/");
   const index = parts.lastIndexOf("sameoutput", parts.length - 2);
   if (index >= 0) return `${parts.slice(0, index + 1).join("/")}/rows.json`;
-  if (/^sameoutput_.*\.go$/.test(posix.basename(path)))
+  if (/^sameoutput_.*_test\.go$/.test(posix.basename(path)))
     return posix.join(posix.dirname(path), "sameoutput_rows.json");
   return undefined;
 }

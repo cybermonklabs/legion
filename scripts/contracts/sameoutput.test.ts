@@ -8,6 +8,7 @@ const suite = fixtureSuite("contracts-sameoutput");
 const TS = "packages/pi-shared/src/sameoutput/planted-copy.ts";
 const ROWS = "packages/pi-shared/src/sameoutput/rows.json";
 const GO = "packages/daemon/internal/notify/sameoutput_planted_test.go";
+const GO_PRODUCTION = "packages/daemon/internal/notify/sameoutput_planted.go";
 const GO_ROWS = "packages/daemon/internal/notify/sameoutput_rows.json";
 const old = 'import { z } from "zod";\nexport const Old = z.object({ wa: z.string() });\n';
 const anonymous = "export function make() { return z.array(z.object({ wa: z.string() })); }\n";
@@ -122,6 +123,17 @@ describe("sameoutput metadata", () => {
     const done = suite.run(root, ["--check"]);
     passes(done, "named Go old declaration");
     expect(done.stdout).toContain(`sameoutput row test-old: ${GO}#Old`);
+  }, 120_000);
+  test("fails on the Go declaration sameoutput_rows.json names in a production sameoutput_ file", () => {
+    const root = treeWith(suite, "copies: []\n", {
+      [GO_PRODUCTION]: 'package notify\ntype Old struct { A string `json:"wa"` }\n',
+    });
+    metadata(root, "Old", undefined, GO_ROWS);
+    refuses(
+      suite.run(root, ["--check"]),
+      "production sameoutput_ Go file",
+      `unlisted structural match of fixture-schema schema Widget: ${GO_PRODUCTION}#Old`
+    );
   }, 120_000);
   test("exempts a renamed declaration by its new name and file", () => {
     const root = namedTree();

@@ -31,7 +31,7 @@ A shape both languages hold is generated, or both read one shared table of cases
 `bun run contracts:check` scans the tree for hand copies of each entry's schemas (`scripts/contracts/scan.ts#copyScan`).
 It reads every file `git ls-files -z -co --exclude-standard` lists, tests and research code included: each TypeScript file with the TypeScript compiler (`packages/contracts/scripts/contracts-scan.ts`), and each Go file with `go/parser` (`tools/contractscan`, which it runs as `GOWORK=off go -C tools run ./contractscan <root>`).
 An entry's own source paths and outputs are outside its scan, and inside every other entry's.
-A `sameoutput` directory and a Go file whose name starts with `sameoutput_` are read as every other file.
+A `sameoutput` directory and a Go test file whose name starts with `sameoutput_` are read as every other file.
 
 An entry's schema names are the `components.schemas` keys of its OpenAPI documents, and the `$defs` and `definitions` keys of its JSON Schema documents with each document's root, which its `title` names, else the entry's `root_name`, else the fragment of `source.symbol` where that symbol's file is the document.
 The name rule matches a declaration whose name is a schema name, exactly and case-sensitively.
@@ -107,7 +107,8 @@ When shape matching needs the base documents, the check runs the base's own froz
 The base commands unset the caller's `GOWORK`, so they select the base's workspace; an explicit `GOWORK=off` inside the base command still applies.
 A failed base read or build fails the check, never supplies an empty base.
 
-An old copy under `sameoutput` is exempt only when its directory's `rows.json`, or a sibling `sameoutput_rows.json`, names that one declaration.
+An old copy in a `sameoutput` directory, or in a Go test file whose name starts with `sameoutput_`, is exempt only when its directory's `rows.json`, or the test file's sibling `sameoutput_rows.json`, names that one declaration.
+A production Go file whose name starts with `sameoutput_` has no such exemption: its match fails as every other file's does.
 The metadata gives its row id, merge-base path and symbol, a partial-function line range where needed, and the current name and file for a renamed copy.
 The check reads that immutable merge-base source with the same parsers as the current tree.
 Historical TypeScript literals use their immutable repository import closure, including JavaScript modules it passes through, and local compiler configuration, not live workspace declarations.
@@ -138,7 +139,8 @@ A rule both languages run is held by one table of cases, `<owner package dir>/te
 An entry's `cases` names each table with the test files that read it: a Go `_test.go` file that calls `contracttest.Cases`, or a TypeScript `.test.ts` file that calls `cases`, with the table's path as a literal (`scripts/contracts/cases.ts#caseProblems`).
 `bun run contracts:check` fails, naming the table, on a named table that is missing, is not JSON or is not of that shape.
 A table is not of that shape when its `rule` or `source` is empty, its `rule` is not its file's name, it holds no case, two of its cases share a name, or a case has no `input` or no `want`, even where JSON null is the value it would hold.
-It fails, naming the table and the reader, on a reader that does not call the harness with that literal path; a call in a comment is no call.
+It fails, naming the table and the reader, on a reader that does not call the harness with that literal path.
+The check reads a TypeScript reader with the TypeScript compiler and a Go reader as Go's tokens, so the text of a call that a comment or a string holds is no call.
 An entry whose `compatibility` is `cases` names one table at least, and each of its tables has a Go reader and a TypeScript reader: it fails otherwise, naming the entry, and the table where one is at fault.
 The tables of an entry of another `compatibility` keep every other rule, with readers in either language.
 
@@ -392,7 +394,7 @@ Never edit a generated file: change its source and run its generator.
 That is `bun run contracts` for each file it writes; `packages/contracts/src/dashboard-pages.json`, which the register holds as a source, is written by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 For conflicts in generated documents, merge their sources first.
 Then run their generator.
-`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, a file at an entry's `baseline_path` that git tracks and that no entry names as an output or covers by a source path, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts/drift.ts#drift`).
+`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, a file at an entry's `baseline_path` that git tracks and that no entry names as an output or covers by a source path, and a committed Go file, marked `tracked` or not, without that one-line header before its `package` clause (`scripts/contracts/drift.ts#drift`).
 It also fails on a Go output of more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts/register-check.ts#checkRegister`).
 
 ## The wire-package import rule
