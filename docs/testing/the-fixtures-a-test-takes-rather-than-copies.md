@@ -188,10 +188,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.
-  An explicit `scratchDispatchOptions.binary` selects a prebuilt server before `LEGION_E2E_DISPATCH_BIN`.
-  Either prebuilt input gets an empty private database and migrates it at its first start, with no local rebuild.
-  With neither input set, `testbuild.EnvoyBinary` builds `./cmd/dispatch`, and the server uses a private clone of the database this process's first boot migrated.
-  `scratchDispatchOptions.root` selects the checkout the server runs in and serves web files from, falling back to `LEGION_E2E_REPO_ROOT`, then four directories above the working directory.
-  A build Job compiles the server and test binary from the same source snapshot and retains both binary hashes before the proof runs.
+  `packages/daemon/internal/daemon/RIG.md` says which checkout, binary and database it takes.
   It does not configure daemon overrides or arrange a test's events.
   The caller controls those.

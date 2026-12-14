@@ -111,6 +111,16 @@ func (r *waitRig) read(issue string, answer record.CheckReadAnswer) {
 	r.fact(intake.CloseChecksRead{Issue: issue, Generation: waitGeneration, ReadAt: r.now, Answer: &answer})
 }
 
+// runQueuedRead runs issue's queued read of its checks as the close_read executor does (the
+// daemon's closeRead): the row finishes, and the read's generation is the issue's when the read
+// begins, not the row's, and its time the clock's.
+func (r *waitRig) runQueuedRead(issue string, answer record.CheckReadAnswer) intake.Result {
+	r.t.Helper()
+	generation := r.issue(issue).Generation
+	r.ranOut(issue, string(record.OutboxKindCloseRead))
+	return r.fact(intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: r.now, Answer: &answer})
+}
+
 // ranOut deletes the issue's rows of kind, as their executor finishing them does.
 func (r *waitRig) ranOut(issue, kind string) {
 	r.t.Helper()

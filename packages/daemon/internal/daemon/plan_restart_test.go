@@ -611,6 +611,7 @@ func (r *ownerStepsRig) restartChild(title string) string {
 func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.T) {
 	t.Parallel()
 	t.Run("implementing_seed", func(t *testing.T) {
+		t.Parallel()
 		natsURL := workflowNATS(t)
 		r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
 		r.givePlan("implementer", "reviewer")
@@ -624,6 +625,7 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 			name = "held_capacity"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			steps, err := planwords.ParseSteps("implementer reviewer")
 			if err != nil {
 				t.Fatal(err)
@@ -1038,56 +1040,84 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	return child, defect, queuedRead
 }
 
+// seededChild is a child Dispatch filed for the rig's root, as its answer names it.
+type seededChild struct {
+	createdIssue
+	PrimaryArtifactID string `json:"primary_artifact_id"`
+}
+
+// seededChildOnBoard files a child of the rig's root titled title, with a spec, and moves it to
+// status with the legion label once plan, where it is set, has given it its plan document, whose
+// artifact it answers. The child's close reads are held before it enters the daemon's store: the
+// test delivers their answers itself, while status writes and their echoes still run.
+func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key string) string) (seededChild, string) {
+	r.t.Helper()
+	var child seededChild
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
+		"parent": r.key, "spec": "Keep the retry within its budget.\n"}, http.StatusCreated, &child)
+	r.heldOutbox.hold(child.Key, record.OutboxKindCloseRead)
+	artifact := ""
+	if plan != nil {
+		artifact = plan(child.Key)
+	}
+	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &child.createdIssue)
+	return child, artifact
+}
+
+// putSeededChild records issue as a seeded child stands: the issue with its retained merge
+// snapshot, which PutIssue leaves unchanged, its approved design gate on gate, its plan and its
+// phase row, and defect, whose id it answers.
+func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, gate string, plan record.PlanVersion,
+	tasks []record.PlanTask, steps []record.PlanStep, row record.PhaseRow, defect record.Defect) (int64, error) {
+	if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		return 0, err
+	}
+	if wrote, err := r.records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge); err != nil {
+		return 0, err
+	} else if !wrote {
+		return 0, fmt.Errorf("the retained merge snapshot of %s was not stored", issue.Key)
+	}
+	approved := 1
+	if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.Key, ArtifactID: gate,
+		LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+		return 0, err
+	}
+	if err := r.records.PutPlan(ctx, tx, plan, tasks, steps); err != nil {
+		return 0, err
+	}
+	if err := r.records.PutPhase(ctx, tx, row); err != nil {
+		return 0, err
+	}
+	return r.records.PutDefect(ctx, tx, defect)
+}
+
 // seedMergedChildForChange records a verifying child whose merger completion is settled.
 // Its old task and phase facts must not become the new generation's implementation.
 func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 	t := r.t
 	t.Helper()
-	var child struct {
-		createdIssue
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "A merged child needing a next change",
-		"parent": r.key, "spec": "Keep the retry within its budget.\n"}, http.StatusCreated, &child)
-	r.heldOutbox.hold(child.Key, record.OutboxKindCloseRead)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "testing", "labels": []string{"legion"}}, http.StatusOK, &child.createdIssue)
-	root, now, approved := r.key, time.Now().UTC().Truncate(time.Microsecond), 1
+	const title = "A merged child needing a next change"
+	child, _ := r.seededChildOnBoard(title, "testing", nil)
+	root, now := r.key, time.Now().UTC().Truncate(time.Microsecond)
 	var defect int64
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: child.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &root,
-			Project: r.cfg.Project, Title: "A merged child needing a next change", Phase: phase.Verifying, Generation: 1,
+			Project: r.cfg.Project, Title: title, Phase: phase.Verifying, Generation: 1,
 			NextChanges: 0, NextChangeFollows: r.number + 1, NextChangeFollowsRepo: liveRepo, Status: "testing", DispatchStatus: "testing",
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true, MergerCompletionOwed: false,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now}}
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
-			return err
-		}
-		if wrote, err := r.records.PutMergeSnapshot(ctx, tx, child.Key, issue.Merge); err != nil {
-			return err
-		} else if !wrote {
-			return fmt.Errorf("the verifying child's retained merge snapshot was not stored")
-		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: child.Key, ArtifactID: child.PrimaryArtifactID,
-			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-			return err
-		}
-		if err := r.records.PutPlan(ctx, tx, record.PlanVersion{Issue: child.Key, Generation: 1, Version: 1,
-			Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
+		var err error
+		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
+			record.PlanVersion{Issue: child.Key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 1, Task: "old", PlanVersion: 1, BlockText: "The merged work.",
 				State: record.TaskDone, Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
 			[]record.PlanStep{{Issue: child.Key, Generation: 1, Task: "old", Position: 1, Role: "implementer",
-				Type: planwords.TypeImplementation, Agent: "implementer"}}); err != nil {
-			return err
-		}
-		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: child.Key, Role: claim.RoleMerger,
-			Claim: r.tokenOf(child.Key, claim.RoleMerger), Entry: 7, EntryTask: "The settled merge.",
-			StepTask: "old", StepPlace: 1, EntryRaisedAt: now, EntryFrom: phase.Merging}); err != nil {
-			return err
-		}
-		var err error
-		defect, err = r.records.PutDefect(ctx, tx, record.Defect{Issue: child.Key, Generation: 1, Kind: record.DefectKindDefect,
-			Text: "The retry exceeds its budget.", Role: claim.RoleMerger, Head: stepRecordsHead, ReportedAt: now})
+				Type: planwords.TypeImplementation, Agent: "implementer"}},
+			record.PhaseRow{Issue: child.Key, Role: claim.RoleMerger, Claim: r.tokenOf(child.Key, claim.RoleMerger), Entry: 7,
+				EntryTask: "The settled merge.", StepTask: "old", StepPlace: 1, EntryRaisedAt: now, EntryFrom: phase.Merging},
+			record.Defect{Issue: child.Key, Generation: 1, Kind: record.DefectKindDefect, Text: "The retry exceeds its budget.",
+				Role: claim.RoleMerger, Head: stepRecordsHead, ReportedAt: now})
 		return err
 	}); err != nil {
 		t.Fatalf("seed the merged verifying child: %v", err)
@@ -1110,63 +1140,41 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 // The child has its old merge, one carried report, a task and gate, and one persistent start.
 func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 	r.t.Helper()
-	var child struct {
-		createdIssue
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "A child on its next change",
-		"parent": r.key, "spec": "Keep the retry within its budget.\n"}, http.StatusCreated, &child)
-	// Hold only this child's close reads before it enters the daemon's store.
-	// The test delivers their answers explicitly. Status writes and their echoes still run.
-	r.heldOutbox.hold(child.Key, record.OutboxKindCloseRead)
-	artifact := r.documentOf(child.Key, "plan.md", planOf("implementer", "reviewer"))
-	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &child.createdIssue)
-	root, now, approved := r.key, time.Now().UTC().Truncate(time.Microsecond), 1
+	const title = "A child on its next change"
+	child, artifact := r.seededChildOnBoard(title, "in_progress", func(key string) string {
+		return r.documentOf(key, "plan.md", planOf("implementer", "reviewer"))
+	})
+	root, now := r.key, time.Now().UTC().Truncate(time.Microsecond)
 	var defect int64
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: child.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &root,
-			Project: r.cfg.Project, Title: "A child on its next change", Phase: phase.Implementing, Generation: 2, NextChange: 2,
+			Project: r.cfg.Project, Title: title, Phase: phase.Implementing, Generation: 2, NextChange: 2,
 			NextChanges: 1, NextChangeFollows: r.number + 1, NextChangeFollowsRepo: liveRepo, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now.Add(-time.Hour)}}
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
-			return err
-		}
-		// PutIssue leaves the independently maintained merge snapshot unchanged.
-		if wrote, err := r.records.PutMergeSnapshot(ctx, tx, child.Key, issue.Merge); err != nil {
-			return err
-		} else if !wrote {
-			return fmt.Errorf("the child's retained merge snapshot was not stored")
-		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: child.Key, ArtifactID: child.PrimaryArtifactID,
-			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-			return err
-		}
-		if err := r.records.PutPlan(ctx, tx, record.PlanVersion{Issue: child.Key, Generation: 2, Version: 1, ArtifactID: artifact,
-			Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
+		var err error
+		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
+			record.PlanVersion{Issue: child.Key, Generation: 2, Version: 1, ArtifactID: artifact,
+				Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Keep the retry within its budget.",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
 				Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
 			[]record.PlanStep{
 				{Issue: child.Key, Generation: 2, Task: "a", Position: 1, Role: "implementer", Type: planwords.TypeImplementation, Agent: "implementer"},
 				{Issue: child.Key, Generation: 2, Task: "a", Position: 2, Role: "reviewer", Type: planwords.TypeReview, Agent: "reviewer"},
-			}); err != nil {
+			},
+			record.PhaseRow{Issue: child.Key, Role: claim.RoleImplementer, Claim: r.tokenOf(child.Key, claim.RoleImplementer),
+				Entry: 7, EntryTask: "Continue the child's existing implementation.", StepTask: "a", StepPlace: 1,
+				EntryRaisedAt: now, EntryFrom: phase.Admitted},
+			record.Defect{Issue: child.Key, Generation: 1, Kind: record.DefectKindDefect, Text: "The retry exceeds its budget.",
+				Role: claim.RoleMerger, Head: stepRecordsHead, ReportedAt: now, CarriedBy: 2})
+		if err != nil {
 			return err
 		}
-		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: child.Key, Role: claim.RoleImplementer, Claim: r.tokenOf(child.Key, claim.RoleImplementer),
-			Entry: 7, EntryTask: "Continue the child's existing implementation.", StepTask: "a", StepPlace: 1,
-			EntryRaisedAt: now, EntryFrom: phase.Admitted}); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+		_, err = tx.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
 			values ($1, 'a', 'step', 1, 1, $2, 'open', $3, jsonb_build_object('generation', 2))`, child.Key,
-			string(r.tokenOf(child.Key, claim.RoleImplementer)), now); err != nil {
-			return err
-		}
-		var err error
-		defect, err = r.records.PutDefect(ctx, tx, record.Defect{Issue: child.Key, Generation: 1, Kind: record.DefectKindDefect,
-			Text: "The retry exceeds its budget.", Role: claim.RoleMerger, Head: stepRecordsHead, ReportedAt: now, CarriedBy: 2})
+			string(r.tokenOf(child.Key, claim.RoleImplementer)), now)
 		return err
 	}); err != nil {
 		r.t.Fatalf("seed the running child's next change: %v", err)

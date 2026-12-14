@@ -270,16 +270,9 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 					if asked, ok := payload.(record.CloseRead); !ok || asked.Generation != changeGeneration {
 						t.Fatalf("recovery read %d carries %+v, want a read queued for generation %d", row.ID, payload, changeGeneration)
 					}
-					// Capture the row's issue and its live generation when the read starts,
-					// as the close_read executor does. A successful stale answer finishes
-					// that row, and the change's judge queues the retry on its backoff.
-					reading := rig.issue(row.Issue)
-					answer := answerOf(row.Issue, nil, passing("c-after", merge))
-					readAt := rig.now
-					rig.ranOut(row.Issue, string(row.Kind))
-					mustTake(t, "apply the queued recovery read", rig.fact(intake.CloseChecksRead{
-						Issue: row.Issue, Generation: reading.Generation, ReadAt: readAt, Answer: &answer,
-					}))
+					// A successful stale answer finishes that row, and the change's judge queues the
+					// retry on its backoff.
+					mustTake(t, "apply the queued recovery read", rig.runQueuedRead(row.Issue, answerOf(row.Issue, nil, passing("c-after", merge))))
 					if merge == waitLaterMerge {
 						held("after the stale recovery read")
 					}

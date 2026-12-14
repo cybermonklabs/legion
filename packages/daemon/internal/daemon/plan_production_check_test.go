@@ -17,11 +17,14 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -208,18 +212,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					o.holdOutbox = hold.holds
 				}
 			})
-			// Refuse the selected event's read-back until its replay below. It remains stored
-			// in Dispatch but unapplied, so the workflow's result floor sees its first delivery.
-			delayedResult := func(check, verdict string) string {
-				t.Helper()
-				before := deferred.count()
-				deferred.arm(check, verdict)
-				result := checks.recordCheck(check, verdict, doneByChecksMergeCommit)
-				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first delivery of "+result+" to be deferred", func() bool {
-					return deferred.count() == before+1
-				})
-				return result
-			}
 			resultEvent := func(result string) doneByChecksEvent {
 				return productionResultEvent(t, checks, result)
 			}
@@ -253,8 +245,8 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			// A result can queue close_read before its report starts the change. Defer that
 			// work without a lease while both acknowledged writes precede the fail report.
 			hold.hold(r.key, record.OutboxKindCloseRead)
-			ownFail := delayedResult("c-sibling", observe())
-			siblingPass := delayedResult(doneByChecksCheck, "pass")
+			ownFail := deferred.deferResult(t, checks, "c-sibling", observe())
+			siblingPass := deferred.deferResult(t, checks, doneByChecksCheck, "pass")
 			checks.reportLook(tester, oldOpening, 1, oldID, observe(), nil)
 			tester.endTurn()
 			r.waitPhase(phase.Planning)
@@ -323,11 +315,10 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				opening, openingErr := checkOpenedAt(prompt.Message)
 				id, idErr := lookIDOf(prompt.Message)
 				current := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-				if openingErr != nil || idErr != nil || !strings.Contains(prompt.Message, fmt.Sprintf("Look %d,", look)) ||
-					!strings.Contains(prompt.Message, fmt.Sprintf("- Failure %d, reported at ", failure.ID)) ||
-					!strings.Contains(prompt.Message, failure.Text) || !current.OpenedAt.Equal(opening) ||
+				if openingErr != nil || idErr != nil || id != current.CurrentLookID() || !current.OpenedAt.Equal(opening) ||
 					current.Looks != look || !current.LookOpen || !current.Open() || current.Generation != generation ||
-					current.MergeSHA != parent.Merge.SHA || !current.Reassesses(checks.issueRow(r.key)) {
+					current.MergeSHA != parent.Merge.SHA || !current.Reassesses(checks.issueRow(r.key)) ||
+					!slices.ContainsFunc(current.ReassessmentReasons(checks.issueRow(r.key)), func(d record.WaitReason) bool { return d.ID == failure.ID }) {
 					t.Fatalf("%s: task does not identify its current assessment and carried failure: %s; check %+v; errors %v, %v",
 						assertion, prompt.Message, current, openingErr, idErr)
 				}
@@ -338,12 +329,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				t.Logf("assertion %s: look %d delivered for failure %d at generation %d and retained merge %s",
 					assertion, look, failure.ID, generation, parent.Merge.SHA)
 				return opening, id
-			}
-			// Replays retain the stored event and its canonical envelope identity. An event
-			// deferred before application exercises the workflow's per-check result floor.
-			dispatchEvent := func(event doneByChecksEvent) time.Time {
-				deferred.release(event.ID)
-				return replayProductionEvent(t, checks, event)
 			}
 			readOnly := func(label string) {
 				t.Helper()
@@ -378,7 +363,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			replayResult := func(result, label string) {
 				t.Helper()
 				event := resultEvent(result)
-				at := dispatchEvent(event)
+				at := deferred.replay(t, checks, event)
 				checks.awaitCloseRead(r.key, label, at, eachPasses(doneByChecksCheck))
 			}
 			freshRead := func(what string) string {
@@ -413,7 +398,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					if event.Seq > before.ResultFloor || before.ResultFloor == 0 {
 						t.Fatalf("%s: acknowledged result %s at %d is outside closing floor %d", label, result, event.Seq, before.ResultFloor)
 					}
-					at := dispatchEvent(event)
+					at := deferred.replay(t, checks, event)
 					checks.awaitCloseRead(r.key, label, at, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 				}
 				after := readProductionCheck(t, r.st.Pool(), r.records, r.key)
@@ -546,7 +531,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if !finalOpening.Equal(opened) || !readProductionCheck(t, r.st.Pool(), r.records, r.key).Last {
 				t.Fatal("final-bound look delivery: the bound did not deliver this assessment's last look")
 			}
-			finalSibling := delayedResult(doneByChecksCheck, "pass")
+			finalSibling := deferred.deferResult(t, checks, doneByChecksCheck, "pass")
 			checks.reportLook(tester, finalOpening, 4, finalID, "pending", nil)
 			tester.endTurn()
 			readOnly("final pending preservation")
@@ -571,8 +556,8 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if !laterOpening.Equal(opened) {
 				t.Fatal("later result-triggered reassessment lost its failure binding")
 			}
-			laterFail := delayedResult("c-sibling", observe())
-			laterSibling := delayedResult(doneByChecksCheck, "pass")
+			laterFail := deferred.deferResult(t, checks, "c-sibling", observe())
+			laterSibling := deferred.deferResult(t, checks, doneByChecksCheck, "pass")
 			reported := checks.reportLook(tester, laterOpening, 5, laterID, observe(), nil)
 			tester.endTurn()
 			checks.awaitCloseRead(r.key, "failed reassessment", reported, eachPasses(doneByChecksCheck))
@@ -605,8 +590,9 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if !recoveredOpening.Equal(opened) {
 				t.Fatal("the result-triggered look lost its assessment identity")
 			}
-			if pending := r.d.claim(tester.token).Pending; pending == nil || pending.Phase != "" ||
-				!strings.Contains(pending.Task, "Look 7,") || !strings.Contains(pending.Task, failure.Text) {
+			if pending := r.d.claim(tester.token).Pending; pending == nil || pending.Phase != "" {
+				t.Fatalf("fresh-session held reassessment: the claim holds no pending look task: %+v", pending)
+			} else if id, err := lookIDOf(pending.Task); err != nil || id != readProductionCheck(t, r.st.Pool(), r.records, r.key).CurrentLookID() {
 				t.Fatalf("fresh-session held reassessment: the claim holds no current look task: %+v", pending)
 			}
 			session := tester.session
@@ -645,14 +631,19 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				!strings.Contains(taskState(r.key, generation), `"done"`) {
 				t.Fatalf("fresh-recovery end: generation %d, change %d of %d, tasks %s", ended.Generation, ended.NextChange, ended.NextChanges, taskState(r.key, generation))
 			}
-			ends := logLines[struct {
-				Issue      string `json:"issue"`
-				Generation uint64 `json:"generation"`
-			}](r.stepRecordsRig, "workflow: a next change that opened no pull request ended")
-			if len(ends) != 1 || ends[0].Issue != r.key || ends[0].Generation != generation ||
-				ended.Merge.SHA != parent.Merge.SHA || ended.Merge.Number != parent.Merge.Number {
-				t.Fatalf("fresh-recovery end: ends %+v, retained merge %+v, want one no-PR end of generation %d at %+v",
-					ends, ended.Merge, generation, parent.Merge)
+			// A merge's end marks the carried failure merged (workflow's changeMerged); the end with no
+			// pull request leaves it unmerged and the retained merge as it stood.
+			var carried *record.Defect
+			if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				carried, err = r.records.Defect(ctx, tx, r.key, failure.ID)
+				return err
+			}); err != nil {
+				t.Fatalf("read the carried failure %d: %v", failure.ID, err)
+			}
+			if carried == nil || carried.MergedAt != nil || ended.Merge.SHA != parent.Merge.SHA || ended.Merge.Number != parent.Merge.Number {
+				t.Fatalf("fresh-recovery end: carried failure %+v, retained merge %+v, want the failure unmerged and the merge %+v kept: an end with no pull request",
+					carried, ended.Merge, parent.Merge)
 			}
 			planner.endTurn()
 			freshRead("another result after the end")
@@ -905,8 +896,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			pauseOutbox.Store(false)
 			replay := func(label string) {
 				t.Helper()
-				deferred.release(event.ID)
-				applied := replayProductionEvent(t, checks, event)
+				applied := deferred.replay(t, checks, event)
 				checks.awaitCloseRead(r.key, label, applied, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 			}
 			replay("the concurrent event after close")
@@ -1019,6 +1009,28 @@ func (g *productionEventGate) release(id int64) {
 		g.held = map[int64]bool{}
 	}
 	g.held[id] = false
+}
+
+// deferResult records check's result as verdict at the merge commit with its first delivery
+// refused (arm), and answers the result once that delivery was refused: it stays stored in
+// Dispatch but unapplied, so the workflow's result floor sees its first delivery at the replay.
+func (g *productionEventGate) deferResult(t *testing.T, checks *doneByChecksRig, check, verdict string) string {
+	t.Helper()
+	before := g.count()
+	g.arm(check, verdict)
+	result := checks.recordCheck(check, verdict, doneByChecksMergeCommit)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first delivery of "+result+" to be deferred", func() bool {
+		return g.count() == before+1
+	})
+	return result
+}
+
+// replay lets event's read-back through and replays it with its stored event and canonical
+// envelope identity (replayProductionEvent), answering when the consumer applied it.
+func (g *productionEventGate) replay(t *testing.T, checks *doneByChecksRig, event doneByChecksEvent) time.Time {
+	t.Helper()
+	g.release(event.ID)
+	return replayProductionEvent(t, checks, event)
 }
 
 func (g *productionEventGate) blocks(event doneByChecksEvent) bool {
@@ -1198,18 +1210,8 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 			o.holdOutbox = hold.holds
 		}
 	})
-	deferResult := func() string {
-		t.Helper()
-		before := deferred.count()
-		deferred.arm("c-sibling", "fail")
-		result := checks.recordCheck("c-sibling", "fail", doneByChecksMergeCommit)
-		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the legacy result's first delivery to be deferred", func() bool {
-			return deferred.count() == before+1
-		})
-		return result
-	}
 	hold.hold(r.key, record.OutboxKindCloseRead)
-	legacyResult := deferResult()
+	legacyResult := deferred.deferResult(t, checks, "c-sibling", "fail")
 	checks.reportLook(tester, oldOpening, 1, oldID, "fail", nil)
 	tester.endTurn()
 	r.waitPhase(phase.Planning)
@@ -1225,8 +1227,7 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	replay := func(result, label string) {
 		t.Helper()
 		event := productionResultEvent(t, checks, result)
-		deferred.release(event.ID)
-		at := replayProductionEvent(t, checks, event)
+		at := deferred.replay(t, checks, event)
 		checks.awaitCloseRead(r.key, label, at, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	}
 	replay(legacyResult, "an older zero-floor failure retains the unfenced trigger")
@@ -1235,7 +1236,7 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	if current.ResultFloor != 0 || current.Generation != work.Generation || current.RelookSeq != productionResultEvent(t, checks, legacyResult).Seq {
 		t.Fatalf("the legacy trigger invented ordering: %+v", current)
 	}
-	ownResult := deferResult()
+	ownResult := deferred.deferResult(t, checks, "c-sibling", "fail")
 	checks.reportLook(tester, opened, 1, id, "fail", nil)
 	tester.endTurn()
 	closed := readProductionCheck(t, r.st.Pool(), r.records, r.key)

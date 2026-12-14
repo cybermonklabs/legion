@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,8 +191,8 @@ func (r *ncwRig) lastRow() int64 {
 // queuedSince is every outbox row after mark, oldest first, as effects reads the outbox (no step
 // record, no task-less start of a phase, no row of the state lane), each named by its issue and
 // what it does: a status write by its kind, its status and the status it is written over, a notice
-// by its kind, its role and its reason, a supervise request by its op, role, phase and generation
-// and whether it carries a task, and any other row by its kind.
+// by its kind, its role and the reasons its text lists (noticeRow), a supervise request by its op,
+// role, phase and generation and whether it carries a task, and any other row by its kind.
 func (r *ncwRig) queuedSince(mark int64) []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where `+notStateRows+` and id > $1 order by id`, mark)
@@ -236,8 +237,16 @@ func statusRow(key string, write record.StatusWrite) string {
 	return fmt.Sprintf("%s status %s %s over %s", key, write.Kind, write.Status, write.ObservedStatus)
 }
 
+// noticeRow names notice by its kind, its role and each line its reason lists (reasonLines'
+// bullets: a reason's id, its kind and what it says), never by the words the notice tells its role.
 func noticeRow(key string, notice record.Notice) string {
-	return fmt.Sprintf("%s notice %s to %s: %s", key, notice.Kind, notice.Role, notice.Reason)
+	var listed []string
+	for line := range strings.SplitSeq(notice.Reason, "\n") {
+		if strings.HasPrefix(line, "- ") {
+			listed = append(listed, line)
+		}
+	}
+	return fmt.Sprintf("%s notice %s to %s: %s", key, notice.Kind, notice.Role, strings.Join(listed, "\n"))
 }
 
 func superviseRow(key string, op record.SuperviseOp, role claim.Role, at phase.Phase, generation uint64, tasked bool) string {
@@ -427,17 +436,11 @@ func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutco
 // change carries the request as its reason request, which names a person as who asked and no
 // person by name, since the event names no actor (the workflow's RequestOf). Its approved design is
 // kept, so admission's pass promotes it at once into planning with in_progress: the next-change
-// notice tells the architect, the architect starts on the tree's run 1 with the request's task, the
-// planner starts on the change, and the move out of admitted is told with no role.
+// notice tells the architect, listing the request, the architect starts on the tree's run 1 with
+// the request's task, the planner starts on the change, and the move out of admitted is told with
+// no role.
 func requestedChange(key string, seq, request int64) changeMoveOutcome {
-	reason := fmt.Sprintf("The next change of %s started as generation 3, on its own branch with its approved design kept. It carries these reasons:\n"+
-		"- %d (request) person set %s to todo (issue.updated, Dispatch sequence %d)\nIt waits in the admission line for a slot.\n", key, request, key, seq) +
-		"This issue's work merged, and a request for new work started this change. " +
-		"Read what the request asks: the comment that begins `Reopened after an early close:`, or else the reason that whoever asked wrote on the issue. " +
-		"Before this change ends, write that work as checks of the Verification document that run after the merge. " +
-		"A request of the controller or of an architect ends with no pull request when you withdraw it with evidence that the work is done. " +
-		"A request of a person ends with no pull request only when that person sets the issue to `done`, so ask them. " +
-		"This change's first phase does not wait for that edit."
+	reason := fmt.Sprintf("- %d (request) person set %s to todo (issue.updated, Dispatch sequence %d)", request, key, seq)
 	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: "0@0", queued: []string{
 			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),

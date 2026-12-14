@@ -550,11 +550,10 @@ type scratchDispatchOptions struct {
 	// root is the checkout whose packages/envoy the server runs in and whose
 	// packages/dispatch/web/dist it serves; empty takes testbuild.RootEnv, then falls back to four
 	// directories above the working directory, this checkout when go test runs in its package.
-	// The binary option and LEGION_E2E_DISPATCH_BIN take precedence; without a prebuilt binary,
-	// testbuild.EnvoyBinary builds testbuild.RootEnv's checkout, or the one holding the working
-	// directory.
+	// Without binary, testbuild.EnvoyBinary builds testbuild.RootEnv's checkout, or the one holding
+	// the working directory.
 	root string
-	// binary is an archived executable; otherwise LEGION_E2E_DISPATCH_BIN or a local build is used.
+	// binary is an archived executable; empty builds the server (testbuild.EnvoyBinary).
 	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
@@ -616,10 +615,9 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
-// binary. With neither options.binary nor LEGION_E2E_DISPATCH_BIN set, it takes a file copy of the
-// database this process's build first migrated (scratchDispatchClone), so it serves without
-// migrating. An explicit binary takes precedence over that environment input; either prebuilt
-// binary gets an empty database (testdb.PlainDatabase) and migrates it at its first start.
+// binary. With no options.binary, it takes a file copy of the database this process's build first
+// migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
+// empty database (testdb.PlainDatabase) and migrates it at its first start.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
@@ -634,9 +632,6 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("resolve repository root: %v", err)
 	}
 	binary, database := options.binary, ""
-	if binary == "" {
-		binary = os.Getenv("LEGION_E2E_DISPATCH_BIN")
-	}
 	if binary == "" {
 		binary, database = scratchDispatchClone(t, root)
 	} else {

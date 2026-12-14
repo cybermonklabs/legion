@@ -241,17 +241,24 @@ func (p *liveProof) publishDispatch(subject string, event map[string]any) string
 // consumes, under eventID as it is.
 func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
 	p.t.Helper()
+	publishEnvelopeOn(p.t, p.js, subject, source, eventID, payload)
+}
+
+// publishEnvelopeOn puts the Envoy envelope of payload from source on js under subject, with
+// eventID as its event, source event, dedupe and trace ids.
+func publishEnvelopeOn(t testing.TB, js jetstream.JetStream, subject, source, eventID, payload string) {
+	t.Helper()
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
 	})
 	if err != nil {
-		p.t.Fatalf("encode the %s envelope: %v", subject, err)
+		t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := p.js.Publish(ctx, subject, envelope); err != nil {
-		p.t.Fatalf("publish %s: %v", subject, err)
+	if _, err := js.Publish(ctx, subject, envelope); err != nil {
+		t.Fatalf("publish %s: %v", subject, err)
 	}
 }
 

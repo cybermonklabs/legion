@@ -332,6 +332,16 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 // prose, under envelope ID event.
 func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event string) string {
 	p.t.Helper()
+	subject, payload := rigPullEvent(p.t, pull, title, body, action)
+	return p.publish(subject, "github", event, payload)
+}
+
+// rigPullEvent is GitHub's pull_request event of action on pull as Envoy's listener relays it
+// (contracts.githubPayload), with title and body as its prose: the subject Dispatch's intake reads
+// it on and its payload, which holds the head repository Dispatch holds the attribution to, and a
+// merge's commit, time and author.
+func rigPullEvent(t testing.TB, pull rigGitHubPull, title, body, action string) (string, string) {
+	t.Helper()
 	fields := map[string]string{
 		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": title,
 		"url": pull.url(), "body": body, "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
@@ -347,8 +357,7 @@ func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event
 	}
 	payload, err := json.Marshal(fields)
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
-	subject := fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number)
-	return p.publish(subject, "github", event, string(payload))
+	return fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number), string(payload)
 }

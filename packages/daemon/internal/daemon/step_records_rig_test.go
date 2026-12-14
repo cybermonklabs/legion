@@ -1021,21 +1021,34 @@ func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 // personRead is GET path on Dispatch as a person of the project reads it, decoded into into, or
 // the error that the read met.
 func (r *stepRecordsRig) personRead(path string, into any) error {
-	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+path, nil)
+	answer, err := personGet(&http.Client{Timeout: 10 * time.Second}, r.dispatch.base, "step-records", path)
 	if err != nil {
 		return err
 	}
-	request.Header.Set("X-Dispatch-User", "step-records")
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	return json.Unmarshal(answer, into)
+}
+
+// personGet is GET path on the Dispatch at base through client as user reads it (X-Dispatch-User),
+// or the error the read met: a 200's body, and any other answer as its status and body.
+func personGet(client *http.Client, base, user, path string) ([]byte, error) {
+	request, err := http.NewRequest(http.MethodGet, base+path, nil)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	request.Header.Set("X-Dispatch-User", user)
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		answer, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("GET %s = %d %s", path, response.StatusCode, answer)
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
 	}
-	return json.NewDecoder(response.Body).Decode(into)
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s = %d %s", path, response.StatusCode, bytes.TrimSpace(answer))
+	}
+	return answer, nil
 }
 
 // waitSteps waits for the walk's issue's read to satisfy hold, and fails with hold's last answer.

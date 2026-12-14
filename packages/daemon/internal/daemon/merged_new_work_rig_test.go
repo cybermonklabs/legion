@@ -11,11 +11,9 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -614,43 +612,15 @@ func (d *mnwDispatch) patch(key string, body map[string]any) int64 {
 }
 
 // publishPull publishes GitHub's pull_request event of action on the stand-in's pull request, as
-// the stand-in holds it now, on notifications.github.acme.widgets.pr.<n>, the subject Dispatch's
-// intake reads, with the fields Envoy's listener relays (contracts.githubPayload): the head
-// repository Dispatch holds the attribution to, and a merge's commit, time and author.
+// the stand-in holds it now (rigPullEvent), under an event id of the rig's project.
 func (d *mnwDispatch) publishPull(action string) {
 	d.t.Helper()
 	pull, held := d.github.pullRequest(41)
 	if !held {
 		d.t.Fatalf("GitHub holds no pull request #41 to publish %s of", action)
 	}
-	fields := map[string]string{
-		"action": action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.number), "title": doneByChecksTitle,
-		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": liveRepo, "base_ref": "main", "merged": strconv.FormatBool(pull.merged),
-		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-	}
-	if pull.merged {
-		fields["merge_commit_sha"], fields["merged_by"] = pull.merge, stepRecordsPerson
-		fields["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		d.t.Fatal(err)
-	}
-	subject := fmt.Sprintf("notifications.github.acme.widgets.pr.%d", pull.number)
-	eventID := fmt.Sprintf("%s-pr-%d-%s", mnwProject, pull.number, action)
-	envelope, err := json.Marshal(map[string]any{
-		"event_id": eventID, "source": "github", "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
-		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(payload), "trace_id": eventID,
-	})
-	if err != nil {
-		d.t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := d.js.Publish(ctx, subject, envelope); err != nil {
-		d.t.Fatalf("publish %s: %v", subject, err)
-	}
+	subject, payload := rigPullEvent(d.t, pull.rigGitHubPull, doneByChecksTitle, "", action)
+	publishEnvelopeOn(d.t, d.js, subject, "github", fmt.Sprintf("%s-pr-%d-%s", mnwProject, pull.number, action), payload)
 }
 
 // mnwComparedChecks is GET /api/v1/issues/{key}/results as the rig reads it: the merge commit of each
@@ -701,24 +671,7 @@ func (d *mnwDispatch) awaitComparedWith(key, merge string) {
 
 // personRead is GET path on the scratch Dispatch as the person reads it, or the error the read met.
 func (d *mnwDispatch) personRead(path string) ([]byte, error) {
-	request, err := http.NewRequest(http.MethodGet, d.server.base+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("X-Dispatch-User", mnwPerson)
-	response, err := scratchDispatchClient.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, err
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s = %d %s", path, response.StatusCode, bytes.TrimSpace(answer))
-	}
-	return answer, nil
+	return personGet(scratchDispatchClient, d.server.base, mnwPerson, path)
 }
 
 // The rig's own acceptance. A real Dispatch holds the child's merged pull request #41 and a check

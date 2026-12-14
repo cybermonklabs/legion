@@ -495,23 +495,11 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		text.WriteString("\nRun each check below in production, and record each result with dispatch result.")
 	}
 	for _, block := range checks {
-		basis := merge
-		if block.When == dispatch.CheckAfterMerge {
-			basis = target
-		}
-		if strings.TrimSpace(block.CIRepo) != "" {
-			basis = ""
-			for _, compared := range block.ComparedWith {
-				if compared.Kind == dispatch.CheckBasisBranch && compared.MergeCommit != "" {
-					basis = compared.MergeCommit
-					break
-				}
-			}
-			if basis == "" {
-				fmt.Fprintf(&text, "\nCheck %s, when %s: Dispatch names no applicable merge in %s. Read its checks again before recording a result.",
-					block.BlockID, block.When, block.CIRepo)
-				continue
-			}
+		basis := lookResultBasis(block, merge, target)
+		if basis == "" {
+			fmt.Fprintf(&text, "\nCheck %s, when %s: Dispatch names no applicable merge in %s. Read its checks again before recording a result.",
+				block.BlockID, block.When, block.CIRepo)
+			continue
 		}
 		fmt.Fprintf(&text, "\nCheck %s, when %s: record its result at %s.", block.BlockID, block.When, resultCommit(block, basis))
 	}
@@ -554,6 +542,25 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	}
 	text.WriteString(" Wait for nothing in this session: end the turn with the report.")
 	return text.String()
+}
+
+// lookResultBasis is the merge commit block's result must hold at a look of the check of merge
+// whose production target is target (checkTask): an after_merge check's is the target and every
+// other check's the recorded merge, while a check of another repository (CIRepo) takes that
+// repository's applicable merge from Dispatch's branch basis, "" where Dispatch names none.
+func lookResultBasis(block dispatch.CheckBlock, merge, target string) string {
+	if strings.TrimSpace(block.CIRepo) != "" {
+		for _, compared := range block.ComparedWith {
+			if compared.Kind == dispatch.CheckBasisBranch && compared.MergeCommit != "" {
+				return compared.MergeCommit
+			}
+		}
+		return ""
+	}
+	if block.When == dispatch.CheckAfterMerge {
+		return target
+	}
+	return merge
 }
 
 func resultCommit(block dispatch.CheckBlock, merge string) string {

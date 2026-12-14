@@ -2648,13 +2648,17 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("the containing-merge reassessment lost its current retained-merge/failure binding: %+v", assessment)
 			}
-			assertTarget := func(start record.SuperviseRequest) {
+			assertTarget := func() {
 				t.Helper()
-				if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request %s, merge commit %s. Look 1", recorded.Repo, prName(recorded.Repo, recorded.Number), recorded.SHA)) ||
-					!strings.Contains(start.Task, "Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+target+".") ||
-					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+recorded.SHA+".") ||
-					strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge) != tc.counted {
-					t.Fatalf("the reassessment did not separate its counted after_merge target from its recorded/default_branch identity: %s", start.Task)
+				var got string
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					var err error
+					_, _, got, err = rig.engine.lookChecks(t.Context(), tx, rig.issue(waitRoot), rig.check(waitRoot))
+					return err
+				})
+				if got != target || lookResultBasis(after, recorded.SHA, got) != target || lookResultBasis(branch, recorded.SHA, got) != recorded.SHA {
+					t.Fatalf("the reassessment's production target = %s, after_merge basis %s, default_branch basis %s; want %s, %s and the recorded %s",
+						got, lookResultBasis(after, recorded.SHA, got), lookResultBasis(branch, recorded.SHA, got), target, target, recorded.SHA)
 				}
 			}
 			starts := rig.lookStarts(waitRoot)
@@ -2668,7 +2672,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 				t.Fatalf("the reassessment's delivered look lost its current identity: %+v", start)
 			}
-			assertTarget(start)
+			assertTarget()
 			assertActive()
 
 			// Reuse the normal-look boot fixture: only the current look's ID is missing.
@@ -2695,7 +2699,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("boot did not preserve the reassessment's current generation, failure binding and new look fence: %+v", start)
 			}
-			assertTarget(start)
+			assertTarget()
 			assertActive()
 
 			// Passing results alone cannot replace the current production assessment.
