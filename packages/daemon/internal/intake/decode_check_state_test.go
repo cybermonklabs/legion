@@ -82,12 +82,13 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 // place in the issue's event log. Both forms of the shared fixture decode, the set form with no
 // check and no state. An event of another project's issue is no fact. A CI case outside contracts'
 // closed list that is a word of the list's form is one a later contract added, kept as Dispatch
-// wrote it and named unread. If the payload names another issue or has no serial from 1 up, the
-// consumer terminates it as poison. When only the rest is unreadable, both decoders return the
-// identity and its unread reason, with no set or state, so the serial can count toward the
-// tester's fence. A state word of the contract's form outside the three is
-// ErrUnknownCheckStateWord only when the rest reads, so the boot's catch-up reads it again at
-// each boot. The payload's pull requests and check version are not read.
+// wrote it and named unread. Each reason the event's schema accepts decodes as itself, and any
+// other reason, a word of the list's form included, leaves the rest unreadable. If the payload
+// names another issue or has no serial from 1 up, the consumer terminates it as poison. When only
+// the rest is unreadable, both decoders return the identity and its unread reason, with no set or
+// state, so the serial can count toward the tester's fence. A state word of the contract's form
+// outside the three is ErrUnknownCheckStateWord only when the rest reads, so the boot's catch-up
+// reads it again at each boot. The payload's pull requests and check version are not read.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
@@ -155,6 +156,14 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		}
 	})
 
+	for _, reason := range []string{"", "fail", "no_result", "pass_and_fail", "read_failed"} {
+		event := checkStateEvent(t, fixture, "ACME-1", 46, withPayloadField(t, fixture.CheckForm, "reason", reason))
+		fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+		if state, ok := fact.(DispatchCheckState); err != nil || !ok || state.Reason != reason || state.Unreadable != "" {
+			t.Fatalf("DecodeDispatchEvent decoded the reason %q to %#v, %v; want the state with that reason", reason, fact, err)
+		}
+	}
+
 	for _, tc := range []struct {
 		shape   string
 		payload json.RawMessage
@@ -170,6 +179,9 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
 		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
 		{"a CI case that is no word", withPayloadField(t, fixture.CheckForm, "ci_case", "Not a case"), "ci_case"},
+		// The reason is one of the event schema's closed list; a reason Dispatch gives a pass of a
+		// check, such as not_placed, is no reason of a state.
+		{"a reason outside the list", withPayloadField(t, fixture.CheckForm, "reason", "not_placed"), `reason "not_placed"`},
 		{"a later state word with no repo", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "state", "pass"), "repo", nil), "repo"},
 	} {
 		t.Run(tc.shape, func(t *testing.T) {

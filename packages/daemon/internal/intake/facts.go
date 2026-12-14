@@ -1046,15 +1046,15 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // the payload told no set (no `checks`, or null), which says nothing of the head's set.
 // In the set form, which tells a head's set of checks where no check's own event tells it (a head
 // with no check, a check removed), Check and State are "". State is `yes`, `no` or `unknown`;
-// Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes;
-// Roles are the roles whose pass counts there; CICase is the `ci.case` of a check CI proves
-// (`not_completed` while its run goes on), "" for every other check: one of the closed list
-// github.com/sjawhar/envoy/cicase reads, or a word of that list's form that a later contract
-// added, which the decoder keeps as Dispatch wrote it and names unread. Serial counts the issue's
-// check.state_changed events from 1, one counter across all its heads, and Mark places the event
-// in the issue's Dispatch event log: the store keeps the state of the newest sequence
-// (record.Store.PutCheckState), and the tester's move waits for every serial through its
-// handoff's (record.Store.StatesFenceReached).
+// Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes,
+// the closed list the decoder holds it to; Roles are the roles whose pass counts there; CICase is
+// the `ci.case` of a check CI proves (`not_completed` while its run goes on), "" for every other
+// check: one of the closed list github.com/sjawhar/envoy/cicase reads, or a word of that list's
+// form that a later contract added, which the decoder keeps as Dispatch wrote it and names unread.
+// Serial counts the issue's check.state_changed events from 1, one counter across all its heads,
+// and Mark places the event in the issue's Dispatch event log: the store keeps the state of the
+// newest sequence (record.Store.PutCheckState), and the tester's move waits for every serial
+// through its handoff's (record.Store.StatesFenceReached).
 // If only the identity reads, Unreadable says why there is no state or set, and only Key, Mark
 // and Serial are set alongside it. The serial still counts toward the tester's fence.
 type DispatchCheckState struct {
@@ -3814,9 +3814,37 @@ func LookIDLine(id string) string {
 // keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
 // no connection and no fact lock. The context they answer carries what they read into the turn
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
+//
+// Another fact can commit between those reads and the transaction. A handler that finds, under
+// the fact lock, that what was read for it no longer stands refuses the transaction with
+// ErrStaleRead, and ApplyFact reads the fact again and applies it in a new transaction, up to
+// staleReadAttempts attempts in all; the last attempt's answer is ApplyFact's. A fact that joins a
+// transaction is applied once, since its refusal rolls back only its own savepoint.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	joins := store.CommitScoped(ctx)
+	for attempt := 1; ; attempt++ {
+		result, err := applyFact(ctx, pool, source, eventID, fact, joins, handlers)
+		if joins || attempt == staleReadAttempts || !errors.Is(err, ErrStaleRead) {
+			return result, err
+		}
+	}
+}
+
+// ErrStaleRead is a handler's refusal of a fact's transaction because what a Reader read for the
+// fact before it (ReadFact) no longer stands there: another fact committed between the read and
+// the transaction, and the transaction would act on a read made for what that fact changed.
+// ApplyFact reads the fact again and applies it anew (staleReadAttempts).
+var ErrStaleRead = errors.New("what was read before the fact's transaction no longer stands")
+
+// staleReadAttempts bounds ApplyFact's attempts of one fact whose read goes stale: each stale
+// attempt needs another fact to commit on the same record between the read and the transaction,
+// so a third in a row is a record changing faster than a read, and its error goes to the fact's
+// caller, which the live consumer retries after its delay.
+const staleReadAttempts = 3
+
+// applyFact is one attempt of ApplyFact: the reads (Reader), the turn and the transaction.
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, joins bool, handlers []Handler) (Result, error) {
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}

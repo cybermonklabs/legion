@@ -962,6 +962,12 @@ var contractWord = regexp.MustCompile(`^[a-z_]{1,32}$`)
 // release that reads the word applies it (daemon's catchUpIssueStates).
 var ErrUnknownCheckStateWord = errors.New("a check state word this release does not know")
 
+// checkStateReasons is the closed list the event's schema accepts for why a check's state is not
+// yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
+// reasons Dispatch gives a pass.
+var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.PassStandsReasonNoResult,
+	dispatch.PassStandsReasonPassAndFail, dispatch.PassStandsReasonReadFailed}
+
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
 // check at a head and moves a tested issue by. If the payload does not read as JSON, names
@@ -971,6 +977,11 @@ var ErrUnknownCheckStateWord = errors.New("a check state word this release does 
 // The serial counts toward the tester's fence, but the event supplies no set or state.
 // An unknown state word returns ErrUnknownCheckStateWord only if the rest reads: when another
 // part is unreadable, no release that learns the word could apply that payload as a state.
+//
+// A reason outside the closed list the event's schema accepts (checkStateReasons) is such an
+// unreadable part, even where it is a word of the contract's form: the list is four of the
+// reasons Dispatch gives a pass, so another of them, such as not_placed, is no reason of a state
+// rather than one a later contract added.
 //
 // A CI case outside the closed list (cicase.Known) that is a word of the contract's form is a case
 // a later contract added, and the state is kept with it as Dispatch wrote it, named in unread: the
@@ -1028,6 +1039,8 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		return unreadable("payload has no repo")
 	case !commitHead.MatchString(payload.Head):
 		return unreadable(fmt.Sprintf("payload head %q is not 40 lowercase hex digits", payload.Head))
+	case !slices.Contains(checkStateReasons, payload.Reason):
+		return unreadable(fmt.Sprintf("payload reason %q is no reason the event's schema accepts", payload.Reason))
 	case !cicase.Known(payload.CICase) && !contractWord.MatchString(payload.CICase):
 		return unreadable(fmt.Sprintf("payload ci_case %q is no case the event's schema accepts, nor a word a later schema could add", payload.CICase))
 	case payload.Check == nil && payload.State != nil:

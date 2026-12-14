@@ -4,6 +4,7 @@ go_test(
     name = "bazel-shards_test",
     srcs = [
         "plan_test.go",
+        "plan_whole_once_test.go",
         "run_test.go",
     ],
     embed = [":bazel-shards_lib"],

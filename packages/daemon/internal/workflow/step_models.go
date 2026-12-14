@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -32,19 +33,21 @@ import (
 // gave totals, by launch (Config.ReadTotals).
 type FactReads map[record.LaunchKey]record.LaunchRead
 
-// appliedFact is the fact a transaction applies, and the reads of its agents' totals that its
-// read made before the transaction (Engine.ReadFact).
+// appliedFact is the fact a transaction applies, the reads of its agents' totals that its read
+// made before the transaction (Engine.ReadFact), and, for a check state, what that read found of
+// the testing move the event can decide, nil where no read ran.
 type appliedFact struct {
-	fact  intake.Fact
-	reads FactReads
+	fact    intake.Fact
+	reads   FactReads
+	testing *testingRead
 }
 
 // appliedFactKey is the context key of the fact a transaction applies (withAppliedFact).
 type appliedFactKey struct{}
 
-// withAppliedFact is ctx carrying fact and the reads made for it.
-func withAppliedFact(ctx context.Context, fact intake.Fact, reads FactReads) context.Context {
-	return context.WithValue(ctx, appliedFactKey{}, appliedFact{fact: fact, reads: reads})
+// withAppliedFact is ctx carrying applied.
+func withAppliedFact(ctx context.Context, applied appliedFact) context.Context {
+	return context.WithValue(ctx, appliedFactKey{}, applied)
 }
 
 // appliedFactOf is the fact ctx carries, and false in a transaction no fact opened.
@@ -71,63 +74,131 @@ var _ intake.Reader = (*Engine)(nil)
 // The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
 // which reads the totals as every other fact does. So an agent that answers no read does not hold
 // such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
+//
+// A check's state (intake.DispatchCheckState) names its issue only where the event can decide the
+// testing move (testingReadOf): its handler (checkState) can then end the testing step and start
+// the next, and those use the read. What the read found is carried with the reads, so the event's
+// transaction ends no step on a read made for another (staleTestingRead).
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	applied := appliedFact{fact: fact}
 	switch fact.(type) {
 	// An actual start has no agent connection to read yet. Its boundary uses the old launch's
 	// final totals and starts the new generation from zero; reading sibling agents adds nothing.
 	case intake.ClaimLaunched, intake.DispatchResultChanged:
-		return withAppliedFact(ctx, fact, nil)
+		return withAppliedFact(ctx, applied)
 	}
-	var reads FactReads
-	if e.cfg.ReadTotals != nil {
-		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			issues, err := e.factIssues(ctx, tx, fact)
-			if err != nil || len(issues) == 0 {
+	if e.cfg.ReadTotals == nil {
+		return withAppliedFact(ctx, applied)
+	}
+	state, isState := fact.(intake.DispatchCheckState)
+	var seen testingRead
+	agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		var issues []string
+		var err error
+		if isState {
+			if seen, err = e.testingReadOf(ctx, tx, state.Key); seen.decides {
+				issues = []string{state.Key}
+			}
+		} else {
+			issues, err = e.factIssues(ctx, tx, fact)
+		}
+		if err != nil || len(issues) == 0 {
+			return nil, err
+		}
+		var all []claim.Token
+		for _, issue := range issues {
+			claims, err := e.store.StepAgentClaims(ctx, tx, issue)
+			if err != nil {
 				return nil, err
 			}
-			var all []claim.Token
-			for _, issue := range issues {
-				claims, err := e.store.StepAgentClaims(ctx, tx, issue)
-				if err != nil {
-					return nil, err
-				}
-				for _, c := range claims {
-					if !slices.Contains(all, c) {
-						all = append(all, c)
-					}
+			for _, c := range claims {
+				if !slices.Contains(all, c) {
+					all = append(all, c)
 				}
 			}
-			return all, nil
-		})
-		// The read-only transaction has ended here.
-		switch {
-		case err != nil:
-			e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
-		case len(agents) > 0:
-			reads = e.cfg.ReadTotals(ctx, agents)
 		}
+		return all, nil
+	})
+	// The read-only transaction has ended here.
+	switch {
+	case err != nil:
+		e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
+		return withAppliedFact(ctx, applied)
+	case len(agents) > 0:
+		applied.reads = e.cfg.ReadTotals(ctx, agents)
 	}
-	return withAppliedFact(ctx, fact, reads)
+	if isState {
+		applied.testing = &seen
+	}
+	return withAppliedFact(ctx, applied)
+}
+
+// testingRead is what one read finds of the testing move a check state event of issue can decide
+// (testingReadOf): decides, whether the issue stands in testing with its tester's completion
+// standing on the tester's row of the step it stands at, and, where it does, the issue's
+// generation and that row's step, entry and completion.
+type testingRead struct {
+	issue      string
+	decides    bool
+	generation uint64
+	task       string
+	place      int
+	entry      int64
+	completed  time.Time
+}
+
+// same is whether r and o found the same move, the completions compared as instants, since the
+// store answers a time with a location of its own.
+func (r testingRead) same(o testingRead) bool {
+	return r.issue == o.issue && r.decides == o.decides && r.generation == o.generation && r.task == o.task &&
+		r.place == o.place && r.entry == o.entry && r.completed.Equal(o.completed)
+}
+
+// testingReadOf reads in tx what a check state event of key can decide of its testing move
+// (testingRead), from the tester's row of the step the issue stands at (phaseRow). ReadFact reads
+// it before the event's transaction, and the transaction reads it again under the fact lock
+// (staleTestingRead).
+func (e *Engine) testingReadOf(ctx context.Context, tx pgx.Tx, key string) (testingRead, error) {
+	read := testingRead{issue: key}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || issue.Phase != phase.Testing {
+		return read, err
+	}
+	row, err := e.phaseRow(ctx, tx, *issue, claim.RoleTester)
+	if err != nil || !row.Completed() {
+		return read, err
+	}
+	read.decides, read.generation = true, issue.Generation
+	read.task, read.place, read.entry, read.completed = row.StepTask, row.StepPlace, row.Entry, row.CompletedAt
+	return read, nil
+}
+
+// staleTestingRead refuses, as intake.ErrStaleRead, the transaction of a check state event of key
+// whose testing move it finds able to decide at a step, entry or completion other than the one the
+// read before the transaction found (ReadFact), or where that read found it unable to decide: the
+// move would end the testing step with reads made for another step, or with none. The refusal
+// ends nothing, and ApplyFact reads the fact again and applies it in a new transaction. A
+// transaction no read ran before (an engine that reads no totals, a read that failed, a fact
+// applied inside another's transaction) and a move the transaction finds unable to decide are
+// not refused, since neither ends a step on a read made for another.
+func (e *Engine) staleTestingRead(ctx context.Context, tx pgx.Tx, key string) error {
+	applied, ok := appliedFactOf(ctx)
+	if !ok || applied.testing == nil || applied.testing.issue != key {
+		return nil
+	}
+	now, err := e.testingReadOf(ctx, tx, key)
+	if err != nil || !now.decides || now.same(*applied.testing) {
+		return err
+	}
+	return fmt.Errorf("the testing move of %s changed between the read before its check state's transaction and the transaction: %w", key, intake.ErrStaleRead)
 }
 
 // factIssues is each issue fact names: its own, or the issue of each pull request it names by
 // number or by branch (pullRequestRow, pullRequestRowsOnBranch). So it is found under a renamed
 // repository's other name too, and only where its issue is on the fact's repository. It is nil for
-// a fact that names none or a pull request the store does not hold. A check state names its issue
-// only while it is in testing with a completed tester: redecideTesting can then end the testing
-// step and start another.
+// a fact that names none, or a pull request the store does not hold. ReadFact reads a check state's
+// issue itself (testingReadOf).
 func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
-	if state, ok := fact.(intake.DispatchCheckState); ok {
-		issue, err := e.store.Issue(ctx, tx, state.Key)
-		if err != nil || issue == nil || issue.Phase != phase.Testing {
-			return nil, err
-		}
-		row, err := e.phaseRow(ctx, tx, *issue, claim.RoleTester)
-		if err != nil || !row.Completed() {
-			return nil, err
-		}
-		return []string{issue.Key}, nil
-	}
 	if issue, ok := intake.IssueOf(fact); ok {
 		return []string{issue}, nil
 	}

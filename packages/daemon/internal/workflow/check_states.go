@@ -412,10 +412,15 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // whether or not it names a head: its serial can still be the one the fence waits for. A
 // changed pull request head also decides the move again, since a wait for CI at a former head can
 // no longer rely on Dispatch's CI reconcile pass. Before the tester completes, or outside
-// testing, the event is held and moves nothing.
+// testing, the event is held and moves nothing. Where the read before the transaction (ReadFact)
+// found the move other than the transaction finds it able to decide, the transaction holds
+// nothing, ends nothing and is applied again on a new read (staleTestingRead).
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	if err := e.staleTestingRead(ctx, tx, fact.Key); err != nil {
 		return intake.Result{}, err
 	}
 	if fact.Unreadable == "" {

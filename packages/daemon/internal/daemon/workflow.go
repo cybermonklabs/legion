@@ -195,8 +195,8 @@ type workflowRuntime struct {
 	caughtUp map[string]struct{}
 	// checkStatesRead is how far the boot's catch-up of check states read each issue's log, and
 	// whether it finished the issue, caught up or passed over, so a retry of that catch-up reads on
-	// from the page it stopped at rather than from the issue's cursor, and passes over an issue it
-	// finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
+	// after the last event it handled rather than from the issue's cursor, and passes over an issue
+	// it finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
 	checkStatesRead map[string]*checkStatesProgress
 	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
 	// issue's log the catch-up of check states reads (readWithRetries); zero means bootTimeout. A
