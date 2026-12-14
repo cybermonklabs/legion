@@ -91,7 +91,7 @@ func seedCensusSource(t *testing.T, ctx context.Context, db *store.Store, artifa
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	batch := store.NewWriteBatch(ctx)
-	store.QueueVersionSource(&batch, src)
+	store.QueueVersionSource(&batch, src, nil)
 	if err := batch.Send(ctx, tx); err != nil {
 		t.Fatalf("write the source of version %d of %s: %v", version, artifact, err)
 	}
