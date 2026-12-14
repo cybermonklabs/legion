@@ -893,7 +893,7 @@ func TestALimitTellsAWaitOnATaskBranchAndALaterWaitOfItsRole(t *testing.T) {
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer)
 	told := rig.wantPodWaitToldOnce("two sweeps while the limit holds back the round the start on the task branch waits on", checkerRole)
-	if want := "was made before the deployment defined checker, and before it could run the task branch " + taskBranch + ", so only"; !strings.Contains(told, want) {
+	if want := "was made before the deployment defined checker, and before it could run the task branch " + taskBranch + ". Only the update round of the pod ends this wait."; !strings.Contains(told, want) {
 		t.Errorf("the notice %q does not say %q", told, want)
 	}
 
@@ -906,7 +906,7 @@ func TestALimitTellsAWaitOnATaskBranchAndALaterWaitOfItsRole(t *testing.T) {
 		t.Fatalf("after the later start began waiting the controller was told %d pod-wait-held notices (%+v), want two: the start on the task branch and the later start", len(notices), notices)
 	}
 	later := notices[1]
-	if later.Role != checkerRole || !strings.Contains(later.Reason, "was made before the deployment defined checker, so only") ||
+	if later.Role != checkerRole || !strings.Contains(later.Reason, "was made before the deployment defined checker. Only the update round of the pod ends this wait.") ||
 		!strings.Contains(later.Reason, "pod_update_max_open_rounds (1)") || strings.Contains(later.Reason, taskBranch) {
 		t.Errorf("the second notice is of %q and reads %q, want the checker's later start on the issue's own branch, under the limit", later.Role, later.Reason)
 	}
