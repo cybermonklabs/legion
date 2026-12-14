@@ -229,8 +229,9 @@ fi
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out
-| def selection($job): selection($job; $map; $out; $pr; $pr_schedule; $mg;
-    if $event == "workflow_dispatch" and $bot_staging == "true" then "merge_bot_staging" else $event end);
+| def staging: $staging;
+  def selection($job): selection($job; $map; $out; $pr; $pr_schedule; $mg;
+    if staging then "merge_bot_staging" else $event end);
   def killed($job): $shutdown | any(. == $job);
   def result($job; $result):
     if $result == "failure" and killed($job) then "cancelled" else $result end;
@@ -259,7 +260,7 @@ include "ci-ok";
        | ["error", "changes did not produce a complete configured plan (needs.changes.outputs.planner_failed is not false), so this run cannot pass"]),
       (select(($out.held_back | try (fromjson | type == "object") catch false) != true)
        | ["error", "changes has no valid held-work projection, so this run cannot pass"])
-    elif $job == "private-names" and $event == "workflow_dispatch" and $bot_staging == "true" then
+    elif $job == "private-names" and staging then
       ["info", "private-names: \($result)"],
       (select($result != "success") | ["error", "private-names ended \($result); staging requires its public scan"])
     elif ($always | any(. == $job)) then
@@ -282,14 +283,22 @@ include "ci-ok";
     end;
   . as $needs
   | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
-    ($needs | to_entries[] | select(.key != "private-names" or ($event == "workflow_dispatch" and $bot_staging == "true")) | rows(.key; .value.result // "absent")),
-    (select($event == "workflow_dispatch" and $bot_staging == "true" and ($needs | has("private-names") | not)) | rows("private-names"; "absent")),
+    ($needs | to_entries[] | select(.key != "private-names" or staging) | rows(.key; .value.result // "absent")),
+    (select(staging and ($needs | has("private-names") | not)) | rows("private-names"; "absent")),
     ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
     (($needs | keys_unsorted[]) as $job | $held_names[$job][]?
      | ["not_run", "not run at this head: \(.) (reached by the tool, held back on a pull request; \(queue_runs))"])
 | @tsv
 JQ
-rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --arg bot_staging "${BOT_STAGING:-false}" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
+# GitHub's expressions compare merge-bot-staging without case and this script compares it exactly,
+# so only the exact values decide one way: any other value would run private-names as a staging
+# dispatch while this verdict judged an ordinary one. The scope step of `changes` refuses it too.
+if [ "$EVENT" = workflow_dispatch ] && [ -n "${BOT_STAGING:-}" ] && [ "$BOT_STAGING" != true ] && [ "$BOT_STAGING" != false ]; then
+  echo "::error::merge-bot-staging must be exactly true, false or empty; got '$BOT_STAGING'"
+  exit 1
+fi
+if [ "$EVENT" = workflow_dispatch ] && [ "${BOT_STAGING:-false}" = true ]; then staging=true; else staging=false; fi
+rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson staging "$staging" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
   --argjson pr_schedule "$PULL_REQUEST_ON_SCHEDULE" --argjson mg "$MERGE_GROUP_ONLY" \
   --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" \
   --argjson held_names "$held_names" "$program" <<<"$NEEDS")

@@ -164,6 +164,10 @@ jobs:
             echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
             exit 1
           fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" != true ] && [ "$BOT_STAGING" != false ] && [ -n "$BOT_STAGING" ]; then
+            echo "::error::merge-bot-staging must be exactly true, false or empty; got '$BOT_STAGING'" >&2
+            exit 1
+          fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" = true ] && { [ -z "$MIGRATION_BASE" ] || [ -n "$t" ] || [ -n "$d" ]; }; then
             echo "::error::merge-bot-staging requires migration-base and cannot run with two-builds-previous or formal-models-deep" >&2
             exit 1

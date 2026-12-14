@@ -297,6 +297,17 @@ for result in skipped failure absent; do
   check "$result fails" "$(is "$status" 1)"
 done
 unset bot_staging private_names_result
+echo "case: a staging flag other than exactly true, false or empty fails the verdict"
+# GitHub's expressions compare the input without case and the shell exactly, so True would run
+# private-names as a staging dispatch while this verdict judged it as an ordinary one.
+private_names_result=failure
+for value in True TRUE yes 1 " true"; do
+  bot_staging=$value
+  run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" workflow_dispatch
+  check "'$value' fails" "$(is "$status" 1)"
+  check "'$value' is named" "$(contains "$out" "^::error::merge-bot-staging must be exactly true, false or empty; got '$value'")"
+done
+unset bot_staging private_names_result
 echo "case: a selected staging two-builds caller fails the verdict"
 saved_selected_by=$selected_by
 selected_by=$(jq -c '. + {"dispatch-two-builds":"dispatch_two_builds"}' <<<"$selected_by")
