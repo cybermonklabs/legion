@@ -1,13 +1,9 @@
 package admit
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -16,41 +12,58 @@ import (
 
 // A fact built from what Dispatch sent replaces the stored priority, null included; a fact the
 // daemon builds from its own record keeps it. These are the two daemon-built paths of admission:
-// the outbox's consumption of a hand-over, and the held summary a newer event refreshes.
+// the re-entry of a child stranded in the tree a promotion makes live, and the held summary a
+// newer event refreshes.
 
-// The outbox's consumption of a hand-over re-admits the child from its own record, which no
-// Dispatch observation of this run brought, so the child keeps the priority that record holds.
-func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
+// Admission's promotion of a waiting root re-enters the child stranded in its tree from the
+// child's own record (reenterStrandedChildren, workflow.RecordedFact), which no Dispatch
+// observation of this run brought, so the child keeps the priority that record holds.
+func TestAStrandedChildsReentryKeepsTheChildsOwnPriority(t *testing.T) {
 	t.Parallel()
+	got := strandedChildReentered(t, func(child *record.Issue) { child.Priority = record.P1 })
+	if got.Generation != 2 || got.Priority != record.P1 {
+		t.Fatalf("the re-entered child at generation %d carries %v, want generation 2 at P1, the priority its record held",
+			got.Generation, got.Priority)
+	}
+}
+
+// strandedChildReentered runs the setting of
+// TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff with set applied to the
+// stranded child's record, which the last Dispatch observation of the child left with no
+// priority, and answers the child's record once its root's promotion has re-entered it.
+func strandedChildReentered(t *testing.T, set func(*record.Issue)) record.Issue {
+	t.Helper()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
-	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
+	seedSlotted(t, pool, "LEGION-750", "A")
+	const root, child = "LEGION-WAIT", "LEGION-CHILD"
 	parent := root
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
-			t.Fatalf("seed root: %v", err)
-		}
-		if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B",
-			Priority: record.P1, LastDispatchSeq: 1}); err != nil {
-			t.Fatalf("seed child: %v", err)
-		}
-		if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}); err != nil {
-			t.Fatalf("seed fence: %v", err)
-		}
-	})
+	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 1})
+	apply(t, pool, admission, "root-unlabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: root, Rank: "B"}, engine)
+	apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
+	apply(t, pool, admission, "root-relabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: root, Rank: "B", HandedOver: handed}, engine)
+	stranded := issue(t, pool, child)
+	if stranded.Phase != phase.Done || stranded.Status != "todo" {
+		t.Fatalf("child before its root is promoted = %#v, want it stranded: todo, phase done", stranded)
+	}
+	set(&stranded)
+	putIssue(t, pool, stranded)
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, engine, admission); err != nil {
-		t.Fatalf("consume the hand-over: %v", err)
+	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "done", Title: "LEGION-750", Rank: "A"}, engine)
+	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+	got := issue(t, pool, child)
+	if got.Tree != root || got.Phase != phase.Admitted {
+		t.Fatalf("child after its root is promoted = %#v, want it re-entered at admitted in %s's tree", got, root)
 	}
-	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Priority != record.P1 {
-		t.Fatalf("the consumed child is in tree %s at generation %d carrying %v, want its own tree at generation 2 at P1, the priority its record held",
-			got.Tree, got.Generation, got.Priority)
-	}
+	return got
 }
 
 // A held, unrecorded key's summary is what release applies, and a newer event that creates no
@@ -89,32 +102,10 @@ func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t 
 func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 	t.Parallel()
 	inherited := record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
-	t.Run("a consumed hand-over", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		const root, child = "LEGION-208", "LEGION-209"
-		until := fixedNow.Add(time.Hour)
-		parent := root
-		inTx(t, pool, func(tx pgx.Tx) {
-			records := record.NewStore()
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
-				t.Fatalf("seed root: %v", err)
-			}
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B",
-				Resolved: inherited, LastDispatchSeq: 1}); err != nil {
-				t.Fatalf("seed child: %v", err)
-			}
-			if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}); err != nil {
-				t.Fatalf("seed fence: %v", err)
-			}
-		})
-		if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, priorityEngine(), admission); err != nil {
-			t.Fatalf("consume the hand-over: %v", err)
-		}
-		if got := issue(t, pool, child); got.Generation != 2 || got.Priority != record.NoPriority || got.Resolved != inherited {
-			t.Fatalf("the consumed child at generation %d carries %v and %+v, want generation 2, no own priority and the inherited %+v",
+	t.Run("a stranded child's re-entry", func(t *testing.T) {
+		got := strandedChildReentered(t, func(child *record.Issue) { child.Priority, child.Resolved = record.NoPriority, inherited })
+		if got.Generation != 2 || got.Priority != record.NoPriority || got.Resolved != inherited {
+			t.Fatalf("the re-entered child at generation %d carries %v and %+v, want generation 2, no own priority and the inherited %+v",
 				got.Generation, got.Priority, got.Resolved, inherited)
 		}
 	})

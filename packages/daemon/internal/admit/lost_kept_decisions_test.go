@@ -52,55 +52,11 @@ func timesNamed(told []string, ref string) int {
 	return named
 }
 
-// A child a linger hands to Legion without its run — one still at phase.Admitted that a person's
-// issue holds there, which is the one admitted child a close hands over (workflow's
-// unfinishedHandOvers) — takes the decisions a person made on it while the old root lingered with
-// nobody in its tree to hear them: it is a tree of its own from here on, and its own architect is
-// the one that owes the person an answer. Left under the old root, they wait under a root nobody
-// runs again and that architect is never told.
-func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	const old, child, blocker = "LEGION-208", "LEGION-209", "LEGION-300"
-	seedLingeringHandovers(t, pool, old, child)
-	// The child never started a phase and waits on an issue Dispatch has not finished, which is
-	// why its tree's close hands it over at all: it carries no run (record.Issue.CarriesRun).
-	held := issue(t, pool, child)
-	held.Phase = phase.Admitted
-	putIssue(t, pool, held)
-	seedMirror(t, pool, blocker, "in_progress")
-	seedMirror(t, pool, child, "in_progress", blocker)
-	childAsk := "dispatch://LEGION-209/ask/ask-1"
-	keepParkedDecision(t, pool, old, child, childAsk)
-
-	// The linger's end hands the child over, which admission re-admits as a root of its own.
-	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Blockers: []string{blocker},
-		Rank: "B", HandedOver: handed, DaemonActor: true}, admission.engine)
-	if got := issue(t, pool, child); got.Tree != child || got.CarriesRun() {
-		t.Fatalf("%s = %#v, want a tree of its own carrying no run", child, got)
-	}
-	// What held it is finished, so the child takes a slot and its architect starts.
-	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "done", Title: blocker}, admission.engine)
-
-	task := architectStartTask(t, pool, child)
-	if !strings.Contains(task, childAsk) {
-		t.Fatalf("the start task of %s = %q, want it to name %s, which a person decided on %s while its old root lingered: "+
-			"a child handed over without its run takes what was decided on it, or nobody is ever told",
-			child, task, childAsk, child)
-	}
-	if issue, claimTree := keptOwner(t, pool, childAsk); issue != child || claimTree != child {
-		t.Fatalf("%s stands under %q, claimed by a row of tree %q; want it under %s, claimed by that tree's start until its "+
-			"architect's turn on the task starts", childAsk, issue, claimTree, child)
-	}
-}
-
-// A person who sets a parked child of a closed tree back to todo makes it an orphan root of its
-// own, carrying no run (its phase is done). The decisions a person made on it while that tree was
-// nobody's to hear are owed to the architect of the root it becomes: its start names them. Left
-// under the closed root, they stand where nothing names them again.
+// A person who unlinks a parked child of a closed tree from its parent and sets it back to todo
+// with the label makes it an orphan root of its own, carrying no run (its phase is done). The
+// decisions a person made on it while that tree was nobody's to hear are owed to the architect of
+// the root it becomes: its start names them. Left under the closed root, they stand where nothing
+// names them again.
 func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -116,8 +72,8 @@ func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	childAsk := "dispatch://LEGION-209/ask/ask-1"
 	keepParkedDecision(t, pool, old, child, childAsk)
 
-	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "B", HandedOver: handed},
+	applyMirrored(t, pool, admission, "person-unlinks-and-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed},
 		admission.engine)
 	if got := issue(t, pool, child); got.Tree != child || got.CarriesRun() {
 		t.Fatalf("%s = %#v, want a tree of its own carrying no run", child, got)
@@ -186,75 +142,4 @@ func keptOwner(t *testing.T, pool *pgxpool.Pool, ref string) (issue, claimTree s
 		t.Fatalf("read the kept row of %s: %v", ref, err)
 	}
 	return issue, claimTree
-}
-
-// A linger's end hands a child and the grandchild below it to Legion, each with a fence of its
-// own, and admission re-admits them in whichever order their Dispatch events arrive. Whatever that
-// order, the decisions a person made on the grandchild are the grandchild's architect's to be
-// told, and the child's architect is told none of them: the grandchild is a tree of its own too,
-// and what was decided on it went with it, not with the parent that left beside it.
-func TestAGrandchildHandedOverBesideItsParentTakesTheDecisionKeptOnIt(t *testing.T) {
-	t.Parallel()
-	const old, child, grand = "LEGION-208", "LEGION-209", "LEGION-210"
-	childAsk, grandAsk := "dispatch://LEGION-209/ask/ask-1", "dispatch://LEGION-210/ask/ask-2"
-	for _, tc := range []struct {
-		name  string
-		order []string
-	}{
-		{"the child's re-admission first", []string{child, grand}},
-		{"the grandchild's first", []string{grand, child}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 2)
-			seedLingeringHandovers(t, pool, old, child)
-			parent := child
-			putIssue(t, pool, record.Issue{Key: grand, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: old, Project: testProject, Parent: &parent, Title: grand, Phase: phase.Implementing, Generation: 1,
-				Status: "in_progress", Rank: "C", LastDispatchSeq: 1})
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: grand, Tree: old, Generation: 1}); err != nil {
-					t.Fatalf("seed the grandchild's fence: %v", err)
-				}
-			})
-			keepParkedDecision(t, pool, old, child, childAsk)
-			keepParkedDecision(t, pool, old, grand, grandAsk)
-
-			for _, key := range tc.order {
-				handOverParent := old
-				if key == grand {
-					handOverParent = child
-				}
-				applyMirrored(t, pool, admission, "handover-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
-					Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: handOverParent, Rank: "B",
-					HandedOver: handed, DaemonActor: true}, admission.engine)
-				if got := issue(t, pool, key); got.Tree != key {
-					t.Fatalf("%s = %#v, want a tree of its own", key, got)
-				}
-			}
-
-			childTask := architectStartTask(t, pool, child)
-			if task := architectStartTask(t, pool, grand); !strings.Contains(task, grandAsk) {
-				t.Fatalf("the start task of %s = %q, want it to name %s, which a person decided on %s: a grandchild handed over "+
-					"beside its parent takes what was decided on it, whichever of the two is re-admitted first "+
-					"(the start task of its parent %s = %q)",
-					grand, task, grandAsk, grand, child, childTask)
-			}
-			if strings.Contains(childTask, grandAsk) {
-				t.Fatalf("the start task of %s = %q, want nothing of %s, which a person decided on %s, a tree of its own",
-					child, childTask, grandAsk, grand)
-			}
-			if !strings.Contains(childTask, childAsk) {
-				t.Fatalf("the start task of %s = %q, want it to name %s, which a person decided on it", child, childTask, childAsk)
-			}
-			if issue, claimTree := keptOwner(t, pool, grandAsk); issue != grand || claimTree != grand {
-				t.Fatalf("%s stands under %q, claimed by a row of tree %q; want it under %s, claimed by that tree's start",
-					grandAsk, issue, claimTree, grand)
-			}
-			if issue, claimTree := keptOwner(t, pool, childAsk); issue != child || claimTree != child {
-				t.Fatalf("%s stands under %q, claimed by a row of tree %q; want it under %s, claimed by that tree's start",
-					childAsk, issue, claimTree, child)
-			}
-		})
-	}
 }

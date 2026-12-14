@@ -551,9 +551,10 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
 		// No copy carries a catch-up's claims on now, so what it named is handed over rather than
 		// left to the row's deletion (spentKept): while the root has an architect to hear it, a
-		// fresh catch-up of that architect's launch claims and names it; while it has none
-		// (lingering, out of the workflow, waiting for its slot), nothing is written and the
-		// decisions wait KEPT for the root's next start or ready to name (CatchUpTheTreesOwed).
+		// fresh catch-up of that architect's launch claims and names it; while it has none (its
+		// tree left the workflow, it is out of the workflow, waiting for its slot), nothing is
+		// written and the decisions wait KEPT for the root's next start or ready to name
+		// (CatchUpTheTreesOwed).
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
 			return r.spentKept(ctx, issue, reported.claims, key)
 		}
@@ -631,8 +632,8 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	return nil
 }
 
-// issueTree is the root of the tree of issue, as recorded, and whether that tree lingers or has
-// closed. An issue that is not recorded has no tree to finish.
+// issueTree is the root of the tree of issue, as recorded, and whether that tree has left the
+// workflow, parked or closed (record.TreeLeft). An issue that is not recorded has no tree to finish.
 func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
 	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
@@ -640,7 +641,7 @@ func (r *outbox) issueTree(ctx context.Context, issue string) (root string, ling
 			return err
 		}
 		root = recorded.Tree
-		lingers, err = record.TreeLingers(ctx, r.records, tx, recorded.Tree)
+		lingers, err = record.TreeLeft(ctx, r.records, tx, recorded.Tree)
 		return err
 	})
 	if err != nil {

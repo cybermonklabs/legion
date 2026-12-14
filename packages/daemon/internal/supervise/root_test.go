@@ -199,7 +199,7 @@ func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 // refused in every state and changes nothing. The refusal is ErrRootStop, whatever the state, and
 // says what stops the root's process where one runs: suspend, once its agent has registered. What
 // ends a tree no workflow issue backs is the operator's close, so its refusal names that too; a
-// workflow issue's tree ends when its linger expires, and its refusal does not.
+// workflow issue's tree ends at its close after its root closes, and its refusal does not.
 func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 	const (
 		refused   = "stop refused: the tree's root claim ends only when its tree closes; "

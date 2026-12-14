@@ -574,7 +574,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 }
 
 // closeTree is the operator closing a tree no workflow issue backs, through its root claim: the
-// tree's close, as the workflow's tree_close is for a tree whose linger expired. Without it a
+// tree's close, as the workflow's tree_close is for a tree whose root closed. Without it a
 // root the operator spawned could never end — under a sandbox, its Sandbox and the tree volume
 // would stay for good. A workflow issue's tree is the workflow's to close, and a worker's claim is
 // stopped, not closed.

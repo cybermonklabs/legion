@@ -372,7 +372,7 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		deletes("an idle release of a role of the deployment", issue, record.SuperviseRequest{Op: "release", Tree: issue, Role: checker,
 			Generation: 1, Reason: "the pod is idle"}),
 		deletes("a tree's close of a role of the deployment", issue, record.SuperviseRequest{Op: "tree_close", Tree: issue, Role: checker,
-			Generation: 1, Linger: 1}),
+			Generation: 1, TreeClose: 1}),
 		deletes("an issue's close of a role of the deployment", issue, record.SuperviseRequest{Op: "issue_close", Tree: issue, Role: checker,
 			Generation: 1, Reason: issue + " is done"}),
 		deletes("a retirement of the task of a role of the deployment's stopped step", issue, record.SuperviseRequest{Op: "retire_task",

@@ -16,19 +16,20 @@ import (
 // open now (uncountedRunOpen: this release's end rule does not hold it over, its tree is not the
 // operator's, and its generation started a run) gets an open run there
 // (record.Store.OpenUncountedStep), with the claim and the moment its start would have named
-// (upgradedStart). Each task of an issue's run is read on its own scope (scopesOn), each
-// task's step its own. So a member of a lingering or closed tree, and every issue of a tree whose
-// root waits for the promotion that opens it — a root a hand-over carried in, and the members of a
-// tree admitted again — get none. It queues no record: the run reaches Dispatch with its end,
-// as an uncounted run's end does (endStep). A merge GitHub made before any merger started gets no
-// run, as at its move into merging (startNamedStep): the boot writes the whole record of such a
-// merge the release before left in merging, and nothing for one into another issue's branch
-// (recordUpgradedMerge). From then on a run it opened is an open run like any other: the settle
-// ends it (settleRuns), and the record names its claim (record.RunsAStepOn), so a fact that
-// agent's request applies waits for the agent's stream first. A place whose latest run is open or
-// ended is a run a start counted, or one a boot before this one opened, and stays as it stands, so
-// a boot that runs again opens nothing. It answers how many runs it opened. The daemon runs it at
-// each boot, before any fact applies (internal/daemon's openUncountedRuns).
+// (upgradedStart). Each task of an issue's run is read on its own scope (scopesOn), each task's
+// step its own. So a member of a tree that left the workflow, but for the merge of a parked tree,
+// and every issue of a tree whose root waits for the promotion that opens it — a root an orphan's
+// carry brought in, and the members of a tree admitted again — get none. It queues no record: the
+// run reaches Dispatch with its end, as an uncounted run's end does (endStep). A merge GitHub made
+// before any merger started gets no run, as at its move into merging (startNamedStep): the boot
+// writes the whole record of such a merge the release before left in merging, and nothing for one
+// into another issue's branch (recordUpgradedMerge). From then on a run it opened is an open run
+// like any other: the settle ends it (settleRuns), and the record names its claim
+// (record.RunsAStepOn), so a fact that agent's request applies waits for the agent's stream first.
+// A place whose latest run is open or ended is a run a start counted, or one a boot before this one
+// opened, and stays as it stands, so a boot that runs again opens nothing. It answers how many runs
+// it opened. The daemon runs it at each boot, before any fact applies (internal/daemon's
+// openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {
 	ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
@@ -50,7 +51,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		}
 	}
 	read := func(key string) (*record.Issue, error) { return e.store.Issue(ctx, tx, key) }
-	// No fact runs at the boot, so no linger is closed by one (mergeCanLand).
 	booting := &factRuns{}
 	opened := 0
 	for _, issue := range issues {

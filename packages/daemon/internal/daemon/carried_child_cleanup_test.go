@@ -27,13 +27,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// At the old root's linger expiry the new tree's hold on a carried child's role and the old tree's
-// close come due together: the hold's deadline suspends the role, its session kept, and the old
-// tree's cleanup, which no longer waits on a claim that runs nothing and whose issue has moved,
-// reaches the runtime before the new tree's start does. The cleanup deletes the child's Sandbox
-// with the rest of the tree's — there is no disk to carry, since an issue pod's disk went with
-// that pod — and the new tree's start then creates a Sandbox of the child's own and resumes the
-// role's session, which the store holds, in a pod of its own.
+// A person carries a child into a tree of its own (admission's orphan carry: todo, labelled and
+// with no parent) while its old root's close runs. The old root's leave suspended the child's
+// role, its session kept, and the old tree's cleanup, which waits on no claim that runs nothing
+// and whose issue has moved, reaches the runtime before the new tree's start does. The cleanup
+// deletes the child's Sandbox with the rest of the tree's — there is no disk to carry, since an
+// issue pod's disk went with that pod — and the new tree's start then creates a Sandbox of the
+// child's own and resumes the role's session, which the store holds, in a pod of its own.
 func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t *testing.T) {
 	t.Parallel()
 	f := newCarriedCleanup(t, true)
@@ -111,13 +111,14 @@ func TestTheSweepDeletesACarriedChildsOwnSandboxOnceItLeavesTheLine(t *testing.T
 	}
 }
 
-// carriedCleanup is the state a done root's linger expiry leaves a carried child in: the old root's
-// architect retired by the close, the old tree's cleanup reserved, and the child's implementer
-// suspended by the hold's deadline in its old tree, its session kept and not yet re-pointed, since
-// the new tree's start has not run. The child waits in todo, handed over, at generation 2 of its own
-// tree, which admission has opened or not (opened). Each Sandbox is on the real runtime against a
-// fake API, with the real store. The fake API serves a watch its initial events alone, so a runtime
-// sees a Sandbox as the API holds it only from its own first listing (newRuntime).
+// carriedCleanup is the state a done root's tree close leaves a child in that a person carried
+// into a tree of its own: the old root's architect retired by the close, the old tree's cleanup
+// reserved, and the child's implementer suspended by the root's leave in its old tree, its session
+// kept and not yet re-pointed, since the new tree's start has not run. The child waits in todo,
+// handed over with no parent, at generation 2 of its own tree, which admission has opened or not
+// (opened). Each Sandbox is on the real runtime against a fake API, with the real store. The fake
+// API serves a watch its initial events alone, so a runtime sees a Sandbox as the API holds it
+// only from its own first listing (newRuntime).
 type carriedCleanup struct {
 	t                         *testing.T
 	ctx                       context.Context
@@ -149,11 +150,9 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	expired := time.Now().Add(-time.Minute)
-	parent := rootKey
 	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: rootKey, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A",
-		LingerUntil: &expired, LastDispatchSeq: 1}
-	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: childKey, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 2,
+		LastDispatchSeq: 1}
+	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: childKey, Title: "child", Phase: phase.Implementing, Generation: 2,
 		Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "B", LastDispatchSeq: 2}
 	for _, issue := range []record.Issue{root, child} {
 		putOutboxIssue(t, pool, records, issue)

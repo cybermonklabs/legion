@@ -1,11 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -27,14 +26,12 @@ import (
 // the architect's routes, as statusHarness builds it, over the tree this proof needs: the root
 // LEGION-208 stands in retro, its own reviewed head accepted, and its child LEGION-209 is the
 // labelled issue a person moved to todo there, which the daemon records at admitted and holds
-// (record.HeldUnderAccepted). The engine's log is read, which is why the chain is built here
-// rather than taken from statusHarness.
-func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *bytes.Buffer) {
+// (record.HeldUnderAccepted).
+func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	logs := &bytes.Buffer{}
-	log := slog.New(slog.NewTextHandler(logs, nil))
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	handlers := []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, log)}
 	statuses := &statusRecorder{}
@@ -61,50 +58,42 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 		statusRoot:  {Key: statusRoot, ResolvedRepo: "acme/widgets", Title: statusRoot, Status: "retro", Rank: "A", Labels: []string{"legion"}, HandedOver: true, LastSeq: 3},
 		statusChild: {Key: statusChild, ResolvedRepo: "acme/widgets", Title: "the held child", Status: "todo", Parent: &root, Rank: "B", Labels: []string{"legion"}, HandedOver: true, LastSeq: 4},
 	}
-	return h, handlers, statuses, logs
+	return h, handlers, statuses
 }
 
-// A root that closes while it is accepted leaves nothing behind on the child it was holding at
-// admitted, so the architect's rerun of that child, after the root comes back, runs it.
-//
-// The close used to record the hand-over it would make at its linger's end as the linger began,
-// and the root's re-admission only marked that row cancelled: with no Dispatch write of its own
-// behind it, nothing ever deleted it. The next daemon-authored todo on the child — the one
-// rerun_child writes in the new run — found the cancelled row and was read as a hand-over event
-// of the closed tree arriving late (the workflow's rejectStaleHandover): the route answered 200,
-// the child stayed parked, and a write putting Dispatch back to backlog was queued. Nothing is
-// written at the linger's start now, and the hand-over is decided at its end from the member's
-// own state (the workflow's unfinishedHandOvers).
-func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
-	h, handlers, statuses, logs := heldChildHarness(t)
+// A root that closes while it is accepted, and whose tree's close then runs, leaves nothing on the
+// child it was holding at admitted that outlives that run: once a person reopens the root, the
+// architect's rerun of that child runs it in the new run, and no write puts Dispatch back to
+// backlog.
+func TestARerunUnderAReopenedRootRunsTheChild(t *testing.T) {
+	h, handlers, statuses := heldChildHarness(t)
 	ctx := context.Background()
-	apply := func(id string, fact intake.Fact) {
+	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, h.store.Pool(), "dispatch", id, fact, handlers...); err != nil {
+		if _, err := intake.ApplyFact(ctx, h.store.Pool(), source, id, fact, handlers...); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 		settleOwedPasses(t, h.store.Pool(), handlers...)
 	}
 
-	// A person closes the accepted root by hand, and its tree lingers.
-	apply("root-closed", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.closed",
+	// A person closes the accepted root by hand: its tree leaves the workflow, and the close of
+	// the tree is queued due at once, which the outbox runs.
+	apply("dispatch", "root-closed", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.closed",
 		Status: "done", Title: statusRoot, Rank: "A", HandedOver: true})
-	if root := recordedChild(t, h, statusRoot); root == nil || !root.Lingers() {
-		t.Fatalf("the hand-closed root = %#v, want its tree lingering", root)
+	if root := recordedChild(t, h, statusRoot); root == nil || !root.Left() {
+		t.Fatalf("the hand-closed root = %#v, want its tree out of the workflow", root)
 	}
-	// Reported rather than fatal: what a fence left here costs is what the rest of this proof
-	// drives, and that is the finding.
-	if got := handoverRows(t, h, statusChild); got != 0 {
-		t.Errorf("hand-over rows on %s while its tree lingers = %d, want none: the close writes no fence of its own, and a row left here outlives the tree that wrote it",
-			statusChild, got)
+	if got := closeTreeRows(t, h, statusRoot, 1); got != 1 {
+		t.Fatalf("close_tree rows of %s at generation 1 = %d, want the one its done queued", statusRoot, got)
 	}
+	apply("outbox", workflow.CloseTreeEventID(statusRoot, 1), intake.CloseTree{Issue: statusRoot, Generation: 1})
 
-	// A person reopens the root inside its linger: the tree is Legion's again, at a new generation.
-	apply("root-reopened", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+	// A person reopens the root: the tree is Legion's again, at a new generation.
+	apply("dispatch", "root-reopened", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: statusRoot, Rank: "A", HandedOver: true})
 	root := recordedChild(t, h, statusRoot)
-	if root == nil || root.Lingers() || root.Generation != 2 || root.Phase != phase.Admitted {
-		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, no longer lingering", root)
+	if root == nil || root.Left() || root.Generation != 2 || root.Phase != phase.Admitted {
+		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, back in the workflow", root)
 	}
 
 	// In the new run its architect starts the child over: backlog, then rerun_child.
@@ -119,19 +108,17 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		t.Errorf("the reran child = %#v, want it todo at admitted in %s's tree", child, statusRoot)
 	}
 	if got := backlogWrites(t, h, statusChild); got != 0 {
-		t.Errorf("backlog writes queued for %s = %d, want none: its rerun is the architect's, not a hand-over of a closed tree arriving late", statusChild, got)
-	}
-	if strings.Contains(logs.String(), "rejected stale hand-over event") {
-		t.Errorf("the rerun of %s was read as a stale hand-over event of its closed tree", statusChild)
+		t.Errorf("backlog writes queued for %s = %d, want none: its rerun is the architect's, and the closed run left nothing that moves it back", statusChild, got)
 	}
 }
 
-// handoverRows is how many durable hand-over fences name issue.
-func handoverRows(t *testing.T, h *harness, issue string) int {
+// closeTreeRows is how many closes of root's tree at generation are queued.
+func closeTreeRows(t *testing.T, h *harness, root string, generation uint64) int {
 	t.Helper()
 	var rows int
-	if err := h.store.Pool().QueryRow(context.Background(), "select count(*) from handovers where issue = $1", issue).Scan(&rows); err != nil {
-		t.Fatalf("count the hand-over rows of %s: %v", issue, err)
+	if err := h.store.Pool().QueryRow(context.Background(),
+		`select count(*) from outbox where issue = $1 and kind = 'close_tree' and (payload->>'generation')::bigint = $2`, root, int64(generation)).Scan(&rows); err != nil {
+		t.Fatalf("count the tree closes of %s: %v", root, err)
 	}
 	return rows
 }

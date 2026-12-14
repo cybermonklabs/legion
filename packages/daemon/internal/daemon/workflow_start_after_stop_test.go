@@ -115,8 +115,7 @@ func startedAgainGitHub(t *testing.T) string {
 // startedAgainDaemon is the daemon each subtest boots: the rig the stop's own tests use
 // (stoppedWorkerDaemon — its own database, a controller tick every stopTickInterval, and a
 // runtime that provisions each claim's workspace in the claim's own pod), with the board and the
-// GitHub above, a linger no tree of these subtests outlives, and the shipped production check
-// bound.
+// GitHub above and the shipped production check bound.
 //
 // The board refuses the boot catch-up's read of each root it holds, and the catch-up reads a
 // refused root three times before it skips it; at the production two seconds between reads
@@ -127,7 +126,6 @@ func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *f
 	t.Helper()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
 	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project)
-	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
 	o.catchUpRetry = time.Millisecond
@@ -226,25 +224,23 @@ func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker sup
 	}
 }
 
-// lingerTree lingers key's tree in the records as its close leaves it: the root done, out of the
-// workflow, with a deadline an hour out. That is the state a re-admission takes a tree back from
-// (admit's readmit). It is written here as finish writes the end of a phase — the record the
-// close would leave, without the close's own rows, whose one worker this subtest has already
-// stopped.
-func lingerTree(t *testing.T, pool *store.Pool, records record.Store, key string) {
+// treeLeftAtDone writes key's tree out of the workflow in the records as its root's done leaves
+// it: the root done. That is the state a re-admission takes a tree back from (admit's readmit). It
+// is written here as finish writes the end of a phase — the record the leave would leave, without
+// the leave's and the tree close's own rows, whose one worker this subtest has already stopped.
+func treeLeftAtDone(t *testing.T, pool *store.Pool, records record.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		issue.Status, issue.DispatchStatus, issue.LingerUntil = "done", "done", &until
+		issue.Status, issue.DispatchStatus = "done", "done"
 		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
 		return err
 	}); err != nil {
-		t.Fatalf("linger the tree of %s: %v", key, err)
+		t.Fatalf("take the tree of %s out of the workflow: %v", key, err)
 	}
 }
 
@@ -398,12 +394,12 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 		before := stopTheWorker(t, pool, rt, d, member, implementer)
 
-		// The tree closes and lingers, which is the state a re-admission takes a tree back from,
-		// and its members give their slots back.
-		lingerTree(t, pool, record.NewStore(), root)
+		// The root closes, which takes its tree out of the workflow, the state a re-admission
+		// takes a tree back from, and its members give their slots back.
+		treeLeftAtDone(t, pool, record.NewStore(), root)
 		passed(t, pool, "after the tree closed")
 		if held := slotHolders(t, pool); !slices.Equal(held, []string{other}) {
-			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a lingering tree's members give their slots back", held, other)
+			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: the members of a tree that left the workflow give their slots back", held, other)
 		}
 
 		// Dispatch takes the tree back. Its fact records the re-admission; the daemon's next

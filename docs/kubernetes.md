@@ -2148,10 +2148,10 @@ Every claim binds the open epoch in the same short transaction that first writes
 A reserved epoch refuses those writes with a named wait that keeps the start's outbox row and charges no launch failure;
 a confirmed epoch admits nothing until a fresh root admission opens the next one.
 A workflow root whose key names an open operator tree waits for its slot behind that tree's epoch, and when it leaves the workflow while it waits (a person parks it, or someone moves it to a running tree's status) its record goes to `done` and nothing more:
-the operator's claims and pod carry the root's tokens and names, so the workflow queues no stop, no `issue_suspend` and no linger close for them (`leaveUnderOperator`, `internal/workflow/linger.go`).
+the operator's claims and pod carry the root's tokens and names, so the workflow queues no stop, no `issue_suspend` and no tree close for them (`leaveUnderOperator`, `internal/workflow/linger.go`).
 `todo` with the label queues it again.
 
-A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`).
+A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `suspendTree`, `internal/workflow/linger.go`).
 A spared claim holds the pod, so the effect is queued later: each look of the check that ends pending queues it, the check's close queues it again (`endLookPending`, `closeCheck`, `internal/workflow/check.go`), and the end of the retro queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`); while the check waits for a base merge no look runs, and the idle release takes the pod once it is idle and holds no unpushed work (`LeftPodClose`, `internal/workflow/idle.go`).
 The next look's wake makes the Sandbox again, and where the check's role is also the agent of the issue's open retro after the close, the effect waits while the retro's claim holds the pod.
 The effect checks both workflow generations, later starts, unfinished stop effects and every stored role, including a launch not yet present in the runtime's watch.
@@ -2164,25 +2164,25 @@ Where the Sandbox owns a kept volume, the foreground delete deletes that volume 
 An `issue_close` retires the claim and keeps its whole session, the id (the volume reaping's evidence) and the resume path, so a later admission resumes each role in the session it recorded, or in a new one once supervise's `forgetSession` has dropped it (a session no store holds any more is dropped and reported, R8).
 The parent's Sandbox is another issue's and is never touched.
 A daemon restart retries the stored effect.
-Re-admission during linger makes the Sandbox, the pod and its disk afresh and resumes the recorded sessions, and a claim whose session supervise's `forgetSession` has dropped starts a new one;
+Re-admission of a tree whose root left the workflow makes the Sandbox, the pod and its disk afresh and resumes the recorded sessions, and a claim whose session supervise's `forgetSession` has dropped starts a new one;
 the issue pod's launch turn orders a concurrent resume after any suspension already in flight.
 
-Linger expiry reserves its tree only while the root still lingers at the close's generation, so a re-admission that committed first fences it, and not while a retro Legion runs after the close of an issue of the tree is open:
-that retro keeps its agent and its pod, so the expiry's close rows retire every other claim of the tree without a reservation, and the close of what they left, written once the tree's last such retro has ended and the hour after it has passed, reserves the cleanup ([The retro after a close](https://cybermonklabs.github.io/legion/legion/concepts/#the-retro-after-a-close));
+A tree's close reserves its tree only while the root still stands out of the workflow at the close's generation, so a re-admission that committed first fences it, and not while a retro Legion runs after the close of an issue of the tree is open:
+that retro keeps its agent and its pod, so the close rows retire every other claim of the tree without a reservation, and the close of what they left, written once the tree's last such retro has ended and the hour after it has passed, reserves the cleanup ([The retro after a close](https://cybermonklabs.github.io/legion/legion/concepts/#the-retro-after-a-close));
 an operator close reserves after it authenticated the root close.
 Either reservation comes before the census, which then reads every stored claim of the tree, including one that persisted before the reservation but has not launched yet, and deletes nothing until all of them retired.
 A reservation that is not confirmed resumes on the next attempt, even after a re-admission, and stays the new start's wait until API confirmation:
-every close row of the tree, however stale its generation or the linger it closed, still retires its claim and drives that cleanup before the checks that finish a stale close apply.
+every close row of the tree, however stale its generation or the close that wrote it, still retires its claim and drives that cleanup before the checks that finish a stale close apply.
 A launch checks its tree's epoch again just before it records `launching` and calls the runtime, so a reservation committed after the claim bound refuses it there, with the same uncharged wait.
 Every lifecycle step takes the global serializer before it reads the lifecycle row.
 
 Once every claim of the tree has retired, the runtime deletes the tree's Sandboxes, found by listing them from the API by the tree's label, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`):
 each delete carries the listed object's UID and resourceVersion plus `foreground` propagation and is awaited until the API no longer has it, the listing is read again until it holds none, and a delete the API refuses because the Sandbox changed since the listing lists again after a short wait.
-Nothing is handed over any more: the cleanup deletes every Sandbox the listing names, a carried child's included, because a child carried into a tree of its own has nothing left to be handed
+The cleanup itself gives no Sandbox to another tree: it deletes every Sandbox the listing names, a carried child's included, because a child carried into a tree of its own has nothing left on that Sandbox
 — the work was on its pod's disk, which went with the pod, or on a kept volume, which goes with the Sandbox — and that child's own tree creates a Sandbox for it at its first launch (`ensureSandbox`).
 A Sandbox the new tree's launch relabelled before the cleanup reached it fails the cleanup's fence and is no longer in the next listing, so it is left to that tree.
 The orphan sweep still keeps a Sandbox whose home is another tree (`Store.IssueSandboxHome`:
-a child whose hand-over is pending, or one carried into a tree of its own that it is in or can still be admitted into), which is how a carried child's Sandbox survives a sweep between its launch and its old tree's cleanup.
+a child carried into a tree of its own that it is in or can still be admitted into), which is how a carried child's Sandbox survives a sweep between its launch and its old tree's cleanup.
 Agent Sandbox v1.0.3 creates each Sandbox's PVC with that Sandbox as its controller owner and `blockOwnerDeletion: true`;
 foreground deletion keeps the owner visible until Kubernetes garbage collection deletes every blocking dependent
 — an issue Sandbox's role Secrets, one for each role its pod was built with, and the claim a controller's or a cache's Sandbox owns.
@@ -2193,15 +2193,15 @@ A kept volume is among them: its claim is the issue Sandbox's, so the delete wai
 An operator-created tree has no workflow record:
 its stored operator authority, not a zero or sentinel generation, selects the operator cleanup entry point, which then applies the same cleanup without manufacturing a workflow issue.
 A tree closed before any of its Sandboxes was created lists none and confirms its reservation without deleting anything.
-A root that left admission's waiting line before a slot opened its tree (labelled `todo`, then set to `backlog`, `icebox` or `done`) lingers as any root does, but its tree never had a lifecycle and holds nothing a cleanup releases, so its linger's close rows reserve nothing and finish.
+A root that left admission's waiting line before a slot opened its tree (labelled `todo`, then set to `backlog`, `icebox`, `triage` or `done`) leaves the workflow as any root does, but its tree never had a lifecycle and holds nothing a cleanup releases, so the close rows its `done` queues reserve nothing and finish.
 
-A child of a closed tree re-admitted as a root of its own keeps its key, so its claims and its Sandbox's name.
+A child admitted as a root of its own once Dispatch shows it with no parent (an orphan) keeps its key, so its claims and its Sandbox's name.
 Its old tree's cleanup does not wait on a claim of it that runs nothing;
 each of its claims is re-pointed to its new tree before its first start there, and binds that tree's epoch;
 and its root launch takes over the Sandbox its old tree left, if the cleanup has not reached it yet:
 the Sandbox is relabelled for the new tree (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and whether it is that Sandbox or one made afresh, the launch brings a new pod, with a disk of its own or on the kept volume of a relabelled Sandbox, and the roles resume from the session table.
-A role still in a turn when the old tree closed holds that close's suspension until the turn ends, and the carry's new generation can reach the issue before the close's suspend row of a role has run at all, after a stop of the old tree finished without acting (a production check's look start supersedes the linger's suspend), or before that look's start, already past its fences, brings its claim up in the old tree.
-So the move itself, a hand-over, an orphan carry or an adoption, queues a suspend of the old tree for every role of the issue (`Engine.StopLeftTree`, `internal/workflow/adopt.go`).
+A role still in a turn when the old tree closed holds that close's suspension until the turn ends, and the carry's new generation can reach the issue before the close's suspend row of a role has run at all, after a stop of the old tree finished without acting (a production check's look start supersedes the tree's suspend), or before that look's start, already past its fences, brings its claim up in the old tree.
+So the move itself, an orphan carry or an adoption, queues a suspend of the old tree for every role of the issue (`Engine.StopLeftTree`, `internal/workflow/adopt.go`).
 Every row of the old tree serves an earlier generation, but such a suspend or tree close still stops a claim that stands in the old tree, waiting while its claim's machine is still to come: a claim stored with no machine of this daemon's, which a stopped daemon, or a daemon of an earlier release during an upgrade, left in the store.
 The cleanup waits on every claim still running in its tree, so a claim that no stop reached would hold it, and the old root's next run with it, until the new tree started the issue, which a carried child held on a blocker or behind the admission cap does not do.
 When the stop completes as the row runs, it makes the old tree's close rows due at once (`stopInLeftTree`, `internal/daemon/outbox.go`); a suspension held for a turn is instead picked up at the close row's next retry, at most 64 seconds on.
@@ -2210,28 +2210,25 @@ Nor does a start of the new tree launch anything while a claim of the issue stil
 the start suspends that claim itself, as the daemon and keeping its session, and waits on its backoff, charging nothing, until the claim has stopped (`stopElsewhere`).
 When that call stops a claim and no other claim of the issue still runs, it makes the close rows of the tree it stood in due at once.
 If another claim still runs, `stopElsewhere` returns its wait before that wake; when it later finds the first claim already stopped, that tree's close rows retry at most 64 seconds on.
-Either stop is bounded where the old tree's close would have ended the turn, at the old root's linger expiry (`linger_hours`):
-a turn that ends within the linger ends on its own, and one still running at the expiry is stopped there.
-Once the old root no longer lingers (it was reopened, say), there is no close left to wait for, and the stop falls back to the stop timeout (`worker_stop_timeout_seconds`) from then (`carriedStopDeadline`):
+Either stop is bounded at the stop timeout (`worker_stop_timeout_seconds`) from the moment it is asked (`stopCarried`):
 a role still in a turn is stopped that long after, losing only the tool call in flight.
 Either way the claim keeps the issue's branch and its session, which the new tree's start resumes: a phase worker's with its phase's resume task, and the issue's own architect's, now its root's, with the task the start of a carried root gives it;
 the workspace is provisioned again from that branch in the new pod.
-A turn that hangs inside the linger is the operator's to stop sooner:
+An operator who wants the role held rather than started in the new tree suspends it:
 `legion claims suspend` stops it at the stop timeout (`worker_stop_timeout_seconds`) from then and makes the hold the operator's, so the new tree's start of that role waits for the operator, with the claim already re-pointed to the new tree, and `legion claims resume` relaunches its session there.
 A Sandbox the old tree left `Running`, none of whose claims runs any more, is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out;
 while a claim of the old tree still runs, the launch is refused, naming it.
 That holds whether the new tree's start or the old tree's cleanup comes first:
 a cleanup that reaches the issue first deletes its Sandbox, and the new tree's first launch makes one (above), while the orphan sweep keeps a Sandbox whose home is the tree it is labelled with.
 A Sandbox's home ends when its issue can no longer be admitted into that tree.
-For a tree admission has not opened, a child set to `backlog`, `icebox` or `done`, or to a status only a running tree has (`in_progress`, `testing`, `needs_review`, `retro`), leaves the waiting line and lingers like any root, so its Sandbox stays until its linger expires;
-one whose label is taken off leaves the line with no linger, so its Sandbox goes at the next sweep.
+For a tree admission has not opened, a child set to `backlog`, `icebox` or `triage`, or to a status only a running tree has (`in_progress`, `testing`, `needs_review`, `retro`), leaves the waiting line and the workflow like any root, so its Sandbox stays until it comes back or closes;
+one set to `done` leaves the line closed, and one whose label is taken off leaves it in the phase it stood in, so the Sandbox of either goes at the next sweep.
 Taken out by its label, once it is `todo` with the label again it waits in the line and is admitted into the phase it stood in, continuing its run in a pod of its own from the issue's branch:
 its roles' sessions continue from the session table, and whatever the pod it had was working on went with that pod's disk ([The disk dies with its pod](#the-disk-dies-with-its-pod)), or with the kept volume of the Sandbox that the sweep deleted.
-Taken out by a status, it comes back as any root does after its linger:
+Taken out by a status, it comes back as any root that left the workflow does:
 a new generation at `admitted`, its design gate and handoffs cleared (`ClearTreeGeneration`), its architect starting over from the issue's branch.
-A hand-over fence counts only while the child's record still names the tree the fence was written for, and a hand-over Dispatch refuses permanently drops its fence with its row (`finishRefused`, `internal/daemon/outbox.go`).
-Past that the Sandbox is an orphan, which the sweep deletes, fenced and logged, taking its pod, the disk that pod owns and a kept volume that the Sandbox owns.
-A child re-admitted after its old tree's cleanup took its Sandbox, one that had left the workflow before the close (a parked child the close does not hand over), finds no Sandbox and makes one at its next launch;
+Once its home ends, the Sandbox is an orphan, which the sweep deletes, fenced and logged, taking its pod, the disk that pod owns and a kept volume that the Sandbox owns.
+A child re-admitted after its old tree's cleanup took its Sandbox finds no Sandbox and makes one at its next launch;
 its re-pointed claim still names its session (`Retree`, `internal/supervise/lifecycle.go`, keeps it:
 the supervisor knows nothing of Sandboxes, and a check there would race the cleanup), which the session table holds and the role resumes.
 That launch creates the issue's pod on a new disk, so it provisions its workspace from the issue's branch, as every new pod on a new disk does ([The disk dies with its pod](#the-disk-dies-with-its-pod)), and nothing is reported lost
@@ -3438,7 +3435,7 @@ then the experiments `settings.projects.<KEY>.experiments` names, in its order;
 then any experiment the file no longer names, in the order of their names.
 An issue carries its tree's answer for an experiment whose unit is the tree, and its own answer for one whose unit is the issue.
 `variant` and `mode` ride whatever they hold, the empty string included, and `drawnAt` is absent where the row holds no instant:
-that row — no arm, no mode, no instant — is a hand-over settling a child at no arm for an experiment the tree it left held no row for, which is how a reader tells a unit settled at no arm from a unit never drawn, which is no row at all.
+that row — no arm, no mode, no instant — is an orphan's carry settling a child at no arm for an experiment the tree it left held no row for, which is how a reader tells a unit settled at no arm from a unit never drawn, which is no row at all.
 The key is absent from an issue no experiment holds an answer for, so the wire carries no empty list, and absent from every issue of the body a caller in a pod whose claims record a contract below 141 is served.
 The three memory fields of contract 49 answer exactly as they did and no reader of them changes:
 they are now read off the answer of the experiment named `memory`, whichever spelling declared it, and only where that row records a draw.
@@ -8639,8 +8636,8 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **the pod is released**: no role of the issue has a turn in progress or a turn due for the idle period, and the workspace read finds nothing that no branch or tag on origin holds, so the daemon suspends each live claim with the source `released` and runs the stop above's teardown ([Idle release](#idle-release)).
   The issue stays in the workflow, and the next wake for one of its roles brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
 
-- **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
-  — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since there is no disk left to hand it;
+- **the tree closes**: once its root's `done` closes it, its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and gives none to another tree
+  — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since no disk is left to give it;
 
 - **the orphan sweep** deletes a Sandbox of a tree whose cleanup confirmed or that has no lifecycle (`ReconcileOrphans`, `internal/runtime/sandbox/sandbox.go`), taking its pod, and the pod its disk;
 
@@ -9035,7 +9032,7 @@ The kept-volume rule can name a role whose work the pod does not hold, which is 
 A role with no session and no pod in its set never ran an agent anywhere, as one that the runtime refused for the pod with no session, so no end names it.
 A project pause's stop suspends a role as `released` too, but the pause keeps the same pod.
 The record is in the store, so a daemon restart between the write of the mark and the round's end loses none of it.
-The issue's close and its tree's close delete the issue's rows (`forgetIdleRelease`); a linger and a park keep them, since the issue comes back.
+The issue's close and its tree's close delete the issue's rows (`forgetIdleRelease`); a park, of the issue or of its tree, keeps them, since the issue comes back.
 A pod that ran on a kept volume before this release has no row, so the first pod recorded on that volume after the upgrade is not marked for it.
 The daemon still names a member that had not answered if its set is unknown after the restart (below).
 Where the store cannot answer, the end names every role with a session or a pod that had not answered, as if the pod held the work, and logs the read's error, unless the daemon's own stop cut the read short.
@@ -9183,11 +9180,11 @@ Kubernetes' garbage collector then deletes the claim before the Sandbox is gone.
 Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
-  That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
+  That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the same moves of its tree's root.
   Where a production check opens, it is also the check's wait for its next look, and its close.
   A root's leave suspends every issue of its tree.
 
-- The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
+- The tree's cleanup once its root's `done` closes it (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
 
 - The reset (below).
 
@@ -9363,9 +9360,9 @@ It deletes the disk only after a read of the workspace found nothing that no bra
 No role process runs in that pod, so the pod's launcher makes the read, with the count a role's shim makes, in its own namespace as above: the release queues that workspace check first, and the teardown waits for it.
 A read that finds work keeps the pod (`unowned_unpushed_work`), and so does a read that cannot be made (`unowned_workspace_unread`), such as one that runs out of time or one the launcher refuses.
 For a launcher that does not support the read, see [A pod no reader can read](#a-pod-no-reader-can-read).
-The issue's architect, the one that owns the issue (the notice route walks up the tree), gets one `workspace-kept` notice for each pod kept so, naming the state of each claim of the issue and what the read found; where that architect will not hold its role again (its claim failed, or its tree lingers or has closed), the project's controller gets the notice instead.
+The issue's architect, the one that owns the issue (the notice route walks up the tree), gets one `workspace-kept` notice for each pod kept so, naming the state of each claim of the issue and what the read found; where that architect will not hold its role again (its claim failed, or its tree's root has left the workflow), the project's controller gets the notice instead.
 The no-reader case has the notices described in [A pod no reader can read](#a-pod-no-reader-can-read).
-A read that found work holds the pod until a start or a turn of a claim of the issue after that read, and the read the release then makes finds nothing; until the runtime holds another pod for the issue; or until the issue or its tree leaves the workflow or lingers.
+A read that found work holds the pod until a start or a turn of a claim of the issue after that read, and the read the release then makes finds nothing; until the runtime holds another pod for the issue; or until the issue or its tree leaves the workflow.
 A failed read holds it the same way, and is also asked again after an hour.
 The daemon pushes and saves nothing.
 A start or a turn of a claim of the issue after the release's mark cancels the teardown, so a read a later turn could make stale deletes nothing.
@@ -9387,7 +9384,7 @@ The launcher reads every visible jj commit and every Git ref outside jj's own of
 A launcher that cannot make that read, as on an older worker image, keeps the pod as one that could not read the disk (`unowned_workspace_unread`).
 For launchers that do not support the read, see [A pod no reader can read](#a-pod-no-reader-can-read).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
-the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow or lingers (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
+the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault.
 It also names a kept Sandbox that a release left `Suspended`, which runs no pod and owns no Secret.
 The runtime answers a `Suspended` kept Sandbox that carries the release's record `legion.dev/secrets-released` as absent (`IssueSandbox`, `podimage.go`), so the rule does not release it again at each pass.
@@ -9396,7 +9393,7 @@ The rule releases such a Sandbox once.
 That release deletes its Secrets, keeps the Sandbox with its uid and writes the record, and the next pass holds the issue under `unowned_sandbox_gone`.
 The runtime also answers absent a Sandbox whose stored object carries a `deletionTimestamp`, for as long as it does, and, from the moment the API server answered this runtime's write until the runtime's store of Sandboxes shows it, one its own delete has taken and a kept Sandbox its own release has just written `legion.dev/secrets-released` on (`IssueSandbox`, `podimage.go`).
 The release learns from the API server that its write is done, and the store learns it only when the watch delivers it, so without that answer the pass after a release can read the Sandbox as it was and release the pod a second time.
-Nothing takes a released issue out of the list the pass decides, because this release changes no claim, so the rule reads every issue whose pod it has taken on every later pass and holds it under that word, once a minute, until a start makes a claim of the issue live, which builds its pod again, or the issue or its tree root leaves the workflow or lingers.
+Nothing takes a released issue out of the list the pass decides, because this release changes no claim, so the rule reads every issue whose pod it has taken on every later pass and holds it under that word, once a minute, until a start makes a claim of the issue live, which builds its pod again, or the issue or its tree root leaves the workflow.
 A pass line whose `held` counts are mostly `unowned_sandbox_gone` is the ordinary state of a deployment that has released pods, and the two numbers to read beside it are `decided` and `released`.
 A suspension that holds keeps the pod because it is one that the daemon never ends by itself (`RuleMayResume`).
 Its holder ends that pod, or a resume or a stop that outranks the holder does: resuming the agent starts the role in the pod that is still there where that pod was built with the role, and stopping it retires the agent and leaves the issue to this rule.
@@ -9419,8 +9416,8 @@ A read that finds work, or cannot be made, keeps the pod, as the release of a po
 For the no-reader case, including its notices, see [A pod no reader can read](#a-pod-no-reader-can-read).
 A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
 A pause keeps the pod (`paused`, `pause_held`), and so do a stopped claim that still records a process (`unowned_claim_process`) and an operator's suspension (`unowned_operator_suspended`).
-Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running:
-a lingering tree is closed when its linger ends, a root that has left the workflow has had its tree's close already or belongs to the operator, an open look of the issue's production check ends with a close of its own, and a role stop or a Sandbox suspension of the issue that is still queued is that close at work.
+Every other pod of an issue that has left the workflow, or whose tree root has, is held as `tree_not_live` while its close is still to come or still running:
+a root that has left the workflow had its tree suspended at that leave, and its tree's close queued at once where the leave was a `done`, or belongs to the operator; an open look of the issue's production check ends with a close of its own; and a role stop or a Sandbox suspension of the issue that is still queued is that close at work.
 
 A release is three acts, in this order, and the daemon gives it an id (`issue_releases.id`) that its mark carries:
 
@@ -9508,7 +9505,7 @@ The wakes are these:
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
-  - A hook prompt's row waits while its role is being woken: its claim is released and its issue is still in the workflow with a tree that does not linger, so the row's own attempt wakes it, or its claim is launching under that wake or under the wake pacing's hold.
+  - A hook prompt's row waits while its role is being woken: its claim is released and its issue and its tree root are still in the workflow, so the row's own attempt wakes it, or its claim is launching under that wake or under the wake pacing's hold.
     Otherwise it waits for one hour from the later of the hook's firing and the role's last ready, so a released role of an issue that has left the workflow gets no wake, and its row ends at that hour; a role whose claim failed or was retired is never published to, and the row ends at once.
     The waiting row holds the pod from idle release only while its role has a claim on the issue that runs, is starting, or was suspended by an idle release, which the row's own first attempt wakes.
     A row whose role has no claim, or whose claim was suspended for any other cause, holds no pod: such a role comes back only by a start or a resume, the operator's or the controller's, and either brings a pod of its own.
@@ -9588,7 +9585,7 @@ While it waits, the message holds the issue's pod, as any row of the role-messag
 The idle release does not take that pod, and the other roles of the issue keep running in it.
 
 A wake acts only on a claim that is still `released`, of an issue still in the workflow whose tree is live.
-Every other path that suspends, resumes, stops or closes the agent of a released claim takes that agent over from the release, after which no wake acts on it: a linger, a park, a close, a hand-over, the production check — whose `pending` report suspends the checking role's agent, the role the project's `production_check` names, until the look the report's own `wake_at` asked for — the operator's `legion claims` commands, and the controller's `suspend`, `resume_agent`, `stop` and `fresh_session`.
+Every other path that suspends, resumes, stops or closes the agent of a released claim takes that agent over from the release, after which no wake acts on it: a tree's suspension at its root's leave, a park, a close, an orphan's carry into a tree of its own, the production check — whose `pending` report suspends the checking role's agent, the role the project's `production_check` names, until the look the report's own `wake_at` asked for — the operator's `legion claims` commands, and the controller's `suspend`, `resume_agent`, `stop` and `fresh_session`.
 The boot's resume by rule passes over a released claim (`booted`), and a wake or a backstop that came due while the daemon was down acts once the daemon has started.
 Two other boot steps can start a released claim.
 Admission's pass at a boot does what each of its passes does: when a released claim stands behind the entry that its phases row names, the pass sends that entry's task to the claim (`owedEntryRoles`, `internal/admit/admit.go`).
@@ -9645,7 +9642,7 @@ Every other answer stands as the store gave it, with its own hold, recorded in `
 
 - a cancel for `overtaken`, which the store decides where the pod was given work after the mark, records the hold `overtaken`;
 
-- a cancel for `unauthorized`, which the store decides where the run the release was taken against has moved on, the issue has left the workflow, its tree lingers or its cleanup is reserved, records the hold `unauthorized`;
+- a cancel for `unauthorized`, which the store decides where the run the release was taken against has moved on, the issue or its tree has left the workflow or its cleanup is reserved, records the hold `unauthorized`;
 
 - a release committed or recorded acts, since an earlier attempt was authorized to take that pod.
 
@@ -10097,7 +10094,7 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 Background work that a session still runs ends with its process.
 A stopped role's claim is `suspended` with the source `released`, the idle release's own (`supervise.SuspendedByReleased`), so `legion claims list` prints it as `suspended:released`.
-Every rule of the daemon reads it as a released claim: it keeps its phase and the task it holds, the boot does not resume its agent, a wake starts that agent again, and a park, a close, a linger, or a suspension by the operator or the controller takes the stopped agent over.
+Every rule of the daemon reads it as a released claim: it keeps its phase and the task it holds, the boot does not resume its agent, a wake starts that agent again, and a park, a close, a tree's suspension at its root's leave, or a suspension by the operator or the controller takes the stopped agent over.
 Each stop is one store transaction (`projectPause.stopped`, `internal/daemon/pause.go`).
 It writes the claim and the stop's record, and with them:
 
@@ -10175,7 +10172,7 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 - `ready`: a role of the pod became ready again, at a launch the resume released or at any later wake;
 
-- `deleted`: a close, a park, a linger, the end of a production check's look, a tree's teardown, a replacement of the pod or the release of a pod no claim owns took the pod.
+- `deleted`: a close, a park, a tree's suspension, the end of a production check's look, a tree's teardown, a replacement of the pod or the release of a pod no claim owns took the pod.
   The first five take a pod during a pause as they do at any other time.
   A replacement and the release take a held pod only after the resume, once nothing needs it, and each ends the hold only once the pod has gone: a replacement ends the hold its record names, where that hold still stands (`FinishPodReplacement`, `internal/store/pod_replacement.go`).
   A wake of a role that a pause stopped reads a hold of its pod that ended `deleted` after its stop as the pod gone, and its task is a release's (`StoppingPauseTx`, `internal/store/pause_stops.go`); the replacement's finish tells each wake still coming back in those words.
@@ -10215,7 +10212,7 @@ A second pause that begins before the role is back holds the row again, and the 
 A later stop of the role that is still open, or that ended cancelled, taken over or failed, changes nothing.
 A later stop that stops the role carries the debt itself: the row is then owed under that stop's pause, and the pod release that ends it is one recorded, or given up on its record, after that stop.
 A role message that a pause held for a role that no pause stopped, such as one that an idle release had released before the pause, finishes undelivered and wakes nothing, as on main.
-A row that a pause held for a role that a pause stopped ends undelivered on these events alone: a pod release of the issue recorded, or given up on its record, after that stop, any suspension of the role but a release (a park, a close, a linger, a suspension by the operator or the controller, or a root's own exit), a failure, a retirement, and the issue leaving the workflow or its tree lingering while the role is released.
+A row that a pause held for a role that a pause stopped ends undelivered on these events alone: a pod release of the issue recorded, or given up on its record, after that stop, any suspension of the role but a release (a park, a close, a tree's suspension, a suspension by the operator or the controller, or a root's own exit), a failure, a retirement, and the issue or its tree leaving the workflow while the role is released.
 An operator's spawn, a claim of an issue the daemon keeps no record of, has no `start` row to carry the launch it is owed, because the `start` row needs the issue's record.
 The resume launches such a claim itself, with the daemon's resume by rule, which takes a token from the same pacing, and a stop of one that ends after the resume launches it the same way.
 So a resume launches each session that the pause held something for once, and never all of them at once.
@@ -10857,7 +10854,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **A project with no live record** boots and serves all the same, and its boot logs one line at info, `workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one`, with the project.
 
 - **An issue's repository** is the one Dispatch resolves for it, which is any `owner/name` an issue or its parent chain in its own project names, recorded with that repository's default branch as GitHub names it, and the record follows that resolution from then on.
-  A later change of it moves the record onto the new repository, its default branch and GitHub's spelling of it, in the pass that reads the change: a live Dispatch event of the issue, the hand-over the outbox completes, or a pass over Dispatch's listing, which makes the single-issue correction for each recorded issue it reads, as a live event of that issue would: the one pass over every recorded issue the daemon makes once its boot is over, or one it owes an issue whose earlier pass GitHub did not answer (below) or found the record moved.
+  A later change of it moves the record onto the new repository, its default branch and GitHub's spelling of it, in the pass that reads the change: a live Dispatch event of the issue or a pass over Dispatch's listing, which makes the single-issue correction for each recorded issue it reads, as a live event of that issue would: the one pass over every recorded issue the daemon makes once its boot is over, or one it owes an issue whose earlier pass GitHub did not answer (below) or found the record moved.
   Each of those passes reads both role Apps' installations on the repository the change names, GitHub's spelling of it and its default branch at that moment, and writes the correction from that read alone.
   That correction is one statement in the fact's own transaction (`record.(*Postgres).CorrectIssueRepository`), so it moves nothing to the backlog, reruns nothing and opens no generation, and the record keeps the repository the issue left and the moment of the correction.
   Under this runtime the daemon then replaces the issue's pod, since the pod holds the clone, the gh directories and the token of the repository the issue has left, and the update round carries that replacement as it carries any other: every role is asked to push its work and answer the round, and the pod is replaced once every role has answered or at the round's bound, with no rescue of what a role left unpushed ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
@@ -10866,7 +10863,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The record says the same with no key of its own: the issue's `pullRequest.repo` on `GET /legion/v1/state` is the repository the pull request was opened on, which no correction moves, and `repo` beside it is the repository the issue works now.
   The only other writer of a recorded issue's repository is this release's one-time rename pass, which writes a configured rename's `to`, as GitHub spells it, over its `from` once GitHub shows the transfer (`record.(*Postgres).RenameIssueRepository`, beside `CorrectIssueRepository`).
   It is no correction: the pair names one repository, so the record keeps no repository the issue left, and a resolution that still names the `from` after the pass wrote the `to` is no change, corrects nothing and replaces no pod.
-  A pass applies its change only while the record holds the repository it held when that pass read the record (a configured rename's two names, or two spellings of one name, are no move): two reads of Dispatch at one sequence cannot be ordered and a correction moves no sequence, so a pass that read the record before another pass moved it, such as a hand-over whose Dispatch read is at a follow's own sequence or an event that arrives after a follow, writes nothing and says nothing rather than put the record back on an older resolution.
+  A pass applies its change only while the record holds the repository it held when that pass read the record (a configured rename's two names, or two spellings of one name, are no move): two reads of Dispatch at one sequence cannot be ordered and a correction moves no sequence, so a pass that read the record before another pass moved it, such as an event that arrives after a follow, writes nothing and says nothing rather than put the record back on an older resolution.
   The daemon owes such an issue a pass over Dispatch's listing, asked when the pass that wrote nothing commits, which reads Dispatch and GitHub again; a daemon that stops before the ask loses only the ask, since its next boot's listing finds every recorded issue Dispatch resolves to another repository than its record names and asks for that pass over them.
 
 - **A repository change the daemon cannot apply yet** waits on the record.
@@ -11286,12 +11283,12 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **The draw is the tree's, and is made once.**
   It is made when the tree's lifecycle row is first created, in that row's own transaction, on both paths that open a tree — admission's own and the operator's `POST /legion/v1/operator/claims` — and is kept on the tree's root issue record with the mode it was drawn under and the time of the draw.
-  A re-admission, a new generation and the next epoch after a cleanup keep it, since none of them creates that row again, and a child its finished root hands over as a tree of its own is settled at the hand-over, with the answer of the tree it leaves: that tree's draw, the draw time included, where it had one.
+  A re-admission, a new generation and the next epoch after a cleanup keep it, since none of them creates that row again, and a child admitted as a tree of its own once Dispatch shows it with no parent (an orphan) is settled at that admission, with the answer of the tree it leaves: that tree's draw, the draw time included, where it had one.
   Every issue of a tree carries its root's group, so a child is never drawn for.
   A tree first opened before this release has no group and runs without memory, and nothing draws for it later:
-  a change of a project's mode, and turning the block on at all, reach only the trees opened after the change, and a child handed over out of such a tree is never drawn for either, since the hand-over gives it that tree's answer whether it is a draw or none.
+  a change of a project's mode, and turning the block on at all, reach only the trees opened after the change, and an orphan out of such a tree is never drawn for either, since its admission gives it that tree's answer whether it is a draw or none.
   A root out of a tree the daemon never opened — one with no lifecycle row, whose work never ran — takes no answer with it, so its own first open draws it like any other new tree.
-  The hand-over decides both, in the transaction that records it, so which of the two roots is promoted first changes nothing.
+  The orphan's admission decides both, in the transaction that records it, so which of the two roots is promoted first changes nothing.
   An operator's spawn whose tree has no issue record records no draw and runs without memory; nothing is refused and no record is invented.
 
 - **What a memory-group role is given.**
@@ -11328,7 +11325,7 @@ each issue's pod (every role of it alike) and the image probe's.
   and `legion state` prints one line per declared experiment, the `memory` line among them, counting the issues that hold each arm and naming no issue.
   It counts issues because every issue of the state carries each answer that applies to it, its tree's for a tree experiment and its own for an issue experiment, so one count serves either kind.
   A count of trees would fit a tree experiment alone, and even there it would not count draws:
-  a child handed over as a tree of its own takes its old tree's draw verbatim, the draw time included, so two trees hold one draw.
+  an orphan admitted as a tree of its own takes its old tree's draw verbatim, the draw time included, so two trees hold one draw.
 
 - **`projects.<KEY>.experiments`** declares the experiments the project draws its trees and its issues into, as a mapping of an experiment's name to its block, read and kept in the file's order.
   An experiment's name is 1 to 32 characters of `a-z`, `0-9` and `-`, and the project names it once:
@@ -11392,7 +11389,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A tree experiment is drawn when the tree's lifecycle row is first created, on both paths that open a tree — admission's own and the operator's `POST /legion/v1/operator/claims` — and is recorded against the tree's root key.
   An issue experiment is drawn when the daemon first records the issue, root or child, and is recorded against that issue's own key.
   Each answer is one row of `experiment_assignments` carrying the arm, the arm's `plan` where it names one, the mode in force at the draw and the instant, written once and never updated.
-  A re-admission, a new generation and the next epoch after a cleanup keep it, and a child its finished root hands over as a tree of its own is settled at the hand-over with the answers of the tree it leaves:
+  A re-admission, a new generation and the next epoch after a cleanup keep it, and an orphan admitted as a tree of its own is settled at that admission with the answers of the tree it leaves:
   for each experiment of unit `tree` that tree held a row for, that row's arm, mode and instant verbatim, marked carried, and no arm at all for each experiment that tree held no tree row for and the child holds no row of its own for, which is an answer and is never drawn for later.
   A unit opened before an experiment was declared holds no row for it and runs in no arm of it.
   An operator's spawn whose tree has no issue record records no answer and runs in no arm; nothing is refused and no record is invented.

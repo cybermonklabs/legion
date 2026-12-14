@@ -1075,7 +1075,7 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 	return keptNotice(issue, claims, work, failed,
 		where+". No role process runs in this pod, so the pod's launcher read its workspace before the delete.",
 		"The launcher could not read the workspace",
-		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
+		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or is parked. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
 		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s. "+
 			"You are told this once for this pod.", issue, issue))

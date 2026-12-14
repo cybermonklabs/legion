@@ -81,7 +81,7 @@ func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
 }
 
 // The idle release reads a declared wait through FillIdleClaims, not only FillIdleClaimsAt.
-// The child keeps its own open run while its root closes and lingers, so judging the child as its
+// The child keeps its own open run while its root closes, so judging the child as its
 // own root would retain a wait that ended. A fresh session cannot keep the old session's wait.
 func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
 	t.Parallel()
@@ -126,15 +126,13 @@ func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
 		t.Fatalf("the standing wait left the pod held by %s, want released despite the past-due reminder", decision.Hold)
 	}
 
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'done', status = 'done',
-		linger_until = now() + interval '1 hour' where key = $1`, root.Key); err != nil {
+	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'done', status = 'done' where key = $1`, root.Key); err != nil {
 		t.Fatal(err)
 	}
 	if _, read := r.idleDecisionWithPastDueReminder(c); read.WaitStanding {
-		t.Fatalf("the idle view retained the child's wait after root %s closed and lingered", root.Key)
+		t.Fatalf("the idle view retained the child's wait after root %s closed", root.Key)
 	}
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'implementing', status = 'in_progress',
-		linger_until = null where key = $1`, root.Key); err != nil {
+	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'implementing', status = 'in_progress' where key = $1`, root.Key); err != nil {
 		t.Fatal(err)
 	}
 	if _, read := r.idleDecisionWithPastDueReminder(c); !read.WaitStanding {
@@ -446,7 +444,7 @@ func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := workflow.New(projectRecords{Store: records, project: "LEGION", wake: w.wakeOutbox, log: quietLogger()},
-		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger())
+		workflow.Config{Project: "LEGION", Pods: podRecords}, quietLogger())
 	w.handlers = []intake.Handler{engine}
 	declared := time.Now().UTC().Truncate(time.Microsecond)
 	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,

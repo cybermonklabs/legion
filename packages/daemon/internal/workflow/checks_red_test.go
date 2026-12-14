@@ -286,15 +286,15 @@ func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
 	assertRoleMessages(t, pool, "LEGION-208", want)
 }
 
-// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of the
-// tree is suspended there, so a settlement that reaches a lingering tree's issue is recorded and
-// nobody is told - a message to a role nobody holds reaches nobody, and the tree is done.
-func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
+// A member of a tree whose root left the workflow stands where the root's leave left it
+// (record.TreeLeft): every role of the tree is suspended or closed there, so a settlement that
+// reaches such a member is recorded and nobody is told - a message to a role nobody holds reaches
+// nobody, and the tree is done.
+func TestASettlementOfAClosedTreeTellsNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Parent: &parent,
 		Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}, phase.Testing)
@@ -305,7 +305,7 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 
 	assertRoleMessages(t, pool, "LEGION-209", nil)
 	if checked := recordedPR(t, pool, "LEGION-209").CheckedHead; checked != "head" {
-		t.Fatalf("the settlement stands for %q, want it recorded at head while the tree lingers", checked)
+		t.Fatalf("the settlement stands for %q, want it recorded at head in the closed tree", checked)
 	}
 }
 

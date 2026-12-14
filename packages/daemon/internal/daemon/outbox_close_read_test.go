@@ -383,7 +383,7 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				t.Fatalf("store the complete merge snapshot: %v", err)
 			}
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories,
-				ProductionCheckRole: claim.RoleTester, Linger: time.Hour, Clock: clock}, quietLogger())
+				ProductionCheckRole: claim.RoleTester, Clock: clock}, quietLogger())
 			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
 				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{
 					BlockID: "c-after", When: dispatch.CheckAfterMerge,

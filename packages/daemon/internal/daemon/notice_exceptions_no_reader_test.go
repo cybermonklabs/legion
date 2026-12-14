@@ -28,12 +28,13 @@ type noReaderReholdRig struct {
 	row    int64
 }
 
-// newNoReaderReholdRig is the rig over publisher, in a tree that lingers where lingers says so.
-func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *noReaderReholdRig {
+// newNoReaderReholdRig is the rig over publisher, in a tree whose root has closed and so left the
+// workflow where left says so (noticeTree).
+func newNoReaderReholdRig(t *testing.T, left bool, publisher outboxNotices) *noReaderReholdRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &noReaderReholdRig{pool: isolatedOutboxPool(t), records: record.NewStore(), clock: time.Now().UTC().Truncate(time.Microsecond)}
-	noticeTree(t, rig.pool, rig.records, lingers)
+	noticeTree(t, rig.pool, rig.records, left)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, notices: publisher,
@@ -126,8 +127,8 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 	return n
 }
 
-// stopArchitect has the architect's claim stopped with its finished tree from now on: the close
-// suspended it (stoppedWithTree, over a tree that lingers).
+// stopArchitect has the architect's claim stopped with its finished tree from now on: the root's
+// close suspended it (stoppedWithTree, over a tree that has left the workflow).
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
 	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())

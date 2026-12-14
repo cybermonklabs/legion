@@ -31,12 +31,12 @@
 //     merge whose check replaces it (part 5) — and the next look's task takes its place, also
 //     behind an acknowledged prompt of the ended look whose turn starts late (part 6); the check
 //     of an issue that runs again stays open at its look and takes the report of that look from
-//     the session whose turn ran its task, once that turn has ended — a root reopened inside its
-//     tree's linger (part 7) and a child that re-enters (part 8); and the check of an issue that
-//     ran again closes as not run when the run's next merge replaces it (part 9) and when the run
-//     leaves with no merge (part 10, a child and then a root), with no row of its own for the
-//     issue's claims and pod. A last part, which no check numbers, holds that the ready after a
-//     fresh session sends nothing of a look that ended.
+//     the session whose turn ran its task, once that turn has ended — a root reopened while its
+//     tree's close waits on that check (part 7) and a child that re-enters (part 8); and the
+//     check of an issue that ran again closes as not run when the run's next merge replaces it
+//     (part 9) and when the run leaves with no merge (part 10, a child and then a root), with no
+//     row of its own for the issue's claims and pod. A last part, which no check numbers, holds
+//     that the ready after a fresh session sends nothing of a look that ended.
 //   - upgrade (c-upgrade), the ten parts the check names, each on a daemon and a check of its own,
 //     part 6 in both of its orders: the store left as a daemon of the release before this change
 //     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
@@ -76,7 +76,7 @@
 // it, since a merge during testing closes nothing: GitHub's merge of its pull request arrives
 // while it is in testing, and a person then moves it to done on Dispatch, which opens the check
 // and starts its first look on the tester's claim, which a child's close spares and a root's
-// linger suspends and the look resumes.
+// leave suspends and the look resumes.
 //
 // The checking role's agent is a raw shim (lookIDAgent over liveClaimant): it reads every frame
 // the daemon sends on a goroutine of its own, answers the protocol negotiation and the state probe
@@ -425,9 +425,6 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	}
 	f.cfg.Projects = map[string]config.Project{f.cfg.Project: {ProductionCheck: claim.RoleTester}}
 	f.cfg.ProductionCheckBound = 336 * time.Hour
-	// A root's close lingers its tree for the shipped 72 hours, inside which a person's todo
-	// re-admits the root (the package's test configuration lingers none).
-	f.cfg.Linger = 72 * time.Hour
 	f.serveGitHub(&liveGitHub{sha: lookIDHead, also: map[string]any{}})
 	f.rootGate = openSpecGate(f.root, 1)
 	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
@@ -947,7 +944,7 @@ func (f *lookIDFixture) closeMerged() record.ProductionCheck {
 }
 
 // stopImplementer is the end of the pane of the implementer that walked the checked issue to
-// testing: the close takes its claim out — a child's close retires it, a root's linger suspends it
+// testing: the close takes its claim out — a child's close retires it, a root's leave suspends it
 // — and the pane it stops closes its connection, as endedLook's tester's does, so a later launch
 // of the claim, a new run's implementing start, binds the stream afresh.
 func (f *lookIDFixture) stopImplementer() {
@@ -964,18 +961,19 @@ func (f *lookIDFixture) stopImplementer() {
 	f.implementer = nil
 }
 
-// closeRootMerged is closeMerged for a root fixture, whose close lingers its tree: the linger
-// suspends every claim of the tree, the tester's, idle, among them (workflow's beginLinger), and
-// look 1's start, queued behind those rows, resumes the tester's session. The suspension stopped
-// the pane tester played (stopAgent), and the tester comes up in the resumed launch. It answers
-// the resumed tester and the check open at look 1.
+// closeRootMerged is closeMerged for a root fixture, whose close takes its tree out of the
+// workflow: the leave suspends every claim of the tree, the tester's, idle, among them (workflow's
+// suspendTree), and the tree's close waits on the check the done opens. Look 1's start, queued
+// behind the suspension's rows, resumes the tester's session. The suspension stopped the pane
+// tester played (stopAgent), and the tester comes up in the resumed launch. It answers the resumed
+// tester and the check open at look 1.
 func (f *lookIDFixture) closeRootMerged(tester *lookIDAgent) (*lookIDAgent, record.ProductionCheck) {
 	f.t.Helper()
 	launched := f.launches(claim.RoleTester)
 	check := f.closeMerged()
-	f.relaunched(claim.RoleTester, launched, "look 1's start to resume the tester the linger suspended")
+	f.relaunched(claim.RoleTester, launched, "look 1's start to resume the tester its tree's leave suspended")
 	f.stopAgent(tester)
-	return f.resume(claim.RoleTester, "ses_tester", launched, "look 1's start to resume the tester the linger suspended"), check
+	return f.resume(claim.RoleTester, "ses_tester", launched, "look 1's start to resume the tester its tree's leave suspended"), check
 }
 
 // ---- one role's agent ----------------------------------------------------------------------------
@@ -1808,9 +1806,9 @@ func (f *lookIDFixture) lookReports(n int, verdict string) int {
 // ended, and the task of the next look, with its own number and look id, reaches the connection
 // and is the claim's pending task. Part 6 is the next look's task taking the place of an
 // acknowledged prompt of the ended look, whose turn starts late. Parts 7 and 8 run the checked
-// issue again with its check open — a root reopened inside its tree's linger, a child that
-// re-enters under its live tree — and take the report of the look from the session whose turn
-// ran its task, once that turn has ended, so the report's own retirement of the look's task
+// issue again with its check open — a root reopened while its tree's close waits on that check, a
+// child that re-enters under its live tree — and take the report of the look from the session whose
+// turn ran its task, once that turn has ended, so the report's own retirement of the look's task
 // cannot hide a fence that failed; part 8 then takes the new run to testing and to its next
 // merge. Parts 9 and 10 close such a check as not run, at the new run's next merge and at its
 // leave with no merge, with no issue close or suspension of the close's own: the move queues the
@@ -1834,12 +1832,12 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	if !r.base {
 		r.part(5, "the check of the child's next merge replaces look 1's, the child having re-entered while the late turn of look 1's task ran", r.endsByALaterMerge)
 		r.part(6, "the next look's task takes the place of look 1's acknowledged prompt, is answered busy, and that prompt's turn starts late", r.nextTaskBehindALateTurn)
-		r.part(7, "a root reopened inside its tree's linger while the late turn of look 1's task runs reports look 1 from that session after the turn", r.rootRunsAgain)
+		r.part(7, "a root reopened while its tree's close waits on its check and the late turn of look 1's task runs reports look 1 from that session after the turn", r.rootRunsAgain)
 	}
 	r.part(8, "a done child set back to todo under its live tree while the late turn of look 1's task runs reports look 1 from that session after the turn, then passes it from its new run's testing turn", r.childRunsAgain)
-	r.part(9, "a root reopened inside its tree's linger, its check open after a pending report, merges the next pull request of its new run", r.rootMergesAgain)
+	r.part(9, "a root reopened while its tree's close waits on its check, its check open after a pending report, merges the next pull request of its new run", r.rootMergesAgain)
 	r.part(10, "first half: a re-entered child, its check open after a pending report, moves to backlog before any merge of its new run", r.childParked)
-	r.part(10, "second half: a root reopened inside its tree's linger, its check open after a pending report, moves to backlog before any merge of its new run", r.rootParked)
+	r.part(10, "second half: a root reopened while its tree's close waits on its check, its check open after a pending report, moves to backlog before any merge of its new run", r.rootParked)
 	if !r.base {
 		r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 	}
@@ -1864,7 +1862,7 @@ func (r *lookIDLive) firstLook(where string, prepare func(*lookIDFixture)) (*loo
 }
 
 // rootLook is firstLook for a root fixture: the root reaches testing, its tester's testing turn
-// ends, and the root closes merged, which lingers its tree and starts look 1 on the tester's
+// ends, and the root closes merged, which suspends its tree and starts look 1 on the tester's
 // resumed session (closeRootMerged).
 func (r *lookIDLive) rootLook(where string, prepare func(*lookIDFixture)) (*lookIDFixture, *lookIDAgent, record.ProductionCheck) {
 	f := r.rootFixture(where)
@@ -2295,12 +2293,12 @@ func (r *lookIDLive) nextTaskBehindALateTurn() {
 }
 
 // rootRunsAgain is part 7: look 1's task reaches the root's tester, which answers its send late
-// (lateSend); while that turn runs a person sets the root back to todo inside its tree's linger,
-// which re-admits it, and the turn then ends. Nothing of look 1 reaches the connection after the
-// turn; the tester's report from that session, posted only after the driver read the connection
-// for lookIDQuietSends send deadlines, so the report's own retirement of the look's task cannot
-// hide a fence that failed, is answered 200 and recorded against look 1; and while the root runs,
-// read_record shows the check open, and a wake row made due starts no look.
+// (lateSend); while that turn runs a person sets the root back to todo while its tree's close
+// waits on the check, which re-admits it, and the turn then ends. Nothing of look 1 reaches the
+// connection after the turn; the tester's report from that session, posted only after the driver
+// read the connection for lookIDQuietSends send deadlines, so the report's own retirement of the
+// look's task cannot hide a fence that failed, is answered 200 and recorded against look 1; and
+// while the root runs, read_record shows the check open, and a wake row made due starts no look.
 func (r *lookIDLive) rootRunsAgain() {
 	f, tester, check := r.rootLook("task ends with its look part 7", nil)
 	read, ended := r.lateTurnAcrossTheRerun(f, tester)
@@ -2366,7 +2364,7 @@ func (r *lookIDLive) childRunsAgain() {
 }
 
 // rootMergesAgain is part 9: the root of part 7, its check open after a pending report, and a twin
-// root reopened inside its linger with no open check (reopenTwinRoot). The next pull request of
+// root reopened after a done that opened no check (reopenTwinRoot). The next pull request of
 // each new run merges and a person's done closes each again. The daemon's log has the old check's
 // close as not run, naming the new merge, before the new check's open; the issue_close and
 // suspension rows the root's done queues are the rows the twin's queues, since the leave queues
@@ -2415,9 +2413,9 @@ func (r *lookIDLive) rootMergesAgain() {
 	}
 	r.note("the daemon's log closes the old check as not_run, replaced by %s, before it opens the new check", merge)
 	r.sameRowsAsTheTwin(f, "rows", moved, twinMoved, twin)
-	f.relaunched(claim.RoleTester, launched, "the new check's look-1 start to resume the tester the linger suspended")
+	f.relaunched(claim.RoleTester, launched, "the new check's look-1 start to resume the tester its tree's leave suspended")
 	f.stopAgent(tester)
-	resumed := f.resume(claim.RoleTester, "ses_tester", launched, "the new check's look-1 start to resume the tester the linger suspended")
+	resumed := f.resume(claim.RoleTester, "ses_tester", launched, "the new check's look-1 start to resume the tester its tree's leave suspended")
 	r.nextLook(f, resumed, 1, next.OpenedAt, read.id)
 }
 
@@ -2438,7 +2436,7 @@ func (r *lookIDLive) childParked() {
 }
 
 // rootParked is the second half of part 10: the root of part 7, its check open after a pending
-// report, and a twin root reopened inside its linger with no open check, each moved to backlog
+// report, and a twin root reopened after a done that opened no check, each moved to backlog
 // before any merge of its new run (parked).
 func (r *lookIDLive) rootParked() {
 	var twin string
@@ -2563,7 +2561,7 @@ func (f *lookIDFixture) freshSession(role claim.Role) string {
 // lateTurnAcrossTheRerun is how parts 7 to 10 go on once look 1 is open: look 1's task reaches the
 // tester, which answers its send late, so the turn match fails for it (lateSend); while that turn
 // runs a person sets the checked issue back to todo — a child under its live tree re-enters, a
-// root inside its tree's linger is re-admitted — and it runs again (rerun); the turn then ends. It
+// root that left the workflow is re-admitted — and it runs again (rerun); the turn then ends. It
 // answers what the tester read of look 1's task and the moment the turn ended.
 func (r *lookIDLive) lateTurnAcrossTheRerun(f *lookIDFixture, tester *lookIDAgent) (lookRead, time.Time) {
 	r.t.Helper()
@@ -2660,7 +2658,7 @@ func (f *lookIDFixture) wakeStartsNoLook(assertion string) {
 }
 
 // rerun is a person setting key back to todo (move): a child of a live tree re-enters it
-// (workflow's ReenterChild), and a root inside its tree's linger is re-admitted (admit's
+// (workflow's ReenterChild), and a root that left the workflow is re-admitted (admit's
 // readmit). It waits for key to run again at its next generation.
 func (f *lookIDFixture) rerun(key string) {
 	f.t.Helper()
@@ -2673,14 +2671,14 @@ func (f *lookIDFixture) rerun(key string) {
 }
 
 // reopenTwinRoot takes the twin root, seeded implementing on an open pull request, out of the
-// workflow with no merge — a person's done, which lingers its tree and opens no check — and back in
-// inside that linger, a person's todo, which re-admits it (rerun): a root reopened inside its linger
-// with no open check.
+// workflow with no merge — a person's done, which opens no check and queues its tree's close — and
+// back in, a person's todo, which re-admits it (rerun): a root reopened after a done that opened no
+// check.
 func (f *lookIDFixture) reopenTwinRoot(twin string) {
 	f.t.Helper()
 	f.awaitMoved(f.move(twin, "done"))
 	f.rerun(twin)
-	f.r.note("the twin root %s left with no merge and was reopened inside its tree's linger, with no check", twin)
+	f.r.note("the twin root %s left with no merge and was reopened, with no check", twin)
 }
 
 // nextPullRequest is the next pull request of key's new run, numbered number at head: GitHub's
@@ -3469,20 +3467,20 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 
 // upgradeRunningRoot is part 10, which the base does not run: look 1's task reaches the root's
 // tester, which answers its send late, and while that late turn runs a person sets the root back
-// to todo inside its tree's linger, which re-admits it (lateTurnAcrossTheRerun), so the tester
-// holds look 1's id from a task this release delivered while the root runs again. With the daemon
-// stopped the way back runs (wayBack), and the store is otherwise left as the release before
-// leaves it while the root runs: no look starts and nothing else changes. The daemon boots on it,
-// and the tester's pane connects again. The part passes when no task of a look reaches the
-// tester's connection for lookIDQuietSends of the daemon's send deadlines after the boot (silent);
-// when the tester's report of look 1 from that session, pending with that id, is answered 200 and
-// recorded against look 1 (pendingFromThatSession, pendingRecorded); and when the store held that
-// id as look 1's, the current look's, once the daemon had booted (kept-id). The report is judged
-// before the stored id is, so a way back that clears the id fails the part at the report it loses,
-// as c-upgrade's negative control at the head names: with a statement added to the way back's
-// block that clears the look id of every open check of the project, the boot gives look 1 a new
-// id, whose start the fence finishes unrun while the root runs, and this report is refused 409
-// CHECK_LOOK_NOT_OPEN.
+// to todo while its tree's close waits on the check, which re-admits it (lateTurnAcrossTheRerun),
+// so the tester holds look 1's id from a task this release delivered while the root runs again.
+// With the daemon stopped the way back runs (wayBack), and the store is otherwise left as the
+// release before leaves it while the root runs: no look starts and nothing else changes. The
+// daemon boots on it, and the tester's pane connects again. The part passes when no task of a look
+// reaches the tester's connection for lookIDQuietSends of the daemon's send deadlines after the
+// boot (silent); when the tester's report of look 1 from that session, pending with that id, is
+// answered 200 and recorded against look 1 (pendingFromThatSession, pendingRecorded); and when the
+// store held that id as look 1's, the current look's, once the daemon had booted (kept-id). The
+// report is judged before the stored id is, so a way back that clears the id fails the part at the
+// report it loses, as c-upgrade's negative control at the head names: with a statement added to
+// the way back's block that clears the look id of every open check of the project, the boot gives
+// look 1 a new id, whose start the fence finishes unrun while the root runs, and this report is
+// refused 409 CHECK_LOOK_NOT_OPEN.
 func (r *lookIDLive) upgradeRunningRoot() {
 	f, tester, check := r.rootLook("upgrade part 10", nil)
 	read, _ := r.lateTurnAcrossTheRerun(f, tester)

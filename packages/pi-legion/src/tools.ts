@@ -1078,7 +1078,7 @@ export function createLegionTool(deps: {
         "(ISSUE_OUTSIDE_TREE), an issue the daemon has not recorded whose Dispatch status is not triage, backlog, icebox or todo " +
         "(ISSUE_ALREADY_RELEASED), a version that changes a task that is done (TASK_DONE), a plan given for a run of the issue " +
         "that ended before Legion applied it: give it again (PLAN_STALE_GENERATION), and every plan of a recorded issue whose tree " +
-        "lingers after it left the workflow, the plan in force among them (TREE_LINGERING). " +
+        "left the workflow, the plan in force among them (TREE_LEFT_WORKFLOW). " +
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
@@ -1092,8 +1092,8 @@ export function createLegionTool(deps: {
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
         "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
         "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
-        "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
-        "workflow (TREE_LINGERING), every task of an issue whose experiment's group runs the project's default steps, since its owner " +
+        "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that left the " +
+        "workflow (TREE_LEFT_WORKFLOW), every task of an issue whose experiment's group runs the project's default steps, since its owner " +
         "stops none of its tasks (PLAN_NOT_TAKEN), a stop of a root that waits on a person before its first step " +
         "(TASK_AWAITING_PERSON: change its task with a later version of the plan, or stop it once the person has answered) and a stop " +
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +

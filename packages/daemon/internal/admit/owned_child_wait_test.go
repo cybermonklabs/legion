@@ -440,28 +440,29 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 	}
 }
 
-// The re-admission of a carried hand-over, admission's own move that opens a generation (readmit),
+// The re-admission of a carried orphan, admission's own move that opens a generation (readmit),
 // clears the wait on open children of the generation it leaves with the wait's owner: no task of the
 // new generation, a's namesake among them, takes the wait or its start, task text, reason or moment.
-// LEGION-209, a child of LEGION-208, whose tree lingers after its close, waits in awaiting_children
-// on its open child LEGION-210, holding the start of its one task a's reviewing; LEGION-208 handed
-// it over, and Dispatch's todo of it re-admits it as a root of its own at generation 2, carrying its
-// run. Any wait it holds there is one that generation began, of a task of that generation. The
-// workflow's moves that open a generation are held in internal/workflow's test of this name.
+// LEGION-209, a child of LEGION-208, which is done, waits in awaiting_children on its open
+// child LEGION-210, holding the start of its one task a's reviewing; a person unlinks it from
+// LEGION-208, and Dispatch's todo of it with the label and no parent re-admits it as a root of its
+// own at generation 2, carrying its run (treerule.ObserveChild). Any wait it holds there is one that
+// generation began, of a task of that generation. The workflow's moves that open a generation are
+// held in internal/workflow's test of this name.
 //
 // The fault it catches is a re-admission that keeps the old wait and owner, which the store refuses,
 // or names the new generation's task a as its owner.
 func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 	t.Parallel()
-	t.Run("re-admission of a carried hand-over", func(t *testing.T) {
+	t.Run("re-admission of a carried orphan", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, silent())
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 		const root, child, grandchild, artifact = "LEGION-208", "LEGION-209", "LEGION-210", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
+		waited := fixedNow.Add(-2 * time.Hour)
 		parent := root
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-3 * time.Hour)}
@@ -477,7 +478,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			for _, put := range []error{
 				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &record.ChildrenWait{Start: phase.Reviewing, Task: "Review the widget.", Reason: "a child is open",
@@ -485,7 +486,6 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
-				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)
@@ -498,12 +498,12 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			t.Fatalf("the premise: %s holds %+v, want the wait of its task a at generation 1", child, old)
 		}
 
-		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+		apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
 
 		got := issue(t, pool, child)
 		if got.Tree != child || got.Generation != 2 {
-			t.Fatalf("the handed-over child = tree %s at generation %d, want its own tree at generation 2: the fixture must be a carried hand-over",
+			t.Fatalf("the unlinked child = tree %s at generation %d, want its own tree at generation 2: the fixture must be a carried orphan",
 				got.Tree, got.Generation)
 		}
 		if wait := got.ChildrenWait; wait != nil && (wait.Owner.Generation() != got.Generation || wait.Since.Equal(waited) ||

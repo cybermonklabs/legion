@@ -82,14 +82,14 @@ func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 
 // A root re-admitted and still waiting in line for its row holds none, so it enters no wait on
 // a person however its hand-back stands. Re-admission clears the mark (record.Store.StartHandout),
-// but the architect of the generation before is live until the linger's queued suspend runs, and
-// a declaration of its makes the mark non-zero again, so rule 1 does not keep such a root out.
-// Rule 0 does, and only because it reads the root's own row: the row says the daemon started
-// this root, and one that was never promoted holds none. Were it to enter the wait, the next
-// pass would promote it as an answered root rather than through its admission — no lifecycle
-// opened, no issue branch written — and the pass after that would read an in_progress root of
-// no running tree and let it linger (admit's releaseUnslotted). (Round 4, the reviewer's
-// medium finding on rule 0.)
+// but the architect of the generation before is live until the suspend its tree's leave queued
+// runs, and a declaration of its makes the mark non-zero again, so rule 1 does not keep such a
+// root out. Rule 0 does, and only because it reads the root's own row: the row says the daemon
+// started this root, and one that was never promoted holds none. Were it to enter the wait, the
+// next pass would promote it as an answered root rather than through its admission — no
+// lifecycle opened, no issue branch written — and the pass after that would read an in_progress
+// root of no running tree and take it out of the workflow (admit's releaseUnslotted). (Round 4,
+// the reviewer's medium finding on rule 0.)
 func TestAQueuedRootWithAHandBackEntersNoWaitOnAPerson(t *testing.T) {
 	t.Parallel()
 	view := awaitRootView()

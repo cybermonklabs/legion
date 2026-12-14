@@ -72,15 +72,16 @@ func recordedStatus(t *testing.T, pool *pgxpool.Pool, key string) string {
 }
 
 // A root waiting for a slot can stand in a workflow phase of its own: a re-admission leaves the
-// phase a hand-over carried (admit's readmit), and the root waits in the line as `todo` until a
-// slot reaches it. Only a `todo` root is in that line (record.line), so a status correction of its
-// phase would take it out and no slot would ever reach it: the boot leaves such a root, and every
-// issue of a tree that holds no slot or lingers, exactly as it stands.
+// phase an orphan's carry brought (admit's readmit), and the root waits in the line as `todo`
+// until a slot reaches it. Only a `todo` root is in that line (record.line), so a status
+// correction of its phase would take it out and no slot would ever reach it: the boot leaves such
+// a root, and every issue of a tree that holds no slot or has left the workflow, exactly as it
+// stands.
 func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedBootTree(t, pool)
-	// The waiting root: handed over in implementing, carrying the phase of its old tree, recorded
+	// The waiting root: an orphan carried in implementing, with the phase of its old tree, recorded
 	// todo, which is what Dispatch shows and what keeps it in the line. HandedOverFrom is the
 	// arrival itself (record.ran): a root carrying a phase of the tree it left queues for a slot
 	// of its own, and the promotion that opens its tree clears the mark.
@@ -92,11 +93,14 @@ func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-301", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-300", Project: "LEGION", Title: "a child of the waiting root", Parent: new("LEGION-300"),
 		Phase: phase.Planning, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z"}, phase.Planning)
-	// A lingering root's tree runs nothing: its statuses are its close's to write.
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+	// A closed tree runs nothing: its root is done, and the member its close left in testing keeps
+	// the status it stands at.
 	seedAt(t, pool, record.Issue{Key: "LEGION-310", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-310", Project: "LEGION", Title: "a lingering root", Phase: phase.Testing, Generation: 1,
-		Status: "todo", DispatchStatus: "todo", Rank: "ZA", HandedOver: true, LingerUntil: &until}, phase.Testing)
+		Tree: "LEGION-310", Project: "LEGION", Title: "a closed root", Phase: phase.Done, Generation: 1,
+		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "ZA", HandedOver: true}, phase.Done)
+	seedAt(t, pool, record.Issue{Key: "LEGION-311", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-310", Project: "LEGION", Title: "a member of the closed tree", Parent: new("LEGION-310"),
+		Phase: phase.Testing, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "ZB"}, phase.Testing)
 	// The child of the live tree is corrected all the same, so the skip is the tree's and not a
 	// correction switched off.
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -105,7 +109,7 @@ func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 
 	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "boot", intake.DaemonBooted{})
 
-	for _, key := range []string{"LEGION-300", "LEGION-301", "LEGION-310"} {
+	for _, key := range []string{"LEGION-300", "LEGION-301", "LEGION-311"} {
 		if got := statusWrites(t, pool, key); len(got) != 0 {
 			t.Errorf("the boot queued %+v for %s, want nothing: its tree holds no slot", got, key)
 		}

@@ -26,9 +26,9 @@ import (
 
 // Each kind of status row makes its write through one client call, and only the todo that starts a
 // next change goes on the marked route (dispatch.Client.SetStatusMarked), which stores the row's
-// UUID on the write's own event: every other kind writes on PATCH (SetStatusAt), and the hand-over
-// through its own write (HandOver). The kinds are read from record.StatusRowKinds, so a kind added
-// there is asked too, and is held to PATCH until this test says otherwise.
+// UUID on the write's own event: every other kind writes on PATCH (SetStatusAt). The kinds are read
+// from record.StatusRowKinds, so a kind added there is asked too, and is held to PATCH until this
+// test says otherwise.
 func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 	t.Parallel()
 	for _, kind := range record.StatusRowKinds {
@@ -36,17 +36,14 @@ func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 			t.Parallel()
 			client, _ := runStatusRowOfKind(t, kind)
 
-			type calls struct{ marked, patched, handedOver int }
+			type calls struct{ marked, patched int }
 			want := calls{patched: 1}
-			switch kind {
-			case record.NextChangeStatusRow:
+			if kind == record.NextChangeStatusRow {
 				want = calls{marked: 1}
-			case record.HandOverStatusRow:
-				want = calls{handedOver: 1}
 			}
-			if got := (calls{len(client.markedWrites), len(client.statuses), len(client.handOvers)}); got != want {
-				t.Fatalf("the write of a %q row made %d marked writes, %d PATCH writes and %d hand-overs, want %d, %d and %d",
-					kind, got.marked, got.patched, got.handedOver, want.marked, want.patched, want.handedOver)
+			if got := (calls{len(client.markedWrites), len(client.statuses)}); got != want {
+				t.Fatalf("the write of a %q row made %d marked writes and %d PATCH writes, want %d and %d",
+					kind, got.marked, got.patched, want.marked, want.patched)
 			}
 		})
 	}
@@ -54,20 +51,19 @@ func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 
 // runStatusRowOfKind runs, through execute, one row of kind as its constructor builds it, set up so
 // that its run writes: an ordinary move; a person's handover whose label stands; a re-assert of a
-// session's write that no event followed; a hand-over of a child whose tree's linger stands; a close
-// of no generation; and a next change's todo of an issue recorded on its next change. A kind it does
-// not name runs as a row of that kind and a status pair. It answers the stand-in Dispatch the run
-// wrote to, which answers one marked write as landed and refuses any other, and the run's store.
+// session's write that no event followed; a close of no generation; and a next change's todo of an
+// issue recorded on its next change. A kind it does not name runs as a row of that kind and a
+// status pair. It answers the stand-in Dispatch the run wrote to, which answers one marked write as
+// landed and refuses any other, and the run's store.
 func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatch, *store.Pool) {
 	t.Helper()
-	const root, key = "LEGION-207", "LEGION-208"
+	const key = "LEGION-208"
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	member := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: key, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	shown := dispatch.Issue{Key: key, Status: "in_progress", LastSeq: 4}
 	payload := record.StatusWrite{Kind: kind, Status: "testing", ObservedStatus: "in_progress"}
-	var fence *record.Handover
 	switch kind {
 	case record.OrdinaryStatusRow:
 		payload = record.OrdinaryStatusWrite("testing", "in_progress", "")
@@ -77,16 +73,6 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 	case record.ReassertStatusRow:
 		payload = record.ReassertStatusWrite("in_progress", "done", shown.LastSeq)
 		shown.Status = "done"
-	case record.HandOverStatusRow:
-		until := time.Now().Add(time.Hour)
-		parent := root
-		member.Tree, member.Parent = root, &parent
-		putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: "LEGION", Tree: root, Title: root, Phase: phase.Done, Generation: 3, Status: "done", LingerUntil: &until})
-		// The fence names the child, so it is kept once the child's record is (below).
-		fence = &record.Handover{Issue: key, Tree: root, Generation: 3}
-		payload = record.HandOverStatusWrite("todo", "in_progress", root, 3)
-		shown.Labels = []string{"repo:x"}
 	case record.CloseStatusRow:
 		payload = record.CloseStatusWrite("done", "in_progress", "", 0)
 	case record.NextChangeStatusRow:
@@ -95,13 +81,6 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		member.Phase, member.Generation, member.NextChange, member.Status = phase.Admitted, 2, 2, "todo"
 	}
 	putOutboxIssue(t, pool, records, member)
-	if fence != nil {
-		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutHandover(ctx, tx, *fence)
-		}); err != nil {
-			t.Fatalf("keep the hand-over's fence: %v", err)
-		}
-	}
 	client := &outboxDispatch{issue: shown, eventLog: []json.RawMessage{}, markedAnswers: []markedAnswer{{landed: true}}}
 	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), now: time.Now}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, payload, time.Now()))
@@ -452,10 +431,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 				if kept != 0 {
 					t.Fatalf("a %q row kept %d identities, want none", kind, kept)
 				}
-				switch {
-				case kind == record.HandOverStatusRow && (len(client.handOvers) != 1 || len(client.statuses) != 0):
-					t.Fatalf("the hand-over made hand-overs %v and PATCH writes %v, want its one hand-over", client.handOvers, client.statuses)
-				case kind != record.HandOverStatusRow && !slices.Equal(client.statusSeqs, []int64{4}):
+				if !slices.Equal(client.statusSeqs, []int64{4}) {
 					t.Fatalf("a %q row wrote on PATCH at sequences %v, want once, at its read's 4", kind, client.statusSeqs)
 				}
 			})

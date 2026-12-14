@@ -131,14 +131,14 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 // both answers name. held is the first of the three holds on its acceptance that holds it
 // (acceptanceHeld). With none holding it its tree alone holds it, since the settle of every fact
 // and every admission pass release such a parent in a tree that runs (releaseHeldParents, admit's
-// childrenWaits): the tree lingers after its root left the workflow, where lingers says so, and
-// otherwise its root waits in the line for the promotion that opens it, a hand-over among them
+// childrenWaits): the tree left the workflow with its root, where treeLeft says so, and otherwise
+// its root waits in the line for the promotion that opens it, an orphan among them
 // (record.TreeRuns, record.QueuedRoot).
 type heldParentWait struct {
-	parent  record.Issue
-	from    phase.Phase
-	held    acceptanceHold
-	lingers bool
+	parent   record.Issue
+	from     phase.Phase
+	held     acceptanceHold
+	treeLeft bool
 }
 
 // heldParentWaitOf decides why parent, whose task is held before its retro from the phase from,
@@ -148,8 +148,8 @@ func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.
 	if err != nil || held.code != "" {
 		return heldParentWait{parent: parent, from: from, held: held}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, parent.Tree)
-	return heldParentWait{parent: parent, from: from, lingers: lingers}, err
+	treeLeft, err := record.TreeLeft(ctx, e.store, tx, parent.Tree)
+	return heldParentWait{parent: parent, from: from, treeLeft: treeLeft}, err
 }
 
 // refusal is the answer to a release of the hold, which would start the retro's role early: the
@@ -159,7 +159,7 @@ func (w heldParentWait) refusal() *intake.Refusal {
 	if w.held.code != "" {
 		return intake.RetryOfHeldParent(w.parent.Key, w.from, w.held.holding())
 	}
-	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.from, w.parent.Tree, w.lingers)
+	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.from, w.parent.Tree, w.treeLeft)
 }
 
 // reason is the reason posted beside the status a todo on the held root is set back to, which the
@@ -171,7 +171,7 @@ func (w heldParentWait) reason() string {
 	if w.held.code != "" {
 		return intake.HeldParentWaitsForChildren(w.parent.Key, w.from, w.held.holding())
 	}
-	return intake.HeldParentWaitsForTree(w.parent.Key, w.from, w.parent.Tree, w.lingers)
+	return intake.HeldParentWaitsForTree(w.parent.Key, w.from, w.parent.Tree, w.treeLeft)
 }
 
 // releaseHeldParents is where a parent held before its retro (record.HoldForChildren) is released
@@ -182,18 +182,18 @@ func (w heldParentWait) reason() string {
 // its tree runs, and is told a hold no notice of its run has named where one does
 // (StartHeldRetro). Every change of what stands beneath a parent is the write of an issue of the
 // parent's tree: an issue beneath it that leaves the workflow (leave), a re-parent in Dispatch
-// that moves one out from under it (admit's recordObservation), the parent itself handed over as a
-// root of its own with its hold and its plan once its old root's linger closes (admit's readmit),
-// and the promotion or the reopen of a root, which makes a tree that ran nothing run again. A root
-// that rests on the parent's approval stops resting on it when it leaves the workflow or when its
-// step's wait on the parent's approval request ends, each of which names the parent (restEnded).
-// The end of a hold over a Dispatch child, a child never released among them, changes the daemon's
-// mirror of Dispatch alone, which the admission pass reads for every held parent of its project
-// (admit's childrenWaits, StartHeldRetro). So nothing leaves a parent held with nothing holding it
+// that moves one out from under it (admit's recordObservation), the parent itself admitted as a
+// root of its own, an orphan carrying its hold and its plan (admit's readmit), and the promotion or
+// the reopen of a root, which makes a tree that ran nothing run again. A root that rests on the
+// parent's approval stops resting on it when it leaves the workflow or when its step's wait on the
+// parent's approval request ends, each of which names the parent (restEnded). The end of a hold
+// over a Dispatch child, a child never released among them, changes the daemon's mirror of Dispatch
+// alone, which the admission pass reads for every held parent of its project (admit's
+// childrenWaits, StartHeldRetro). So nothing leaves a parent held with nothing holding it
 // in a tree that runs past the next settle or pass: such a parent stands in a tree that runs
-// nothing, whose root lingers or waits in the line, and the hold's refusal of a retry names that
-// wait (planHoldRefusal) where it names no issue that holds it. Each tree is read once, and a fact
-// that wrote no issue and ended no rest reads nothing.
+// nothing, whose root left the workflow or waits in the line, and the hold's refusal of a retry
+// names that wait (planHoldRefusal) where it names no issue that holds it. Each tree is read once,
+// and a fact that wrote no issue and ended no rest reads nothing.
 func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []string) error {
 	var trees []string
 	for _, key := range written {
@@ -224,14 +224,14 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // (record.TreeRunning), in the transaction whose settle or admission pass finds it so, and answers
 // whether it started it; every other issue it leaves as it stands. Where a hold still holds the
 // parent, its owner is told it if no notice of the run has named it yet (tellRetroHeld). A tree
-// that runs nothing, one whose root lingers or waits in the line for its tree to open, starts no
-// retro, as it runs no transition: the promotion or the reopen that runs it again writes its root,
-// and that settle starts the retro. The settle reads each held parent of each tree the fact wrote
-// (releaseHeldParents). The admission pass reads, with nobody acting, a held parent of its project
-// whose holds its own facts show changed or gone (admit's childrenWaits), because the end of a hold
-// over a Dispatch child, a child closed, moved to icebox or moved out from under the parent, never
-// released or not, and the start of one, change the daemon's mirror of Dispatch alone, which no
-// settle of the engine reads.
+// that runs nothing, one whose root left the workflow or waits in the line for its tree to open,
+// starts no retro, as it runs no transition: the promotion or the reopen that runs it again writes
+// its root, and that settle starts the retro. The settle reads each held parent of each tree the
+// fact wrote (releaseHeldParents). The admission pass reads, with nobody acting, a held parent of
+// its project whose holds its own facts show changed or gone (admit's childrenWaits), because the
+// end of a hold over a Dispatch child, a child closed, moved to icebox or moved out from under the
+// parent, never released or not, and the start of one, change the daemon's mirror of Dispatch
+// alone, which no settle of the engine reads.
 //
 // The hold is cleared and parent stands where its task already stands, the phase the hold is from:
 // its retro ({retro 0}, moveTask at the hold), or, on the line of the retro beside the merge, its

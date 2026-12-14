@@ -31,7 +31,7 @@ import (
 // and nobody at work on it. So the row is delivered as deliverHeld delivers a held message: a
 // released role is woken, and the row waits until a session holds the role.
 //
-// Each attempt first reads the issue, its pull request and whether its tree lingers in one
+// Each attempt first reads the issue, its pull request and whether its tree left the workflow in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
 // no longer to be delivered by the workflow's rule for these rows (workflow.MergeForwardAt, whose
 // leftMergeForwardAt and withdrawalLeft list each case). The rule reads the roles the deployment

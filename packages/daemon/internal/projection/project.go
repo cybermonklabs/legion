@@ -129,14 +129,15 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
-	// lingering is every tree whose root lingers, or closed after it lingered: only a root carries a
-	// linger deadline, and re-admission clears it.
-	lingering := make(map[string]bool)
+	// leftTrees is every tree whose root has left the workflow (record.Issue.Left), with the time
+	// the daemon last saw that root move (record.Issue.MovedAt), which a caller below the
+	// linger-and-promotion-deleted entry is served as the root's `lingerUntil` (api.Issue.SetLeftAt).
+	leftTrees := make(map[string]time.Time)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
 		keys = append(keys, issue.Key)
-		if issue.Lingers() {
-			lingering[issue.Key] = true
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Left() {
+			leftTrees[issue.Key] = issue.MovedAt
 		}
 	}
 	// Every experiment answer the record holds for this project's issues, by issue key, in one
@@ -364,10 +365,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Status:        issue.Status,
 			Repo:          issue.Repo,
 			DefaultBranch: issue.DefaultBranch,
-			// When this root's linger runs out, nil for every issue that is not a lingering
-			// root: it is what a reader of a held issue served no reason reads the suppression
-			// of that reason by (api.Issue.LingerUntil).
-			LingerUntil: issue.LingerUntil,
 			// The parent chain a labelled root is held under, empty for every other record: the
 			// hold on it is the ancestry hold, and nothing else on this wire names the chain.
 			Ancestry: issue.Ancestry,
@@ -425,20 +422,24 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
 		// An escalation waits on the controller only while its tree runs. A held issue of a tree
-		// that lingers or closed keeps the reason on its record, and shows it again once the tree is
-		// re-admitted, which leaves the issue held.
+		// that left the workflow keeps the reason on its record, and shows it again once the tree
+		// is re-admitted, which leaves the issue held.
 		//
 		// The phase the hold took the issue out of is shown whatever the tree is doing, which is
-		// the deliberate difference: the reason is a decision to act on and a lingering tree has
-		// none, while the phase is a fact of the record, so every issue the body shows at
+		// the deliberate difference: the reason is a decision to act on and a tree that left the
+		// workflow has none, while the phase is a fact of the record, so every issue the body shows at
 		// `phase: held` names the phase that stopped wherever the record knows it. A hold whose
 		// origin the record does not know (record.Hold.From "") names none, and its empty heldFrom
 		// is left out of the body (api.Issue.HeldFrom).
+		_, treeLeft := leftTrees[issue.Tree]
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
-			if !lingering[issue.Tree] {
+			if !treeLeft {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
+		}
+		if at, left := leftTrees[issue.Key]; left {
+			view.SetLeftAt(at)
 		}
 		// What the issue's close waits for, from its stored wait (closeWaitView): an issue in
 		// verifying, and one before its merge that holds a reported defect.
@@ -1219,11 +1220,11 @@ func declaredPlaces(declared []config.Experiment) func(string) int {
 //     an experiment at mode off draws, which the memory draw before this release wrote as the
 //     word `none` — is the group `none`, with the row's own mode and instant beside it. A
 //     deployment at mode off has answered `none` for every tree it opened, and goes on doing so;
-//   - a row with no instant fills none of the three. That row is a hand-over settling a unit at
-//     no arm for an experiment the tree it left held no row for, which is the one shape the old
-//     column left empty (an empty memory_group with memory_drawn_at null, which the projection
-//     before this release skipped): a tree that answered nothing must go on answering nothing,
-//     or every reader counting exposed trees counts it anew.
+//   - a row with no instant fills none of the three. That row is an orphan's carry settling a
+//     unit at no arm for an experiment the tree it left held no row for, which is the one shape
+//     the old column left empty (an empty memory_group with memory_drawn_at null, which the
+//     projection before this release skipped): a tree that answered nothing must go on
+//     answering nothing, or every reader counting exposed trees counts it anew.
 //
 // An issue no `memory` answer applies to carries none of the three either, which is what a tree
 // first opened before the experiment existed carries. The assignment itself is untouched by
@@ -1235,7 +1236,7 @@ func memoryOf(views []api.AssignmentView) (string, string, *time.Time) {
 			continue
 		}
 		// Every arm but the one named `memory` is the group `none` on the wire, the empty arm
-		// a mode-off draw and a hand-over leave included: the wire enum has those two words
+		// a mode-off draw and an orphan's carry leave included: the wire enum has those two words
 		// alone (packages/contracts/src/legion-api.ts, legionIssue).
 		group := config.MemoryVariantNone
 		if view.Variant == config.MemoryVariantMemory {

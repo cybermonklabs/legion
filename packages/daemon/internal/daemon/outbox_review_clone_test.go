@@ -19,8 +19,8 @@ import (
 )
 
 // reviewCloneRemoval is an outbox whose acts are the ones given, the workspace removal row of an
-// issue whose linger expired, that issue's workspace, and the retired review clone an earlier
-// build kept for the issue's reviewer, with its `.jj` and a file.
+// issue whose tree closed, that issue's workspace, and the retired review clone an earlier build
+// kept for the issue's reviewer, with its `.jj` and a file.
 type reviewCloneRemoval struct {
 	runner  *outbox
 	row     record.OutboxRow
@@ -32,8 +32,7 @@ func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{
@@ -56,7 +55,7 @@ func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval
 	if err := os.WriteFile(filepath.Join(review, "notes.txt"), []byte("head\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())
+	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{TreeClose: issue.Generation}, time.Now())
 	return &reviewCloneRemoval{runner: runner, row: row, working: working, review: review}
 }
 
@@ -71,7 +70,7 @@ func (r *reviewCloneRemoval) gone(t *testing.T) {
 	}
 }
 
-// The removal of an issue's workspace at its linger's expiry removes the retired review clone an
+// The removal of an issue's workspace at its tree's close removes the retired review clone an
 // earlier build kept for the issue's reviewer with it, so no reviewed issue leaves that checkout
 // on the daemon's host. A removal whose issue has no retired clone removes nothing else.
 func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {

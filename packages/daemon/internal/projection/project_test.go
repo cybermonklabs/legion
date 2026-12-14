@@ -295,8 +295,9 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 			{Key: "LEGION-210", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-210", Phase: phase.Done, Status: "done", Rank: "00000"},
 			{Key: "LEGION-211", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-211", Phase: phase.Admitted, Status: "backlog", Rank: "00001"},
 			{Key: "LEGION-212", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-212", Phase: phase.Admitted, Status: "todo", Rank: "00004", LastDispatchSeq: 1, HandedOver: true},
-			// A root another tree handed over carrying the phase it ran there waits for its tree
-			// to be opened like any other: its promotion opens it and starts that phase's role.
+			// A root an orphan's carry created, carrying the phase it ran in its old tree, waits
+			// for its tree to be opened like any other: its promotion opens it and starts that
+			// phase's role.
 			{Key: "LEGION-213", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-213", Status: "todo", Rank: "00003", LastDispatchSeq: 10, Phase: phase.Implementing, HandedOver: true, HandedOverFrom: "LEGION-200"},
 			{Key: "LEGION-214", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-214", Phase: phase.Admitted, Status: "todo", Rank: "00002", HandedOver: true},
 		},
@@ -853,7 +854,7 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Status: "todo", Phase: phase.Admitted},
 			{Key: "LEGION-212", Project: "LEGION", Tree: "LEGION-212", Status: "todo", Phase: phase.Admitted, Rank: "00012", HandedOver: true},
-			// A root another tree handed over, waiting for a slot with its run already under
+			// A root an orphan's carry created, waiting for a slot with its run already under
 			// way: promotion admits it whatever its links say, so the state reports no wait for
 			// it either.
 			{Key: "LEGION-211", Project: "LEGION", Tree: "LEGION-211", Status: "todo", Phase: phase.Testing, Rank: "00011", HandedOver: true, HandedOverFrom: "LEGION-200"},
@@ -1387,48 +1388,50 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 // carries the phase its hold took it out of.
 //
 // The two keys part on one point, which is R4's deliberate difference: `heldFrom` is served
-// whatever the issue's tree is doing, while `holdReason` is withheld from a tree that lingers.
-// A `todo` on a held root is exactly the act that releases a lingering tree's root, and the
-// phase it goes back to is what that act needs, so the phase stands outside the guard the
-// reason stands inside.
+// whatever the issue's tree is doing, while `holdReason` is withheld from an issue of a tree
+// whose root has left the workflow (record.Issue.Left). The reason is a decision to act on, and
+// such a tree has none, while the phase is a fact of the record, so the phase stands outside the
+// guard the reason stands inside.
 //
 // This is the one read that joins the record to the route: the route's own proofs build the
 // views themselves, so a build that recorded every cause and served none passes every one of
 // them.
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
-	running, lingering := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
+	running, closed := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-222", claim.RoleImplementer)
 	unfailed := realToken("LEGION-220", claim.RoleTester)
-	lingerUntil := projectedAt.Add(time.Hour)
 	failedAt := projectedAt.Add(-10 * time.Minute)
-	held := func(key string, from phase.Phase) record.Issue {
-		issue := lineIssue(key, key, "in_progress", phase.Held, "A")
+	held := func(key, tree string, from phase.Phase) record.Issue {
+		issue := lineIssue(key, tree, "in_progress", phase.Held, "A")
 		issue.Hold = &record.Hold{From: from, Reason: record.HoldEscalated}
 		return issue
 	}
-	lingers := held("LEGION-221", phase.Testing)
-	lingers.LingerUntil = &lingerUntil
+	// A member held in testing under a root that is done: its tree left the workflow, and the
+	// close left the member where it stands.
+	closedMember := held("LEGION-222", "LEGION-221", phase.Testing)
+	closedMember.Parent = record.ParentOf("LEGION-221")
 	store := projectionStore{
-		issues: []record.Issue{held("LEGION-220", phase.Implementing), lingers},
+		issues: []record.Issue{held("LEGION-220", "LEGION-220", phase.Implementing),
+			lineIssue("LEGION-221", "LEGION-221", "done", phase.Done, "B"), closedMember},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-220": {
 				{Issue: "LEGION-220", Role: claim.RoleImplementer, Claim: running},
 				{Issue: "LEGION-220", Role: claim.RoleTester, Claim: unfailed},
 			},
-			"LEGION-221": {{Issue: "LEGION-221", Role: claim.RoleImplementer, Claim: lingering}},
+			"LEGION-222": {{Issue: "LEGION-222", Role: claim.RoleImplementer, Claim: closed}},
 		},
 		lifecycles: []string{"LEGION-220"},
 	}
 	// The implementer of the running tree failed and nothing has launched it since; the
-	// implementer of the lingering tree failed and an operator retired it after, which clears
-	// nothing (supervise's launchNow is the only site that does); the tester never failed.
+	// implementer of the closed tree's member failed and an operator retired it after, which
+	// clears nothing (supervise's launchNow is the only site that does); the tester never failed.
 	failed := supervise.Claim{
 		Token: running, Issue: "LEGION-220", Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Session: "ses_implementer_220", Failure: "launch failures ran out", FailureCause: supervise.CauseDied,
 		FailedAt: failedAt, Budgets: supervise.Budgets{LaunchFailures: 3, Deaths: 1},
 	}
 	retired := supervise.Claim{
-		Token: lingering, Issue: "LEGION-221", Role: claim.RoleImplementer, State: supervise.StateRetired,
-		Session: "ses_implementer_221", Failure: "prompt retirements ran out",
+		Token: closed, Issue: "LEGION-222", Role: claim.RoleImplementer, State: supervise.StateRetired,
+		Session: "ses_implementer_222", Failure: "prompt retirements ran out",
 		FailureCause: supervise.CausePromptRetiresExhausted, FailedAt: failedAt,
 		Budgets: supervise.Budgets{PromptFailures: 3, PromptRetires: 2},
 	}
@@ -1453,12 +1456,12 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		t.Errorf("the tester carries the failure record %+v, want none: it never failed", view)
 	}
 
-	lingered := got.Issues["LEGION-221"]
-	if lingered.HeldFrom != string(phase.Testing) || lingered.HoldReason != "" {
-		t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s with no reason shown",
-			lingered.HeldFrom, lingered.HoldReason, phase.Testing)
+	member := got.Issues["LEGION-222"]
+	if member.HeldFrom != string(phase.Testing) || member.HoldReason != "" {
+		t.Errorf("the member of the closed tree is held from %q for %q, want held from %s with no reason shown",
+			member.HeldFrom, member.HoldReason, phase.Testing)
 	}
-	if view := lingered.Workers[claim.RoleImplementer].Claim.Failure; !reflect.DeepEqual(view, api.FailureViewOf(retired)) {
+	if view := member.Workers[claim.RoleImplementer].Claim.Failure; !reflect.DeepEqual(view, api.FailureViewOf(retired)) {
 		t.Errorf("the retired implementer carries %+v, want the record its failure wrote, %+v",
 			view, api.FailureViewOf(retired))
 	}

@@ -27,7 +27,7 @@ import (
 // takes its owner's last plan from its start. An obsolete task is refused without settling
 // anything. A valid task stops at no act, held from admitted, and no worker starts even once an
 // admission slot frees under an open gate. Earlier runs reach verifying through their merges,
-// and the real next-change transition or the canonical lingering-tree re-admission fixture opens
+// and the real next-change transition or the canonical closed-tree re-admission fixture opens
 // the stopped run. Generation 3 also keeps an earlier implementer's ready claim and session.
 // The booted daemon's own apply callback exposes the underlying error api.factTaken withholds.
 func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
@@ -85,7 +85,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			applyFact(t, pool, "api", "old-plan:"+key, given, engine)
 			readmit := func(generation uint64) {
 				t.Helper()
-				lingerTree(t, pool, records, key)
+				treeLeftAtDone(t, pool, records, key)
 				applyFact(t, pool, "dispatch", fmt.Sprintf("todo-again:%s:%d", key, generation),
 					intake.DispatchIssue{Key: key, ResolvedRepo: startedAgainRepo, Seq: int64(4 + generation),
 						Type: "issue.updated", Status: "todo", Title: key, Rank: key, HandedOver: true}, engine, admission)

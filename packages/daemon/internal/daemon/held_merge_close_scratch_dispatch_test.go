@@ -43,7 +43,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	const root, repo, number = "LEGION-9000", "acme/widgets", 43
 	seedHeldMergedChildRecord(t, pool, records, root, child, repo, number)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger())
+		ProductionCheckBound: 48 * time.Hour}, quietLogger())
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: number,
 		MergeSHA: "5555555555555555555555555555555555555555", HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
 		t.Fatalf("apply the merge: %v", err)

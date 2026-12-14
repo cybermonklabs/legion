@@ -258,9 +258,9 @@ func statusIn(stands phase.Phase) string {
 //     rule over the root's tree lifecycle beside its gate (record.QueuedRoot): which roots wait for
 //     their tree to be opened, not which phases keep a slot. No row.
 //   - admit's releaseTreeSlots frees every row of a re-admitted root's tree and clears each mark
-//     of a release for a wait: the rows releaseSlots frees for a tree that lingers under every
-//     rule, since record.LineFacts.NeedsSlot answers false under a root that lingers whatever
-//     phases the rule keeps a slot in. No row.
+//     of a release for a wait: the rows releaseSlots frees for a tree that left the workflow under
+//     every rule, since record.LineFacts.NeedsSlot answers false under a root that left the
+//     workflow whatever phases the rule keeps a slot in. No row.
 //   - admit's returnMembersOfRunningTrees and promotedByEarlierRelease read the mark, the tree's
 //     lifecycle and gate (record.MembersReturnOwed), a slot row, the mark of a release for a wait
 //     and whether the root stands past admitted, which every phase past admitted answers alike

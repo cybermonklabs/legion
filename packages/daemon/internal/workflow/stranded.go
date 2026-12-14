@@ -70,10 +70,10 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 	return woken
 }
 
-// Stranded is every claim of s's issues that nothing will wake, by issue and then role. A claim
-// is stranded when its issue's tree runs — its lifecycle stands open under the workflow, the root
-// does not linger and the root is not itself waiting in the line, the rule record.TreeRuns applies
-// — nothing will wake it, and it is suspended, failed or retired and one of:
+// Stranded is every claim of s's issues that nothing will wake, by issue and then role. A claim is
+// stranded when its issue's tree runs — its lifecycle stands open under the workflow, the root has
+// not left the workflow and the root is not itself waiting in the line, the rule record.TreeRuns
+// applies — nothing will wake it, and it is suspended, failed or retired and one of:
 //
 //   - A worker of one of its issue's steps: the role of a running step of the issue
 //     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
@@ -135,15 +135,15 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // nothing reports it, this report included. Nor does it name a claim of a phase worker's role that
 // is not the worker of that role's step, the claim the record gives the step (worksItsRolesStep):
 // a start of the phase brings the worker back, and no other claim of its role.
-// A tree that is not running is a lingering tree — a root that leaves the workflow, closed or
-// moved out by a person, always lingers first (leave) — whose members its re-admission starts
-// again, and a root that never ran, whose architect receives its first task only when the line
-// reaches it. A claim of a running tree whose issue waits for a slot is not stranded: its start is
-// already queued, held unclaimable until the issue's slot comes
-// (record.SuperviseRequest.NeedsSlot), and StartFor counts that queued row, so the rule below names
-// it as covered without knowing why it waits. claims are the caller's transaction snapshot, as are
-// the tree lifecycles read here; the daemon's boot logs what this returns, and the state route
-// serves it as strandedClaims. project is the Dispatch project key whose lifecycles are read.
+// A tree that is not running is a tree that left the workflow — its root closed or parked, by the
+// workflow or by a person (leave) — whose members its re-admission starts again, and a root that
+// never ran, whose architect receives its first task only when the line reaches it. A claim of a
+// running tree whose issue waits for a slot is not stranded: its start is already queued, held
+// unclaimable until the issue's slot comes (record.SuperviseRequest.NeedsSlot), and StartFor counts
+// that queued row, so the rule below names it as covered without knowing why it waits. claims are
+// the caller's transaction snapshot, as are the tree lifecycles read here; the daemon's boot logs
+// what this returns, and the state route serves it as strandedClaims. project is the Dispatch
+// project key whose lifecycles are read.
 //
 // A released claim — one whose idle pod the daemon released (supervise.Claim.Released) — is
 // left out of both cases while its pod is coming back: the next wake of it resumes it, and the
@@ -206,13 +206,13 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 		// The tree must be running — this generation of it, by the one rule every reader of that
 		// question asks (record.TreeRuns): the workflow has opened its lifecycle and not closed
-		// it, the root does not linger, and the root is not itself waiting in the line for the
-		// tree to be opened. A root that waits there — one that never ran, a re-admitted one, one
-		// reopened inside its own linger, whose readmit cleared the linger while the ended run's
-		// lifecycle still stands open — is live for the ancestry hold's purposes (record.TreeLive)
-		// but runs nothing yet, and its architect's task comes with its promotion, so nothing of it
-		// is stranded. Nor is anything of a root waiting on a person, whose architect its answer
-		// resumes.
+		// it, the root has not left the workflow, and the root is not itself waiting in the line
+		// for the tree to be opened. A root that waits there — one that never ran, a re-admitted
+		// one, one reopened after it left the workflow, whose readmit took it back while the ended
+		// run's lifecycle still stands open — is live for the ancestry hold's purposes
+		// (record.TreeLive) but runs nothing yet, and its architect's task comes with its
+		// promotion, so nothing of it is stranded. Nor is anything of a root waiting on a person,
+		// whose architect its answer resumes.
 		if _, runs := running[root.Key]; !runs {
 			continue
 		}

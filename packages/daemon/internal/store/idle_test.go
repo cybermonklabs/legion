@@ -66,7 +66,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if !view.Found || view.Tree != rootIssue || view.Phase != phase.Implementing || view.Generation != 1 || view.Status != "in_progress" {
 		t.Fatalf("view = %+v, want the running issue", view)
 	}
-	if !view.IsRoot() || view.Root.AwaitingPerson || view.Root.LingerUntil != nil {
+	if !view.IsRoot() || view.Root.AwaitingPerson || view.Root.Phase != phase.Implementing || view.Root.Status != "in_progress" {
 		t.Fatalf("root = %+v, want the running root", view.Root)
 	}
 	if len(view.Claims) != 1 {
@@ -540,21 +540,20 @@ func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 // pod no role can take a turn in, which is what the second release rule acts on. The claim
 // states alone are not the answer — every issue of the deployment whose roles ever stopped
 // would be one, and each candidate costs a transaction that takes the daemon's global fact
-// serializer — so the workflow filter is read here beside them: the member of a lingering tree,
-// the issue whose own phase is done and the one closed long ago all hold claims that have
-// stopped and are no candidates, and the pod with a live claim is the idle rule's. The one
-// exception to the filter is a pod a retro after a close holds: a closed child whose retro after
-// its close is open, and its lingering tree's root, whose architect that retro's finding wakes,
-// are candidates; so is a lingering root whose own retro after its close ended a minute ago, since
-// the wake of a finding that retro published stands for the hour Envoy keeps the message
-// (pods.RetroWakeWindow); and a closed issue whose retro after its close ended over that hour ago
-// is not.
+// serializer — so the workflow filter is read here beside them: the member of a closed tree, the
+// issue whose own phase is done and the one closed long ago all hold claims that have stopped and
+// are no candidates, and the pod with a live claim is the idle rule's. The one exception to the
+// filter is a pod a retro after a close holds: a closed child whose retro after its close is
+// open, and its closed tree's root, whose architect that retro's finding wakes, are candidates;
+// so is a closed root whose own retro after its close ended a minute ago, since the wake of a
+// finding that retro published stands for the hour Envoy keeps the message (pods.RetroWakeWindow);
+// and a closed issue whose retro after its close ended over that hour ago is not.
 func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	const (
-		lingeringRoot = "LEGION-300"
+		closedRoot    = "LEGION-300"
 		unowned       = "LEGION-301"
-		underLinger   = "LEGION-302"
+		underClosed   = "LEGION-302"
 		phaseDone     = "LEGION-303"
 		closedLongAgo = "LEGION-304"
 		stillLive     = "LEGION-305"
@@ -565,20 +564,18 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	)
 	st := migratedStore(t)
 	ctx := context.Background()
-	soon := time.Now().Add(time.Hour)
 	for _, seeded := range []record.Issue{
-		{Key: lingeringRoot, Tree: lingeringRoot, Title: "a tree lingering after its close", Phase: phase.Done, Status: "done", Rank: "A", LingerUntil: &soon},
+		{Key: closedRoot, Tree: closedRoot, Title: "a tree closed with its root", Phase: phase.Done, Status: "done", Rank: "A"},
 		{Key: unowned, Tree: unowned, Title: "a pod whose claims have all stopped", Phase: phase.Implementing, Status: "in_progress", Rank: "B"},
-		{Key: underLinger, Tree: lingeringRoot, Title: "a member of the lingering tree", Phase: phase.Implementing, Status: "in_progress", Rank: "C"},
+		{Key: underClosed, Tree: closedRoot, Title: "a member of the closed tree", Phase: phase.Implementing, Status: "in_progress", Rank: "C"},
 		{Key: phaseDone, Tree: phaseDone, Title: "an issue whose own phase is done", Phase: phase.Done, Status: "in_progress", Rank: "D"},
 		{Key: closedLongAgo, Tree: closedLongAgo, Title: "an issue closed long ago", Phase: phase.Done, Status: "done", Rank: "E"},
 		{Key: stillLive, Tree: stillLive, Title: "a pod a live claim still holds", Phase: phase.Implementing, Status: "in_progress", Rank: "F"},
-		{Key: retroRoot, Tree: retroRoot, Title: "a lingering root whose child's retro after its close is open", Phase: phase.Done, Status: "done", Rank: "G",
-			LingerUntil: &soon},
+		{Key: retroRoot, Tree: retroRoot, Title: "a closed root whose child's retro after its close is open", Phase: phase.Done, Status: "done", Rank: "G"},
 		{Key: retroOpen, Tree: retroRoot, Title: "a closed child whose retro after its close is open", Phase: phase.Done, Status: "done", Rank: "H"},
 		{Key: retroEnded, Tree: retroEnded, Title: "an issue whose retro after its close ended over an hour ago", Phase: phase.Done, Status: "done", Rank: "I"},
-		{Key: retroJustDone, Tree: retroJustDone, Title: "a lingering root whose own retro after its close ended a minute ago", Phase: phase.Done, Status: "done",
-			Rank: "J", LingerUntil: &soon},
+		{Key: retroJustDone, Tree: retroJustDone, Title: "a closed root whose own retro after its close ended a minute ago", Phase: phase.Done, Status: "done",
+			Rank: "J"},
 	} {
 		// Each issue stands at its phase as its walk leaves it there (putRunIssue).
 		seeded.Project, seeded.Generation, seeded.LastDispatchSeq = "LEGION", 1, 1
@@ -598,7 +595,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		{Token: claim.Token("legion-legion-legion-301-implementer"), Issue: unowned, Tree: unowned, Role: claim.RoleImplementer, State: supervise.StateFailed},
 		{Token: claim.Token("legion-legion-legion-301-tester"), Issue: unowned, Tree: unowned, Role: claim.RoleTester, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-302-implementer"), Issue: underLinger, Tree: lingeringRoot, Role: claim.RoleImplementer, State: supervise.StateRetired},
+		{Token: claim.Token("legion-legion-legion-302-implementer"), Issue: underClosed, Tree: closedRoot, Role: claim.RoleImplementer, State: supervise.StateRetired},
 		{Token: claim.Token("legion-legion-legion-303-implementer"), Issue: phaseDone, Tree: phaseDone, Role: claim.RoleImplementer, State: supervise.StateRetired},
 		{Token: claim.Token("legion-legion-legion-304-implementer"), Issue: closedLongAgo, Tree: closedLongAgo, Role: claim.RoleImplementer, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-305-implementer"), Issue: stillLive, Tree: stillLive, Role: claim.RoleImplementer, State: supervise.StateIdle},
@@ -654,12 +651,9 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 	if err := treelifecycle.Serialize(ctx, park); err != nil {
 		t.Fatal(err)
 	}
-	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
-	// the park's own transaction.
-	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) {
-		until := time.Now().Add(time.Hour)
-		root.Status, root.LingerUntil = "backlog", &until
-	}); err != nil {
+	// The park stands the root at done, its tree out of the workflow (moveIssueTx, which ends its
+	// runs), in the park's own transaction.
+	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) { root.Status = "backlog" }); err != nil {
 		t.Fatalf("park the root: %v", err)
 	}
 	var closeRow int64
@@ -1754,7 +1748,7 @@ func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 // StandsForUnstartedClaim is whether an issue still asks a claim no start has run against to stand,
 // so the outbox's start retires it where it no longer does (internal/daemon's
 // retireUnstartedOfLeftIssue). An issue in the workflow stands, and its own root's; one that left
-// it, and a member of a tree that lingers, do not. An open production check keeps its issue
+// it, and a member of a closed tree, do not. An open production check keeps its issue
 // standing, so a look's unstarted tester claim is not retired by another start. A retro after the
 // close is not counted: a workflow claim of a closed issue a retro holds is retired, since the
 // retro's own start, not a workflow start, runs after the close.
@@ -1763,13 +1757,13 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
-		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', null, 1),
-		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', null, 1),
-		('LEGION-300', 'LEGION-300', 'LEGION', 'a root lingering after its close', 'done', 1, 'done', 'C', now() + interval '1 hour', 1),
-		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'D', null, 1),
-		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', null, 1),
-		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', null, 1)`); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', 1),
+		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', 1),
+		('LEGION-300', 'LEGION-300', 'LEGION', 'a root whose tree closed', 'done', 1, 'done', 'C', 1),
+		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the closed tree', 'implementing', 1, 'in_progress', 'D', 1),
+		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', 1),
+		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', 1)`); err != nil {
 		t.Fatalf("seed the issues: %v", err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
@@ -1789,7 +1783,7 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	}{
 		{name: "an issue in the workflow stands", issue: "LEGION-301", stands: true},
 		{name: "an issue that left the workflow does not stand", issue: "LEGION-302", stands: false},
-		{name: "a member of a lingering tree does not stand", issue: "LEGION-303", stands: false},
+		{name: "a member of a closed tree does not stand", issue: "LEGION-303", stands: false},
 		{name: "a closed issue whose production check is open stands", issue: "LEGION-304", stands: true},
 		{name: "a closed issue whose retro after its close is open does not stand", issue: "LEGION-305", stands: false},
 	} {

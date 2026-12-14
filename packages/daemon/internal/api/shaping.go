@@ -2339,18 +2339,17 @@ func stripRecordFields(view ClaimView) ClaimView {
 }
 
 // withoutRecordFields is the issue with no claim view carrying any of the keys
-// stripRecordFields takes off and no `heldFrom`, `lingerUntil` or `ancestry`, which is every key
-// recordFieldsContract added to an issue; the `contract` mark, the one key it added to the body
-// itself, is withoutContractMark's. The issue's own three are cleared on the value this
+// stripRecordFields takes off and no `heldFrom` or `ancestry`, which is every key still served
+// that recordFieldsContract added to an issue; the `contract` mark, the one key it added to the body
+// itself, is withoutContractMark's. The issue's own two are cleared on the value this
 // function was handed. Its architect and its worker map are copied only where a claim view of
 // that issue carries one of the strip's keys (withEachClaimView), as withoutBackwardMoves copies
 // only the worker maps that carry the counts, because this runs on every state read of every pod
 // below the contract. `ancestry` is asked its length: it is `omitempty`, so an empty list is no
 // key on the wire.
 func withoutRecordFields(issue Issue) (Issue, bool) {
-	moved := issue.HeldFrom != "" || issue.LingerUntil != nil || len(issue.Ancestry) > 0
+	moved := issue.HeldFrom != "" || len(issue.Ancestry) > 0
 	issue.HeldFrom = ""
-	issue.LingerUntil = nil
 	issue.Ancestry = nil
 	issue, viewsMoved := withEachClaimView(issue, stripRecordFields)
 	return issue, moved || viewsMoved

@@ -18,30 +18,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A child handed over when its root closes carries its open pull request into its new
-// generation. The head's CI settlement the record holds is the listener's, with the listener's
-// generation, and a settlement of that head from before it, delivered late or replayed from a
-// message the intake gave up on, is as stale after the carry as it was before: the record keeps
-// the newer settlement's generation and snapshot, and the later status of its commit.
+// A child a person unlinks from its closed tree and hands to Legion (todo with the label) is an
+// orphan that carries its run, and with it its open pull request, into its new generation. The
+// head's CI settlement the record holds is the listener's, with the listener's generation, and a
+// settlement of that head from before it, delivered late or replayed from a message the intake
+// gave up on, is as stale after the carry as it was before: the record keeps the newer
+// settlement's generation and snapshot, and the later status of its commit.
 func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child, head = "LEGION-208", "LEGION-209", "head-42"
-	until := fixedNow.Add(time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		for _, put := range []error{
 			seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 			seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(context.Background(), tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 				HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}, Cancelled: []string{}}),
-			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if put != nil {
 				t.Fatalf("seed: %v", put)
@@ -78,10 +77,10 @@ func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.
 		t.Fatalf("before the carry the earlier settlement left generation %d, snapshot %q; want it stale: 40, %q", got.Generation, got.Snapshot, newer.Snapshot)
 	}
 
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
-	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
-		t.Fatalf("handed-over child = tree %s, generation %d; want its own tree at generation 2", got.Tree, got.Generation)
+	apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: child, Rank: "B", HandedOver: true}, engine)
+	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Implementing {
+		t.Fatalf("orphaned child = tree %s, generation %d, phase %s; want its own tree at generation 2, still implementing", got.Tree, got.Generation, got.Phase)
 	}
 
 	got := settle("earlier-after-the-carry", earlier)

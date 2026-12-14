@@ -38,7 +38,7 @@ import (
 // else claims, so a decision a release left unclaimed reaches this architect here; one still
 // claimed by a queued start or catch-up is that row's to settle. A child's names none: what a
 // person decided while nobody could hear it is kept for the tree, and stays its root architect's.
-// A tree that lingers or has left the workflow is told nothing, and so is the architect of an
+// A tree that has left the workflow is told nothing, and so is the architect of an
 // issue the daemon has not recorded — an operator's spawn of an issue no record of the project
 // holds, the project's own or another project's, whose record the daemon's records do not read
 // (internal/daemon's projectRecords), so its ready drops and queues no catch-up keyed by that
@@ -127,16 +127,16 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
+		if issue.Left() || record.OutOfWorkflow(issue.Status) {
 			return intake.Result{}, nil
 		}
 	} else {
-		// A child's own record does not say whether its tree lingers: the close arms the linger on
-		// the root alone (record.TreeLingers).
+		// A child's own record does not say whether its tree left the workflow: a root's leave
+		// takes the tree out and writes no member's record (record.TreeLeft).
 		if !record.InWorkflow(*issue) {
 			return intake.Result{}, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 			return intake.Result{}, err
 		}
 	}
@@ -273,8 +273,8 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
-// work is this claim's (readyStepOf), its tree does not linger, and its phase's terminating fact
-// has not arrived —
+// work is this claim's (readyStepOf), its tree has not left the workflow, and its phase's
+// terminating fact has not arrived —
 // a root whose pull request merged into another issue's branch stands in merging, since that
 // merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger must not be handed
 // merging again at every launch. A claim of another project's issue finds no record
@@ -348,7 +348,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// the phase the worker works takes.
 	issue, at := scope.issue, scope.at()
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil || root.Lingers() {
+	if err != nil || root == nil || root.Left() {
 		return err
 	}
 	finished, err := phaseFinishedByRun(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
@@ -507,14 +507,14 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // TreeCatchUp is what issue's architect owns as the record holds it, the record half of a
 // catch-up (record.CatchUpTree). A tree root's architect owns its whole tree: the catch-up says
-// whether a hand-over created the root at this generation, and whether its old root's gate came
-// with it, each design-gate step the root must hold open and how it stands, and every issue of the
-// tree in key order. The steps are the ones the tree's work waits on (record.TreeGate.Required),
+// whether an orphan's carry created the root at this generation, and whether its old root's gate
+// came with it, each design-gate step the root must hold open and how it stands, and every issue
+// of the tree in key order. The steps are the ones the tree's work waits on (record.TreeGate.Required),
 // so a criteria row the architect registered beside a deployment that gates spec and not criteria
 // is listed after the spec, gated as the spec is. A child's architect owns the child and every
 // issue whose recorded parent chain reaches it (record.Beneath), listed in key order at the
-// child's own generation: a child registers no gate and no hand-over creates one, so its catch-up
-// states no step and is neither handed over nor carried.
+// child's own generation: a child registers no gate and no carry creates one, so its catch-up
+// states no step and sets neither HandedOver nor Carried.
 //
 // With it comes the notice's reason, which says whose issues these are and names, in key order,
 // the listed issues waiting for this architect's acceptance (awaitingAcceptance). No worker runs

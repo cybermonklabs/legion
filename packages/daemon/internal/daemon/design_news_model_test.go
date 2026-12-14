@@ -41,8 +41,8 @@ import (
 // supersede, a give-back of what the agent read), the daemon restarts, the claim store fails a
 // write and its repair, and a generation is cleared under the reviewer's claim, which is kept with
 // whatever it holds: a person sets the child back to todo (a re-entry, its next run brought back to
-// reviewing), or closes the root and sets it back to todo inside the linger (a re-admission of the
-// tree, whose architect registers its approved spec again).
+// reviewing), or closes the root and sets it back to todo before its leave's suspensions run (a
+// re-admission of the tree, whose architect registers its approved spec again).
 //
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
 // stops in testing while a person approves a version that changes the work, its tester takes the

@@ -271,7 +271,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 
 // Every hold on a start but the cap stays for a P0 issue of each kind: a root without the legion
 // label, a root not in todo, a blocked_by link to an open issue, a closed design gate, an
-// ancestor's hold, a lingering tree and a paused project each keep it out of a slot at a cap its
+// ancestor's hold, a closed tree and a paused project each keep it out of a slot at a cap its
 // holders below P0 fill. Each case holds a free P0 root of the same kind beside the held one, which
 // does start, so a case in which nothing started would read as a pass that never ran.
 func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
@@ -303,11 +303,10 @@ func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 				{name: "an ancestor's hold", seed: func(t *testing.T, pool *pgxpool.Pool) {
 					p0Queued(t, pool, held, "C", record.NoPriority, func(issue *record.Issue) { k.shape(issue); issue.Ancestry = []string{"LEGION-1"} })
 				}},
-				{name: "a lingering tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
-					until := fixedNow.Add(time.Hour)
+				{name: "a closed tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
 					putIssue(t, pool, record.Issue{Key: "LEGION-40", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-						Project: testProject, Title: "a lingering root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
-						Rank: "Bz", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+						Project: testProject, Title: "a closed root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
+						Rank: "Bz", HandedOver: true, LastDispatchSeq: 1})
 					matrixMember(t, pool, "LEGION-40", held, "C", phase.Admitted, "todo", k.shape)
 				}},
 			} {

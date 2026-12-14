@@ -22,9 +22,8 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	const root, child, repo, artifact = "LEGION-208", "LEGION-209", "acme/widgets", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-	until := fixedNow.Add(time.Hour)
 	parent := root
 	version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
@@ -43,12 +42,11 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, err := range []error{
 			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 			records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutPlan(ctx, tx, version, tasks, steps),
-			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if err != nil {
 				t.Fatal(err)
@@ -83,10 +81,11 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	// A person takes the child out from under its closed root and hands it to Legion in todo.
+	apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
-		t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
+		t.Fatalf("orphan = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		got, err := records.TaskPullRequests(ctx, tx, child)

@@ -146,22 +146,22 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 // a retro after the close of any issue of its tree is open, or the last one ended within the hour
 // Envoy keeps the finding's message (pods.RetroWakeWindow), whose wake brings the root's architect
 // back in the root's pod. Such a pod is the workflow's to run although its issue or its root has
-// left the workflow or lingers: an idle release takes it as it takes the pod of an issue in the
+// left the workflow: an idle release takes it as it takes the pod of an issue in the
 // workflow, so a message to the released role brings it back, and a left pod's close passes over
 // it, since the retro's end, or for the architect its idle release, stops it. Every read here that
 // weighs a pod's standing (readIdleView, resumeStanding, LeftPods, IssueRelease, UnownedPods) asks
-// it, so the store's answer and the pod gate every other path reads (pods.InWorkflowNotLingering)
+// it, so the store's answer and the pod gate every other path reads (pods.InWorkflowWithRoot)
 // agree.
 var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
 // StandsForUnstartedClaim is whether issue still asks a claim no start has run against to stand,
 // read in tx with the issue's row and its root's locked for share. A start that has just stored a
-// claim of issue asks it in a transaction of its own: a leave or a linger reads the issue's claims
+// claim of issue asks it in a transaction of its own: a leave reads the issue's claims
 // after it writes the issue's or the root's row, in its own READ COMMITTED transaction, so this read
 // waits for one that wrote its row and has not committed, and one that writes its row after this
 // read reads the claims after the stored claim committed. The issue and its root are both the
-// workflow's to run and neither lingers (pods.InWorkflowNotLingering), with a retro after a close
+// workflow's to run (pods.InWorkflowWithRoot), with a retro after a close
 // left out: a workflow claim of an issue a retro holds is retired, since the retro's own start, not
 // a workflow start, runs after the close. An open production check keeps the issue standing, so no
 // unstarted claim of it — the checking role's and every other's — is retired by another start. An
@@ -170,12 +170,11 @@ var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.open
 // (record.OutOfWorkflow), which the store does not restate.
 func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
 	var issuePhase, status, rootPhase, rootStatus string
-	var lingering, rootLingering, openCheck bool
-	err := tx.QueryRow(ctx, `select i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null,
+	var openCheck bool
+	err := tx.QueryRow(ctx, `select i.phase, i.status, root.phase, root.status,
 		exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)
 		from issues i join issues root on root.key = i.tree where i.key = $1 for share of i, root`, issue).Scan(
-		&issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &openCheck)
+		&issuePhase, &status, &rootPhase, &rootStatus, &openCheck)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -185,9 +184,9 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 	if openCheck {
 		return true, nil
 	}
-	return pods.InWorkflowNotLingering(
-		pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering},
-		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
+	return pods.InWorkflowWithRoot(
+		pods.Standing{Phase: phase.Phase(issuePhase), Status: status},
+		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus},
 		outOfWorkflow), nil
 }
 
@@ -306,13 +305,13 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 //
 // outOfWorkflow is the workflow's list of statuses that take an issue out of it
 // (record.OutOfWorkflowStatuses), which the store does not restate: the gate every other path
-// reads is a Go predicate (pods.InWorkflowNotLingering) and a select cannot call one, so the
-// rule arrives as a list and the filter is this statement's three conditions per row — the
-// status outside that list, the phase short of done, and no linger — or the gate's one exception,
+// reads is a Go predicate (pods.InWorkflowWithRoot) and a select cannot call one, so the
+// rule arrives as a list and the filter is this statement's two conditions per row — the
+// status outside that list and the phase short of done — or the gate's one exception,
 // a pod a retro after a close holds (retroHoldsPod): an issue whose key is an open retro's issue,
 // or a tree root whose tree takes the wake of a retro's finding.
 //
-// Those three conditions are what the filter is for, since the claim states alone would answer
+// Those two conditions are what the filter is for, since the claim states alone would answer
 // every issue of the deployment whose roles ever stopped. Every candidate costs one read-only
 // snapshot of ReleaseIdleIssue, and a candidate whose decision writes rows also one transaction
 // under the daemon's global fact serializer (treelifecycle.Serialize,
@@ -338,8 +337,8 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1
-			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
+			and i.status <> all($2) and i.phase <> 'done'
+			and root.status <> all($2) and root.phase <> 'done'
 			and `+unownedClaims+`
 			union
 			select i.key from run_retros rr
@@ -369,7 +368,7 @@ const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and 
 
 // LeftPods is every child issue of project that has left the workflow while its tree runs on —
 // its phase done and its status one outOfWorkflow names, under a tree root that is in the
-// workflow and does not linger — and whose claims have all stopped, in key order: the candidates
+// workflow — and whose claims have all stopped, in key order: the candidates
 // of the close of such a pod (workflow.LeftPodClose), beside IdlePods and UnownedPods, which
 // answer the pods with a live claim and the pods of issues still in the workflow. Its arguments
 // are UnownedPods's, spelled as that method says.
@@ -387,8 +386,8 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1 and i.key <> i.tree
-			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
+			and i.phase = 'done' and i.status = any($2)
+			and root.status <> all($2) and root.phase <> 'done'
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
 				and c.state not in ('failed', 'retired', 'suspended'))
@@ -1202,8 +1201,8 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // once, through claims_issue, instead of probing the token index for every plan step.
 var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
-	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.tree_generation, root.linger_until,
+	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation,
+		root.phase, root.status, root.tree_generation,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
@@ -1234,8 +1233,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	var issuePhase, rootPhase, heldFrom string
 	var running []byte
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
-		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
-		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
+		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration,
+		&rootPhase, &view.Root.Status, &rootGeneration,
 		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -1322,7 +1321,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 
 	// The rows of a close are read with the rows that wait for a role, in the one statement:
-	// a role stop of the issue (each supervise op a close, a linger's close or an idle release
+	// a role stop of the issue (each supervise op a close, a tree's close or an idle release
 	// stops a role with), the issue's Sandbox suspension, the bound row of an open look of its
 	// production check, whose end is a close of its own, and a workspace check, which a left
 	// pod's close queues before any stop (the outbox kind keeps the name of the release's save,

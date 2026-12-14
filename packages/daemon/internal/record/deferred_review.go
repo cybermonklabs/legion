@@ -16,7 +16,7 @@ import (
 var dueReviewRows = builtSQL(` from (select distinct on (issue, step_task) * from phases
 	where issue in (select member.key from issues member
 		where member.project = $1 and member.phase = 'reviewing'
-		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
+		and not exists (select 1 from issues root where root.key = member.tree and root.phase = 'done'))
 	and role = $2 order by issue, step_task, ` + rowNowOrder("phases") + `) phases
 	where completed_at <= $3 and decision ? 'deferredStuck'`)
 

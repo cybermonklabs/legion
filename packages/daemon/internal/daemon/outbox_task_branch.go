@@ -65,8 +65,8 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // on GitHub, and finishes without acting (no ref, no merge, no fact, no retry) where the task is
 // not running, its step does not wait for a join, or its attempt is not the row's
 // (record.PlanTask.JoinAttempt), a row that a stop and a later start of the task left behind. A row
-// of a task its plan no longer holds, of a generation the issue has left, or of a tree that lingers
-// finishes without acting too, as issueBranch's does.
+// of a task its plan no longer holds, of a generation the issue has left, or of a tree whose root
+// left the workflow finishes without acting too, as issueBranch's does.
 func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -81,8 +81,8 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return err
 	}
-	if root != nil && root.Lingers() {
-		r.log.Info("outbox task branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
+	if root != nil && root.Left() {
+		r.log.Info("outbox task branch of a member of a tree that left the workflow; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "tree", issue.Tree)
 		return nil
 	}

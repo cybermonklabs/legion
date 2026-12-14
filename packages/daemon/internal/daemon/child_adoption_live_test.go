@@ -32,8 +32,8 @@
 // 409 CHILD_RUNNING, not 403 ISSUE_OUTSIDE_TREE, as the route-visible proof that a running issue is
 // the architect's tree's; what the daemon wrote to the Dispatch stand-in; and, for tree membership,
 // which no route shows, the daemon's own record of the issue in its PostgreSQL (record.Store), as
-// the daemon's own tests read and write it. Step 4 reads the outbox table for the rows
-// the old linger queued, which no route shows either.
+// the daemon's own tests read and write it. Step 4 reads the outbox table for the close rows a
+// park does not queue, which no route shows either.
 //
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. Dispatch is liveDispatch, the board the
@@ -91,13 +91,6 @@ const (
 	// back on a slot (R12); and step 5 frees the second tree's slot, so steps 6 and 7 have two
 	// slots free for the children they start.
 	childAdoptionCap = 3
-	// childAdoptionLinger is how long a tree that left the workflow lingers: long enough for step
-	// 4 to release a root inside its linger, as INFRA-214's release came, and short enough for the
-	// step to wait the linger out.
-	childAdoptionLinger = 8 * time.Second
-	// childAdoptionOutboxPoll is the margin past a row's due time a step allows the outbox lane
-	// that wakes for it (outbox_lanes.go arms a timer at the row's next_at) to run it.
-	childAdoptionOutboxPoll = 2 * time.Second
 	// childAdoptionGate is the live tree's approved design document.
 	childAdoptionGate = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
 )
@@ -144,7 +137,6 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/child-adoption.sh")
 	proof.cfg.AdmissionCap = childAdoptionCap
-	proof.cfg.Linger = childAdoptionLinger
 	rt := fake.NewRuntime()
 	rt.InPod = true
 	r := &childAdoptionLive{
@@ -650,11 +642,11 @@ func (r *childAdoptionLive) releaseAdoptsFromTodo() {
 }
 
 // Step 3 (AC2, backlog). F, a labelled todo root, queues while every slot is held, then a person
-// moves it to backlog, which takes it out of the line and lingers it. Dispatch shows it re-parented
-// under T, still in backlog, with no event of that. T's architect releases it: before the release
-// answers, F is in T, parked at done, and the release wrote todo to Dispatch. That write's own
-// event puts F back in the line in T, waiting for a slot of its own; T's architect then moves D,
-// step 2's child, to backlog, and F takes D's slot and runs in T.
+// moves it to backlog, which takes it out of the line and parks its tree. Dispatch shows it
+// re-parented under T, still in backlog, with no event of that. T's architect releases it: before
+// the release answers, F is in T, parked at done, and the release wrote todo to Dispatch. That
+// write's own event puts F back in the line in T, waiting for a slot of its own; T's architect then
+// moves D, step 2's child, to backlog, and F takes D's slot and runs in T.
 func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	t := r.t
 	f := r.key(5)
@@ -667,10 +659,10 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	if r.waiting(f) {
 		t.Fatalf("%s is in admission.waiting in backlog", f)
 	}
-	if lingering := r.recorded(f); lingering.LingerUntil == nil {
-		t.Fatalf("%s left the workflow without lingering", f)
+	if parked := r.recorded(f); !parked.Left() {
+		t.Fatalf("%s is in the backlog with its tree in the workflow", f)
 	}
-	r.note("read back: %s is %s, phase %s, out of admission.waiting, its record lingering", f, left.Status, left.Phase)
+	r.note("read back: %s is %s, phase %s, out of admission.waiting, its tree parked", f, left.Status, left.Phase)
 	r.board.place(f, "backlog", r.tree, true)
 	r.note("the Dispatch stand-in shows %s backlog under %s; no envelope of the re-parent is published", f, r.tree)
 	writes := len(r.board.writes())
@@ -680,10 +672,10 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	}
 	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", f, r.tree, status)
 	recorded := r.inTree(f, r.tree)
-	if recorded.Phase != phase.Done || recorded.LingerUntil != nil {
-		t.Fatalf("the daemon records %s in %s (lingering %v) as the release answers, want parked at done with no linger", f, recorded.Phase, recorded.LingerUntil)
+	if recorded.Phase != phase.Done {
+		t.Fatalf("the daemon records %s in %s as the release answers, want parked at done", f, recorded.Phase)
 	}
-	r.note("read back as the release answered, before any envelope: the daemon records %s in the tree of %s at generation %d, phase %s, no linger",
+	r.note("read back as the release answered, before any envelope: the daemon records %s in the tree of %s at generation %d, phase %s",
 		f, recorded.Tree, recorded.Generation, recorded.Phase)
 	wrote := r.statusWrites(writes)
 	if len(wrote) != 1 || wrote[0].Issue != f || wrote[0].Status != "todo" {
@@ -699,11 +691,11 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	r.inTree(f, r.tree)
 }
 
-// Step 4 (AC3). E reaches INFRA-214's state: a labelled todo root, moved to backlog (which lingers
-// it), its label taken off and moved back to todo, so admission readmits nothing. Dispatch shows it
-// under T with no event of that. T's architect releases it inside its linger: E is in T, waiting in
-// the line for a slot of its own until T's architect moves F, step 3's child, to backlog, and then
-// planning on F's slot; once its old linger's deadline passes, the linger's close stops none of it.
+// Step 4 (AC3). E reaches INFRA-214's state: a labelled todo root, moved to backlog (which parks
+// its tree and queues no close of it), its label taken off and moved back to todo, so admission
+// readmits nothing. Dispatch shows it under T with no event of that. T's architect releases it: E
+// is in T, waiting in the line for a slot of its own until T's architect moves F, step 3's child,
+// to backlog, and then planning on F's slot; nothing of its old tree closes any of it.
 // T's architect then moves E to backlog, and then C, step 1's child, so no child of T holds a slot
 // when step 5 begins: with no child of it open, T comes back to planning on a slot
 // (dispatch://INFRA-3320 R12), and T and X hold the only slots.
@@ -716,12 +708,11 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	r.publishIssue(e, "backlog", "", true, false)
 	r.note("drove %s to backlog: an issue.updated envelope", e)
 	r.waitFor(e+" in backlog", e, func(got api.Issue) bool { return got.Status == "backlog" && got.Phase == phase.Done })
-	lingering := r.recorded(e)
-	if lingering.LingerUntil == nil {
-		t.Fatalf("%s left the workflow without lingering", e)
+	parked := r.recorded(e)
+	if !parked.Left() {
+		t.Fatalf("%s is in the backlog with its tree in the workflow", e)
 	}
-	deadline, generation := *lingering.LingerUntil, lingering.Generation
-	r.note("read back: %s lingers at generation %d until %s", e, generation, deadline.Format(time.RFC3339Nano))
+	r.note("read back: %s's tree is parked at generation %d", e, parked.Generation)
 	r.publishIssue(e, "backlog", "", false, false)
 	r.publishIssue(e, "todo", "", false, false)
 	r.note("drove %s's label off, then %s back to todo with no label: two issue.updated envelopes", e, e)
@@ -737,26 +728,23 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	if status != http.StatusOK {
 		t.Fatalf("release_children of %s = %d %s %s, want 200", e, status, failure.Code, failure.Error)
 	}
-	released := time.Now()
-	if !released.Before(deadline) {
-		t.Fatalf("the release came at %s, past %s's linger deadline %s: raise childAdoptionLinger", released.Format(time.RFC3339Nano), e, deadline.Format(time.RFC3339Nano))
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect inside its linger: %d", e, r.tree, status)
+	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", e, r.tree, status)
 	recorded := r.inTree(e, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d", e, recorded.Tree, recorded.Generation)
 	r.waitsForASlot(e)
 	r.backlogAndFree(r.key(5))
 	adopted := r.runsInTree(e)
 
-	time.Sleep(time.Until(deadline.Add(childAdoptionOutboxPoll)))
-	testwait.Eventually(t, "the old linger's close of "+e+" run", func() bool { return r.outboxRows(e, 0, "kind = 'linger_close'") == 0 })
-	r.note("read back past the old deadline plus %s: no linger_close row of %s is left in the outbox — the old linger's close ran", childAdoptionOutboxPoll, e)
+	if closes := r.outboxRows(e, 0, "kind = 'close_tree'"); closes != 0 {
+		t.Fatalf("the outbox holds %d close_tree rows of %s, want none: a park queues no close of its tree", closes, e)
+	}
+	r.note("read back: the outbox holds no close_tree row of %s — its park queued no close", e)
 	got := r.issue(e)
 	if !planning(got) || got.Generation != adopted.Generation {
-		t.Fatalf("after its old linger's deadline %s is in %s at generation %d with workers %v, want planning at %d with its planner", e, got.Phase, got.Generation, got.Workers, adopted.Generation)
+		t.Fatalf("%s is in %s at generation %d with workers %v, want planning at %d with its planner", e, got.Phase, got.Generation, got.Workers, adopted.Generation)
 	}
-	if again := r.inTree(e, r.tree); again.Generation != recorded.Generation || again.LingerUntil != nil {
-		t.Fatalf("after its old linger's deadline the daemon records %s at generation %d, lingering %v; want generation %d, no linger", e, again.Generation, again.LingerUntil, recorded.Generation)
+	if again := r.inTree(e, r.tree); again.Generation != recorded.Generation {
+		t.Fatalf("the daemon records %s at generation %d, want generation %d", e, again.Generation, recorded.Generation)
 	}
 	r.note("read back: %s is still in planning at generation %d with its planner's claim %s, in the tree of %s", e, got.Generation, got.Workers[claim.RolePlanner].Claim.State, r.tree)
 	if closes := r.outboxRows(e, mark, "kind = 'supervise' and payload->>'op' = 'tree_close'"); closes != 0 {

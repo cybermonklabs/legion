@@ -1,20 +1,16 @@
 package daemon
 
 import (
-	"context"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -28,48 +24,14 @@ import (
 // queued with no claim created. The person then sets the root back to todo. Once the tree runs
 // again, the start's next attempt, on its backoff, creates and spawns the child's architect claim on
 // the child and in the root's tree, and the booted architect's first notice is its catch-up naming
-// the child. That holds whether the root comes back inside its linger or after its deadline, which
-// a re-admission does not read (record.Issue.Readmittable), and the start goes on waiting while the
-// re-admitted root waits in the line for a slot, since its tree is opened only by the promotion
-// that gives it one.
+// the child. The start goes on waiting while the re-admitted root waits in the line for a slot,
+// since its tree is opened only by the promotion that gives it one.
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
-	t.Run("a reopen inside the linger", func(t *testing.T) {
+	t.Run("a reopen of the parked root", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 		parkTheRootBeforeTheChildsRowsRun(rig)
-
-		called := len(rig.rt.Calls())
-		reopenTheRoot(rig)
-		wantTheWaitingStartToAct(rig, token, called)
-	})
-
-	t.Run("a linger that has run out", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		rig.written("release", childAt("todo", 2))
-		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-			Title: "root", Rank: "U"})
-		// The linger's deadline is moved into the past before the outbox runs the child's rows: the
-		// tree still lingers (record.Issue.Lingers), and its linger no longer runs.
-		root := readIssue(t, rig.pool, doorRoot)
-		if root == nil || !root.Lingers() {
-			t.Fatalf("the parked root = %+v, want its tree lingering", root)
-		}
-		expired := time.Now().Add(-time.Minute)
-		root.LingerUntil = &expired
-		if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.records.PutIssue(ctx, tx, *root)
-		}); err != nil {
-			t.Fatalf("expire the root's linger without moving its tasks: %v", err)
-		}
-		rig.drain()
-		if attempts := architectStartAttempts(rig); attempts == 0 {
-			t.Fatal("the outbox never tried the start of the child's architect after the linger ran out")
-		}
-		if _, found := rig.sup.Machine(token); found {
-			t.Fatal("the child got an architect claim while its tree lingers past its deadline, want its start waiting with no claim created")
-		}
 
 		called := len(rig.rt.Calls())
 		reopenTheRoot(rig)
@@ -98,9 +60,9 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		called := len(rig.rt.Calls())
 		rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
 			Title: "root", Rank: "U"})
-		if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || root.Status != "todo" || root.Phase != phase.Admitted {
-			t.Fatalf("the root after its todo under a full cap = %s at %s lingering until %v, want it re-admitted and waiting in the line at admitted in todo",
-				root.Status, root.Phase, root.LingerUntil)
+		if root := readIssue(t, rig.pool, doorRoot); root.Left() || root.Status != "todo" || root.Phase != phase.Admitted {
+			t.Fatalf("the root after its todo under a full cap = %s at %s, want it re-admitted and waiting in the line at admitted in todo",
+				root.Status, root.Phase)
 		}
 		// The start runs again on its backoff (record.RetryBackoff) while the root waits: it is
 		// drained until at least one more attempt has run, and none of them created the claim.
@@ -132,7 +94,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 // task. It is no first start (childArchitectFirstStart). It carries news to a claim that already
 // holds its role, and one that reaches no claim finishes, since the start that creates or revives
 // the claim carries the news. So while the child's tree does not run it never waits on its backoff
-// as the first start does (startRoot). Under a lingering tree it finishes as every start of a
+// as the first start does (startRoot). Under a parked tree it finishes as every start of a
 // member of that tree does. Under a re-admitted root waiting in the line for its tree to be opened,
 // it finishes as a news-only start that reaches no claim (newsOnlyRefusal). Neither creates the
 // child's architect claim. Read as a first start, each returns the wait instead.
@@ -146,9 +108,8 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 		readmitted bool
 		says       string
 	}{
-		{"a lingering tree", func(root *record.Issue) {
-			until := time.Now().Add(time.Hour)
-			root.Phase, root.Status, root.LingerUntil = phase.Done, "backlog", &until
+		{"a parked tree", func(root *record.Issue) {
+			root.Phase, root.Status = phase.Done, "backlog"
 		}, false, "outbox start of a member of a lingering tree; finished without acting"},
 		{"a re-admitted root waiting in the line", func(root *record.Issue) {
 			root.Phase, root.Status = phase.Admitted, "todo"
@@ -192,7 +153,7 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 }
 
 // parkTheRootBeforeTheChildsRowsRun is the child released, then its root moved out of the workflow
-// before the outbox runs the child's rows, and those rows drained: the tree lingers, and the start
+// before the outbox runs the child's rows, and those rows drained: the tree is parked, and the start
 // of the child's architect waits with no claim created.
 func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 	rig.t.Helper()
@@ -201,10 +162,10 @@ func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 		Title: "root", Rank: "U"})
 	rig.drain()
 	if _, found := rig.sup.Machine(mustClaimToken(rig.t, doorChild, claim.RoleArchitect)); found {
-		rig.t.Fatal("the lingering tree's child got an architect claim, want its start waiting with no claim created")
+		rig.t.Fatal("the parked tree's child got an architect claim, want its start waiting with no claim created")
 	}
 	if starts := rig.architectStarts(doorChild); starts != 1 {
-		rig.t.Fatalf("the lingering tree's outbox left %d starts of the child's architect queued, want its first start waiting", starts)
+		rig.t.Fatalf("the parked tree's outbox left %d starts of the child's architect queued, want its first start waiting", starts)
 	}
 }
 

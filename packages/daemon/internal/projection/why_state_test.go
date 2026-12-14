@@ -44,11 +44,11 @@ import (
 // with the sentence of its held word: LEGION-703, which the daemon holds from its retro, where
 // no worker of it runs, reads unclassified, since the ladder gives no held issue at_work
 // (record.HeldReasonOf), whose sentence says the workers run; and LEGION-711, a child of a root
-// a person parked, whose linger suspends every claim of the tree while its children keep the
-// Dispatch status that holds them in the workflow, reads tree_closed, since that linger is still
-// running. That tree's lifecycle stands open, so the linger is the whole of what says it runs
-// nothing (record.TreeRuns), and it is the one fact that tells LEGION-711 from LEGION-701 beside
-// it.
+// a person parked, whose park suspended every claim of the tree while its children keep the
+// Dispatch status that holds them in the workflow, reads tree_parked. That tree's lifecycle
+// stands open, so the root's leave, which wrote it done in phase (record.Issue.Left), is the
+// whole of what says it runs nothing (record.TreeRuns), and it is the one fact that tells
+// LEGION-711 from LEGION-701 beside it.
 // The parked child reads `unlisted` because the tree does not run. The park also returns every
 // member's slot (record.NeedsSlot), so a parked member can reach that arm from any phase.
 //
@@ -61,15 +61,12 @@ import (
 func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	opened := projectedAt.Add(-2 * time.Hour)
 	approved := 1
-	// The member its architect held from its retro, and the root a person parked. Neither
-	// field is lineIssue's to write: a hold names the phase the work stands at
-	// (record.StandsAt), and a linger is the deadline a root carries while the tree it closed
-	// may still be taken back (record.Issue.Lingers).
+	// The member its architect held from its retro, and the root a person parked. A hold is not
+	// lineIssue's to write: it names the phase the work stands at (record.StandsAt). The park's
+	// leave wrote the root done in phase (record.Issue.Left) and left its status at backlog.
 	held := lineIssue("LEGION-703", "LEGION-700", "in_progress", phase.Held, "S")
 	held.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldEscalated}
-	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Implementing, "U")
-	lingerUntil := projectedAt.Add(time.Hour)
-	parked.LingerUntil = &lingerUntil
+	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Done, "U")
 	store := projectionStore{
 		// LEGION-201 waits on a link, so LEGION-200 alone waits for a slot.
 		rank: record.RankState{Decision: &record.RankDecision{
@@ -122,11 +119,12 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			lineIssue("LEGION-702", "LEGION-700", "in_progress", phase.Merging, "R"),
 			held,
 			// The tree a person parked, which is the shape the phase alone cannot tell from
-			// the three above: its root's linger suspends every claim of it while its child
+			// the three above: its root's leave suspended every claim of it while its child
 			// keeps the Dispatch status that holds it in the workflow, so the record still
 			// shows a child at work in its retro and nothing of it will run again until the
 			// root is admitted afresh. The root's own lifecycle stands open below, so the
-			// linger is the whole of what says the tree runs nothing (record.TreeRuns).
+			// root's leave (record.Issue.Left) is the whole of what says the tree runs nothing
+			// (record.TreeRuns).
 			parked,
 			lineIssue("LEGION-711", "LEGION-710", "in_progress", phase.Retro, "T"),
 		},
@@ -139,7 +137,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		// first phase of theirs a member of the line the children-first wait then holds back.
 		// LEGION-700's tree runs on its own record alone, since every member of it carries a
 		// run already; LEGION-710's lifecycle stands open beside it and its tree runs nothing,
-		// because its root lingers.
+		// because its root has left the workflow.
 		lifecycles: []string{"LEGION-300", "LEGION-600", "LEGION-700", "LEGION-710"},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
 			// A root at accepting has opened its gate; without this row LEGION-110 would read
@@ -278,14 +276,13 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		// The two past their review that nothing is working on, each served its held word's
 		// sentence: the one its architect held from its retro reads unclassified, since at_work's
 		// sentence says the workers run and the ladder gives that word to no held issue, and the
-		// child of the parked root, whose linger still runs, reads tree_closed.
+		// child of the parked root reads tree_parked.
 		"LEGION-703": {State: api.WhyUnlisted,
 			Reason: "The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, " +
 				"so no slot has been offered to it. No rule of the held list says what it waits for."},
 		"LEGION-711": {State: api.WhyUnlisted,
-			Reason: "Its tree is closed: LEGION-710 has finished, or lingers after leaving the workflow, " +
-				"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
-				"in the last case that root's promotion ends this hold."},
+			Reason: "Its tree is parked: LEGION-710 stands in backlog or icebox, " +
+				"and the daemon starts no issue of that tree until that root is put back at todo."},
 	}
 	for key, view := range got.Issues {
 		answer, answered := answers[key]

@@ -475,7 +475,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 		return false, 0
 	}
 	held := r.runner.supervisedClaim(architect)
-	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
+	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Left(), held) {
 		return false, 0
 	}
 	wake, err := r.runner.claimWakeOf(r.ctx, architect)
@@ -894,16 +894,15 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 // (clearFence), and one a newer catch-up supersedes is passed over. The operation inside each
 // publish is one that supersedes nothing the re-hold reads (spentReholdOpRank).
 //
-// Once the state's marker has fired, the seek holds the state open for the rest of the run, as
-// holdsTheWindowOpen holds the hand-over's window (spentHold): the drive leaves out the listener's
-// switch (togglePublisher), and switches a listener standing at refusing or denying to delivering
-// (holdTheSpentState), so no refusal of the held tree's catch-up has quiesce relaunch its
-// architect (relaunchAfterRefusal); and for the held tree it leaves out the death of the process in
-// a task's turn (deathInTheTasksTurn), the root's park (park) where the held tree is the root, and
-// the adoption of the queued root into it (adoptQueued) (spentHoldOn). Every other step stays. So
-// nothing but the spent branch's own hand-over (spentKept) names what the spent copy claimed: with
-// that hand-over its fresh catch-up tells it, and without it the decision is left with nothing to
-// tell it, which held reports.
+// Once the state's marker has fired, the seek holds the state open for the rest of the run
+// (spentHold): the drive leaves out the listener's switch (togglePublisher), and switches a
+// listener standing at refusing or denying to delivering (holdTheSpentState), so no refusal of the
+// held tree's catch-up has quiesce relaunch its architect (relaunchAfterRefusal); and for the held
+// tree it leaves out the death of the process in a task's turn (deathInTheTasksTurn), the root's
+// park (park) where the held tree is the root, and the adoption of the queued root into it
+// (adoptQueued) (spentHoldOn). Every other step stays. So nothing but the spent branch's own
+// hand-over (spentKept) names what the spent copy claimed: with that hand-over its fresh catch-up
+// tells it, and without it the decision is left with nothing to tell it, which held reports.
 func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
 	now := time.Now()
 	due := r.planRows()
@@ -980,9 +979,9 @@ func (r *keptRun) nothingRetells(tree *keptTree) bool {
 
 // spentReholdOpRank ranks an operation for the races of seed 713's state on a catch-up of tree:
 // the run of a start of another tree first, which a refused launch leaves to run again; then any
-// other operation of another tree — its ready, a hand-over, the re-admission of the root when tree
-// is not the root's; then one of tree itself, whose ready or start may queue a catch-up that
-// fences the next copy until it runs; and -1 for the root's re-admission on a catch-up of the
+// other operation of another tree — its ready, an orphan's move, the re-admission of the root
+// when tree is not the root's; then one of tree itself, whose ready or start may queue a catch-up
+// that fences the next copy until it runs; and -1 for the root's re-admission on a catch-up of the
 // root, which supersedes it (catchUpSuperseded).
 func (r *keptRun) spentReholdOpRank(tree *keptTree, op keptRaceOp) int {
 	switch {

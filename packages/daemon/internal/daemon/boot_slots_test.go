@@ -285,8 +285,8 @@ func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migra
 // keeps working: the migration grants each of them the slot the new cap will ask it to hold,
 // even where that puts the project above its cap, so no turn is stopped by a deploy.
 //
-// What it must not grant is as much of the rule as what it must: an issue of a tree that
-// lingers has left the workflow and is started by nothing but its re-admission. The root that
+// What it must not grant is as much of the rule as what it must: an issue of a tree whose root
+// closed has left the workflow and is started by nothing but its re-admission. The root that
 // waits in accepting while its children work, and the two in merging, are each granted a row,
 // because that is the rule the migration was written for — a merger merges the pull request
 // itself, so its phase is work — and the boot's own first pass takes those three rows back: an
@@ -305,22 +305,22 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, running, lingering, queued := bootProject+"-1", bootProject+"-2", bootProject+"-7", bootProject+"-9"
+	spec, running, closed, queued := bootProject+"-1", bootProject+"-2", bootProject+"-7", bootProject+"-9"
 	building, testing := bootProject+"-3", bootProject+"-4"
-	heldReady, merging, lingerChild := bootProject+"-5", bootProject+"-6", bootProject+"-8"
-	lingers := time.Now().UTC().Add(time.Hour)
+	heldReady, merging, closedChild := bootProject+"-5", bootProject+"-6", bootProject+"-8"
+	closeDue := time.Now().UTC().Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A root whose architect is writing its spec, a running tree whose own root waits in
-		// accepting while its children work, and a tree that lingers after its close. Each
-		// root holds the one slot its tree held before the release, and no child holds any.
+		// accepting while its children work, and a closed tree. Each root holds the one slot its
+		// tree held before the release, and no child holds any.
 		seeded := []record.Issue{
 			bootIssue(spec, spec, "in_progress", phase.Admitted),
 			bootIssue(running, running, "needs_review", phase.Accepting),
 			bootIssue(building, running, "in_progress", phase.Implementing),
 			bootIssue(testing, running, "testing", phase.Testing),
 			bootIssue(merging, running, "retro", phase.Merging),
-			bootIssue(lingering, lingering, "done", phase.Done),
-			bootIssue(lingerChild, lingering, "in_progress", phase.Implementing),
+			bootIssue(closed, closed, "done", phase.Done),
+			bootIssue(closedChild, closed, "in_progress", phase.Implementing),
 			bootIssue(queued, queued, "todo", phase.Admitted),
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
@@ -329,10 +329,12 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update issues set linger_until = $2 where key = $1`, lingering, lingers); err != nil {
+		// The pre-release schema marks a closed tree by its root's linger_until, which the
+		// migration reads to grant its members nothing; a later migration drops the column.
+		if _, err := tx.Exec(ctx, `update issues set linger_until = $2 where key = $1`, closed, closeDue); err != nil {
 			return err
 		}
-		for index, root := range []string{spec, running, lingering} {
+		for index, root := range []string{spec, running, closed} {
 			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 				return err
 			}
@@ -341,7 +343,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
 	}
-	for _, root := range []string{spec, running, lingering} {
+	for _, root := range []string{spec, running, closed} {
 		if _, err := st.OpenTreeLifecycle(ctx, project, root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", root, err)
 		}
@@ -354,7 +356,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	// The migration was written for the rule where merging held a slot — the merger merges the
 	// pull request itself, so its phase is work — so it grants the two issues standing in it a
 	// slot like the rest. The boot's first pass below takes those rows back (record.KeepsSlot).
-	if want := []string{spec, running, building, testing, heldReady, merging, lingering}; !reflect.DeepEqual(granted, want) {
+	if want := []string{spec, running, building, testing, heldReady, merging, closed}; !reflect.DeepEqual(granted, want) {
 		t.Fatalf("the slots the migration left = %v, want %v: every issue of a live tree at work, and the roots that already held one",
 			granted, want)
 	}

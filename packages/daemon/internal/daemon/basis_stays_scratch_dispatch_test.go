@@ -409,7 +409,7 @@ func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 // (noticeAnswered), which deletes the row. The architect of a running root hears that approval
 // when the person gives it; the rig's Envoy answers nothing, so the notice would stay queued,
 // failing at each attempt of its backoff (record.RetryBackoff), for the rest of the run. An attempt
-// that lands while a person's move to the backlog has the tree linger finishes it undelivered
+// that lands while a person's move to the backlog has parked the tree finishes it undelivered
 // and keeps the approval as a decision made while nobody in the tree could hear it (the outbox's
 // stoppedWithTree, parkDecision), and the re-admission's start then names that decision
 // (workflow.KeptDecisionsTask): whether it did would turn on where the backoff fell.
@@ -1240,8 +1240,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 //   - register_gate on P's v4 as a pending basis while v4 holds a changes request, and while no
 //     request is open: refused by name, recording nothing.
 //
-// What the rig does not build runs where it can: treeRuns of a lingering root, of one re-admitted
-// and waiting in the line, and of an answered root in the line, in
+// What the rig does not build runs where it can: treeRuns of a root out of the workflow, of one
+// re-admitted and waiting in the line, and of an answered root in the line, in
 // TestTreeRunsIsServedForEveryRootState (internal/api); R waiting on a person, in
 // TestAPendingBasisMeetsARootWaitingOnAPerson (internal/admit).
 func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {

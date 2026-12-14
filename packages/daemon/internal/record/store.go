@@ -180,7 +180,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
 // each reader below), never text built again at every call.
-var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
@@ -425,9 +425,9 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // FillNextChangeStartHead fills a missing head on the supervise lane, outside the lock a fact's
 // PutIssue holds, and the migration that added them (20261206031656) filled them from the
 // snapshot. tree_generation is the
-// tree's run (Issue.TreeGeneration): an insert writes the record's ($55), or its generation where
+// tree's run (Issue.TreeGeneration): an insert writes the record's ($54), or its generation where
 // it gives none, and an update writes it only where the write moves the issue to another tree,
-// which takes the issue's generation: a root that a hand-over or an orphan's re-admission made
+// which takes the issue's generation: a root that an orphan's re-admission made
 // starts its tree's run at its own generation, and the tree it left keeps its own. Every other
 // update leaves it, so a root's next change, which raises the root's generation, leaves the tree's
 // run, and only a rerun of the whole tree raises it (ClearTreeGeneration).
@@ -439,14 +439,14 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (issueColumns) takes the document only while that moment is the answer's now standing. A
 // zero version and an empty document or step are written as null, as the migration leaves them.
 //
-// The phase copy (phase $6, held_from $13, hold_reason $15 and observed_step_role) is written only
-// where the write carries one ($60): PutStanding's write, which only the workflow's one writer
+// The phase copy (phase $6, held_from $12, hold_reason $14 and observed_step_role) is written only
+// where the write carries one ($59): PutStanding's write, which only the workflow's one writer
 // makes (workflow's putStanding), with the standing the workflow's one function computed
 // (PhaseCopy), and never from a field of the issue handed in. PutIssue's write carries none: an
 // update leaves the four columns as they stand, and an insert writes the issue at admitted with no
-// hold, as a record no move has reached stands. issue_state ($59) is the issue's own state as given
+// hold, as a record no move has reached stands. issue_state ($58) is the issue's own state as given
 // (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
-// in either: where the standing stands at step ($54, StandsAtOf), it is the one function of the
+// in either: where the standing stands at step ($53, StandsAtOf), it is the one function of the
 // step role over the issue's step-run rows as they stand when the issue is written
 // (pods.StepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
 // first, and it is empty at every other phase. So each write of the copy records in the column the
@@ -454,9 +454,9 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // issue's read computes the same function (observedStepRoleColumn). The copy is written in the one
 // statement that writes the issue, since the checks of the issues table hold the waits' columns
 // to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
-// no check. children_wait_owner ($65) is the name alone of the task the wait on the children
+// no check. children_wait_owner ($64) is the name alone of the task the wait on the children
 // holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
-var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
+var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
@@ -465,20 +465,19 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
 		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number)
-		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
-		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
-		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
-		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
-		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
-		nullif($62::integer, 0), case when $62::integer > 0 then nullif($63::text, '') end, case when $62::integer > 0 then nullif($64::text, '') end,
-		$65::text, $66::boolean, $67::text, $68::integer)
+		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12::text, $13,
+		nullif($14::text, ''), $15, $16, $17, $18, $19, $20, $21, $22, nullif($23::text, ''), nullif($24::text, ''), $25, $26,
+		coalesce($27::text[], '{}'), $28, nullif($29::text, ''), nullif($30::integer, 0), $31, nullif($32::text, ''), nullif($33::text, ''), nullif($34::text, ''),
+		$35, $36, $37, $38, nullif($39::text[], '{}'), $40, $41, $42, $43, $44, $45, $46, $47, nullif($48::bigint, 0), nullif($49::integer, 0), $50, $51, $52,
+		coalesce(nullif($54::bigint, 0), $7),
+		case when $53::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $55, $56, $57, $58, nullif($60::text, ''),
+		nullif($61::integer, 0), case when $61::integer > 0 then nullif($62::text, '') end, case when $61::integer > 0 then nullif($63::text, '') end,
+		$64::text, $65::boolean, $66::text, $67::integer)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
-		parent = excluded.parent, phase = case when $60::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
+		parent = excluded.parent, phase = case when $59::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
-		linger_until = excluded.linger_until,
-		held_from = case when $60::boolean then excluded.held_from else issues.held_from end, last_dispatch_seq = excluded.last_dispatch_seq,
-		hold_reason = case when $60::boolean then excluded.hold_reason else issues.hold_reason end, dispatch_status = excluded.dispatch_status,
+		held_from = case when $59::boolean then excluded.held_from else issues.held_from end, last_dispatch_seq = excluded.last_dispatch_seq,
+		hold_reason = case when $59::boolean then excluded.hold_reason else issues.hold_reason end, dispatch_status = excluded.dispatch_status,
 		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
 		awaiting_artifact = excluded.awaiting_artifact,
 		awaiting_answered_at = excluded.awaiting_answered_at, awaiting_answered_by = excluded.awaiting_answered_by,
@@ -499,7 +498,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
-		observed_step_role = case when $60::boolean then excluded.observed_step_role else issues.observed_step_role end,
+		observed_step_role = case when $59::boolean then excluded.observed_step_role else issues.observed_step_role end,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
 		children_wait_readmission = excluded.children_wait_readmission,
@@ -624,7 +623,7 @@ func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands 
 		closeWait = []byte(issue.CloseWait)
 	}
 	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(standing.Phase), int64(issue.Generation), issue.Status,
-		issue.Rank, issue.HandedOver, issue.TakenBack, issue.LingerUntil, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
+		issue.Rank, issue.HandedOver, issue.TakenBack, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
 		sinceSeq, since, issue.Ancestry, issue.HandedOverFrom, issue.ToldParent, answeredDocument.Version, answeredDocumentAt,
 		answeredDocument.Artifact, string(answeredDocument.Step), issue.ViewOf,
@@ -1062,7 +1061,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var bindingAt *time.Time
 	var bindingOwed *bool
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
-		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
+		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
 		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
 		&answeredFenced, &answeredDocument.Version, &answeredDocument.Artifact, &answeredStep,
@@ -3364,8 +3363,9 @@ func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any)
 // keptCounts is the validity rule as SQL: the claim and the hold a kept row carries count only
 // while they stand in the same tree as the row's own issue. row is the kept row's alias and owner
 // the alias of the issues row of its issue, which is where the tree it is owed to is read. A void
-// claim or hold is ignored, so a hand-over, an orphaning, an adoption or a grandchild's
-// hand-over leaves nothing to move: the tree the row's issue stands in now names it.
+// claim or hold is ignored, so whatever moves the row's issue to another tree (an orphan's admission
+// into a tree of its own, an orphaning, an adoption) leaves nothing to move: the tree the row's
+// issue stands in now names it.
 func keptCounts(row, owner string) string {
 	return `(` + row + `.claimed_by is null or not exists (
 		select 1 from outbox claimer join issues claimed on claimed.key = claimer.issue
@@ -3493,7 +3493,7 @@ func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 // phase, unless a person set the child back to todo while it ran or was held: that re-entry starts
 // and stops nothing (workflow's ReenterChild), so a child's own architect that held its role still
 // holds it and is the one told. The tree is part of the key because the generation is the root's
-// and only names a run within one tree: an issue handed over as a root of its own waits in a tree
+// and only names a run within one tree: an orphan admitted as a root of its own waits in a tree
 // of its own, at a generation of its own numbering (admit's readmit), and is told there again. at
 // is the moment the pass ran, kept for a reader of the table alone.
 func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error) {
@@ -4989,8 +4989,8 @@ func (s *Postgres) GatedIssues(ctx context.Context, tx pgx.Tx, project string) (
 }
 
 // GatesForArtifact is every gate registered on artifactID, in issue and then step order: one row
-// for each step of the document's owner that names it, and each copy a hand-over carried to a
-// child of its tree. Each row carries its own step.
+// for each step of the document's owner that names it, and each copy an orphan's carry took from
+// the owner's tree. Each row carries its own step.
 func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
 	return gatesWhere(ctx, tx, "artifact_id = $1", artifactID, "for artifact "+artifactID)
 }
@@ -5400,11 +5400,11 @@ func (s *Postgres) PutAssignments(ctx context.Context, tx pgx.Tx, issue string, 
 	return int(tag.RowsAffected()), nil
 }
 
-// CarryAssignments settles the assignments of key, a child handed over as a tree of its own, from
+// CarryAssignments settles the assignments of key, an orphan admitted as a tree of its own, from
 // the tree it left. The copy comes first: every tree-unit assignment row of from's root, onto key
 // with its arm, its mode and its instant verbatim and the carried mark set, so the work that has
 // been running under those arms goes on running under them. Then each experiment of settled — the
-// experiments declared at the hand-over — is written at no variant, no mode and no instant, under
+// experiments declared at the carry — is written at no variant, no mode and no instant, under
 // the same write-once insert, so it lands only for an experiment the copy left unwritten: an
 // experiment the old tree held a tree row for keeps the copy, and one it held none for is settled
 // here at no variant and is never drawn for later. A row key already holds stands either way. It
@@ -5415,13 +5415,13 @@ func (s *Postgres) PutAssignments(ctx context.Context, tx pgx.Tx, issue string, 
 // off the root's key, so the child takes it on as the root of its own tree. An issue row of the
 // old root is that one issue's own answer, drawn for it and read back under its own key alone: it
 // says nothing about the child, which held no row of its own for that experiment and so ran in no
-// arm of it before the hand-over. Copied, the child would run in the old root's arm afterwards
+// arm of it before the carry. Copied, the child would run in the old root's arm afterwards
 // and be marked as having carried it, where the settling below is what answers for it — at no
 // variant, as for any experiment the tree it left held no row for.
 //
 // The driver row is the old tree's lifecycle row, under project, the normalized runtime token
 // tree_lifecycles is keyed by (issues.project is the Dispatch key). A tree with no such row was
-// never opened and hands nothing over, so key is drawn for at its own first open. The old tree's
+// never opened and carries nothing, so key is drawn for at its own first open. The old tree's
 // root record is not required — an operator opened a tree the daemon recorded no root for —
 // since the copy reads the assignment rows themselves, of which such a tree has none, and the
 // settled rows then answer for it. key's own record is required, as PutAssignments' target is: a
@@ -5454,7 +5454,7 @@ func (s *Postgres) CarryAssignments(ctx context.Context, tx pgx.Tx, project, key
 		where life.project = $1 and life.tree = $3
 		on conflict (issue_key, experiment) do nothing`, project, key, from, experiments, units)
 	if err != nil {
-		return 0, fmt.Errorf("settle %d experiments of %s at the hand-over out of %s: %w", len(settled), key, from, err)
+		return 0, fmt.Errorf("settle %d experiments of %s at its carry out of %s: %w", len(settled), key, from, err)
 	}
 	return written + int(tag.RowsAffected()), nil
 }
@@ -6725,7 +6725,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 // matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
 // it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
-	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
+	OutboxKindCloseTree, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 

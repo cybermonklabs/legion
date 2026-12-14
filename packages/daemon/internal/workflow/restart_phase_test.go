@@ -18,17 +18,16 @@ import (
 )
 
 // The operator's retry starts the worker of the phase the issue stands in, or the phase it is
-// held from, and releases that hold. A role that works neither is refused, and a closed issue or
-// lingering tree starts nothing; each refusal keeps the issue's phase unchanged.
+// held from, and releases that hold. A role that works neither is refused, and a closed issue or a
+// tree that left the workflow starts nothing; each refusal keeps the issue's phase unchanged.
 func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
-	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
 		issue     record.Issue
 		role      claim.Role
-		lingers   bool
+		left      bool
 		wantPhase phase.Phase
 		wantCode  string
 	}{
@@ -68,12 +67,12 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			wantCode:  "PHASE_NOT_RESTARTED",
 		},
 		{
-			name:      "a lingering tree, which holds every member where it stood",
+			name:      "a tree that left the workflow, which holds every member where it stood",
 			issue:     record.Issue{Phase: phase.Implementing},
 			role:      claim.RoleImplementer,
-			lingers:   true,
+			left:      true,
 			wantPhase: phase.Implementing,
-			wantCode:  "TREE_LINGERING",
+			wantCode:  "TREE_LEFT_WORKFLOW",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,8 +80,8 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			ctx := context.Background()
 			rootIssue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
-			if tc.lingers {
-				rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
+			if tc.left {
+				rootIssue.Phase, rootIssue.Status = phase.Done, "done"
 			}
 			seedAt(t, pool, rootIssue, rootIssue.Phase)
 			child := tc.issue

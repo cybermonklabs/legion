@@ -177,7 +177,8 @@ type childrenHold struct {
 //
 // The admission pass (internal/admit) reaches it through StopForChildren for a parent in
 // accepting, an undelivered start or a worker in the middle of a phase, and through
-// HoldPromotedStart for a re-admitted member or a handed-over root whose worker has not started.
+// HoldPromotedStart for a re-admitted member or an orphan carried in as a root of its own whose
+// worker has not started.
 // A root still waiting for promotion keeps todo: only promotion writes it in_progress.
 func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from phase.Phase, hold childrenHold) error {
 	issue, w := s.issue, s.walk
@@ -769,12 +770,12 @@ func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, s TaskScope, 
 }
 
 // HoldPromotedStart is R9's guard on a phase worker's start at promotion, the first pass that
-// finds its re-admitted tree running, or the hand-over of a parent whose old wait ended with its
-// generation. It returns true when it holds task without a launch, a new entry, a retirement or a
-// phase-ended message. Besides the merged pull request and accepted-entry exemptions
-// (childrenHoldingSamePhaseStart), carriedSlot
-// exempts the start: it is k12's exemption of "a root handed over from another tree carrying its
-// slot in `implementing` (`record.QueuedRoot`)".
+// finds its re-admitted tree running, or the carry of an orphan whose old wait on its children
+// ended with its generation (admit's readmit). It returns true when it holds task without a
+// launch, a new entry, a retirement or a phase-ended message. Besides the merged pull request and
+// accepted-entry exemptions (childrenHoldingSamePhaseStart), carriedSlot exempts the start: it is
+// k12's exemption of a root that left another tree carrying its slot in `implementing`
+// (`record.QueuedRoot`), which only a carried orphan is.
 func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, pull record.PullRequestSnapshot, carriedSlot bool,
 	readmission *record.Readmission) (bool, error) {
 	if carriedSlot {

@@ -236,8 +236,8 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 
 // A row is claimed or held, never both. A catch-up of the tree a decision's issue moved into
 // claims it over the old tree's void hold and clears that hold; and a hold's release clears only
-// the hold, so even a row that carried both would keep the claim that counts, and a later
-// hand-over finds it.
+// the hold, so even a row that carried both would keep the claim that counts, and a later move of
+// the issue to another tree finds it.
 func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 	t.Parallel()
 	r := newKeptRig(t)
@@ -405,13 +405,9 @@ func TestTwoComposersNeverBothNameOneKeptDecision(t *testing.T) {
 // task was queued as having been retired, which left the row KEPT for the catch-up to name. A
 // write of that delivery afterwards must leave the row gone: the architect has been told, and a
 // row standing again is one the tree's next start or catch-up names and tells a second time
-// (dispatch://INFRA-2339). It is not what made seed 24 of the daemon's
-// TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild tell a decision twice at
-// random: in that schedule the put-back inserts no row, and the second telling came from the
-// kept-decision model's own lease, written inside a drop of the root's catch-ups, so the drop
-// deleted a row it had read unleased (dispatch://INFRA-2836). The put-back is for one case alone,
-// which the first test of this file holds: this delivery's own confirmation told the row and the
-// machine took that confirmation back.
+// (dispatch://INFRA-2339). The put-back is for one case alone, which the first test of this file
+// holds: this delivery's own confirmation told the row and the machine took that confirmation
+// back.
 //
 // The sequence is driven on the store directly and names no route of the machine's: a start row
 // that runs again queues nothing on a claim that already records it (supervise's queue,

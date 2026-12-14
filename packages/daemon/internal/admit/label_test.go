@@ -236,7 +236,7 @@ func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 
 	apply(t, pool, admission, "root", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
 	apply(t, pool, admission, "child", intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-1", Rank: "B"}, engine)
@@ -277,26 +277,25 @@ func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing
 
 // The boot read applies the same rule as the stream: an unlabeled todo root is not recorded, a
 // labeled one is admitted, a waiting root whose label was taken off while the daemon was down leaves
-// the line, and a lingering root set back to todo without the label is not re-admitted.
+// the line, and a root that left the workflow set back to todo without the label is not re-admitted.
 func TestReconcileAdmitsOnlyLabeledRoots(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedWaiting(t, pool, "LEGION-GONE", "0")
-	until := fixedNow.Add(time.Hour)
-	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "1", LingerUntil: &until, HandedOver: true})
+	putIssue(t, pool, record.Issue{Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", Rank: "1", HandedOver: true})
 
 	reconcile(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-GONE", ResolvedRepo: "acme/widgets", Title: "LEGION-GONE", Status: "todo", Rank: "0"},
-		{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "1"},
+		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "closed", Status: "todo", Rank: "1"},
 		{Key: "LEGION-OTHER", ResolvedRepo: "acme/widgets", Title: "someone else's", Status: "todo", Rank: "A", HandedOver: false},
 		{Key: "LEGION-MINE", ResolvedRepo: "acme/widgets", Title: "handed over", Status: "todo", Rank: "B", HandedOver: true},
 	})
 	if got := maybeIssue(t, pool, "LEGION-OTHER"); got != nil {
 		t.Fatalf("unlabeled LEGION-OTHER was recorded: %#v", got)
 	}
-	if got := issue(t, pool, "LEGION-LINGER"); got.Generation != 3 || got.LingerUntil == nil {
-		t.Fatalf("unlabeled lingering root = %#v, want generation 3, still lingering", got)
+	if got := issue(t, pool, "LEGION-CLOSED"); got.Generation != 3 || !got.Left() {
+		t.Fatalf("unlabeled closed root = %#v, want generation 3, still out of the workflow", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-MINE", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
@@ -355,49 +354,50 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 	}
 }
 
-// A lingering root set back to todo without the label is not re-admitted: its generation stands and
-// its tree keeps lingering, so the linger still closes it. The label, added while the root stays in
-// todo, re-admits it.
+// A root that left the workflow set back to todo without the label is not re-admitted: its
+// generation stands and its tree stays out of the workflow. The label, added while the root stays
+// in todo, re-admits it.
 func TestReadmissionWaitsForTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-	until := fixedNow.Add(time.Hour)
-	lingering := record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1, HandedOver: true}
-	putIssue(t, pool, lingering)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
+	closed := record.Issue{Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LastDispatchSeq: 1, HandedOver: true}
+	putIssue(t, pool, closed)
 
-	apply(t, pool, admission, "todo-unlabeled", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: lingering.Title, Rank: lingering.Rank}, engine)
-	if got := issue(t, pool, lingering.Key); got.Generation != 3 || got.LingerUntil == nil || got.Phase != phase.Done {
-		t.Fatalf("root set to todo without the label = %#v, want generation 3, done, still lingering", got)
+	apply(t, pool, admission, "todo-unlabeled", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: closed.Title, Rank: closed.Rank}, engine)
+	if got := issue(t, pool, closed.Key); got.Generation != 3 || !got.Left() {
+		t.Fatalf("root set to todo without the label = %#v, want generation 3, still out of the workflow at phase done", got)
 	}
 	assertSlots(t, pool, nil)
 	assertEffects(t, pool, nil)
 
-	apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: lingering.Title, Rank: lingering.Rank, HandedOver: handed}, engine)
-	if got := issue(t, pool, lingering.Key); got.Generation != 4 || got.LingerUntil != nil || got.Phase != phase.Admitted {
-		t.Fatalf("root once labeled = %#v, want generation 4, admitted, no linger", got)
+	apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: closed.Title, Rank: closed.Rank, HandedOver: handed}, engine)
+	if got := issue(t, pool, closed.Key); got.Generation != 4 || got.Phase != phase.Admitted {
+		t.Fatalf("root once labeled = %#v, want generation 4, admitted", got)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: closed.Key, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A child of a lingering tree set back to todo is an orphan, admitted as a root of its own once it
-// carries the label. Without the label it stays its old tree's, and the label, added while it stays
-// in todo, admits it then. A child waiting in a live tree gains nothing from the label: it runs under
-// its tree, as before.
-func TestALabelAddedToAReopenedChildOfALingeringTreeAdmitsItAsAnOrphan(t *testing.T) {
+// A child Dispatch shows under its parent is its tree's, whatever that tree does: the label and
+// the todo on it admit no root of its own, whether its tree runs or has left the workflow
+// (treerule.ObserveChild). Only once Dispatch shows it with no parent — a person unlinked it — is a
+// labelled todo child of a tree that left the workflow an orphan, admitted as a root of its own.
+func TestALabelOnAChildShownUnderItsParentAdmitsNothingWhateverItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		lingering bool
+		name     string
+		left     bool
+		unlinked bool
 	}{
-		{name: "lingering tree", lingering: true},
-		{name: "live tree"},
+		{name: "a tree that left the workflow", left: true},
+		{name: "a running tree"},
+		{name: "a tree that left the workflow, the child unlinked", left: true, unlinked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 			const root, child = "LEGION-1", "LEGION-2"
 			seedSlotted(t, pool, root, "A")
 			parent := root
@@ -408,9 +408,8 @@ func TestALabelAddedToAReopenedChildOfALingeringTreeAdmitsItAsAnOrphan(t *testin
 					t.Fatalf("read root: %v", err)
 				}
 				childIssue := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", LastDispatchSeq: 2}
-				if tc.lingering {
-					until := fixedNow.Add(time.Hour)
-					rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
+				if tc.left {
+					rootIssue.Phase, rootIssue.Status = phase.Done, "done"
 					childIssue.Phase, childIssue.Status = phase.Done, "done"
 					if err := records.ReleaseSlot(ctx, tx, root); err != nil {
 						t.Fatalf("release root slot: %v", err)
@@ -423,44 +422,53 @@ func TestALabelAddedToAReopenedChildOfALingeringTreeAdmitsItAsAnOrphan(t *testin
 				}
 			})
 
-			if tc.lingering {
+			if tc.left {
 				apply(t, pool, admission, "reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B"}, engine)
 				if got := issue(t, pool, child); got.Tree != root {
 					t.Fatalf("child reopened without the label = %#v, want it kept in %s's tree", got, root)
 				}
 				assertSlots(t, pool, nil)
 			}
-			apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: handed}, engine)
+			shownParent := root
+			if tc.unlinked {
+				shownParent = ""
+			}
+			apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: "child", Parent: shownParent, Rank: "B", HandedOver: handed}, engine)
 			got := issue(t, pool, child)
-			if !tc.lingering {
+			switch {
+			case tc.unlinked:
+				if got.Tree != child || got.Phase != phase.Admitted {
+					t.Fatalf("labeled child shown with no parent = %#v, want an orphan admitted as its own root", got)
+				}
+				assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+			case tc.left:
+				if got.Tree != root || got.Phase != phase.Done {
+					t.Fatalf("labeled child shown under %s, whose tree left the workflow = %#v, want it kept in %s's tree at phase done", root, got, root)
+				}
+				assertSlots(t, pool, nil)
+			default:
 				if got.Tree != root {
-					t.Fatalf("labeled child of a live tree = %#v, want it kept in %s's tree", got, root)
+					t.Fatalf("labeled child of a running tree = %#v, want it kept in %s's tree", got, root)
 				}
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-				return
 			}
-			if got.Tree != child || got.Phase != phase.Admitted {
-				t.Fatalf("labeled orphan = %#v, want its own admitted root", got)
-			}
-			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 		})
 	}
 }
 
-// A child of a lingering tree reopened without the label is recorded todo with its old phase left
-// at done, and stays there: nothing re-enters it until its root is re-admitted. The root's
-// re-admission, once labeled, is what makes the tree live again, and it must re-enter this child
-// too, not only the ones a live tree's own todo observation reaches — the child keeps its old
-// tree's key, not become an orphan root of its own, since it never carried the label itself.
+// A child of a tree that left the workflow reopened without the label is recorded todo with its
+// old phase left at done, and stays there: nothing re-enters it until its root is re-admitted. The
+// root's re-admission, once labeled, is what brings the tree back into the workflow, and it must
+// re-enter this child too, not only the ones a running tree's own todo observation reaches. The
+// child keeps its old tree's key: Dispatch shows it under its parent, so it roots no tree of its own.
 func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-	const root, child = "LEGION-LINGER", "LEGION-2"
-	until := fixedNow.Add(time.Hour)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
+	const root, child = "LEGION-CLOSED", "LEGION-2"
 	parent := root
-	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering", Tree: root, Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1, HandedOver: true})
+	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "closed", Tree: root, Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LastDispatchSeq: 1, HandedOver: true})
 	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 2, Status: "done", Rank: "B", LastDispatchSeq: 1})
 
 	apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B"}, engine)
@@ -468,7 +476,7 @@ func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 		t.Fatalf("child reopened without the label = %#v, want it left todo, phase done, in %s's tree", got, root)
 	}
 
-	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
+	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "closed", Rank: "A", HandedOver: handed}, engine)
 
 	got := issue(t, pool, child)
 	if got.Tree != root {
@@ -480,16 +488,17 @@ func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A child stranded while its root merely waits, not lingers — the root's label taken off drops its
-// tree from live, and a reopen of the child without its own label is declined the same way — is
-// re-entered once the root's label returns and the root is actually promoted, the same path that
-// re-enters one stranded under a re-admitted lingering root: promote's reenterStrandedChildren does
-// not care why the tree was not live before, only that the candidate it is promoting now makes it so.
+// A child stranded while its root merely waits, its tree still in the workflow — the root's label
+// taken off drops its tree from live, and a reopen of the child without its own label is declined
+// the same way — is re-entered once the root's label returns and the root is actually promoted, the
+// same path that re-enters one stranded under a re-admitted root that had left the workflow:
+// promote's reenterStrandedChildren does not care why the tree was not live before, only that the
+// candidate it is promoting now makes it so.
 func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	seedSlotted(t, pool, "LEGION-750", "A")
 	const root, child = "LEGION-WAIT", "LEGION-CHILD"
 	parent := root
@@ -501,7 +510,7 @@ func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testi
 	assertWaiting(t, pool, nil)
 
 	// The child is reopened without its own label while the tree is not live: declined, not an
-	// orphan, and left stranded exactly as a lingering tree's would be.
+	// orphan, and left stranded exactly as the child of a closed tree would be.
 	apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
 	if got := issue(t, pool, child); got.Tree != root || got.Phase != phase.Done || got.Status != "todo" {
 		t.Fatalf("child reopened without the label while its root's tree is not live = %#v, want it left todo, phase done, in %s's tree", got, root)

@@ -49,7 +49,7 @@ const (
 // moment that retro opened, its bound, the claim of its agent, its end and how it ended. It is
 // the one source of the rule that an issue whose last run had its retro gets none after its
 // close and of every fence that rule's retro stands behind: the outbox start, the completion
-// route, the linger and the pod gate. Migration 20261126164240_run_retros adds the table and
+// route, a tree's close and the pod gate. Migration 20261126164240_run_retros adds the table and
 // fills each recorded issue's current run from what the database held then; from then on the
 // methods below are its one writer and its one reader.
 //
@@ -101,7 +101,7 @@ func (r RunRetro) RetroHad() bool { return r.RetroStartedAt != nil }
 func (r RunRetro) AfterClose() bool { return r.OpenedAt != nil }
 
 // Open is whether the retro of no phase, after the close or beside the merge, is open: opened and
-// not ended. The pod gate, the linger and the completion route all ask it.
+// not ended. The pod gate, a tree's close and the completion route all ask it.
 func (r RunRetro) Open() bool { return r.OpenedAt != nil && r.EndedAt == nil }
 
 // EndedHow is how the retro of no phase of an ended row ended, as a refusal of a report that came
@@ -317,10 +317,10 @@ func (s *Postgres) OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string)
 
 // TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's finding at
 // now, the caller's clock: a retro after the close of an issue of the tree is open, or one ended no
-// earlier than pods.RetroWakeWindow before now, whatever the tree's linger (pods.RetroWakeHoldsSQL,
-// which the pod gate embeds too). A retro's agent publishes its finding and reports a moment later,
-// so the wake of the finding can come after the report ended the tree's last open retro, for as
-// long as Envoy keeps the message.
+// earlier than pods.RetroWakeWindow before now, whether or not the tree has left the workflow
+// (pods.RetroWakeHoldsSQL, which the pod gate embeds too). A retro's agent publishes its finding
+// and reports a moment later, so the wake of the finding can come after the report ended the tree's
+// last open retro, for as long as Envoy keeps the message.
 func (s *Postgres) TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error) {
 	var takes bool
 	if err := tx.QueryRow(ctx, `select `+pods.RetroWakeHoldsSQL("$1", "$2::timestamptz"), tree, now).Scan(&takes); err != nil {
@@ -330,9 +330,8 @@ func (s *Postgres) TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree strin
 }
 
 // RetrosOfTreeEndedSince is every retro after a close of the tree's issues that ended at since or
-// later, by its end, then by issue: the retros whose claims and workspaces a tree past its linger
-// still owes the close of once they have ended (the workflow's closeAfterRetros), with since the
-// linger's deadline.
+// later, by its end, then by issue: the workflow's closeAfterRetros reads it, with since the end of
+// the retro its close was queued for, and leaves that close to the row of any later end.
 func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the retros after a close of tree %s ended since %s", tree, since.UTC().Format(time.RFC3339)),
 		`select `+runRetroColumns+` from run_retros where tree = $1 and opened_at is not null and ended_at >= $2

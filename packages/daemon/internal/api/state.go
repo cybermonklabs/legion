@@ -720,7 +720,7 @@ type Admission struct {
 	// stands in both lists until the pass that promotes it, which takes no second row.
 	Waiting []string `json:"waiting"`
 	// Trees is the root of every live tree the daemon judges (record.TreeLive), sorted by key: a
-	// tree whose lifecycle stands open under the workflow and does not linger, one whose root
+	// tree whose lifecycle stands open under the workflow and whose root has not left it, one whose root
 	// waits in the line, and one whose root waits on a person. A slot is no longer one per tree,
 	// so a live tree can hold no slot at all — a root still waiting in the line for its tree to
 	// be opened holds none, and neither does a child of it — and `active` alone no longer tells
@@ -847,7 +847,7 @@ type Issue struct {
 	// Tree is the key of the root of the issue's tree, which equals Key on a root. Since a child
 	// holds a slot of its own, neither `admission.active` nor `admission.waiting` says any more
 	// which tree an issue belongs to, and a reader needs it to tell a child from a root and to
-	// find the members of a tree that lingers. Absent on an issue the workflow does not record
+	// find the members of a tree that left the workflow. Absent on an issue the workflow does not record
 	// (an operator's claim, Unrecorded), which stands in no tree.
 	Tree string `json:"tree,omitempty"`
 	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's.
@@ -856,7 +856,7 @@ type Issue struct {
 	RootRank string `json:"rootRank,omitempty"`
 	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's
 	// own rule answers it (record.TreeRuns): its lifecycle stands open under the workflow, the
-	// root does not linger, and the root does not wait in the line for that tree to be opened
+	// root has not left the workflow, and the root does not wait in the line for that tree to be opened
 	// (record.QueuedRoot). It is on every root the record holds of this daemon's project and on
 	// no other issue, since no other field of the record decides it in every case: a root a
 	// re-admission left at todo waiting for a slot runs nothing whatever its architect's claim
@@ -897,26 +897,19 @@ type Issue struct {
 	// the last two is no architect's to retry or escalate: a later version of the plan
 	// starts a stopped task again, and a parent's retro starts once none of those holds it. A
 	// caller below OwnerPlanContract is served no reason for those two (withoutUnadmittedHoldReason).
-	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
-	// reason, and the view shows it again once the tree is re-admitted.
+	// Absent otherwise, and absent while the issue's tree has left the workflow, which its root's
+	// phase done shows: the record keeps the reason, and the view shows it again once the tree is
+	// re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
 	// issue that is not held and for a hold whose origin the record does not know: a hold an
 	// earlier release left with no phase, which the step-run upgrade keeps unknown
 	// (record.PlanTask.HoldOriginUnknown) rather than naming a phase for it. Unlike HoldReason it is
 	// shown whatever the issue's tree is doing: the reason is a decision someone must act on, which a
-	// lingering tree has none of, while the phase is a fact of the record that costs one word, so a
+	// tree that left the workflow has none of, while the phase is a fact of the record that costs one word, so a
 	// reader of this body is held to the simple rule that every issue at `phase: held` names the
 	// phase that stopped wherever the record knows it.
 	HeldFrom string `json:"heldFrom,omitempty"`
-	// LingerUntil is when the linger of a tree whose work finished runs out
-	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:
-	// only a root carries a linger, and re-admission clears it. It is what keeps HoldReason's
-	// own suppression honest — a held issue of a lingering tree is served no reason, so without
-	// this key an absent reason reads either as a hold nobody has given a reason or as a tree
-	// that lingers, and a reader of the two cannot tell which. The controller's texts turn on
-	// that difference.
-	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
 	// that ran as a tree of its own, and every member of a tree. It is what a root held under an
@@ -1009,7 +1002,7 @@ type Issue struct {
 	// force at that draw (config.ExperimentMode's words) and MemoryDrawnAt the instant of it.
 	// All three are absent together for an issue no `memory` answer applies to — a tree first
 	// opened before the setting existed, or one the draw never reached — and for one whose only
-	// `memory` answer records no draw, which is a hand-over settling a unit at no arm: that tree
+	// `memory` answer records no draw, which is an orphan's carry settling a unit at no arm: that tree
 	// answered none of the three before contract 141 and answers none of them now, so a reader
 	// counting the trees a group reached counts the same trees it did. The draw is made once, for
 	// the unit, and every issue of a tree shows its tree's: an issue's memory group is its tree's
@@ -1173,6 +1166,11 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
+	// leftAt is when the daemon last saw this root move, set only on a root whose tree has left
+	// the workflow (SetLeftAt). It is served as `lingerUntil` to a caller below
+	// lingerAndPromotionDeletedContract alone (withLingerUntil), where lingerUntilShown is set.
+	leftAt           *time.Time
+	lingerUntilShown bool
 	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
 	Tasks []TaskView `json:"tasks,omitempty"`
 	// PodReleaseRecords is the record of each pod of the issue that no path could read
@@ -1380,7 +1378,7 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // `owner` or `default`), as the draw recorded it.
 //
 // Variant and Mode ride the wire whatever they hold, the empty string included, and DrawnAt is
-// absent where the row holds none: a hand-over settles a child at no arm for an experiment the
+// absent where the row holds none: an orphan's carry settles a child at no arm for an experiment the
 // tree it left held no row for, and that row — an empty variant, an empty mode and no instant —
 // is how a reader tells a unit settled at no arm from a unit never drawn, which is no row at all.
 // Carried, the record's mark of such a row, is no part of the view: what a reader of the state
@@ -1429,18 +1427,33 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves
-// `startWaitsForPod` off the copy served a caller below startWaitsForPodContract (startWaitsHidden).
+// MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, leaves
+// `startWaitsForPod` off the copy served a caller below startWaitsForPodContract (startWaitsHidden),
+// and writes `lingerUntil` on the copy served a caller below lingerAndPromotionDeletedContract
+// (withLingerUntil).
 func (i Issue) MarshalJSON() ([]byte, error) {
 	type wire Issue
-	out := wire(i)
+	out := struct {
+		wire
+		LingerUntil *time.Time `json:"lingerUntil,omitempty"`
+	}{wire: wire(i)}
 	if out.Workers == nil {
 		out.Workers = map[claim.Role]PhaseView{}
 	}
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
 	}
+	if i.lingerUntilShown {
+		out.LingerUntil = i.leftAt
+	}
 	return json.Marshal(out)
+}
+
+// SetLeftAt records at, when the daemon last saw this root move, on a root whose tree has left
+// the workflow, for the stand-in a caller below lingerAndPromotionDeletedContract is served.
+func (i *Issue) SetLeftAt(at time.Time) {
+	at = at.UTC()
+	i.leftAt = &at
 }
 
 // ClaimView is one role claim as the record holds it: the session its agent registered as, where

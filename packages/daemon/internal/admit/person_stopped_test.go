@@ -70,8 +70,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 		}
 	})
 
-	// A tree whose root is done with no linger left to run, holding a member at admitted that no
-	// architect has released.
+	// A closed tree, its root done, holding a member at admitted that no architect has released.
 	putIssue(t, pool, closedRoot(closedTreeOfItsOwn, 3))
 	putIssue(t, pool, treeMember(closedMember, closedTreeOfItsOwn, closedTreeOfItsOwn, "D", 3))
 

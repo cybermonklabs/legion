@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  A tree no longer lingers for 72 hours after its root leaves the workflow, and no member is
+  handed over to a root of its own when it closes. A root's done closes its tree at once; its
+  backlog, icebox or triage parks the tree, with its claims suspended and its workspaces kept,
+  until the root comes back or closes. A child becomes a root of its own only when Dispatch
+  shows it with no parent. The `linger_hours` key is ignored with a warning, the settings serve
+  no `linger_hours`, the state serves no `lingerUntil`, and the refusal `TREE_LINGERING` is
+  `TREE_LEFT_WORKFLOW` (contract entry 20261214081458).
+time: 2026-12-14T08:24:15Z
+custom:
+    Issue: INFRA-3570

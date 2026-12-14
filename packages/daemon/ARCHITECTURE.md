@@ -196,7 +196,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - A role's claim keeps its session across process restarts and after the issue leaves the workflow; `supervise.forgetSession` is the operation that drops it for a new session.
   Plans can name more than one agent of a role: `internal/claim/agentname.go` names later agents `<role>-2` and onward.
-  `holdsRole` in `internal/daemon/notice_routing.go` decides whether the claim holds its role, and `workflow.leave` in `internal/workflow/linger.go` decides how claims stop when their issue leaves.
+  `holdsRole` in `internal/daemon/notice_routing.go` decides whether the claim holds its role, and `workflow.leave` in `internal/workflow/linger.go` decides how claims stop when their issue leaves; for a tree root, `treerule.RootLeave` in `internal/treerule/leave.go` decides whether the leave suspends the tree and queues its close.
 
 - Notice routing follows `record.OwningArchitect` (`internal/record/owning_architect.go`).
   Ordinary notices go to the nearest architect at or above the issue whose claim holds its role, else the tree root.

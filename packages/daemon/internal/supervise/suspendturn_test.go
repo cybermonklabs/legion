@@ -53,13 +53,13 @@ func TestASuspensionArrivingMidTurnWaitsForTheTurnToEnd(t *testing.T) {
 }
 
 // A stop the runtime refuses at the turn's end stays held and is retried at the probe interval. A
-// deadline asked for later than that retry — a carried child's new tree stopping the role at the old
-// root's linger expiry — moves the held deadline but does not push the retry back: the retry still
-// fires at the probe interval, in the next turn the claim started meanwhile.
+// deadline asked for later than that retry — a carried child's new tree stopping the role in its
+// old tree — moves the held deadline but does not push the retry back: the retry still fires at
+// the probe interval, in the next turn the claim started meanwhile.
 func TestALaterDeadlineDoesNotPushBackARefusedStopsRetry(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 left the workflow", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 	h.rt.FailSuspend(errBoom)
@@ -110,15 +110,15 @@ func TestAnOperatorsSuspensionWhoseTurnNeverEndsStopsTheProcessAtTheStopTimeout(
 	h.wantCalls("Suspend", 1)
 }
 
-// The daemon's own suspension (its issue left the workflow, its tree lingers) waits for the turn
-// however long it takes: an architect's sign-off moves its tree into linger from inside a turn that
-// goes on after it, and the linger must not cut that turn off. What bounds the wait is what ends
-// the process anyway, the tree's close. An operator's suspend arriving meanwhile takes the held
-// suspension over, and its stop timeout runs from then.
+// The daemon's own suspension (its issue or its tree left the workflow) waits for the turn however
+// long it takes: an architect's sign-off takes its tree out of the workflow from inside a turn that
+// goes on after it, and the suspension must not cut that turn off. What bounds the wait is what
+// ends the process anyway, the tree's close. An operator's suspend arriving meanwhile takes the
+// held suspension over, and its stop timeout runs from then.
 func TestTheDaemonsSuspensionWaitsForTheTurnPastTheStopTimeout(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 left the workflow", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 	h.advance(10 * testStop)
@@ -144,13 +144,13 @@ func TestTheDaemonsSuspensionWaitsForTheTurnPastTheStopTimeout(t *testing.T) {
 }
 
 // A daemon's suspension that names a deadline (a carried child's new tree stopping a role still
-// running in its old tree, at the old root's linger expiry) stops a turn that never ends there, not
-// at the stop timeout: its session kept and the claim suspended by the daemon, so its new tree
-// resumes it by rule. One held rule decides every later request: it can only move the deadline
-// earlier. So a deadline over the daemon's unbounded hold bounds it from then, a repeat or a later
-// deadline changes nothing, and an earlier one moves the stop forward.
+// running in its old tree) stops a turn that never ends at that deadline, not at the stop timeout:
+// its session kept and the claim suspended by the daemon, so its new tree resumes it by rule. One
+// held rule decides every later request: it can only move the deadline earlier. So a deadline over
+// the daemon's unbounded hold bounds it from then, a repeat or a later deadline changes nothing,
+// and an earlier one moves the stop forward.
 func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *testing.T) {
-	const linger = 17 * time.Minute
+	const deadlineIn = 17 * time.Minute
 	for _, tc := range []struct {
 		name string
 		// before is what is held before the deadline arrives, if anything.
@@ -159,7 +159,7 @@ func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *t
 		earlier time.Duration
 	}{
 		{"with nothing held before it", nil, 0},
-		{"over the daemon's unbounded hold", &RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon}, 0},
+		{"over the daemon's unbounded hold", &RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 left the workflow", By: SuspendedByDaemon}, 0},
 		{"moved earlier by a second deadline", nil, 5 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,7 +170,7 @@ func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *t
 					t.Fatalf("the unbounded suspend mid-turn returned %v, want ErrSuspendHeld", err)
 				}
 			}
-			deadline := h.clock.Now().Add(linger)
+			deadline := h.clock.Now().Add(deadlineIn)
 			carried := RequestSuspend{Claim: testToken, Reason: "LEGION-209 moved from tree LEGION-208 to tree LEGION-209", By: SuspendedByDaemon, Deadline: deadline}
 			if err := h.handle(carried); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("the suspend with a deadline mid-turn returned %v, want ErrSuspendHeld", err)
@@ -182,7 +182,7 @@ func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *t
 			if err := h.handle(later); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("the suspend with a later deadline returned %v, want ErrSuspendHeld", err)
 			}
-			stopAt := linger
+			stopAt := deadlineIn
 			if tc.earlier > 0 {
 				sooner := carried
 				sooner.Deadline = deadline.Add(-tc.earlier)

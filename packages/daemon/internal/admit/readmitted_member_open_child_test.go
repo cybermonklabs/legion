@@ -168,8 +168,9 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 	}
 }
 
-// The tree of the carried-root case: a root another tree handed to Legion carrying its slot in
-// implementing (record.QueuedRoot), and a member under it in the middle of implementing.
+// The tree of the carried-root case: an orphan carried out of another tree as a root of its own,
+// holding its slot in implementing (record.QueuedRoot), and a member under it in the middle of
+// implementing.
 const (
 	crRoot      = "LEGION-400"
 	crMember    = "LEGION-401"
@@ -200,7 +201,7 @@ func stepStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.StepRecor
 	return slices.DeleteFunc(stepWrites(t, pool, key), func(w record.StepRecord) bool { return w.EndedAt != nil })
 }
 
-// dispatch://INFRA-3320 R9 at the promotion of a root handed over carrying its slot in
+// dispatch://INFRA-3320 R9 at the promotion of an orphan's carried root holding its slot in
 // implementing, all three sides in one tree (Verification v13's k12, INFRA-3320 item 45):
 //
 //  1. the root's carried implementing starts at its promotion, with its worker's launch queued,
@@ -257,7 +258,7 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 				// 1. The root's carried implementing starts, open child or not.
 				root := issue(t, pool, crRoot)
 				if root.Phase != phase.Implementing || root.ChildrenWait != nil || root.HandedOverFrom != "" || !treeOpen(t, pool, crRoot) {
-					t.Fatalf("the promoted root = phase %s, held start %+v, handed over from %q, tree open %t; want implementing in a tree of its own, nothing held",
+					t.Fatalf("the promoted root = phase %s, held start %+v, arrived from %q, tree open %t; want implementing in a tree of its own, nothing held",
 						root.Phase, root.ChildrenWait, root.HandedOverFrom, treeOpen(t, pool, crRoot))
 				}
 				if starts := pwWorkerStarts(t, pool, crRoot); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task == "" {

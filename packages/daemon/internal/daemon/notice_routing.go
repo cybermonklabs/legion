@@ -131,8 +131,9 @@ type noticeRoute struct {
 }
 
 // treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
-// notices written before the row, oldest first. The owner walk, the fence, and the linger check
-// all see this one state, so a reparent committing meanwhile cannot show them half of itself.
+// notices written before the row, oldest first. The owner walk, the fence, and the read of whether
+// the tree left the workflow all see this one state, so a reparent committing meanwhile cannot
+// show them half of itself.
 type treeSnapshot struct {
 	noticeRoute
 	earlier []record.OutboxRow
@@ -419,13 +420,13 @@ func (r *outbox) holdsItsRole(token claim.Token) bool {
 }
 
 // architectEnded says why the owning architect's claim, in state, has ended for a notice of tree,
-// or "" when its claim can hold the role again: a lingering tree's architects are suspended, and a
-// closed tree's retired, until re-admission, which starts each with the tree's record rather than
-// the notices of its close. The caller then asks architectComing whether the architect is coming
-// all the same.
+// or "" when its claim can hold the role again: the architects of a tree whose root left the
+// workflow are suspended with it, and retired at its close, until re-admission, which starts each
+// with the tree's record rather than the notices of its leave. The caller then asks
+// architectComing whether the architect is coming all the same.
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
-	if tree.root.Lingers() {
-		return "its tree lingers or has closed"
+	if tree.root.Left() {
+		return "its tree left the workflow"
 	}
 	if record.ClaimEnded(state) {
 		return "its claim has failed, retired, or is not supervised"
@@ -435,7 +436,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 
 // architectComing says whether the owning architect named by token, whose claim has ended at
 // state (record.ClaimEnded: this daemon supervises none, or it failed or retired), is coming all
-// the same: its tree does not linger, and a start of it that brings work is still queued
+// the same: its tree has not left the workflow, and a start of it that brings work is still queued
 // (workflow.ArchitectStartPending, read with no claim, which asks the same question of the sweep:
 // is the addressee coming, not is it here). A failed child architect is such a case: its child's
 // next phase start brings it back (workflow's reviveArchitect). For a claim this daemon supervises
@@ -456,7 +457,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 // retired claim is read no second time: it is never empty, so the second read would hold the
 // notice for ever; it is coming only while a start that brings it work is queued.
 func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
-	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
+	if tree.root.Left() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
 		return false, nil
 	}
 	for _, issue := range tree.issues {
@@ -483,11 +484,11 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 }
 
 // stoppedWithTree says whether the owning architect of a notice, its claim held, has stopped with
-// its finished tree: the tree lingers or has closed (lingers), and the claim holds its role no
-// longer (holdsRole), as the close suspended it, or is suspending it now, or it failed or retired.
-// Nothing more is sent to such an architect, not even through the Envoy registration its stopped
-// session left behind: re-admission starts it with the tree's record rather than the notices of its
-// close.
+// its tree: the tree's root has left the workflow, parked or closed (lingers, record.TreeLeft),
+// and the claim holds its role no longer (holdsRole), as the leave suspended it or the close
+// retired it, or is suspending it now, or it failed or retired. Nothing more is sent to such an
+// architect, not even through the Envoy registration its stopped session left behind:
+// re-admission starts it with the tree's record rather than the notices of its leave.
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 	return lingers && !holdsRole(held)
 }

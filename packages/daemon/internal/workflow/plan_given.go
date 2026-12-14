@@ -160,7 +160,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // task's base or runs the step it stands at as another agent (startedTasksMoved), and any change of
 // a task that is done or left the workflow. A refusal of one task refuses the version whole, so a
 // version that changes the text of one running task and the steps of another writes nothing. A plan
-// given in a lingering tree is refused too, the version in force among them.
+// given in a tree that left the workflow is refused too, the version in force among them.
 //
 // Each step of a task the version writes anew (writesAnew) is named from every row of the issue as
 // it stands now and from the lasting record of the names its keys held (record.NameAgents,
@@ -224,9 +224,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-		if err != nil || lingers {
-			return givenVersion{}, refusalUnless(err, refusedLingering(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
+		treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
+		if err != nil || treeLeft {
+			return givenVersion{}, refusalUnless(err, refusedTreeLeft(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}
 	}
 	if given.taken {
@@ -575,11 +575,11 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 // version removes (removed), one row for each (record.TaskCopyRemove), in the version's
 // transaction: the deletion of the task's rows (DeleteTasks) leaves the jj workspace on its branch
 // beside the issue's own working copy, and nothing else removes it before the issue's own removal
-// at its linger's expiry (the daemon's removeWorkspace). The branch is read from stored, the plan
-// in force, before the tasks go. A task that never started holds no branch and has no working
-// copy, and the task that holds the issue's own branch (record.PlanTask.BranchOf) works in the
-// issue's own working copy, which goes only with the issue: neither queues a row, so a plan of one
-// task queues none. A task a later version adds back takes a branch of its own
+// at its tree's close (the daemon's removeWorkspace). The branch is read from stored, the plan in
+// force, before the tasks go. A task that never started holds no branch and has no working copy,
+// and the task that holds the issue's own branch (record.PlanTask.BranchOf) works in the issue's
+// own working copy, which goes only with the issue: neither queues a row, so a plan of one task
+// queues none. A task a later version adds back takes a branch of its own
 // (record.Store.AssignTaskBranch), so no removal reaches its working copy. It runs for a version of
 // the issue's own generation alone (givenVersion.recorded), as the close of a removed task's pull
 // request does.

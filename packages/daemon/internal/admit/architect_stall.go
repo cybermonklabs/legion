@@ -499,7 +499,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // new session): a
 // controller woken for that claim would take `fresh_session`, which discards the session that
 // start resumes, and the mark the wake writes would leave a real failure later in the run waking
-// nobody. Every re-admission of a closed tree makes that shape, since the linger's end retires the
+// nobody. Every re-admission of a closed tree makes that shape, since the tree's close retires the
 // architect's claim and the promotion queues its start in the same pass that reads this arm. A
 // claim whose start has run against it and failed, or whose start has stood owed past the bound,
 // is the failure no further send cures, which R7's second arm names (the architect's reading of R7
@@ -607,7 +607,7 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 // where something other than the queue is wrong — a start that never runs, a task of no entry
 // held ahead of the entry's, an architect that took nothing — and the arm tells of it.
 //
-// It reads a root standing at admitted and no other. A root a hand-over carried in stands in a
+// It reads a root standing at admitted and no other. A root an orphan's carry brought in stands in a
 // phase of the run that carried it, where its tree's work is already running under a phase
 // worker, and a gate it has not registered holds nothing up yet.
 func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,

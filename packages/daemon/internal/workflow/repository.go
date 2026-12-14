@@ -83,12 +83,11 @@ func (e *Engine) ResolveIssueRepository(fact intake.DispatchIssue) (Resolution, 
 // after any read the daemon kept of it was made, so a kept read would move the record onto a
 // repository an App was uninstalled from since, or at a default branch renamed since. A fact whose
 // preparation made no such read — a boot listing's, which reads GitHub for no repository, an
-// event's or a hand-over's whose preparation's reads GitHub did not answer, or an event prepared
-// while its issue had no record or while its record held no repository — is Unread: nothing is
-// written and nothing is said, and the daemon's follow reads GitHub again (its followRecorded):
-// once a boot is over for the first, at the commit of the apply for the last
-// (ApplyRepositoryChange asks it), and for the others until GitHub answers, at the times its
-// requestFollowOf gives.
+// event's whose preparation's reads GitHub did not answer, or an event prepared while its issue had
+// no record or while its record held no repository — is Unread: nothing is written and nothing is
+// said, and the daemon's follow reads GitHub again (its followRecorded): once a boot is over for
+// the first, at the commit of the apply for the last (ApplyRepositoryChange asks it), and for the
+// others until GitHub answers, at the times its requestFollowOf gives.
 func (e *Engine) correctionResolution(fact intake.DispatchIssue) (Resolution, error) {
 	if fact.RepositoryRefusal != "" || fact.ResolvedRepo == "" {
 		return e.ResolveIssueRepository(fact)
@@ -167,13 +166,12 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // what it has. Every pass that reads a recorded issue's resolution calls it, once per issue,
 // inside the transaction that pass applies in: a live Dispatch event (Engine.dispatchIssue), the
 // listing admission reconciles at boot (its applySummary; the recovery listing takes no recorded
-// issue), admission's outbox hand-over (its consumeHandover), and the daemon's follow over
-// Dispatch's listing (its followRecorded), which reads an issue again wherever a pass can leave
-// its record on another repository than Dispatch resolves (its requestFollow and requestFollowOf
-// say who asks for one; this asks for one below). The correction is one statement in that
-// transaction (record.Store.CorrectIssueRepository, whose one caller this is): no move to the backlog, no rerun
-// and no new generation, so an issue keeps its phase, its generation and whatever is running for
-// it while its repository moves.
+// issue), and the daemon's follow over Dispatch's listing (its followRecorded), which reads an
+// issue again wherever a pass can leave its record on another repository than Dispatch resolves
+// (its requestFollow and requestFollowOf say who asks for one; this asks for one below). The
+// correction is one statement in that transaction (record.Store.CorrectIssueRepository, whose one
+// caller this is): no move to the backlog, no rerun and no new generation, so an issue keeps its
+// phase, its generation and whatever is running for it while its repository moves.
 //
 // A fact is applied only to the record it was prepared against. Its preparation stamps it with
 // the repository the record held then (intake.DispatchIssue.PreparedAgainst), and while the record
@@ -181,14 +179,13 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // other name or a spelling in another case is no move — this writes nothing and says nothing. Two
 // reads of Dispatch at one sequence cannot be ordered, and a correction moves no sequence
 // (record.Store.CorrectIssueRepository writes none), so a fact prepared before another correction
-// moved the record — a hand-over's read against a follow's at the same sequence, or a late event
-// against a follow that read Dispatch after the event — would otherwise put the record back on an
-// older resolution, and nothing would read the issue again before its next event or the next
-// boot. The issue is owed a follow instead, which reads Dispatch and GitHub fresh
-// (Config.FollowIssue): it is asked from this transaction's commit hook, so a skip that commits is
-// never lost and one rolled back asks nothing, and Config.FollowIssue says what covers a process
-// that stops in between. A follow pass's own rows are checked here alike, each prepared against
-// the record the pass read before its write.
+// moved the record — a late event against a follow that read Dispatch after the event — would
+// otherwise put the record back on an older resolution, and nothing would read the issue again
+// before its next event or the next boot. The issue is owed a follow instead, which reads Dispatch
+// and GitHub fresh (Config.FollowIssue): it is asked from this transaction's commit hook, so a skip
+// that commits is never lost and one rolled back asks nothing, and Config.FollowIssue says what
+// covers a process that stops in between. A follow pass's own rows are checked here alike, each
+// prepared against the record the pass read before its write.
 //
 // A fact no preparation stamped against a record's repository (PreparedAgainst empty) was
 // prepared while the issue had no record — an event whose issue a listing recorded between the
@@ -201,7 +198,7 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // commit hook, as above: without it the record would keep the repository that listing or that
 // backfill wrote until the issue's next event or the next boot. A stamped fact that made no read
 // asks no follow here, since the preparation that stamped it asked one already where one is owed
-// (the daemon's prepareRecorded and prepareHandover).
+// (the daemon's prepareRecorded).
 //
 // The repository is resolved from the fact alone (correctionResolution): the refusal the fact's
 // preparation read from GitHub — a role App not installed on it, a repository GitHub does not

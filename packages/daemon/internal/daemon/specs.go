@@ -411,7 +411,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	// Every launch, not only a claim's first: a claim resumed, relaunched or recovered on this host
 	// may have no workspace here — its issue ran in another runtime's pods before, or its tree's
-	// linger removed it — and a pane cannot start without one. Provisioning checks out the issue's
+	// close removed it — and a pane cannot start without one. Provisioning checks out the issue's
 	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there.
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {

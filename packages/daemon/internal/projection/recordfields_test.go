@@ -192,7 +192,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	}
 
 	root, held := "LEGION-500", "LEGION-501"
-	lingerUntil := projectedAt.Add(90 * time.Minute)
 	// When the daemon applied the correction of this issue's repository, which `repoCorrectedAt`
 	// carries beside the repository it left.
 	correctedAt := projectedAt.Add(-3 * time.Hour)
@@ -201,15 +200,15 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	parent := "LEGION-400"
 	// The issue record with every field set. It stands in another project than the pass's, so
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
-	// view, and under a root of its own tree, so the hold's reason is served: the reason is
-	// suppressed by its tree's linger, not by its own. It stands in awaiting_person, so its view
-	// serves no `stepRole`: the role of a running step is served only where the issue stands at step
-	// (record.StandsAt, record.ObservationOf), and that key is read off the issue at step below.
+	// view, and under a root of its own tree, so the hold's reason is served. It stands in
+	// awaiting_person, so its view serves no `stepRole`: the role of a running step is served only
+	// where the issue stands at step (record.StandsAt, record.ObservationOf), and that key is read
+	// off the issue at step below.
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
 		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
-		Resolved:    record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true},
-		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
+		Resolved:        record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true},
+		Hold:            &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
 		LastDispatchSeq: 91,
 		HandedOver:      true, TakenBack: true, DispatchStatus: "needs_review",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -228,8 +227,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
 			At: projectedAt.Add(-15 * time.Minute).In(time.FixedZone("UTC-5", -5*60*60))},
 	}
-	// The root the child reads its tree's facts from. It does not linger, a linger of the tree
-	// being what suppresses the hold's reason.
+	// The root the child reads its tree's facts from. It has not left the workflow, which would
+	// withhold the hold's reason (record.Issue.Left).
 	tree := record.Issue{
 		Key: root, Tree: root, Project: "OTHER", Phase: phase.Implementing, Generation: 3,
 		Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -456,8 +455,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,
 			"generation": issue.Generation, "status": issue.Status,
-			"lingerUntil": issue.LingerUntil,
-			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From,
+			"holdReason": issue.Hold.Reason, "heldFrom": issue.Hold.From,
 			"repo": issue.Repo, "defaultBranch": issue.DefaultBranch,
 			"repoBefore": issue.RepoCorrection.Before, "repoCorrectedAt": issue.RepoCorrection.At,
 			"repoChangePending": issue.RepoChange.Pending, "repoChangeReason": issue.RepoChange.Reason,

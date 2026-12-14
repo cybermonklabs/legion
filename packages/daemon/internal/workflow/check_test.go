@@ -65,7 +65,7 @@ func newCheckRig(t *testing.T) checkRig {
 	pool := migratedPool(t)
 	clock := &checkClock{now: checkOpened}
 	logged := &bytes.Buffer{}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: checkBound, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: checkBound, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)))
 	return checkRig{pool: pool, engine: engine, clock: clock, logged: logged, apply: applyFacts(t, pool, engine)}
 }
@@ -92,11 +92,13 @@ func (r checkRig) closeChild() {
 }
 
 // rootCheckRig is a root LEGION-208 whose sjawhar/legion#42 merged at merge while it awaited it,
-// and which a person then closed on Dispatch, with a child LEGION-209 left implementing: the tree
-// lingers an hour and the root's check is open at look 1. The merge alone no longer produces that
-// state — a merged root waits in verifying for its checks and the rest of its tree — and a
-// person's close of a root still lingers the tree whatever its children are doing, which is the
-// path these tests are about.
+// and which a person then closed on Dispatch, with a child LEGION-209 left implementing: the
+// tree's claims are suspended, its close is queued, and the root's check is open at look 1. The
+// merge alone no longer produces that state — a merged root waits in verifying for its checks and
+// the rest of its tree — and a person's close of a root still closes the tree whatever its
+// children are doing, which is the path these tests are about. The root's record holds the done
+// the close shows, as admission records it after the engine (its recordObservation); this rig
+// runs the engine alone, so it writes that status itself.
 func rootCheckRig(t *testing.T) checkRig {
 	t.Helper()
 	rig := newCheckRig(t)
@@ -106,12 +108,15 @@ func rootCheckRig(t *testing.T) checkRig {
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
 	rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
+	if _, err := rig.pool.Exec(context.Background(), "update issues set status = 'done', dispatch_status = 'done' where key = 'LEGION-208'"); err != nil {
+		t.Fatalf("record the status the person's close shows: %v", err)
+	}
 	return rig
 }
 
-// A report on the root's check while its tree lingers is recorded: linger holds the members of a
-// closed tree, and the check after the close is the one thing a member still does there.
-func TestACheckReportWhileTheRootLingersIsRecorded(t *testing.T) {
+// A report on the root's check after the root's close is recorded: the close suspends every claim
+// of the tree, and the check after the close is the one thing a member still does there.
+func TestACheckReportAfterTheRootClosedIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
 	if result := rig.apply("pass", intake.CheckReport{Issue: "LEGION-208", Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), Look: 1, Verdict: "pass", Summary: "driven in production"}); result.Refusal != nil {
@@ -181,13 +186,14 @@ func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 || got[0].Generation != 7 || got[0].TreeGeneration != 7 {
 				t.Fatalf("issue suspensions = %+v, want one row of the check's run", got)
 			}
-			assertOutboxCount(t, rig.pool, "linger_close", 0)
+			assertOutboxCount(t, rig.pool, "close_tree", 0)
 		})
 	}
 }
 
 // A pass of a root's check closes the tester's claim and writes the suspension that deletes
-// its Sandbox, as the linger's own row did: the tree's close then finds nothing of it left.
+// its Sandbox, as the tree's suspension did for every other member: the tree's close then finds
+// nothing of it left.
 func TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
@@ -197,10 +203,14 @@ func TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue(t *testing.T) {
 	}
 	got := issueSuspensions(t, rig.pool, "LEGION-208")
 	if len(got) != 2 {
-		t.Fatalf("the root's issue suspensions = %+v, want the linger's and the check's", got)
+		t.Fatalf("the root's issue suspensions = %+v, want the tree suspension's and the check's", got)
 	}
-	// The root lingers until an hour from now, so the tree's close is not re-armed by the check.
-	assertOutboxCount(t, rig.pool, "linger_close", 1)
+	// The root's done queued the tree's close at once, and the close of the last check that close
+	// waits on queues it again, due now (checkClosed).
+	closes := issueOutboxOf(t, rig.pool, "LEGION-208", "close_tree")
+	if len(closes) != 2 || !closes[0].nextAt.Equal(checkOpened) || !closes[1].nextAt.Equal(checkOpened) {
+		t.Fatalf("close_tree rows = %+v, want the done's and the check's close's, each due now", closes)
+	}
 }
 
 // A report is refused, and changes nothing, on an issue with no open check (none, or one closed),
@@ -478,7 +488,7 @@ func TestACheckRecordingTheImplementerStartsTheImplementerAndTakesItsReport(t *t
 func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	off := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil)
+	off := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil)
 	apply := applyFacts(t, rig.pool, off)
 
 	apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
@@ -498,7 +508,7 @@ func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	}
 }
 
-// A root reopened inside its linger runs again from the reopen: admit's readmit stands it in
+// A root reopened after its done runs again from the reopen: admit's readmit stands it in
 // `admitted` with the reopen's status, no role's phase, and its production check untouched. Nothing
 // of the check moves the tree while it runs again: the implementer's failed claim takes the live
 // phase's path rather than ending the look (the look's own bound ends it, and that end starts no
@@ -507,7 +517,7 @@ func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
-	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
+	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo' where key = 'LEGION-208'"); err != nil {
 		t.Fatal(err)
 	}
 	before := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend"))
@@ -702,18 +712,18 @@ func TestTheBoundsLookIsToldTheBoundTheCheckOpenedWith(t *testing.T) {
 	}
 }
 
-// The tree's close at the end of its linger waits for an open check: the expiry returns a wait
-// naming the moment the check is bound to have ended its last look, rolls back unapplied, and the
-// tree stays as it was. The check's close re-arms the linger's close, due now, and the expiry then
+// The tree's close, queued at the root's done, waits for an open check: it returns a wait naming
+// the moment the check is bound to have ended its last look, rolls back unapplied, and the tree
+// stays as it was. The check's close queues the tree's close again, due now, and the close then
 // applies.
 func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
-	expiry := intake.LingerExpired{Issue: "LEGION-208", Generation: 7}
-	_, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
+	closeTree := intake.CloseTree{Issue: "LEGION-208", Generation: 7}
+	_, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", CloseTreeEventID("LEGION-208", 7), closeTree, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the linger's expiry with an open check = %v, want a wait", err)
+		t.Fatalf("the tree's close with an open check = %v, want a wait", err)
 	}
 	if at, ok := wait.UntilAt(err); !ok || !at.Equal(checkOpened.Add(checkBound+CheckLookBound)) {
 		t.Fatalf("the wait names %s (%t), want the check's bound plus the look bound", at, ok)
@@ -724,15 +734,15 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if got := superviseRequests(t, rig.pool, "tree_close"); len(got) != 0 {
 		t.Fatalf("tree_close rows = %v, want none while the check is open", got)
 	}
-	assertOutboxCount(t, rig.pool, "linger_close", 1)
+	assertOutboxCount(t, rig.pool, "close_tree", 1)
 
 	rig.apply("pass", intake.CheckReport{Issue: "LEGION-208", Look: 1, Verdict: "pass"})
-	closes := issueOutboxOf(t, rig.pool, "LEGION-208", "linger_close")
+	closes := issueOutboxOf(t, rig.pool, "LEGION-208", "close_tree")
 	if len(closes) != 2 || !closes[1].nextAt.Equal(rig.clock.now) {
-		t.Fatalf("linger_close rows after the check's close = %+v, want a second due now", closes)
+		t.Fatalf("close_tree rows after the check's close = %+v, want a second due now", closes)
 	}
-	if _, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
-		t.Fatalf("the linger's expiry once the check closed: %v", err)
+	if _, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", CloseTreeEventID("LEGION-208", 7), closeTree, rig.engine, admissionStub{}); err != nil {
+		t.Fatalf("the tree's close once the check closed: %v", err)
 	}
 	everyClaim := map[string]int{}
 	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
@@ -994,8 +1004,8 @@ func ranAgainLeaves() []ranAgainLeave {
 // OpenedGeneration) and leaves the workflow with no merge of its new run closes that check as not
 // run, at the leave, through each path a leave takes (ranAgainLeaves): the same check, its look
 // ended, one retire_look row of its look, and a close line with no replacedBy. The controls close
-// nothing: a done child a person parks and sets done again, also under a root reopened inside its
-// linger, whose re-admission deleted the child's merged pull request and left its generation as it
+// nothing: a done child a person parks and sets done again, also under a root reopened after its
+// done, whose re-admission deleted the child's merged pull request and left its generation as it
 // was, and also with a check an older binary opened, parked after the boot gave that check the
 // child's generation (olderBinarysChildCheckRig). That a merge and the first read after it open the
 // check at the issue's generation is TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt's.
@@ -1047,15 +1057,15 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 		{name: "a done child parked and set done again", setup: childCheckRig, leave: park},
 		{name: "a done child whose check an older binary opened, parked after the boot", setup: olderBinarysChildCheckRig, leave: park},
 		{
-			name: "a done child of a root reopened inside its linger, parked and set done again",
+			name: "a done child of a root reopened after its done, parked and set done again",
 			setup: func(t *testing.T) checkRig {
 				rig := childCheckRig(t)
 				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 				// admit's readmit, as it leaves the tree: the root at its next generation in
-				// admitted, its linger ended, and the merged pull requests of the whole tree deleted
-				// with the generation (record.Store.ClearTreeGeneration); the done child keeps its own.
+				// admitted, and the merged pull requests of the whole tree deleted with the
+				// generation (record.Store.ClearTreeGeneration); the done child keeps its own.
 				if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo',
-					dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
+					dispatch_status = 'todo', last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := rig.pool.Exec(context.Background(), "delete from pull_requests where issue in (select key from issues where tree = 'LEGION-208')"); err != nil {
@@ -1118,51 +1128,43 @@ func TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn(t *testing.T) {
 	}
 }
 
-// The close of a lingering tree waits only on a check a tree waited on before a check outlived a
-// child's re-entry (checksTheLingerWaitsOn). A child that re-entered and then merged holds the
-// check of its new merge, which the close waits on; one that re-entered and then left closed its
-// check at the leave, and the close waits on nothing; one still running when its root's close
-// lingers the tree holds a check that the release before closed at the re-entry, and the close
-// waits on nothing and leaves that check open. The control is a done child that never ran again,
-// whose check the close waits on.
+// The close of a tree whose root is done waits only on a check no run of its issue outlived
+// (checksTheCloseWaitsOn). A child that re-entered and then merged holds the check of its new
+// merge, which the close waits on; one that re-entered and then left closed its check at the
+// leave, and the close waits on nothing; one still running when its root closes holds the check
+// of its earlier merge open through its run, and the close waits on nothing and leaves that check
+// open. The control is a done child that never ran again, whose check the close waits on. The
+// root's done queues the close due at once.
 //
-// What becomes of the running child's open check after the close is the close's own rule
-// (unfinishedHandOvers). A root that stayed done hands the child over to a tree of its own: the
-// check stays open under that tree, no look starts while the child runs, and the check ends at the
-// child's merge (the replaced check closes not run, naming the merge), at its leave with no merge,
-// or at its bound, one row each. A root a person parked hands over nothing of a child not at its
-// merge, and closes the child's claims with the rest of the tree: no look starts, and the check
-// closes not run at its bound, with no Dispatch status write, no claim close and no suspension of
-// the child.
-func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
+// The close leaves the running child where it stands, in its phase, and closes its claims with
+// the rest of the tree: no look starts while it runs, and its check closes not run at its bound,
+// with no Dispatch status write, no claim close and no suspension of the child. A root a person
+// parked queues no close, and the same child's check ends the same way under the parked tree.
+func TestATreesCloseWaitsOnNoCheckThatARunClosed(t *testing.T) {
 	t.Parallel()
 	rerun := checkOpened.Add(24 * time.Hour)
-	handedOver := func(end func(t *testing.T, rig checkRig)) func(t *testing.T, rig checkRig) {
-		return func(t *testing.T, rig checkRig) {
-			t.Helper()
-			handOverReadmits(t, rig)
-			if child, check := issueRecord(t, rig.pool, "LEGION-209"), productionCheck(t, rig.pool, "LEGION-209"); child == nil || child.Tree != "LEGION-209" ||
-				check == nil || !check.Open() || !check.OpenedAt.Equal(checkOpened) || check.Looks != 1 {
-				t.Fatalf("the handed-over child = %+v with its check %+v, want it a root of its own tree with its check of merge-43 open at look 1", child, check)
+	endsAtItsBound := func(t *testing.T, rig checkRig) {
+		t.Helper()
+		after := lastOutboxID(t, rig.pool)
+		lookWaitsWhileTheChildRuns(t, rig)
+		checkBoundWhileTheChildRuns(t, rig)
+		for _, row := range closeAndSuspendRows(t, rig.pool, after) {
+			if strings.HasPrefix(row, "LEGION-209 ") {
+				t.Fatalf("rows of the child after the root's move = %q, want no Dispatch status write, no claim close and no suspension of it", row)
 			}
-			lookWaitsWhileTheChildRuns(t, rig)
-			end(t, rig)
 		}
 	}
 	for _, tc := range []struct {
 		name    string
 		reenter bool
 		run     func(t *testing.T, rig checkRig)
-		// moved is the status admission records for the person's move of the root, which the close
-		// of the linger reads (unfinishedHandOvers); "" leaves the record as the engine wrote it.
-		moved string
+		// parked moves the root to the backlog, which queues no close, rather than to done.
+		parked bool
 		// waits is the merge commit whose check the close waits on, "" for none.
 		waits string
-		// open says the child's check stays open through the close.
+		// open says the child's check stays open through the root's move and the close.
 		open bool
-		// handed says the close hands the child over to a tree of its own.
-		handed bool
-		// then is what follows the close.
+		// then is what follows the close, or the park.
 		then func(t *testing.T, rig checkRig)
 	}{
 		{name: "a child that re-entered and then merged", reenter: true, waits: "merge-44", open: true,
@@ -1170,43 +1172,11 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 		{name: "a child that re-entered and then left", reenter: true, run: func(t *testing.T, rig checkRig) {
 			rig.apply("parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
 		}},
-		{name: "a child that re-entered and still runs", reenter: true, open: true, run: func(*testing.T, checkRig) {}},
+		{name: "a child that re-entered and still runs, whose check closes at its bound", reenter: true, open: true,
+			run: func(*testing.T, checkRig) {}, then: endsAtItsBound},
 		{name: "a done child that never ran again", waits: "merge-43", open: true, run: func(*testing.T, checkRig) {}},
-		{name: "a running child its done root hands over, whose check ends at its merge", reenter: true, moved: "done", open: true, handed: true,
-			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
-				mark := rig.logged.Len()
-				mergeRerun(t, rig, rerun)
-				check := productionCheck(t, rig.pool, "LEGION-209")
-				closes := checkCloseLines(rig.logged.String()[mark:], "LEGION-209")
-				if check == nil || !check.Open() || check.MergeSHA != "merge-44" || check.OpenedGeneration != 9 || len(closes) != 1 ||
-					!strings.Contains(closes[0], "mergeCommit=merge-43") || !strings.Contains(closes[0], "outcome=not_run") || !strings.Contains(closes[0], "replacedBy=merge-44") {
-					t.Fatalf("the check after the handed child's merge = %+v with closes %q, want merge-43's closed not run, replaced by the open check of merge-44 at generation 9", check, closes)
-				}
-			})},
-		{name: "a running child its done root hands over, whose check ends at its leave with no merge", reenter: true, moved: "done", open: true, handed: true,
-			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
-				mark := rig.logged.Len()
-				rig.apply("handed-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 6, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V", HandedOver: true})
-				checkClosedNotRun(t, rig)
-				if !strings.Contains(rig.logged.String()[mark:], `msg="workflow: production check of a run that left with no merge closes as not run" issue=LEGION-209`) {
-					t.Fatalf("the journal of the handed child's leave =\n%s\nwant the close of its check as a run that left with no merge", rig.logged.String()[mark:])
-				}
-			})},
-		{name: "a running child its done root hands over, whose check ends at its bound", reenter: true, moved: "done", open: true, handed: true,
-			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
-				checkBoundWhileTheChildRuns(t, rig)
-			})},
-		{name: "a running child its parked root's close hands nothing, whose check closes at its bound", reenter: true, moved: "backlog", open: true,
-			run: func(*testing.T, checkRig) {}, then: func(t *testing.T, rig checkRig) {
-				after := lastOutboxID(t, rig.pool)
-				lookWaitsWhileTheChildRuns(t, rig)
-				checkBoundWhileTheChildRuns(t, rig)
-				for _, row := range closeAndSuspendRows(t, rig.pool, after) {
-					if strings.HasPrefix(row, "LEGION-209 ") {
-						t.Fatalf("rows of the child after the close = %q, want no Dispatch status write, no claim close and no suspension of it", row)
-					}
-				}
-			}},
+		{name: "a running child of a parked root, whose check closes at its bound", reenter: true, parked: true, open: true,
+			run: func(*testing.T, checkRig) {}, then: endsAtItsBound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1215,32 +1185,46 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				reenterChild(t, rig)
 			}
 			tc.run(t, rig)
-			if tc.moved == "backlog" {
+			moved := record.DoneStatus
+			if tc.parked {
+				moved = "backlog"
 				rig.apply("root-parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 			} else {
 				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 			}
-			if tc.moved != "" {
-				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
+			// Admission, which runs after the engine on each event, records the status the move
+			// shows, which the close reads (closeTree); the rig's admission stub records nothing.
+			if _, err := rig.pool.Exec(context.Background(), "update issues set status = $1, dispatch_status = $1 where key = 'LEGION-208'", moved); err != nil {
+				t.Fatalf("record the status the root's move shows: %v", err)
 			}
-			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
-			_, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
+			closes := issueOutboxOf(t, rig.pool, "LEGION-208", "close_tree")
+			if tc.parked {
+				if len(closes) != 0 {
+					t.Fatalf("close_tree rows of the parked root = %+v, want none: a park keeps the tree for the root's return", closes)
+				}
+				if check := productionCheck(t, rig.pool, "LEGION-209"); check == nil || check.Open() != tc.open {
+					t.Fatalf("the child's check after the park = %+v, want open %t", check, tc.open)
+				}
+				tc.then(t, rig)
+				return
+			}
+			if len(closes) != 1 || !closes[0].nextAt.Equal(rig.clock.now) {
+				t.Fatalf("close_tree rows of the closed root = %+v, want one due at the done", closes)
+			}
+			_, err := intake.ApplyFact(context.Background(), rig.pool, "outbox", CloseTreeEventID("LEGION-208", 7), intake.CloseTree{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
-				t.Fatalf("the child's check after the linger's expiry = %+v, want open %t", check, tc.open)
+				t.Fatalf("the child's check after the tree's close = %+v, want open %t", check, tc.open)
 			}
 			if tc.waits == "" {
 				if err != nil {
-					t.Fatalf("the linger's expiry = %v, want the tree closed", err)
+					t.Fatalf("the tree's close = %v, want the tree closed", err)
 				}
 				closed := superviseRequests(t, rig.pool, "tree_close")
 				for _, role := range claim.Roles {
 					if closed["LEGION-209/"+string(role)] != 1 {
 						t.Fatalf("tree_close rows = %v, want each of the child's claims closed once", closed)
 					}
-				}
-				if got := handoverFences(t, rig.pool); slices.Equal(got, []string{"LEGION-209"}) != tc.handed || len(got) > 1 {
-					t.Fatalf("hand-over fences = %v, want the child handed over %t", got, tc.handed)
 				}
 				if tc.then != nil {
 					tc.then(t, rig)
@@ -1249,31 +1233,13 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 			}
 			if at, ok := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !ok || check.MergeSHA != tc.waits || !at.Equal(check.BoundAt.Add(CheckLookBound)) ||
 				!strings.Contains(err.Error(), "member LEGION-209's production check is open") {
-				t.Fatalf("the linger's expiry = %v (until %s), want a wait on the check of %s to %s", err, at, tc.waits, check.BoundAt.Add(CheckLookBound))
+				t.Fatalf("the tree's close = %v (until %s), want a wait on the check of %s to %s", err, at, tc.waits, check.BoundAt.Add(CheckLookBound))
 			}
 			if got := superviseRequests(t, rig.pool, "tree_close"); len(got) != 0 {
 				t.Fatalf("tree_close rows = %v, want none while the close waits", got)
 			}
 		})
 	}
-}
-
-// handOverReadmits is admit's readmit of the running child LEGION-209 that its done root's
-// linger close handed to Legion, as the hand-over's own todo applies it (admit's
-// consumeHandover): a root of its own tree at its next generation, 9, in admitted with status
-// todo, handed over from LEGION-208, its hand-over fence gone and its tree running. Its check
-// keeps the tree it opened in.
-func handOverReadmits(t *testing.T, rig checkRig) {
-	t.Helper()
-	child := issueRecord(t, rig.pool, "LEGION-209")
-	child.Tree, child.Generation, child.Phase = "LEGION-209", child.Generation+1, phase.Admitted
-	child.Status, child.DispatchStatus, child.HandedOver, child.HandedOverFrom = "todo", "todo", true, "LEGION-208"
-	child.LingerUntil, child.LastDispatchSeq = nil, 5
-	seedIssue(t, rig.pool, *child)
-	if _, err := rig.pool.Exec(context.Background(), "delete from handovers where issue = 'LEGION-209'"); err != nil {
-		t.Fatal(err)
-	}
-	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-209", Index: 1})
 }
 
 // lookWaitsWhileTheChildRuns ends look 1 of LEGION-209's check at its bound and brings the wake
@@ -1357,8 +1323,8 @@ func mergeRunOf(t *testing.T, rig checkRig, issue string, number int, at time.Ti
 
 // readmittedRootRig is a root LEGION-208 with no issue under it, merged at generation 7 on
 // sjawhar/legion#42 at merge, whose first read of its checks after the merge opened its check at
-// look 1, and then reopened inside its linger as admit's readmit leaves it: at generation 8 in admitted with status todo and no
-// linger, its merged pull request deleted with its generation (record.Store.ClearTreeGeneration),
+// look 1, and then reopened as admit's readmit leaves it: at generation 8 in admitted with status
+// todo, its merged pull request deleted with its generation (record.Store.ClearTreeGeneration),
 // and its check open.
 func readmittedRootRig(t *testing.T) checkRig {
 	t.Helper()
@@ -1372,7 +1338,7 @@ func readmittedRootRig(t *testing.T) checkRig {
 		t.Fatalf("the root's check after its merge = %+v, want it open at generation 7", check)
 	}
 	if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo',
-		dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 2 where key = 'LEGION-208'`); err != nil {
+		dispatch_status = 'todo', last_dispatch_seq = 2 where key = 'LEGION-208'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.pool.Exec(context.Background(), "delete from pull_requests where issue = 'LEGION-208'"); err != nil {

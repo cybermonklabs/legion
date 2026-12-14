@@ -224,7 +224,8 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 }
 
 // treeStopped is a held word that says the issue's whole tree will move nothing: its root stands
-// parked in backlog or icebox, or its tree is closed (record.HeldTreeParked, record.HeldTreeClosed).
+// parked in backlog, icebox or triage, or its tree is closed (record.HeldTreeParked,
+// record.HeldTreeClosed).
 // `why` reads such a word in place of a verifying issue's close, since the close waits on what the
 // tree will not reach and the word is what says so.
 func treeStopped(reason record.HeldReason) bool {
@@ -351,7 +352,7 @@ func linkReason(waitsOn []string) string {
 //
 // The tree is this arm's own term: running is the roots whose trees run (record.RunningRoots,
 // over record.TreeRuns), and nothing of a tree that does not run is being worked on, whatever
-// phase its members stand in. A root a person parked is the shape that proves it: its linger
+// phase its members stand in. A root a person parked is the shape that proves it: its leave
 // suspends every claim of its members while their Dispatch status stands, so the record holds
 // them in the workflow (record.InWorkflow) and whyStates reads them, and nothing of them runs
 // again until the root is admitted afresh. A parked member that reaches this arm reads
@@ -429,12 +430,12 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // constant's own doc comment is the authority on what the word means.
 var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
+		return "Its tree is closed: " + heldBy + " has finished and left the workflow, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
 			"in the last case that root's promotion ends this hold."
 	}},
 	record.HeldTreeParked: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "Its tree is parked: " + heldBy + " stands in backlog or icebox, " +
+		return "Its tree is parked: " + heldBy + " stands in backlog, icebox or triage, " +
 			"and the daemon starts no issue of that tree until that root is put back at todo."
 	}},
 	record.HeldLabelOff: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(string) string {

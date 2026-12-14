@@ -284,7 +284,7 @@ func gateSeeds(t *testing.T, st *Store) int {
 // The migration of the hash gate (dispatch://INFRA-6065, R2, Departures D1 to D3) adds the verdict's
 // columns to design_gates and the table design_gate_verdict_boots. Every row it finds reads in
 // version mode, the told standing and the basis's root version null, so each gate open before it
-// reads open after it; a copy a hand-over carried at its root's current generation, on a document
+// reads open after it; a copy an orphan's carry made at its root's current generation, on a document
 // another issue's row names, is marked carried. The check holds a verdict's version and the verdict
 // together, and digest_owed follows the two versions with no write of its own. The outbox rows of
 // the release before's gate kinds still decode: the hash gate adds no kind and no payload field.
@@ -423,11 +423,11 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			carried     bool
 			why         string
 		}{
-			{"LEGION-206", "spec", true, "the copy its hand-over carried at its current generation, on its old root's document"},
+			{"LEGION-206", "spec", true, "the copy its carry made at its current generation, on its old root's document"},
 			{"LEGION-206", "criteria", false, "a document of its own, which no other issue's row names"},
-			{"LEGION-205", "spec", false, "the old root's own row: no hand-over created it"},
-			{"LEGION-207", "spec", false, "a copy whose hand-over was of an earlier generation than the root's current one"},
-			{"LEGION-209", "spec", false, "a root whose hand-over carried no gate"},
+			{"LEGION-205", "spec", false, "the old root's own row: no carry created it"},
+			{"LEGION-207", "spec", false, "a copy whose carry was of an earlier generation than the root's current one"},
+			{"LEGION-209", "spec", false, "a root whose carry copied no gate"},
 		} {
 			var carried bool
 			if err := st.Pool().QueryRow(ctx, `select carried from design_gates where issue = $1 and step = $2`, row.issue, row.step).Scan(&carried); err != nil {
@@ -638,8 +638,8 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			{"LEGION-706", "spec", true, "the copy the release before carried is marked, as the migration marks one"},
 			{"LEGION-206", "criteria", false, "a document of its own"},
 			{"LEGION-205", "spec", false, "the old root's own row"},
-			{"LEGION-207", "spec", false, "a copy whose hand-over was of an earlier generation than the root's current one"},
-			{"LEGION-209", "spec", false, "a root whose hand-over carried no gate"},
+			{"LEGION-207", "spec", false, "a copy whose carry was of an earlier generation than the root's current one"},
+			{"LEGION-209", "spec", false, "a root whose carry copied no gate"},
 		} {
 			if got := gatesOf(t, st, row.issue)[record.DesignStep(row.step)]; got.Carried != row.carried {
 				t.Fatalf("%s's %s row after the reset reads carried %t, want %t: %s", row.issue, row.step, got.Carried, row.carried, row.why)

@@ -34,9 +34,9 @@ const (
 // (Postgres.BaselineAgentTold): the record of the agent of its task's step that ran last before it,
 // or, where there is none, the issue's own record (Agent ""), or the approved versions its tree's
 // gate stands at then. A tree root's architect row is written from those its tree's first opening
-// released (workflow's putGateTold, Postgres.BaselineTold), or the gate a hand-over carried to it
-// (admit's readmit). The rows go with the issue's generation (Postgres.ClearGeneration), so the
-// next generation takes its own records.
+// released (workflow's putGateTold, Postgres.BaselineTold), or the gate an orphan's carry brought
+// to it (admit's readmit). The rows go with the issue's generation (Postgres.ClearGeneration), so
+// the next generation takes its own records.
 type DesignTold struct {
 	Issue    string
 	Audience DesignAudience
@@ -325,7 +325,7 @@ const (
 	UntoldAwaitingChildren UntoldReason = "awaiting-children"
 	// UntoldHeldBack is a member none of the reasons above explains: its holder has not taken a
 	// version that concerns it, and OwedNews holds that news back, because the tree's standing gate
-	// is not open or the tree lingers.
+	// is not open or the tree has left the workflow.
 	UntoldHeldBack UntoldReason = "held-back"
 )
 
@@ -390,8 +390,8 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //     does not know that version (DesignTold.Took);
 //   - the step concerns the member (stepConcerns): spec concerns every member, and criteria the
 //     tree root alone, since its checks are the root's to prove;
-//   - the member is in the workflow (InWorkflow), its tree does not linger (Issue.Lingers on the
-//     tree's root, as TreeLingers reads it), and its phase has a holder, a phase whose work a role
+//   - the member is in the workflow (InWorkflow), its tree has not left it (Issue.Left on the
+//     tree's root, as TreeLeft reads it), and its phase has a holder, a phase whose work a role
 //     is named for: the role of Legion's own step there (TodaysRole), or at step the role of the
 //     open run of a running step there (Issue.RunWorkerAt: the role the plan names): not
 //     awaiting_person, verifying, done, held or awaiting_children, which a restart or the return
@@ -408,7 +408,7 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 // approved version.
 //
 // An agent whose record owes the opening (DesignTold.OpeningOwed) while the standing gate is open
-// and the tree does not linger is owed that opening, with no item where it is owed none, on the
+// and the tree has not left the workflow is owed that opening, with no item where it is owed none, on the
 // same rule of its own record. The opening became owed because the agent was owed news when the
 // gate opened, and the task that carried that news can be confirmed without it. Either the prompt
 // whose turn confirms the task was rendered before the opening became owed (the turn after a
@@ -418,12 +418,12 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 //
 // Every member none of whose agents is owed anything is named in Untold with the reason its first
 // agent's record gives, the first that holds of those UntoldReason lists: what the agent took, then
-// the member's own record, then the hold of the standing gate or the tree's linger. The hold is
+// the member's own record, then the hold of the standing gate or the tree's leave. The hold is
 // read last, so only a member that would be owed news with the gate open and the tree running is
 // named for it (UntoldHeldBack).
 //
 // The root architect's row is owed on its own rule: while the standing gate is open and the tree
-// does not linger, each step the tree is gated on whose approved version is above the version
+// has not left the workflow, each step the tree is gated on whose approved version is above the version
 // that row took, or whose version that row does not know, whatever its members are owed, and the
 // opening where the row owes it (ArchitectOpening). So a change to the checks alone on a merged
 // root, which owes no member, still reaches the architect.
@@ -432,17 +432,17 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 // the store's upgrade test can call it and the daemon, the outbox and the send all read the one
 // rule.
 func OwedNews(facts NewsFacts) TreeNews {
-	tree, lingers := "", false
+	tree, left := "", false
 	for _, member := range facts.Members {
 		tree = member.Tree
 		if claim.IsTreeRoot(member.Key, member.Tree) {
-			lingers = member.Lingers()
+			left = member.Left()
 		}
 	}
 	if tree == "" {
 		return TreeNews{}
 	}
-	heldBack := lingers || !(TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
+	heldBack := left || !(TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
 	architect := ToldRow(facts.Told, tree, AudienceArchitect, "")
 	steps := TreeSteps(facts.Steps, facts.Gates)
 	var news TreeNews

@@ -12,7 +12,7 @@ import (
 
 // Beneath is the members of issue's tree that lie under it. For a tree root that is every other
 // member, whatever each one hangs under: a root's acceptance and its close decide the whole
-// tree's order, and its close lingers every member of it, as closeMerged's own wait already
+// tree's order, and its close closes every member of it, as closeMerged's own wait already
 // reads the flat tree rather than the parent relation. For a child it is the members whose chain
 // of recorded parents reaches that child, which is what "beneath" means for an issue that is not
 // the tree's own root.
@@ -83,11 +83,8 @@ func byKey(members []Issue) map[string]Issue {
 // (WorkBeneath), and the held issue still holds every ancestor that has not been accepted, because
 // the hold is what the exclusion is read from.
 //
-// The close this exclusion allows does not strand the issue it excluded: the expiry of the
-// closed tree's linger hands every member that is in the workflow and never started to Legion
-// as a root of its own (workflow's unfinishedHandOvers), whatever held it there, so the work a
-// person asked for is handed over once that linger ends. This is the one recorded departure from
-// the spec of dispatch://INFRA-980, decided by that tree's architect
+// A member this exclusion leaves out stays in its tree when the tree closes. This is the one
+// recorded departure from the spec of dispatch://INFRA-980, decided by that tree's architect
 // (dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104).
 func OpenBeneath(issue Issue, members []Issue) []string {
 	records := byKey(members)

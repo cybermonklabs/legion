@@ -38,8 +38,8 @@ const (
 )
 
 // newCloseNoticeRig is newNewsPathRig's tree, its spec approved at version 1, with the engine and
-// admission built over cfg (a root's linger, a project's production check) on the rig's project,
-// repositories and gated steps, and the outbox applying its rows' facts through those two.
+// admission built over cfg (a project's production check) on the rig's project, repositories and
+// gated steps, and the outbox applying its rows' facts through those two.
 func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember) *newsPathRig {
 	t.Helper()
 	r := newNewsPathRig(t, 1, members...)
@@ -381,14 +381,14 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 
 	t.Run("1 a person's done of a root while its implementer's phase turn runs tells that turn once", func(t *testing.T) {
 		t.Parallel()
-		// The root's close keeps the implementer for the retro while its tree lingers.
-		r := newCloseNoticeRig(t, workflow.Config{Linger: time.Hour}, pathMember{key: pathRoot, at: phase.Planning})
+		// The root's close keeps the implementer for the retro of its run.
+		r := newCloseNoticeRig(t, workflow.Config{}, pathMember{key: pathRoot, at: phase.Planning})
 		r.markRunStarted(pathRoot)
 		turn := r.implementingTurn(pathRoot)
 		mark := r.markFor(turn.token)
 		_, moved := r.personMoves(pathRoot, record.DoneStatus, "close-"+pathRoot)
-		if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
-			t.Fatalf("%s after the done = %+v, want its tree lingering: the root's close this case is about never happened", pathRoot, root)
+		if root := readIssue(t, r.pool, pathRoot); !root.Left() {
+			t.Fatalf("%s after the done = %+v, want its tree out of the workflow: the root's close this case is about never happened", pathRoot, root)
 		}
 		r.toldTurnStops(mark, turn.token, pathRoot, record.DoneStatus, moved, true)
 	})

@@ -1349,7 +1349,7 @@ func TestTheCatchUpReadsNoRootWhoseArchitectDoesNotHoldTheWork(t *testing.T) {
 
 // A root a person parked, iceboxed or closed has left the workflow, so ReconcileAwaiting moves
 // it nowhere however long its slot row outlives that act — admission releases the row in its
-// next pass, and the workflow records the linger. The catch-up reads the roots that pass can
+// next pass, and the workflow records the leave. The catch-up reads the roots that pass can
 // move (record.CanWaitOnPerson), so it opens no Dispatch window for such a root either: the
 // window could decide nothing, and the hold would keep the root out of the admission pass that
 // is there to take its slot back.
@@ -1636,10 +1636,9 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: readmittedAt + 1},
 		events: []json.RawMessage{specChanges(20, 3, "name the rollback path")}}
 	pool, w := catchUpRig(t, client, 1)
-	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		root := captureRoot(phase.Done, nil)
-		root.Status, root.DispatchStatus, root.LingerUntil = "done", "done", &lingers
+		root.Status, root.DispatchStatus = "done", "done"
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}

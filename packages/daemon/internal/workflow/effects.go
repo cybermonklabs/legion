@@ -179,11 +179,11 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
 // of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
-// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
-// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
+// tree that has not left the workflow, up and between turns, in no update round, holding no task
+// it still works, with no acting stop and no queued start and recorded in root's tree. Ready and
+// idle are both a process waiting to be prompted; the role, not the state, tells a fault from
+// health. The last three terms are StartFor's, read the other way, so no claim a start of the
+// daemon's is already on its way to is named. Admission's repair of a role behind its entry (admit's
 // owedEntryRoles) can name the same claim when it is behind the entry its run names, and
 // both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
 // queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
@@ -196,7 +196,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if !record.AtWork(issue, gate) || root.Left() {
 		return false
 	}
 	c := run.Claim
@@ -234,8 +234,8 @@ func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload r
 	return e.enqueueAt(ctx, tx, issue, payload, e.now())
 }
 
-// enqueueAt enqueues payload for issue due at at: a deadline row (a linger's close, a production
-// check's bounds), where enqueue's rows are due now.
+// enqueueAt enqueues payload for issue due at at: a deadline row (a production check's bounds,
+// a tree's close after its retros), where enqueue's rows are due now.
 func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time) error {
 	row, err := queuedRow(ctx, tx, e.store, issue, payload, at)
 	if err != nil {
@@ -506,10 +506,10 @@ func refused(code, message string) intake.Result {
 	return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: code, Message: message}}
 }
 
-// refusedLingering refuses a worker's request on issue while its tree lingers: linger holds the
-// member where it stood (record.TreeLingers), so the request changed nothing.
-func refusedLingering(issue record.Issue, request string) intake.Result {
-	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
+// refusedTreeLeft refuses a worker's request on issue while its tree has left the workflow: the
+// member stands where its tree's leave left it (record.TreeLeft), so the request changed nothing.
+func refusedTreeLeft(issue record.Issue, request string) intake.Result {
+	return refused("TREE_LEFT_WORKFLOW", fmt.Sprintf("the tree %s left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
 }
 
 // clearHandoff empties the handoff a role reported for its previous phase — its commit, the
@@ -1283,8 +1283,9 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 //
 // R9 holds this start as it holds other starts of planning through accepting. It returns held
 // when the issue moved to awaiting_children without launching a worker or raising an entry.
-// carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
-// implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
+// carriedSlot is k12's exemption whole (HoldPromotedStart): a carried orphan that came to the
+// promotion in implementing, holding a slot and the mark of the tree it left
+// (record.Issue.HandedOverFrom) that record.QueuedRoot reads.
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
 	readmission *record.Readmission) (held bool, err error) {
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
@@ -2383,9 +2384,8 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 // HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
 // escalation, read on the task that stands where the one function puts issue (standingScopeOn,
 // over the plan read in tx on s): heldNoticeOf of that task. Admission tells a carried root's own
-// architect with it, since the hold's first notice was routed in the tree the root was handed over
-// from, where it reached an architect above the root unless the root's own architect held its
-// role then.
+// architect with it, since the hold's first notice was routed in the tree the orphan left, where
+// it reached an architect above the root unless the root's own architect held its role then.
 func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (record.Notice, error) {
 	stored, err := s.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -2459,5 +2459,3 @@ func ChildStartedNotice(child, root string, first phase.Phase, waited []string) 
 		"hold its role, which the daemon's holdsRole decides", child, first, root, why)
 	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
 }
-
-func (e *Engine) lingerAt() time.Time { return e.now().Add(e.cfg.Linger) }

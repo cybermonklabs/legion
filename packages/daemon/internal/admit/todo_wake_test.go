@@ -310,7 +310,6 @@ func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
 		{name: "an unrelated push", readsNone: true, fact: intake.Push{Repo: "acme/widgets", Branch: "unrecorded", Before: "1111111", After: "2222222"}},
 		{name: "a stale owed pass", readsNone: true, fact: intake.OwedPass{Since: fixedNow.Add(-time.Second)}},
 		{name: "the entry sweep", fact: intake.EntrySweep{}},
-		{name: "the linger deadline", fact: intake.LingerDeadline{}},
 	} {
 		reads.live = 0
 		applyUnsettled(t, pool, "no-paying-pass", tc.name, tc.fact, engineStub{}, admission)

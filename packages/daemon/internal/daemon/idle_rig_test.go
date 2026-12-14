@@ -64,10 +64,6 @@ const (
 // while leaving each pass as far apart as the work it does.
 const idleRigTick = 250 * time.Millisecond
 
-// idleRigLinger is the rig's `linger_hours`: the 72 hours a deployment defaults to, long enough
-// that a tree a test closes lingers until the test brings its end forward (endLinger).
-const idleRigLinger = 72 * time.Hour
-
 // idleRigStopGrace is the rig's worker_stop_timeout_seconds: how long a release's role stop lets a
 // role process take to exit after its SIGTERM before the launcher kills it (the runtime's
 // LauncherStop names it as its grace). It is longer than the daemon's default of 10 seconds, so a
@@ -158,10 +154,10 @@ type idleRigIssue struct {
 
 // idleRigChildOf names, by the name a test calls it, each issue of the rig that is a child in the
 // tree of another rig issue, the root, rather than a root of its own, and that root's name: INFRA-
-// 5602's s27, whose linger's end closes the root while the child's retro after its close is open.
+// 5602's s27, whose tree's close comes while the child's retro after its close is open.
 // A root is seeded before its child, which holds no admission slot and no lifecycle of its own, and
 // whose implementer's claim is bound to the root's tree.
-var idleRigChildOf = map[string]string{idleRigPastLingerChild: idleRigPastLinger}
+var idleRigChildOf = map[string]string{idleRigClosedWithRetroChild: idleRigClosedWithRetro}
 
 // idleRigIsParent is whether the rig issue called name is the root of a child of the rig
 // (idleRigChildOf): a parent whose child is open starts no phase (awaiting_children), so the boot
@@ -213,17 +209,12 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
-	// daemon has not admitted is one its boot lingers closed.
+	// daemon has not admitted is one its boot takes out of the workflow.
 	cfg.AdmissionCap = len(issues) + 4
 	// The worker stream listens on one port the rig holds through every restart (restart), so the
 	// address each launcher was handed stays the daemon's.
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
-	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
-	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
-	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
-	// s27 each wait on what the close leaves before the linger ends.
-	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
 	// Every launcher of the rig reaches that database through its generation's proxy, which
 	// carries the launcher's own startup packet to it unchanged, so the password the rig's DSN
@@ -241,8 +232,8 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The rig's board lists the issues it holds: the daemon's boot lingers closed every recorded
-	// issue Dispatch's listing does not name.
+	// The rig's board lists the issues it holds: the daemon's boot takes every recorded issue
+	// Dispatch's listing does not name out of the workflow.
 	board := newLiveDispatch(t, cfg.Project)
 	board.lists = true
 	cfg.DispatchURL = board.url

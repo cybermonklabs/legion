@@ -31,12 +31,14 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMain says whether migration is one a database main migrated never ran: this one, and
-// 20261210084214_legacy_reviewer_runs, which reads the rows this one makes. A test of main's order
-// migrates every other embedded migration first, and the upgrade then applies the two, this one
-// first, as the daemon that merges them does.
+// notOnMain says whether migration is one a database main migrated never ran: this one,
+// 20261210084214_legacy_reviewer_runs, which reads the rows this one makes, and
+// lingerAndPromotionDeletedVersion, which drops the issues.linger_until that one reads. A test of
+// main's order migrates every other embedded migration first, and the upgrade then applies the
+// three in stamp order, this one first, as the daemon that merges them does.
 func notOnMain(migration migrations.Migration) bool {
-	return migration.Version == stepRunsVersion || migration.Version == legacyReviewerRunsVersion
+	return migration.Version == stepRunsVersion || migration.Version == legacyReviewerRunsVersion ||
+		migration.Version == lingerAndPromotionDeletedVersion
 }
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.
@@ -425,7 +427,8 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 // task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
 // fresh database applies it, by its stamp before the step commits, and in the order main's database
 // does, every migration main ran recorded first and then this one with
-// 20261210084214_legacy_reviewer_runs, which reads its rows (notOnMain). Of the pull requests of
+// 20261210084214_legacy_reviewer_runs, which reads its rows, and the deletion of the linger after
+// them (notOnMain). Of the pull requests of
 // stepRunsPullRequestsBefore, every run of LEGION-220 names acme/widgets#44, the lowest of its
 // repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
 // repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
@@ -463,10 +466,11 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
 			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 			if _, err := store.migrate(ctx, mains); err != nil {
-				t.Fatalf("migrate as main did, every migration but %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion, err)
+				t.Fatalf("migrate as main did, every migration but %d, %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion,
+					lingerAndPromotionDeletedVersion, err)
 			}
-			// This one, and the legacy reviewer runs, which read its rows.
-			return 2
+			// This one, the legacy reviewer runs, which read its rows, and the deletion of the linger.
+			return 3
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {

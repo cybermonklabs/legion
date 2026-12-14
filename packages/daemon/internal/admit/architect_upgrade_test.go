@@ -142,7 +142,7 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	admission := quiet(t, 3)
 	const working, writing, holding = "LEGION-830", "LEGION-831", "LEGION-832"
 
-	// The tree whose work is under way: a root a hand-over carried in, standing in the phase that
+	// The tree whose work is under way: a root an orphan's carry created, standing in the phase that
 	// came with it, with its implementer on the run of its step at the entry the phase entry
 	// migration settled it on, which the step runs migration carried onto that run, holding the
 	// task of that entry. A carried root is one the sweep's architect reach serves, so what keeps
@@ -352,9 +352,8 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	// The root as the park left it, with the architect claim of the run that was parked: the
 	// shape parkedRoot records, under a key a claim token can be minted from, since the sweep
 	// reads no run of an issue whose key yields none.
-	until := fixedNow.Add(72 * time.Hour)
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
+		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 	applyArchitectUpgrade(t, pool)
@@ -413,9 +412,8 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-839", "LEGION-840"
-	until := fixedNow.Add(72 * time.Hour)
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
-		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
+		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	if _, err := pool.Exec(context.Background(), `update claims set serving_generation = 0 where token = $1`, string(token)); err != nil {

@@ -183,7 +183,9 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // docs/rollbacks/20261207052831_step_runs.md#release-rollback-order orders the releases rather than
 // their migration stamps. The second folds the rows and keeps their commits; the third drops the
 // commits. The roll forward applies the three in stamp order, as a fresh database does, over the
-// rows left, which read with no commit and keep their claims.
+// rows left, which read with no commit and keep their claims. The upgrade and each roll forward
+// stop below lingerAndPromotionDeletedVersion, which carries no way back, so each rollback here
+// starts below it.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
 // database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
@@ -196,12 +198,16 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
-	if len(mains) != len(all)-2 {
-		t.Fatalf("the embedded migrations hold no %d or no %d", stepRunsVersion, legacyReviewerRunsVersion)
+	if len(mains) != len(all)-3 {
+		t.Fatalf("the embedded migrations hold no %d, no %d or no %d", stepRunsVersion, legacyReviewerRunsVersion, lingerAndPromotionDeletedVersion)
 	}
+	upgrade := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return migration.Version >= lingerAndPromotionDeletedVersion
+	})
 	store := emptyStore(t)
 	if _, err := store.migrate(ctx, mains); err != nil {
-		t.Fatalf("migrate as main did, every migration but %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion, err)
+		t.Fatalf("migrate as main did, every migration but %d, %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion,
+			lingerAndPromotionDeletedVersion, err)
 	}
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -237,7 +243,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		values ('LEGION-208', 'sjawhar/legion', 41, 'legion/LEGION-208', 'h4', now(), '[]', '[]', 0, 0, '[]',
 		1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE', 'clean', 'main')`)
 
-	if applied, err := store.migrate(ctx, all); err != nil || applied != 2 {
+	if applied, err := store.migrate(ctx, upgrade); err != nil || applied != 2 {
 		t.Fatalf("the upgrade of main's database applied %d migrations, %v; want the step runs and the legacy reviewer runs", applied, err)
 	}
 	const runs = `select concat_ws(' ', place, starts, generation, claim, run, quote_literal(start_commit), quote_literal(end_commit),
@@ -273,7 +279,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("the version rows of the step runs after way back run %d = %d, want none", run, got)
 		}
 	}
-	if applied, err := store.migrate(ctx, all); err != nil || applied != 2 {
+	if applied, err := store.migrate(ctx, upgrade); err != nil || applied != 2 {
 		t.Fatalf("the roll forward applied %d migrations, %v; want the step runs and the legacy reviewer runs", applied, err)
 	}
 	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
@@ -290,7 +296,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("step_starts.%s after the three ways back is %q, want it dropped", column, shape)
 		}
 	}
-	if applied, err := store.migrate(ctx, all); err != nil || applied != 3 {
+	if applied, err := store.migrate(ctx, upgrade); err != nil || applied != 3 {
 		t.Fatalf("the roll forward of the three applied %d migrations, %v; want the step runs, the step commits and the legacy reviewer runs", applied, err)
 	}
 	readsCommits("after the roll forward of the three", testing3, "", "")

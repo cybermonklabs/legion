@@ -26,8 +26,8 @@ const wakeClaimSelect = `select token, project, tree, issue, role, session, serv
 // releasedClaimSelect reads the released claims among them: suspended with the source `released`
 // (supervise.Claim.Released), which is the one state a wake acts on. Every other suspended claim
 // is somebody else's to resume — an operator's, a close's — and a path that takes a released
-// claim over (an operator's suspend, a linger) re-stamps its source, which takes it out of every
-// read of it.
+// claim over (an operator's suspend, a tree's suspension) re-stamps its source, which takes it out
+// of every read of it.
 const releasedClaimSelect = wakeClaimSelect + ` and state = $2 and suspended_by = $3`
 
 func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
@@ -921,8 +921,8 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 // it. A stale row stays in the outbox until admission finishes it, which a pause defers and a dead
 // lane's lease delays; such a row brings no worker back and must not silence the backstop. This
 // shared fence leaves the other refusals to their callers. The backstop's wake refuses a left
-// issue or a lingering tree itself (the workflow's wakeReleased reads InWorkflowNotLingering),
-// and a retired claim is never the released claim the backstop wakes.
+// issue or an issue of a tree that left the workflow itself (the workflow's wakeReleased reads
+// InWorkflowWithRoot), and a retired claim is never the released claim the backstop wakes.
 func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var waits bool
 	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {

@@ -266,8 +266,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	// of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 	for _, tc := range []struct {
 		name string
-		// lingers is whether the issue's tree lingers at generation 1, which a tree close is for.
-		lingers bool
+		// left is whether the issue's tree left the workflow at generation 1, which a tree close
+		// is for.
+		left bool
 		// row is the stop row of the tester, made on the rig.
 		row   func(t *testing.T, r *podStopRig) record.OutboxRow
 		state supervise.ClaimState
@@ -280,19 +281,18 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "issue_close", Tree: pauseIssue, Role: claim.RoleTester,
 					Generation: 1}, time.Now())
 			}},
-		{name: "the outbox's tree_close row", lingers: true, state: supervise.StateRetired,
+		{name: "the outbox's tree_close row", left: true, state: supervise.StateRetired,
 			row: func(t *testing.T, _ *podStopRig) record.OutboxRow {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "tree_close", Tree: pauseIssue, Role: claim.RoleTester,
-					Generation: 1, Linger: 1}, time.Now())
+					Generation: 1, TreeClose: 1}, time.Now())
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := podIssueRecord()
-			if tc.lingers {
-				until := time.Now().Add(24 * time.Hour)
-				issue.Phase, issue.Status, issue.LingerUntil = phase.Done, "done", &until
+			if tc.left {
+				issue.Phase, issue.Status = phase.Done, "done"
 			}
-			r := newPodStopRig(t, issue, !tc.lingers)
+			r := newPodStopRig(t, issue, !tc.left)
 			pair := parkedBehindALoad(t, r.sup, r.rt, r.logs)
 
 			if err := runsPromptly(t, r.runner, tc.name, tc.row(t, r)); err != nil {

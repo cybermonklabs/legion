@@ -384,7 +384,7 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 //
 // The role's one open resume is what makes the wake one wake however often the row retries, so a
 // notice that backs off for ten minutes resumes the claim once. A claim of an issue that has left
-// the workflow, or whose tree lingers, is not woken: that pod is a close's to stop. The one
+// the workflow, or whose tree root has, is not woken: that pod is a close's to stop. The one
 // exception is a claim a retro after a close holds the pod for (wakeableIssue, retroHoldsClaim):
 // that retro's agent, and its tree root's architect, which the workflow's own wake brings back
 // too. An outbox with no supervisor — a test's, which supervises nothing — wakes nothing: there is
@@ -427,7 +427,7 @@ type claimWake struct {
 
 // claimWakeOf reads the claim of token from its machine's View and decides whether a wake of it
 // is to be made or is under way: a released claim of a wakeable issue, or a launch the wake pacing
-// parked. A claim of an issue that has left the workflow, or whose tree lingers, is not woken:
+// parked. A claim of an issue that has left the workflow, or whose tree root has, is not woken:
 // that pod is a close's to stop. An outbox with no supervisor — a test's, which supervises
 // nothing — reads no claim: there is no machine to read a claim's state from.
 func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake, error) {
@@ -457,7 +457,7 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 // over no process; or a launch under a resume of the role that has had no first turn yet
 // (store.Store.OpenPodResume), which a wake opened. The first two are claimWakeOf's, the decision
 // deliveryWake acts on, so the two cannot disagree. A released claim of an issue that has left the
-// workflow, or whose tree lingers, gets no wake, and a launch no wake opened is the role starting
+// workflow, or whose tree root has, gets no wake, and a launch no wake opened is the role starting
 // as any role starts, so the hour holds for both: without it, a row of an issue moved out of the
 // workflow would be tried about once a minute for as long as the issue stayed out, and its end
 // would never come.
@@ -540,10 +540,10 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 }
 
 // wakeableIssue is the record of issue key, and whether its released claim token can be woken:
-// the issue is in the workflow and its tree does not linger (pods.InWorkflowNotLingering), or a
-// retro after a close holds the pod for that claim (retroHoldsClaim). A claim of an issue that has
-// left the workflow, or whose tree lingers, is otherwise a close's to stop, not a wake's to bring
-// back. An issue the daemon keeps no record of is an error, as outbox.issue says.
+// the issue and its tree root are in the workflow (pods.InWorkflowWithRoot), or a retro after a
+// close holds the pod for that claim (retroHoldsClaim). A claim of an issue that has left the
+// workflow, or whose tree root has, is otherwise a close's to stop, not a wake's to bring back.
+// An issue the daemon keeps no record of is an error, as outbox.issue says.
 func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Token) (record.Issue, bool, error) {
 	issue, err := r.issue(ctx, key)
 	if err != nil {
@@ -556,7 +556,7 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 	if root == nil {
 		return issue, false, nil
 	}
-	live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
+	live := pods.InWorkflowWithRoot(issue.Standing(), root.Standing(), record.OutOfWorkflow)
 	if !live {
 		if live, err = r.retroHoldsClaim(ctx, issue, token); err != nil {
 			return record.Issue{}, false, err
@@ -573,7 +573,7 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 // is the rule the workflow's wake of a released claim reads (workflow.RetroWakeOf), read here in a
 // transaction of its own at the outbox's clock, so the wake of a delivery the daemon holds and a
 // listener's wake bring the same claims back. Any other released claim of a closed issue, or of a
-// lingering tree, is not held.
+// tree that left the workflow, is not held.
 func (r *outbox) retroHoldsClaim(ctx context.Context, issue record.Issue, token claim.Token) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1000,8 +1000,9 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 // (store.DeleteIssuePodDisks), which the issue's update rounds read (workOnRoundPod): no round of
 // the issue's pods is left to name a role by it. Both records expire together, at the end of the
 // issue's work, which is the one event of every caller, so a change to the idle release here must
-// keep the delete of the disks' record. A linger and a park keep both, because their issue comes
-// back. A runner with no tree store does nothing, as takeOverRelease says.
+// keep the delete of the disks' record. A tree's suspension at its root's leave and a park keep
+// both, because their issue can come back. A runner with no tree store does nothing, as
+// takeOverRelease says.
 func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {
 	r.takeOverRelease(ctx, issue, "")
 	if r.trees == nil {

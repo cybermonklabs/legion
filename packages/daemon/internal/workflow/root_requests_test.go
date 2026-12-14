@@ -16,14 +16,14 @@ import (
 )
 
 // readmitRoot leaves key done and writes its re-admission as admit's readmit writes it: the next
-// generation at admitted with the status todo, its linger and hold cleared, and the facts of its
-// tree's generation cleared (Engine.ClearTreeGeneration), its design gates among them.
+// generation at admitted with the status todo, its hold cleared, and the facts of its tree's
+// generation cleared (Engine.ClearTreeGeneration), its design gates among them.
 func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	leaveAs(t, pool, engine, key, "done")
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		issue.Generation++
-		issue.Hold, issue.LingerUntil = nil, nil
+		issue.Hold = nil
 		issue.Status, issue.DispatchStatus = "todo", "todo"
 		if _, err := recordtest.SeedAt(ctx, tx, engine.store, issue, phase.Admitted); err != nil {
 			return err

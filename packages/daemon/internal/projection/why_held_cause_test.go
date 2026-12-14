@@ -36,10 +36,10 @@ type heldFixture struct {
 // for that word and state over its row's heldBy, which each fixture writes out in full: the walk
 // compares the served sentence with that literal text, never with heldSentences itself, so a
 // change to a row's text fails that row here. Each fixture is one this package already proves
-// the word of (held_test.go, held_triaged_root_test.go); a blocked one adds a Dispatch link that
-// holds the issue, or, for a root whose label is off and for the root of an ancestry hold, an
-// open Dispatch child under it, which the children-first rule holds it for (the ancestry root's
-// gate opened as well, since that rule reads only the children of a root under an open gate).
+// the word of (held_test.go); a blocked one adds a Dispatch link that holds the issue, or, for a
+// root whose label is off and for the root of an ancestry hold, an open Dispatch child under it,
+// which the children-first rule holds it for (the ancestry root's gate opened as well, since that
+// rule reads only the children of a root under an open gate).
 // A parent in awaiting_children stands in `admission.blocked` with its open children
 // (blockers.ChildRows), and outside it once its last open child has gone.
 //
@@ -65,11 +65,9 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	// A member of a tree whose root has finished.
 	closedTree := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "done", phase.Done),
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
-	// A member of a tree whose root a person parked in backlog, its linger run out.
-	expired := projectedAt.Add(-time.Hour)
-	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
-	parkedRoot.LingerUntil = &expired
-	parkedTree := projectionStore{issues: []record.Issue{parkedRoot,
+	// A member of a tree whose root a person parked in backlog, done in phase as its leave
+	// writes it.
+	parkedTree := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "backlog", phase.Done),
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	// A root whose label is off.
 	unlabelled := treeRoot("LEGION-100", "todo", phase.Admitted)
@@ -125,12 +123,15 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 			{Key: "LEGION-102", Project: "LEGION", Status: "todo", Parent: "LEGION-101"},
 		},
 	}
-	// A member of a tree whose root stands out of the workflow at triage, at phase done and
-	// under a gate a person approved, so no word above unclassified is true of it.
+	// A member at work in implementing, a phase that keeps a slot, of a running tree whose root
+	// holds its slot under an open gate, with no row of its own and no place in the line: no word
+	// above unclassified is true of it, as of LEGION-174 in held_test.go.
 	unclassified := projectionStore{
-		issues: []record.Issue{treeRoot("LEGION-100", "triage", phase.Done),
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
-		gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
+		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
+			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.Implementing)},
+		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
+		lifecycles: []string{"LEGION-100"},
+		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 	}
 	// A sub-parent that held a phase start because a child of it is still open, in a running tree
 	// under an open gate. It stands in awaiting_children, so it holds no slot and reads held; its

@@ -185,9 +185,11 @@ Each look that finds the deploy missing says when it wants to look again; beside
 check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
 still unobserved is `pending`, which closes the check as not run and leaves the issue open; after
 that, each result recorded for a check without a pass brings it back once more.
-After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
-resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
-a re-admission makes them afresh.
+A root's close closes its tree at once: every agent of the tree is retired, its session kept, and
+each child stays where it stands. The tree's close waits while a production check of one of its
+issues is open. Under Kubernetes the tree's pods and their disks go at the close, and a
+re-admission makes them afresh. A root moved to `backlog` or `icebox` parks its tree instead, with
+its agents' sessions kept, until you set the root back to `todo` or close it.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
 An issue whose production check is open has its pod for each look: the pod goes when the look
 ends, comes back for the next look, and goes for good when the check closes.
@@ -240,4 +242,4 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
-| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |
+| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. A root's `done` closes its tree at once. |

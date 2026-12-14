@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The state's issue schema no longer declares `lingerUntil`: the daemon serves it to no caller
+  from contract entry 20261214081458, since no tree lingers.
+time: 2026-12-14T08:24:15Z
+custom:
+    Issue: INFRA-3570

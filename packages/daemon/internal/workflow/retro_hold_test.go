@@ -704,3 +704,14 @@ func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 		t.Fatalf("the held parent's retro's task = %q, want the task the pass into merging gives it: %q", retro.Task, controlRetro.Task)
 	}
 }
+
+// seedMirrorChild writes what Dispatch says of a child filed under parent: its status and the
+// parent that makes it one of parent's open children (record.ChildWaitsOf's judgement reads the
+// pair).
+func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
+			Status: record.Carry(status), Parent: record.Carry(parent), Blockers: record.Carry[[]string](nil)})
+	})
+}

@@ -229,11 +229,16 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 
 func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "fresh session", "run ended"} {
+	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree closed", "fresh session", "run ended"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			seedSilence(t, pool, aSilentTester())
+			if name == "tree closed" {
+				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+					Tree: "LEGION-208", Project: "LEGION", Title: "a closed root", Phase: phase.Done, Generation: 1,
+					Status: record.DoneStatus, Rank: "T"}, phase.Done)
+			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
 			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", silenceClock())
@@ -271,9 +276,11 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					if err := records.PutIssue(ctx, tx, *issue); err != nil {
 						return err
 					}
-				case "tree lingers":
-					until := silenceClock().Add(time.Hour)
-					issue.LingerUntil = &until
+				case "tree closed":
+					// The issue stands in its phase as a member of a tree whose root closed: the close
+					// leaves each member where it stands, and its tree has left the workflow.
+					root := "LEGION-208"
+					issue.Tree, issue.Parent = root, &root
 					if err := records.PutIssue(ctx, tx, *issue); err != nil {
 						return err
 					}

@@ -100,9 +100,8 @@ type Settings struct {
 	Gates    GatesSettings              `json:"gates"`
 	// GitHubApps is absent while the file configures none.
 	GitHubApps *GitHubAppsSettings `json:"github_apps,omitempty"`
-	// LingerHours and ProductionCheckHours are `linger_hours` and `production_check_hours` as the
-	// file takes them, decimal numbers of hours.
-	LingerHours          float64 `json:"linger_hours"`
+	// ProductionCheckHours is `production_check_hours` as the file takes it, a decimal number of
+	// hours.
 	ProductionCheckHours float64 `json:"production_check_hours"`
 	// PodUpdateGraceMinutes is `pod_update_grace_minutes`, a decimal number of minutes: how long
 	// a pod's update round waits for its roles after it opens. An answer from every role the round
@@ -638,7 +637,6 @@ func SettingsOf(cfg config.Config) Settings {
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
-		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
 		StalledTreeNoticeHours:                  cfg.StalledTreeNotice.Hours(),

@@ -72,7 +72,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 			return err
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
@@ -142,7 +142,7 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 		!conflictNoticeOwed(*issue, pr) || !matchesConflictNotice(pr, notice, token) {
 		return nil, nil, err
 	}
-	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, records, tx, issue.Tree); err != nil || treeLeft {
 		return nil, nil, err
 	}
 	return issue, pr, nil
@@ -217,7 +217,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		if len(owed) == 0 {
 			return nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeLeft(ctx, e.store, tx, owner.Tree); err != nil || treeLeft {
 			return err
 		}
 		for at := range owed {
@@ -227,7 +227,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, owner.Tree); err != nil || treeLeft {
 		return err
 	}
 	// An architect can own notices of any task of each issue in its tree, not only the task that
@@ -328,7 +328,7 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 	if !conflictNoticeOwed(*issue, pr) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, records, tx, issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	return tellConflictAgain(ctx, records, tx, *issue, pr, token, current, now)

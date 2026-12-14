@@ -364,10 +364,9 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.openQuestion(live, "ask-"+live, 6)
 	liveReply := r.sessionReply(live, "ask-"+live, 9)
 
-	// 3. A root whose run finished: done in Dispatch, its record lingering, and its log served.
-	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	// 3. A root whose run finished: done in Dispatch, its record left at done, and its log served.
 	finished := r.rootAt(later, phase.Done)
-	finished.Status, finished.DispatchStatus, finished.LingerUntil, finished.LastDispatchSeq = "done", "done", &lingers, 6
+	finished.Status, finished.DispatchStatus, finished.LastDispatchSeq = "done", "done", 6
 	r.seedRoot(finished)
 	r.board.feed(later, 6)
 	readmitted := r.issueUpdated(later, "todo", 10)

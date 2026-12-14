@@ -136,12 +136,12 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // so it takes no slot and no architect as a root of its own, and runs in the tree as any of its
 // todo children does: a slot and its own architect come with its first phase start (workflow's
 // Engine.StartFirstPhase). A candidate is a recorded root of this project in todo whose parent is
-// recorded in a tree other than its own. One that ran as a tree of its own, or carries a run
-// handed over to it, keeps queueing as its own root: taking it out of the line would strand its
-// run with nobody told. So does one handed over as a root of its own (record.Issue.HandedOverFrom),
-// its old root's re-admission included: the hand-over made it a tree of its own for good. A key
-// Reconcile holds, the candidate's or its target's, is left for release to apply first, when
-// respectHolds is set.
+// recorded in a tree other than its own. One that ran as a tree of its own, or carries a run it
+// brought from another tree, keeps queueing as its own root: taking it out of the line would strand
+// its run with nobody told. So does an orphan admitted as a root of its own
+// (record.Issue.HandedOverFrom), its old root's re-admission included: that admission made it a
+// tree of its own for good. A key Reconcile holds, the candidate's or its target's, is left for
+// release to apply first, when respectHolds is set.
 //
 // Only a root is a candidate here, so no member of a closed tree is moved by a pass: C4 of
 // dispatch://INFRA-3107 adopts such a member on an architect's release alone (adoptChildren,

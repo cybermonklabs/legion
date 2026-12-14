@@ -70,8 +70,8 @@ func secondsInterval(d time.Duration) string {
 // RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
 // finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
 // read at: a retro after the close of an issue of the tree is open (run_retros: opened, not ended),
-// or one ended no earlier than RetroWakeWindow before now. It holds in a tree past its linger too:
-// the end of such a tree's last retro leaves its close until that hour has passed (the workflow's
+// or one ended no earlier than RetroWakeWindow before now. It holds in a closed tree too: the end
+// of such a tree's last retro leaves its close until that hour has passed (the workflow's
 // closeTreeAfterRetros), so the architect a finding wakes there runs in the lifecycle the retro
 // ran in, and the close that comes due then stops it again.
 //
@@ -227,10 +227,9 @@ func (c IdleClaim) SuspensionHolds() bool {
 
 // IdleRoot is the tree root of the issue the idle rule is deciding, read with it.
 type IdleRoot struct {
-	Phase       phase.Phase
-	Status      string
-	Generation  uint64
-	LingerUntil *time.Time
+	Phase      phase.Phase
+	Status     string
+	Generation uint64
 	// AwaitingPerson is whether the root waits on a person (phase awaiting_person) and Answered
 	// whether that person has answered, which leaves the root waiting only for the admission pass
 	// that resumes it on the slot it holds.
@@ -611,11 +610,10 @@ type IdleView struct {
 	Tree    string
 	Found   bool
 	StepStanding
-	Status      string
-	Generation  uint64
-	LingerUntil *time.Time
-	Root        IdleRoot
-	Claims      []IdleClaim
+	Status     string
+	Generation uint64
+	Root       IdleRoot
+	Claims     []IdleClaim
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
@@ -726,60 +724,53 @@ type IdleView struct {
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
-// Dispatch status, whether it lingers after a close, and whether a retro after its close holds its
-// pod.
+// Dispatch status, and whether a retro after its close holds its pod.
 type Standing struct {
-	Phase   phase.Phase
-	Status  string
-	Lingers bool
+	Phase  phase.Phase
+	Status string
 	// RetroHolds is whether a retro Legion runs after the issue's close holds its pod
-	// (IdleView.RetroHolds): it leaves InWorkflow as it is, and InWorkflowNotLingering reads it to
+	// (IdleView.RetroHolds): it leaves InWorkflow as it is, and InWorkflowWithRoot reads it to
 	// say the pod is still a retro's.
 	RetroHolds bool
 }
 
 // Standing is the issue's own standing, and RootStanding its tree root's.
 func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds}
+	return Standing{Phase: v.Phase, Status: v.Status, RetroHolds: v.RetroHolds}
 }
 
 func (v IdleView) RootStanding() Standing {
-	return Standing{Phase: v.Root.Phase, Status: v.Root.Status, Lingers: v.Root.LingerUntil != nil}
+	return Standing{Phase: v.Root.Phase, Status: v.Root.Status}
 }
 
 // InWorkflow is whether one issue's status and phase alone are still the workflow's: it carries
 // no status that takes an issue out of the workflow (outOfWorkflow, which is
 // record.OutOfWorkflow — this package sits below record, so the rule is passed in rather than
-// restated) and its phase is short of done. A linger is not read here: admission and
-// awaiting-person add it beside this call themselves, the production check and the tree-close
-// wait leave it out, and the pod gate adds it in InWorkflowNotLingering.
+// restated) and its phase is short of done. A root whose tree left the workflow stands at done,
+// so this answers for its tree too.
 //
 // It is the one statement of that rule in the daemon: workflow.InWorkflow is this call, which
-// is what admission, the linger, the production check and awaiting-person read, and
-// InWorkflowNotLingering is this call and the linger, which is what every path that acts on an
-// idle or released pod reads. A new terminal phase added here moves all of them together, where
-// two copies of the rule would have let the release gate and admission disagree about one issue.
+// is what admission, a tree's close, the production check and awaiting-person read, and
+// InWorkflowWithRoot is this call over the issue and its root, which is what every path that acts
+// on an idle or released pod reads. A new terminal phase added here moves all of them together,
+// where two copies of the rule would have let the release gate and admission disagree about one
+// issue.
 func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 	return !outOfWorkflow(s.Status) && s.Phase != phase.Done
 }
 
-// InWorkflowNotLingering is whether an issue and its tree root are both still the workflow's to
-// run: neither is out of the workflow by status or phase (InWorkflow), and neither lingers after
-// its close. An issue whose pod a retro after a close holds (Standing.RetroHolds) is the
-// workflow's to run as well, whatever it and its root stand at: the retro runs after the close.
+// InWorkflowWithRoot is whether an issue and its tree root are both still the workflow's to run:
+// neither is out of the workflow by status or phase (InWorkflow). An issue whose pod a retro after
+// a close holds (Standing.RetroHolds) is the workflow's to run as well, whatever it and its root
+// stand at: the retro runs after the close.
 //
 // It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
 // wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
 // own authorization of a release's teardown — because a pod whose tree has stopped being the
 // workflow's is a close's to stop, never a release's to take or a wake's to bring back. The store
 // is one of the four and sits below workflow, so the rule lives here, where both reach it.
-func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
-	return issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
-}
-
-// live is one issue's half of InWorkflowNotLingering.
-func (s Standing) live(outOfWorkflow func(status string) bool) bool {
-	return s.InWorkflow(outOfWorkflow) && !s.Lingers
+func InWorkflowWithRoot(issue, root Standing, outOfWorkflow func(status string) bool) bool {
+	return issue.RetroHolds || issue.InWorkflow(outOfWorkflow) && root.InWorkflow(outOfWorkflow)
 }
 
 // QuietSince is when anything of the pod was last recorded — the newest claim write of any of its

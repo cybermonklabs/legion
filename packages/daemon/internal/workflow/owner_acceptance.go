@@ -236,7 +236,7 @@ func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue
 // Each path of the telling again names itself in the log line (tellOwedStep).
 const (
 	toldByCatchUp     = "the owner's catch-up at its launch"
-	toldByTreeCatchUp = "a catch-up that no launch wrote: a hand-over, an adoption or a release of decisions"
+	toldByTreeCatchUp = "a catch-up that no launch wrote: an orphan's admission, an adoption or a release of decisions"
 	toldByPass        = "the periodic pass over a silent owner"
 	toldByBackstop    = "the backstop of the owner's released pod"
 	toldByRepair      = "the boot's repair of an owner a release before left failed"
@@ -380,7 +380,7 @@ func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue rec
 type ownerRestart int
 
 const (
-	// ownerLeft is an issue out of the workflow or in a tree that lingers: nothing of its
+	// ownerLeft is an issue out of the workflow or in a tree that left the workflow: nothing of its
 	// acceptance runs, and nothing starts its owner.
 	ownerLeft ownerRestart = iota
 	// ownerStopped is an issue whose task was stopped at its acceptance (stoppedAtAcceptance):
@@ -419,7 +419,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return ownerLeft, err
 	}
 	s, err := e.standingScope(ctx, tx, issue)
@@ -504,7 +504,7 @@ const (
 // ownersAcceptanceRepair is the repair, at each boot after its boot fact (intake.DaemonBooted), of
 // each acceptance of an owner that a release before this one left with no owner at work
 // (intake.OwnersAcceptanceRepair). It reads each issue of the project in the workflow that stands
-// at its owner's acceptance (ownersAcceptance), outside a lingering tree:
+// at its owner's acceptance (ownersAcceptance), outside a tree that left the workflow:
 //
 //   - An open run whose stored agent is not the owner (record.OwnerClaim): the release before
 //     started it under the architect above the issue (its acceptingAgent). That run ends stopped,
@@ -537,7 +537,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if !ok {
 			continue
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 			if err != nil {
 				return err
 			}

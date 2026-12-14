@@ -377,14 +377,14 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	}
 }
 
-// A row of a task the plan no longer holds, of an issue of a tree that lingers, or of a generation
-// the issue has left finishes without acting: it makes no branch and moves no ref. Each case has
-// its own rig, and every real task's row names its current join attempt, so neither another case's
-// lingering root nor an obsolete attempt can mask the fence under test. The unfenced control
+// A row of a task the plan no longer holds, of an issue of a tree that left the workflow, or of a
+// generation the issue has left finishes without acting: it makes no branch and moves no ref. Each
+// case has its own rig, and every real task's row names its current join attempt, so neither another
+// case's parked root nor an obsolete attempt can mask the fence under test. The unfenced control
 // creates b's branch at main with that same current-attempt row.
 func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"removed task", "lingering tree", "stale generation", "current unfenced row"} {
+	for _, name := range []string{"removed task", "parked tree", "stale generation", "current unfenced row"} {
 		t.Run(name, func(t *testing.T) {
 			rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
 			row, err := rig.rowOf(taskBranchIssue.Generation, "b")
@@ -401,10 +401,9 @@ func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.
 			switch name {
 			case "removed task":
 				row = mustOutboxRow(t, taskBranchIssue.Key, record.TaskBranch{Generation: taskBranchIssue.Generation, Task: "gone"}, time.Now())
-			case "lingering tree":
-				until := time.Now().Add(time.Hour)
+			case "parked tree":
 				putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-					Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
+					Tree: "LEGION-210", Title: "Parked", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V"})
 				child, root := taskBranchIssue, "LEGION-210"
 				child.Tree, child.Parent = root, &root
 				putOutboxIssue(t, rig.pool, rig.records, child)

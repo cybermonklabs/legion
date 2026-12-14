@@ -161,7 +161,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				// check's bound closes it as not_run via closeCheck -> markCheckClosed. Its new run,
 				// generation 8, stands at admitted (seedAt).
 				again := issueRecord(t, rig.pool, "LEGION-208")
-				again.Phase, again.Status, again.LingerUntil, again.Generation = phase.Admitted, "todo", nil, 8
+				again.Phase, again.Status, again.Generation = phase.Admitted, "todo", 8
 				seedAt(t, rig.pool, *again, phase.Admitted)
 				if _, err := rig.pool.Exec(context.Background(),
 					"update production_checks set look_open = false where issue = 'LEGION-208'"); err != nil {

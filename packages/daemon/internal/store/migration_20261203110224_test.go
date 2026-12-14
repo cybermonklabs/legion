@@ -46,9 +46,7 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', 'idle', 0, 0, 0, 0)`
 	exec(releaseBeforesClaim, "legion-legion-legion-208-implementer")
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the agent of a claim's session: %v", err)
-	}
+	migrateThrough(t, store, lingerAndPromotionDeletedVersion-1)
 	if got := rowsAsText(t, store, `select concat(token, '=', session_agent) from claims`); !reflect.DeepEqual(got, []string{"legion-legion-legion-208-implementer="}) {
 		t.Fatalf("the claims after the migration = %v, want the release before's claim recording no agent", got)
 	}
@@ -56,10 +54,11 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	exec(`update claims set session_agent = 'key:a' where token = 'legion-legion-legion-208-implementer'`)
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:a"}`
-	// A rollback past this migration runs the way back of each migration above it first, newest
-	// first: the legacy reviewer runs' (20261210084214), which deletes its version row alone, then
-	// the step runs' (20261207052831), which gives claim_agent_from_steps and step_starts back the
-	// shape this migration's own way back and its roll forward read.
+	// A rollback past this migration starts below lingerAndPromotionDeletedVersion, which carries no
+	// way back, and runs the way back of each migration above it first, newest first: the legacy
+	// reviewer runs' (20261210084214), which deletes its version row alone, then the step runs'
+	// (20261207052831), which gives claim_agent_from_steps and step_starts back the shape this
+	// migration's own way back and its roll forward read.
 	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	checkWayBackTakesKeyOff(t, store, claimSessionAgentVersion, claimSessionAgentRelease, "agent", start,

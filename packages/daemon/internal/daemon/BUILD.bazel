@@ -46,7 +46,6 @@ go_library(
         "launchgate.go",
         "launchsecrets.go",
         "leak_check.go",
-        "linger_wake.go",
         "listed_writes.go",
         "merge_forward.go",
         "merge_queue_removal.go",

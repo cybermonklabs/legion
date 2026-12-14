@@ -47,10 +47,12 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 //     legion/LEGION-211-ci-base, changed later, and #52 onto main.
 //
 // After the migration one index of pull_requests holds the issue alone, the column each read of an
-// issue's pull requests filters on. The ways back of every newer migration run first
-// (runTheWaysBack). After this one's the keys and the indexes of pull_requests and
-// pull_request_settled_heads are the ones a database migrated to the version before reads; of two
-// rows on one branch the task's own pull request stays, by the plan's rule (an
+// issue's pull requests filters on. The database holds every migration below
+// lingerAndPromotionDeletedVersion, which carries no way back, so a rollback past this one starts
+// below it, and the ways back of every newer migration run first (runTheWaysBack). After this
+// one's the keys and the indexes of pull_requests and pull_request_settled_heads are the ones a
+// database migrated to the version before reads; of two rows on one branch the task's own pull
+// request stays, by the plan's rule (an
 // open row before a merged one, then the row on the issue's default branch, then the lowest
 // number), and the other is gone: #44 stays over the merged #41, #3654 over the draft #3955, and
 // #52 over #50. The linked one in acme/gadgets is gone too, each with its settled head, and #44
@@ -76,9 +78,7 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}
 
 	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, lingerAndPromotionDeletedVersion-1)
 	exec := func(sql string, args ...any) error {
 		_, err := store.Pool().Exec(ctx, sql, args...)
 		return err

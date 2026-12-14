@@ -343,7 +343,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			payload record.OutboxPayload
 		}{
 			{record.LaneBoard, record.MessagePost{Body: "second"}},
-			{record.LaneLifecycle, record.WorkspaceRemove{Linger: 1}},
+			{record.LaneLifecycle, record.WorkspaceRemove{TreeClose: 1}},
 			{record.LaneRecord, record.PlanRecord{ID: secondPlan, Generation: 1, Source: "default"}},
 		} {
 			second := enqueue(tx, issue, item.payload, now.Add(-time.Minute), 0)

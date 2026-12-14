@@ -155,7 +155,7 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	r.trees = outboxTreeStore(t, r.pool, root)
 	r.publisher.setAbsent(architectTopic(t, root))
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckRole: checkRole}, quietLogger())
+		ProductionCheckRole: checkRole}, quietLogger())
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(&r.logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records,
 		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: r.clock.Now, clock: r.clock}
 	return r

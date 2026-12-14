@@ -621,17 +621,18 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 }
 
 // heldRetrier stands in for the workflow's retry_or_escalate: a retry decision on a held issue
-// restores the phase it was held from (recordtest.SeedAt, which releases its task there), unless lingers
-// says the tree lingers, where the workflow does nothing. Every fact is recorded first.
+// restores the phase it was held from (recordtest.SeedAt, which releases its task there), unless
+// treeLeft says the issue's tree has left the workflow, where the workflow does nothing. Every fact
+// is recorded first.
 type heldRetrier struct {
 	factRecorder
-	lingers bool
+	treeLeft bool
 }
 
 func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := r.factRecorder.Apply(ctx, tx, fact)
 	retry, ok := fact.(intake.RetryOrEscalate)
-	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision || r.lingers {
+	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision || r.treeLeft {
 		return result, err
 	}
 	records := record.NewStore()
@@ -716,16 +717,16 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerOnAHeldIssueRetriesThePhase(t *tes
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil), http.StatusConflict, "LEGION-209 is not held")
 }
 
-// A retry the workflow applies but that leaves the issue held relaunched nothing — a lingering
-// tree's members stay where they stood — so the operator is answered 409 naming the issue, the
-// phase and the claim, never 202.
+// A retry the workflow applies but that leaves the issue held relaunched nothing — the members of
+// a tree that left the workflow stay where they stood — so the operator is answered 409 naming the
+// issue, the phase and the claim, never 202.
 func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
-	facts := &heldRetrier{lingers: true}
+	facts := &heldRetrier{treeLeft: true}
 	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
 	heldIssue(t, h, phase.Implementing)
 
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil), http.StatusConflict,
-		"LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+string(workerToken)+": its tree lingers, and a lingering tree's members stay where they stood")
+		"LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+string(workerToken)+": its tree left the workflow, and its members stay where they stood")
 	if applied := facts.recorded(); len(applied) != 1 {
 		t.Errorf("the retry applied %#v, want the held phase's retry alone", applied)
 	}
@@ -1067,7 +1068,7 @@ func TestTheOperatorsSuspendOfAnAgentInATurnWaitsForTheTurnToEnd(t *testing.T) {
 	}
 }
 
-// A tree no workflow issue backs — one the operator spawned — has no linger to close it, so the
+// A tree no workflow issue backs — one the operator spawned — has no workflow close, so the
 // operator closes it: close ends the tree's root claim, here its only claim, whatever its state, as
 // the workflow's tree_close does. Its Sandbox and tree volume would otherwise outlive every use
 // under a sandbox.
@@ -1377,7 +1378,7 @@ func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
 }
 
 // The operator closes only a tree no workflow issue backs, and only through its root claim: a
-// workflow issue's tree closes when its linger expires, and a worker's claim is stopped. Each
+// workflow issue's tree closes when its root closes, and a worker's claim is stopped. Each
 // refusal changes nothing.
 func TestTheOperatorsCloseRefusesAWorkflowTreeAndAWorker(t *testing.T) {
 	h := newHarness(t)
@@ -1391,7 +1392,7 @@ func TestTheOperatorsCloseRefusesAWorkflowTreeAndAWorker(t *testing.T) {
 
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil),
-		http.StatusConflict, "close refused: LEGION-208 is a workflow issue's tree, which closes when its linger expires")
+		http.StatusConflict, "close refused: LEGION-208 is a workflow issue's tree, which closes when its root closes")
 
 	if releases := h.runtime.CallsOf("Release"); len(releases) != 0 {
 		t.Errorf("a refused close reached the runtime: %+v", releases)
@@ -1435,7 +1436,7 @@ func TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing(t *testing.T) {
 	}
 }
 
-// A workflow issue's tree closes when its linger expires, whatever state its root claim is in: a
+// A workflow issue's tree closes when its root closes, whatever state its root claim is in: a
 // root that has already retired is not a way past TreeClosable.
 func TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree(t *testing.T) {
 	h := newHarness(t)
@@ -1446,7 +1447,7 @@ func TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree(t *testi
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
 
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil),
-		http.StatusConflict, "close refused: LEGION-208 is a workflow issue's tree, which closes when its linger expires")
+		http.StatusConflict, "close refused: LEGION-208 is a workflow issue's tree, which closes when its root closes")
 }
 
 func TestListAnswersEveryClaim(t *testing.T) {

@@ -71,19 +71,18 @@ func keptRefs(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	return refs
 }
 
-// A person's decision on a child, kept while the old root lingered with nobody in its tree to hear
-// it, goes with that child when the linger hands it over into a tree of its own: the row stands
-// under the child's own key, so its new architect's start task names it with nothing moved, and
-// the old root keeps what was decided on the rest of its tree. A decision made on a member the
-// hand-over leaves behind — the grandchild here, which the record still shows in the old tree —
-// is that tree's to answer until it leaves too, each member of a closing tree being handed over
-// under a fence of its own (workflow's unfinishedHandOvers).
-func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
+// A person's decision on a child, kept while its done root had nobody in its tree to hear it, goes
+// with that child when Dispatch shows it unlinked, todo and labelled and admission takes it as a
+// root of its own: the row stands under the child's own key, so its new architect's start task
+// names it with nothing moved, and the old root keeps what was decided on the rest of its tree. A
+// decision made on a member that stays behind — the grandchild here, which the record still shows
+// in the old tree — stays that tree's to answer.
+func TestAnOrphanTakesTheDecisionsKeptOnIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child, grandchild = "LEGION-208", "LEGION-209", "LEGION-210"
-	seedLingeringHandovers(t, pool, old, child)
+	seedDoneRootWithChildren(t, pool, old, child)
 	parent := child
 	putIssue(t, pool, record.Issue{Key: grandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: old, Project: testProject, Title: grandchild, Parent: &parent, Phase: phase.Implementing, Generation: 1,
@@ -93,11 +92,10 @@ func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
 	keepParkedDecision(t, pool, old, grandchild, grandAsk)
 	keepParkedDecision(t, pool, old, old, rootAsk)
 
-	// The linger's end hands the child over, which admission re-admits as an orphan carrying its run
-	// and promotes into a tree of its own, writing its architect's start.
-	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-		HandedOver: handed, DaemonActor: true}, admission.engine)
+	// Dispatch shows the child unlinked, todo and labelled: admission re-admits it as an orphan
+	// carrying its run and promotes it into a tree of its own, writing its architect's start.
+	applyMirrored(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != child {
 		t.Fatalf("%s = %#v, want a tree of its own", child, got)
 	}
@@ -114,25 +112,26 @@ func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
 		}
 	}
 	if left := keptRefs(t, pool, old); len(left) != 2 || left[0] != rootAsk || left[1] != grandAsk {
-		t.Fatalf("%s keeps %q after the hand-over, want %s and %s: what was decided on the child went with it, and what was "+
-			"decided on the members it left behind did not", old, left, rootAsk, grandAsk)
+		t.Fatalf("%s keeps %q after the orphan's admission, want %s and %s: what was decided on the child went with it, and what was "+
+			"decided on the members that stayed behind did not", old, left, rootAsk, grandAsk)
 	}
 }
 
 // A decision the old root's architect was already given — a start named it and the claim took the
 // task — but has never been sent, because its root has had no architect to hear it since
-// (supervise's Deps.RootHears), is owed to the child the linger hands over. The row stands where
-// a person's decision always stands, under the issue it was made on, held by that task's delivery;
-// the hold counts only while the holding claim's tree is the row's issue's tree, so it counts for
-// nothing the moment the child becomes a tree of its own, and the child's start names it. If the
-// old architect is handed that task after all, it is told a decision of a tree it no longer holds,
-// which is the lesser fault; what the task names of the tree it still holds stays held.
-func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
+// (supervise's Deps.RootHears), is owed to the child admitted as a root of its own. The row stands
+// where a person's decision always stands, under the issue it was made on, held by that task's
+// delivery; the hold counts only while the holding claim's tree is the row's issue's tree, so it
+// counts for nothing the moment the child becomes a tree of its own, and the child's start names
+// it. If the old architect is handed that task after all, it is told a decision of a tree it no
+// longer holds, which is the lesser fault; what the task names of the tree it still holds stays
+// held.
+func TestAnOrphanTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const old, child = "LEGION-208", "LEGION-209"
-	seedLingeringHandovers(t, pool, old, child)
+	seedDoneRootWithChildren(t, pool, old, child)
 	childAsk, rootAsk := "dispatch://LEGION-209/ask/ask-1", "dispatch://LEGION-208/ask/ask-3"
 	// The old root's architect holds a start task that names both decisions, unsent and
 	// unconfirmed, and the rows it names are held by that delivery.
@@ -141,9 +140,8 @@ func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 		{Ref: rootAsk, At: fixedNow, Issue: old, Decision: record.DecisionAskResolved, Actor: "user:bob"},
 	}})
 
-	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-		HandedOver: handed, DaemonActor: true}, admission.engine)
+	applyMirrored(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine)
 
 	task := architectStartTask(t, pool, child)
 	if !strings.Contains(task, childAsk) {
@@ -154,7 +152,7 @@ func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 		t.Fatalf("the start task of %s = %q, want nothing of %s, which a person decided on the tree it left", child, task, rootAsk)
 	}
 	if left := keptRefs(t, pool, old); len(left) != 1 || left[0] != rootAsk {
-		t.Fatalf("%s keeps %q after the hand-over, want %s alone: its architect's held task still holds what was decided on it",
+		t.Fatalf("%s keeps %q after the orphan's admission, want %s alone: its architect's held task still holds what was decided on it",
 			old, left, rootAsk)
 	}
 }

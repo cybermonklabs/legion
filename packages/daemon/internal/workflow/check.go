@@ -57,7 +57,7 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // then the look (startLook). A project whose `production_check` is off has no role to work a check
 // (checkRole), and opens nothing at all: no record, no bound row and no look, only the line saying
 // it had nothing to check.
-// wake is only how the open is logged: a lingering tree's member has its claims suspended,
+// wake is only how the open is logged: a member of a tree that left the workflow has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
 // merge is the merge of one pull request of the issue's set whose check this is: the snapshot the
@@ -1014,8 +1014,8 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
 // close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the
 // closes it owes, with the entry into verifying it was made in, so a further look that reopens
-// the check before that read leaves the judgement owed. A tree past its linger can close after its
-// last blocking check ends.
+// the check before that read leaves the judgement owed. A closing tree's close is queued again
+// once its last blocking check ends.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -1070,16 +1070,16 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 	}
-	if root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
+	if !root.Left() || root.Status != record.DoneStatus {
 		return nil
 	}
-	open, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
+	open, err := e.checksTheCloseWaitsOn(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the last open production check of a tree past its linger closed; the tree's close is re-armed", "tree", root.Key,
+	e.logOnCommit(ctx, "workflow: the last open production check of a closing tree closed; the tree's close is queued again", "tree", root.Key,
 		"generation", root.Generation)
-	return e.enqueue(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation})
+	return e.enqueue(ctx, tx, root.Key, record.CloseTree{Generation: root.Generation})
 }
 
 // markCheckClosed writes the check closed now with outcome, its look closed with it, ends the
@@ -1204,7 +1204,7 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 //     between looks named the next look later (failedBetweenLooks), whose own row starts it. A
 //     row a release before the field queued names no wake (record.CheckWakeDue.WakeAt) and is
 //     not fenced so.
-//   - an issue back in the workflow — a root reopened inside its linger, whose implementer now
+//   - an issue back in the workflow — a root reopened after it left, whose implementer now
 //     works the new run — keeps the wake rather than dropping it: no look can run while the run
 //     holds the issue's claims and its pod, so the row is queued again a look bound out
 //     (lookRetry, clamped by clampWake, so no row is ever queued past the check's bound), and a

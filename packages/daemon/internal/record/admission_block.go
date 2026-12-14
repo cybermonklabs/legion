@@ -26,11 +26,8 @@ import (
 // board's header copies, 0 included. Rank reports the stored Dispatch
 // decision and whether the line can use it. No field holds the judgement's own time, so a block
 // judged twice over the same records encodes the same: Rank's times are the stored decision's
-// and unread state's, or taken from the decision (blockers' admissionRank). Two parts do read the
-// clock. HeldTreeClosed asks whether a root's linger still runs at the pass's moment
-// (LineFacts.Now), so a member of a parked tree moves from tree_closed to tree_parked when that
-// linger runs out, with no write (admit's queueAdmissionBlock says when that change is written).
-// And a decision with hidden inputs stops ordering the line at its deadline (RankDecision.Expired),
+// and unread state's, or taken from the decision (blockers' admissionRank). One part reads the
+// clock: a decision with hidden inputs stops ordering the line at its deadline (RankDecision.Expired),
 // which the expiry fact then writes (intake.RankExpired).
 type AdmissionBlock struct {
 	Cap       int            `json:"cap"`

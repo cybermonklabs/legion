@@ -797,7 +797,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		// (DispatchAskClosed): the mirror row of an ask of a tree root stays closed, and that
 		// person's act is recorded on it at the event's sequence (workflow's closeAsk). For a
 		// question, that daemon also relays the close as a person's resolution to the controller
-		// when the issue's tree is parked or lingers after its close, or keeps it for the next
+		// when the issue's tree is parked or closed, or keeps it for the next
 		// architect start of a root waiting for its slot (relayParkedDecision), as it does every
 		// person's close it reads there: while such a daemon runs, a delete or a restore on a
 		// closed issue can tell the controller of a question resolved that was already closed.

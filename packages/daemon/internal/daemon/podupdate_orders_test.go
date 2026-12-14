@@ -53,7 +53,7 @@ package daemon
 // which P0 mounted, the store records each pod of that volume at a role's start in it, as a pod's
 // launcher does (launcherStarts), and marks P, so the released implementer is named, and its work
 // is on that volume. Then the same two wakes after a takeover: once the round has opened, the
-// daemon, as a linger, a park, a close or a hand-over does, or the operator suspends the released
+// daemon, as a tree's leave, a park or a close does, or the operator suspends the released
 // implementer, which takes it over (supervise's suspendedAgain), and then resumes it as that source
 // resumes a claim, the daemon by its rule and the operator by its own resume; the launch is refused
 // for P, or comes up in P before its agent registers. These rows run on a pod with a volume of its
@@ -373,7 +373,7 @@ func (k memberKind) losesKeptVolume() bool {
 
 // takenOverBy is the source that suspends the released implementer of kind again once the round
 // over P has opened, which takes the claim over (supervise's suspendedAgain): the daemon, as a
-// linger, a park, a close or a hand-over does, or the operator. That source then resumes it
+// tree's leave, a park or a close does, or the operator. That source then resumes it
 // (resumeOf), save where P goes first and is not recreated, and save the kinds that hold it
 // suspended to the round's end (daemonTakeoverKeptHeld, operatorTakeoverKeptHeld). It is "" for a
 // kind that no source takes over.

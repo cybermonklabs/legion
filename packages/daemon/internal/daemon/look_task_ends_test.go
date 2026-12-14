@@ -83,7 +83,6 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 		Project:              "LEGION",
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		Linger:               time.Hour,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                r.clock.now,
@@ -490,13 +489,12 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		t.Parallel()
 		r := newLookEndsRig(t, base)
 		opened := base.Add(-time.Hour)
-		until := base.Add(time.Hour)
 		r.openTree(lookEndsRoot)
 		putOutboxIssue(r.t, r.pool, r.records, record.Issue{
 			Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: lookEndsRoot, Title: "root", Phase: phase.Done,
 			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
-			LingerUntil: &until, HandedOver: true, LastDispatchSeq: 1,
+			HandedOver: true, LastDispatchSeq: 1,
 		})
 		putProductionCheck(r.t, r.pool, r.records, record.ProductionCheck{
 			Issue: lookEndsRoot, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
@@ -510,7 +508,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		r.deliverUnconfirmedLook(machine, token, opened)
 		before := len(conn.Prompts())
 
-		// Lingering root LEGION-208 is re-admitted via Dispatch todo.
+		// Closed root LEGION-208 is re-admitted via Dispatch todo.
 		r.apply("root-readmit", intake.DispatchIssue{
 			Key: lookEndsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "todo", Title: "root", Rank: "A", HandedOver: true,

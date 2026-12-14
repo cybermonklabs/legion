@@ -57,8 +57,8 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(g.ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq)
-		values ($1, $1, 'LEGION', 'root', 'done', 1, 'done', 'A', now() + interval '1 hour', 1)`, testTree); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, 'LEGION', 'root', 'done', 1, 'done', 'A', 1)`, testTree); err != nil {
 		t.Fatal(err)
 	}
 	g.issueLaunchers(rootToken)
@@ -95,7 +95,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	if g.pod(name) != nil {
 		t.Fatal("issue suspension returned while its pod remained")
 	}
-	if _, err := st.Pool().Exec(g.ctx, `update issues set generation = 2, phase = 'admitted', status = 'todo', linger_until = null where key = $1`, testTree); err != nil {
+	if _, err := st.Pool().Exec(g.ctx, `update issues set generation = 2, phase = 'admitted', status = 'todo' where key = $1`, testTree); err != nil {
 		t.Fatal(err)
 	}
 	spec.Generation = 2
@@ -791,7 +791,7 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 // A kept volume does not outlive its issue's time in the workflow. Each end that takes the issue
 // out of the workflow deletes the Sandbox that owns the kept volume, in the foreground, so garbage
 // collection takes the claim with it: the issue's suspension (SuspendIssue: a close, a tree's
-// linger, a production check's wait) waits the pod out first; the tree's cleanup (CleanupTree)
+// leave, a production check's wait) waits the pod out first; the tree's cleanup (CleanupTree)
 // deletes each kept Sandbox of the tree; and the orphan sweep (ReconcileOrphans) deletes a kept
 // Sandbox of a tree that is not live. The API then holds no Sandbox of the name.
 func TestAKeptVolumeGoesWithItsIssuesSuspension(t *testing.T) {

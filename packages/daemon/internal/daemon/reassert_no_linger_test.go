@@ -2,13 +2,13 @@ package daemon
 
 // Review round 6's defect, pinned where it can be seen: on an ISSUE_CHANGED refusal the retry's
 // read must not reach the engine, because the read carries no actor and a session's own close
-// would then be taken for a person ending the tree — lingering it and freeing its slot.
+// would then be taken for a person ending the tree — suspending it and freeing its slot.
 //
 // TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite asserts that by counting the
 // issue's outbox rows, but it never records the issue, and an unrecorded issue has no tree to
-// linger: that assertion holds whether or not the read is applied, so it does not pin the fix.
-// This test records the issue in the workflow first, which is the state the defect needs, and
-// then asks the same question of the record itself.
+// take out of the workflow: that assertion holds whether or not the read is applied, so it does
+// not pin the fix. This test records the issue in the workflow first, which is the state the
+// defect needs, and then asks the same question of the record itself.
 
 import (
 	"context"
@@ -70,7 +70,7 @@ func TestAReassertLeavesItsRecordedIssueInTheWorkflow(t *testing.T) {
 
 			// The record is the thing the defect moved: applying the read would have the engine
 			// read the session's close as a person's, take the issue out of the workflow and
-			// linger its tree. Nothing of the read reaches the engine, so the issue stands where
+			// suspend its tree. Nothing of the read reaches the engine, so the issue stands where
 			// the workflow left it.
 			stored := storedIssueOf(t, ctx, pool, records, tc.key)
 			if !workflow.InWorkflow(*stored) {
@@ -82,7 +82,7 @@ func TestAReassertLeavesItsRecordedIssueInTheWorkflow(t *testing.T) {
 				t.Errorf("recorded phase = %q, want %q unchanged", stored.Phase, phase.Implementing)
 			}
 			if rows := outboxRowsOf(t, pool, tc.key); rows != 0 {
-				t.Errorf("%d rows left for %s, want none: a linger would have queued its own", rows, tc.key)
+				t.Errorf("%d rows left for %s, want none: the tree's leave would have queued its own", rows, tc.key)
 			}
 		})
 	}
@@ -97,7 +97,7 @@ func TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Linger: time.Hour, Clock: func() time.Time { return time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC) }}, quietLogger())
+		Clock: func() time.Time { return time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC) }}, quietLogger())
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	ctx := context.Background()
 	const key = "LEGION-781"

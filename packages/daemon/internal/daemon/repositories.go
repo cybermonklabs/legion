@@ -2369,21 +2369,20 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 	return repos
 }
 
-// heardRepositories is what GitHub intake hears: every repository a record of the project names,
-// as tx reads the records, and every configured rename's partner of those
-// (`repository_renames`), once each, sorted. A record is heard whatever its tree's state, since a
-// root that lingers or closed comes back, by re-admission, a hand-over or an orphan's carry, on
-// the repository it keeps, with no refresh between; a fact from a repository an issue is recorded
-// on reaches only that issue (workflow's issueForBranch and ownPullRequest). A record that keeps
-// no GitHub spelling of its repository, which its backfill has not filled yet (backfillLater), is
-// passed by, so it stops nothing. A rename's partner is heard in both directions, so the
-// consumer's FilterSubjects carry both subjects over a transfer: the events arrive under the name
-// GitHub now has while the records keep the name they were written under, and neither side may
-// be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry and NATS matches
-// case-sensitively, whatever spelling a record keeps for its workspace (a backfilled record keeps
-// its clone's): a record's repository as it keeps GitHub's spelling (record.Issue.GitHubRepo), and
-// a partner, for a name no record names, as the pair configures it, so a restart subscribes with
-// no read of GitHub.
+// heardRepositories is what GitHub intake hears: every repository a record of the project names, as
+// tx reads the records, and every configured rename's partner of those (`repository_renames`), once
+// each, sorted. A record is heard whatever its tree's state, since a root that left the workflow
+// comes back, by re-admission or an orphan's carry, on the repository it keeps, with no refresh
+// between; a fact from a repository an issue is recorded on reaches only that issue (workflow's
+// issueForBranch and ownPullRequest). A record that keeps no GitHub spelling of its repository,
+// which its backfill has not filled yet (backfillLater), is passed by, so it stops nothing. A
+// rename's partner is heard in both directions, so the consumer's FilterSubjects carry both
+// subjects over a transfer: the events arrive under the name GitHub now has while the records keep
+// the name they were written under, and neither side may be deaf. Each is spelled as GitHub spells
+// it, which Envoy's subjects carry and NATS matches case-sensitively, whatever spelling a record
+// keeps for its workspace (a backfilled record keeps its clone's): a record's repository as it
+// keeps GitHub's spelling (record.Issue.GitHubRepo), and a partner, for a name no record names, as
+// the pair configures it, so a restart subscribes with no read of GitHub.
 func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
 	issues, err := w.records.Issues(ctx, tx)
 	if err != nil {
@@ -2918,16 +2917,16 @@ func (w *workflowRuntime) prepareRecorded(ctx context.Context, issue intake.Disp
 }
 
 // correctionMoves says whether resolved, what Dispatch resolves a recorded issue to, moves the
-// issue's record, recorded, onto another repository: a resolution that names a repository, a
-// record that holds one, and not the same repository. It is the one rule by which a preparation
-// decides whether a recorded issue's correction is read for at all (prepareRecorded,
-// prepareHandover). A resolution that names no repository moves nothing: the engine tells the
-// issue so without a read. Nor does any resolution of a record that holds no repository
-// (record.Issue.Unfilled): the backfill fills it, and the engine corrects none
-// (workflow.Engine.ApplyRepositoryChange). The rule is repositories.left's, which compares the two
-// names as the engine compares them (the engine's own sameRepository), so a configured rename's
-// other name — the one the rename pass wrote over the record's, or the one Dispatch still names
-// after it — and a spelling that differs in case move nothing.
+// issue's record, recorded, onto another repository: a resolution that names a repository, a record
+// that holds one, and not the same repository. It is the one rule by which a preparation decides
+// whether a recorded issue's correction is read for at all (prepareRecorded). A resolution that
+// names no repository moves nothing: the engine tells the issue so without a read. Nor does any
+// resolution of a record that holds no repository (record.Issue.Unfilled): the backfill fills it,
+// and the engine corrects none (workflow.Engine.ApplyRepositoryChange). The rule is
+// repositories.left's, which compares the two names as the engine compares them (the engine's own
+// sameRepository), so a configured rename's other name — the one the rename pass wrote over the
+// record's, or the one Dispatch still names after it — and a spelling that differs in case move
+// nothing.
 func (w *workflowRuntime) correctionMoves(resolved string, recorded *record.Issue) bool {
 	return w.repositories.left(recorded.Repo, resolved)
 }
@@ -2952,8 +2951,7 @@ type correctionRead struct {
 
 // unanswered is whether GitHub answered a's reads with neither a read nor a refusal: it did not
 // answer them, or something cut them short, so the correction writes nothing and its issue is
-// owed a follow that reads it again. Each preparation that made the reads asks it
-// (prepareRecorded, prepareHandover).
+// owed a follow that reads it again. Each preparation that made the reads asks it (prepareRecorded).
 func (a correctionRead) unanswered() bool {
 	return a.read == nil && a.refusal == ""
 }
@@ -3051,38 +3049,6 @@ func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved str
 	return correctionRead{read: &read}
 }
 
-// prepareHandover readies a hand-over the outbox applies (outbox.consumeHandover) as an event's
-// preparation readies a recorded issue's (prepareRecorded): where the resolution the outbox read
-// from Dispatch moves the record onto another repository (correctionMoves), the fact carries what
-// GitHub answers for that repository now (correctionReads), which the correction admission's
-// hand-over makes is written from (admit's consumeHandover). Any other resolution reads nothing,
-// and so does one whose Dispatch read is older than the record (record.Issue.Outdates), which
-// that correction leaves as it stands. Reads GitHub did not answer ask for a follow of the issue
-// (requestFollowOf), as an event's do: the hand-over is applied whatever its correction writes,
-// so nothing else would read the change again. It runs outside the fact lock, as every
-// preparation does, since the fact's apply performs no I/O. The fact carries the repository the
-// record holds at this preparation (intake.Handover.PreparedAgainst), as an event's does, which
-// its correction is applied against (workflow.Engine.ApplyRepositoryChange says why).
-func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.Handover) (intake.Handover, error) {
-	if handover.ResolvedRepo == "" {
-		return handover, nil
-	}
-	recorded, err := w.recordOf(ctx, handover.Issue)
-	if err != nil || recorded == nil {
-		return handover, err
-	}
-	handover.PreparedAgainst = recorded.Repo
-	if !w.correctionMoves(handover.ResolvedRepo, recorded) || recorded.Outdates(record.ReadSeq, handover.Seq) {
-		return handover, nil
-	}
-	answer := w.correctionReads(ctx, handover.Issue, handover.ResolvedRepo)
-	if answer.unanswered() {
-		w.requestFollowOf(handover.Issue)
-	}
-	handover.RepositoryRead, handover.RepositoryRefusal, handover.RepositoryRefusalKind = answer.read, answer.refusal, answer.kind
-	return handover, nil
-}
-
 // requestFollow asks the refresher for a follow of every recorded issue (followRecorded): each
 // follows what Dispatch's listing resolves it to, through the single-issue correction every other
 // pass makes. The boot's listing asks for one when it finds a recorded issue Dispatch resolves to
@@ -3101,9 +3067,9 @@ func (w *workflowRuntime) requestFollow() {
 	wake(w.followWake)
 }
 
-// requestFollowOf asks the refresher for a follow of the recorded issue key alone: an event's or
-// a hand-over's preparation whose correction's reads GitHub did not answer (prepareIssue,
-// prepareHandover), and the engine at the commit of a fact whose correction it did not write
+// requestFollowOf asks the refresher for a follow of the recorded issue key alone: an event's
+// preparation whose correction's reads GitHub did not answer (prepareIssue), and the engine at the
+// commit of a fact whose correction it did not write
 // because the record moved after the fact was prepared or because the fact was prepared while the
 // issue had no record, or while its record held no repository (the refresher's backfill filled it
 // meanwhile, backfillLater), and so read GitHub for no correction (workflow.Config.FollowIssue).
@@ -3121,8 +3087,8 @@ func (w *workflowRuntime) requestFollow() {
 // starts again at its first wait only once none is, so a key a pass leaves owed beside others
 // owed for long waits up to reads().retry.Max for its next pass, unless a newly owed key's
 // wake runs one sooner. A wake at every ask would start a whole pass — a read of the records,
-// Dispatch's whole listing and GitHub's reads — at each event or hand-over of an issue GitHub
-// does not answer for, past that backoff.
+// Dispatch's whole listing and GitHub's reads — at each event of an issue GitHub does not answer
+// for, past that backoff.
 //
 // Both requests count their follow (followRequested) under followMu, the lock followRecorded
 // takes the owed issues under: a pass that took a request's count without its issue would store
