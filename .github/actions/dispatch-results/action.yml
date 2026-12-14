@@ -42,10 +42,12 @@ description: >-
   token of the job for the audience `config` names, Dispatch's canonical URL or one of its
   currently served origins, and runs ci-report against config's url, with the same
   --caller-workflow, whose dispatch command presents that token as its bearer; a failed join
-  prints a notice and still runs it. It writes one
-  JSON line for each check of the job to $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints
-  each check whose call stored no result, a write Dispatch refused or one that failed, as an error
-  annotation that names the check and why, and fails after every write was tried.
+  prints a notice and still runs it. A token lives five minutes, so before each call that the
+  token it holds would not outlast, ci-report asks GitHub for a new token of that audience and
+  masks it before any call presents it. It writes one JSON line for each check of the job to
+  $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints each check whose call stored no
+  result, a write Dispatch refused, one that failed or one not made for want of a new token, as an
+  error annotation that names the check and why, and fails after every write was tried.
 
   The calling job checks out this repository and installs a Go at least as new as the go line of
   packages/envoy/go.mod, since the action builds spec-check and ci-report with that Go, in
@@ -55,7 +57,9 @@ description: >-
   is `!cancelled()`, written in the expression braces, since YAML reads a bare leading `!` as a
   tag: under a step's default `if: success()`, a test step that failed skips this one, and none of
   the job's results is written, its passes among them. It runs with `continue-on-error: true`, so
-  a write never fails the job or blocks a merge, and the failed step shows on the run.
+  a write never fails the job or blocks a merge, and the failed step shows on the run, and with a
+  `timeout-minutes` of its own, since a job that reaches its own limit fails whatever
+  continue-on-error says; README.md derives the value.
 
 inputs:
   config:
@@ -78,8 +82,8 @@ inputs:
       .dispatch/spec names only a job whose go test lines pass no -v and no -test.v but the
       -test.v=test2json that -json passes itself: under -v, Go's converter turns a line a test
       prints, such as `--- PASS: <name>`, into a pass event of that test, and no reporter can tell
-      it from a real one. Some Go test jobs run a step with -v today, no check names such a job,
-      and no rule refuses one, so whoever adds a check reads the job's go test lines first.
+      it from a real one. packages/envoy's TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
+      refuses a check whose job's go test lines or Bazel configurations pass one.
     default: ''
   outcomes:
     description: >-
@@ -312,7 +316,9 @@ runs:
       run: bun install --frozen-lockfile --ignore-scripts
 
     # Try the tailnet, but still post to the configured URL if the join fails: the runner may
-    # already reach Dispatch. The report step names the failed join in a notice.
+    # already reach Dispatch. The report step names the failed join in a notice. timeout and retry
+    # bound the join, which the action's own defaults leave at five tries of two minutes each:
+    # README.md, "The step's time bound".
     - id: tailnet
       name: Join the tailnet as tag:dispatch-results
       if: steps.plan.outputs.join == 'true'
@@ -323,20 +329,25 @@ runs:
         audience: ${{ steps.plan.outputs.tailnet-audience }}
         tags: tag:dispatch-results
         use-cache: 'false'
+        timeout: 20s
+        retry: '2'
 
     # A new token for the writes, of the audience the config names: the step plan's token is of
-    # GitHub's default audience, which Dispatch does not take, and a token lives five minutes, of
-    # which the builds, the install and the join can take a good part. ci-report gets it in
+    # GitHub's default audience, which Dispatch does not take. ci-report gets it in
     # DISPATCH_RESULTS_TOKEN, and each dispatch command it runs presents it as its bearer, at the
     # config's url in DISPATCH_URL; the step plan masked each value of the config and checked each
-    # field already. ci-report gets each file of the report as
-    # a --report of its own, and on pull_request_review the file the run entered through, which the
-    # step plan read, as its --caller-workflow. Every line it prints goes to the log and to
-    # $RUNNER_TEMP/dispatch-results.jsonl; each line whose stored is false, a call that stored no
-    # result (a refused or a failed write, or one that printed no stored result), becomes one error
-    # annotation that names the check and the line's why, and the step ends with ci-report's status
-    # once every check got its call: 1 for a failed call, 2 for an input it could not read, with
-    # one error that says so where no line says a call stored nothing.
+    # field already. A token lives five minutes, and a job's calls can outlast it, so ci-report gets
+    # the config's audience in DISPATCH_RESULTS_AUDIENCE: before each call that the token it holds
+    # would not outlast, it asks the token endpoint for a new token of that audience, and masks it on
+    # its standard error, as this step masks the first, before any call presents it. ci-report gets
+    # each file of the report as a --report of its own, and on pull_request_review the file the run
+    # entered through, which the step plan read, as its --caller-workflow. Every line it prints goes
+    # to the log and to $RUNNER_TEMP/dispatch-results.jsonl; each line whose stored is false, a call
+    # that stored no result (a refused or a failed write, one that printed no stored result, or one
+    # not made for want of a new token), becomes one error annotation that names the check and the
+    # line's why, and the step ends with ci-report's status once every check got its call: 1 for a
+    # failed call, 2 for an input it could not read, with one error that says so where no line says
+    # a call stored nothing.
     - id: report
       name: Write one result for each check of the job
       if: steps.plan.outputs.join == 'true'
@@ -375,7 +386,7 @@ runs:
           given+=(--caller-workflow "$work/caller.yaml")
         fi
         status=0
-        DISPATCH_RESULTS_TOKEN=$token "$work/bin/ci-report" --dir .dispatch/spec --check-run-name "$(cat "$work/check-run-name")" \
+        DISPATCH_RESULTS_TOKEN=$token DISPATCH_RESULTS_AUDIENCE=$audience "$work/bin/ci-report" --dir .dispatch/spec --check-run-name "$(cat "$work/check-run-name")" \
           --workflow "$work/workflow.yaml" --commit "$(cat "$work/commit")" "${given[@]}" --project "$project" \
           --dispatch-cli "bun packages/envoy-client/bin/dispatch.ts" | tee "$RUNNER_TEMP/dispatch-results.jsonl" || status=$?
         unstored=$(jq -r 'def text: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");

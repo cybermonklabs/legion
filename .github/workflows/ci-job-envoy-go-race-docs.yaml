@@ -112,9 +112,12 @@ jobs:
       # and fails above 8 GiB. The cleanup detector runs beside the race detector.
       # go_legs.py lists the current package tests before assigning their anchored -run pattern.
       # pipefail preserves a refused listing; xargs -r starts no test on empty output.
+      # The job holds id-token: write for its results step alone, and the test log and the uploaded
+      # events show what a test prints, so the tests get neither variable that asks for a token.
       - name: Race-test the document service
         run: |
           set -o pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} 3 -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
         working-directory: packages/envoy
 
@@ -130,6 +133,7 @@ jobs:
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}

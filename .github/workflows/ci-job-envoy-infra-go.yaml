@@ -136,6 +136,7 @@ jobs:
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
@@ -221,9 +222,13 @@ jobs:
           unit: envoy-infra-build
       # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
       # single quote, a question mark), and keep each sample's native events. Its record goes
-      # under go-test-events/quoted-path-control/, which the next step uploads.
+      # under go-test-events/quoted-path-control/, which the next step uploads. What a test prints
+      # goes to the job's log and events, so its go test gets neither variable that asks GitHub for
+      # the job's OIDC token.
       - name: Prove quoted GCP test callers
-        run: scripts/quoted-path-control.sh
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          scripts/quoted-path-control.sh
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
@@ -247,6 +252,7 @@ jobs:
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}

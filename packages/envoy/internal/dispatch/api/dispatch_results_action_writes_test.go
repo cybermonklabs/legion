@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
@@ -35,7 +36,7 @@ func (s *resultsActionSuite) wrote(t *testing.T, rig *actionsResultsRig, run res
 		t.Errorf("the run set up Bun %v and installed the workspace %q times, want Bun set up and one install", run.setUpBun, run.installed)
 	}
 	wantJoin := maps.Clone(resultsActionTailnetPairs[event])
-	wantJoin["tags"], wantJoin["use-cache"] = "tag:dispatch-results", "false"
+	wantJoin["tags"], wantJoin["use-cache"], wantJoin["timeout"], wantJoin["retry"] = "tag:dispatch-results", "false", "20s", "2"
 	if !maps.Equal(run.joined, wantJoin) {
 		t.Errorf("the tailnet step got %v, want %v", run.joined, wantJoin)
 	}
@@ -78,6 +79,22 @@ func (s *resultsActionSuite) writesPastAFailedJoin(t *testing.T) {
 	}
 	if run.tokens != 2 {
 		t.Errorf("the action asked for %d tokens, want the plan's and the reporter's", run.tokens)
+	}
+}
+
+// A write token whose exp is 100 s away, less than ci-report's bound of a call and its margin, as
+// after a plan, an install and a join that took most of a token's five minutes: before each call
+// ci-report asks the runner's token endpoint again, with the runner's bearer and the audience the
+// step report hands it, the config's, and every result is written. The stand-in answers that same
+// token again, as near its exp, so each of the three calls asks once.
+func (s *resultsActionSuite) renewsAWriteTokenNearItsExp(t *testing.T) {
+	rig, served := s.newRig(t)
+	near := func(claims map[string]any) { claims["exp"] = time.Now().Add(100 * time.Second).Unix() }
+	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", append(s.queueRunOf(resultsActionLegCheckRun), near),
+		s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
+	s.wrote(t, rig, run, "merge_group", s.repo.queue, s.legs("leg 3"))
+	if calls := len(s.legs("leg 3")); run.tokens != 2+calls {
+		t.Errorf("the action asked for %d tokens, want the plan's, the report step's and one before each of the %d calls", run.tokens, calls)
 	}
 }
 

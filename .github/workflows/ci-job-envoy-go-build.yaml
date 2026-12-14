@@ -270,10 +270,14 @@ jobs:
       # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
       # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
       # 3 minutes (--minutes 3) leaves room for the two cold compiles on a slower runner.
+      # What its go test prints goes to the job's log, so the harness gets neither variable that
+      # asks GitHub for the job's OIDC token.
       - name: Compare pmdoc's reading with the browser editor's
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
-        run: ../../../../../.github/scripts/harness-pool.sh start --minutes 3 pmdoc-differential bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          ../../../../../.github/scripts/harness-pool.sh start --minutes 3 pmdoc-differential bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
         working-directory: packages/envoy/internal/dispatch/pmdoc
       # Squawk lints each migration the change adds under packages/envoy, and none the base already
       # holds (.github/scripts/squawk-migrations.sh says which files and in which transaction mode;
@@ -404,6 +408,7 @@ jobs:
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}

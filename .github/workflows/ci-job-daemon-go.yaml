@@ -299,6 +299,7 @@ jobs:
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
@@ -508,6 +509,7 @@ jobs:
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
@@ -697,6 +699,7 @@ jobs:
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}

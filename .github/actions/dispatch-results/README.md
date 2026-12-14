@@ -21,8 +21,11 @@ On `pull_request_review`, the action reads the workflow file the run entered thr
 For such a run whose token names no `base_ref`, as GitHub writes these tokens, Dispatch also checks the tested merge commit: it has exactly two parents, its first parent is on the default branch and its second parent is the check run's `head_sha`.
 This rejects a stale `refs/pull/<n>/merge` whose code tests an older head than its check runs name.
 The action then checks `config`, installs Bun and the workspace with `--ignore-scripts`, since the dispatch command needs no lifecycle script's output, tries to join the tailnet, asks GitHub for a new token of the job for `config`'s `audience`, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command with that token.
+A token lives five minutes, and a job's calls can outlast it, so the action gives `ci-report` `config`'s `audience` in `DISPATCH_RESULTS_AUDIENCE`.
+Before each call that the token it holds would not outlast by a call's bound and a margin, `ci-report` asks GitHub's token endpoint for a new token of that audience and writes `::add-mask::<token>` on its standard error before any call presents it, since the runner reads a workflow command on either stream, as it read the action's own mask of the first token.
+Where that request fails, the check gets no call, its line has `stored` `false` and a `why` that names the token request, and a later check's call asks again.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
-It prints one JSON line for each check, and an error annotation, with the check and the line's `why`, for each line whose `stored` is `false`: a write that Dispatch refused, one that failed, or a call that printed no stored result.
+It prints one JSON line for each check, and an error annotation, with the check and the line's `why`, for each line whose `stored` is `false`: a write that Dispatch refused, one that failed, a call that printed no stored result, or one not made because a new token could not be had.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
 It writes nothing, and succeeds, in these cases:
@@ -110,6 +113,7 @@ Where the job uploads the execution stream, the results step runs after the uplo
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
@@ -123,12 +127,36 @@ Where the job uploads the execution stream, the results step runs after the uplo
 
 - `continue-on-error: true`, so a failed write never fails the job or blocks a merge, and the failed step still shows on the run.
 
+- `timeout-minutes: 5`, the step's own bound ("The step's time bound", below).
+  A job that reaches its own `timeout-minutes` fails whatever `continue-on-error` says, so without the step's bound a stalled step would fail the job.
+
 - The called workflow declares `on.workflow_call.secrets.dispatch_results`, with `required: false`.
   The calling job of `.github/workflows/ci.yaml` passes `secrets: { dispatch_results: ${{ secrets.DISPATCH_RESULTS }} }`, never `secrets: inherit`, and grants `id-token: write` beside `checks: write`, which covers the read of the check run.
 
 - The job checks out this repository and installs a Go at least as new as the `go` line of `packages/envoy/go.mod` before the step, since the action builds `spec-check` and `ci-report` with `.github/scripts/build-envoy-command.sh`, in `packages/envoy` alone, with the job's module and build caches and `GOTOOLCHAIN=local`.
   A job that installs the Go of another module, as the daemon, infra and plugin-pack jobs do, meets this while that module's `go` line is no older; an older Go fails the build by name.
   The action installs Bun itself, and only when a check names the job.
+
+## The step's time bound
+
+The step's `timeout-minutes` is its worst normal path for a job that one check names, added up:
+
+- 1 minute for the GitHub reads, the fetch of the two commits and the builds of `spec-check` and `ci-report`.
+  The whole first step, with a build of `spec-check` from a cold cache, took 4 to 12 s in the jobs of run 49283526911.
+
+- 1 minute for Bun's setup and the frozen install, which took up to 20 s and 18 s in this repository's other jobs (`.github/ci-notes/dispatch-browser.md`, `.github/ci-notes/ci-job-dispatch-ui.md`).
+
+- 1.2 minutes for the join: Tailscale's download and the start of its daemon, under 30 s, and two tries of `tailscale up` at 20 s each with 2 s between them, the step's `timeout: 20s` and `retry: '2'`.
+  `tailscale/github-action`'s own defaults, five tries of two minutes each, take more than 10 minutes.
+
+- 1.75 minutes for the check's write: a new write token, which `ci-report` asks for within 30 s (`tokenRequestBound`), and the dispatch command's call, which `ci-report` ends at 75 s (`callBound`).
+
+That is 4.95 minutes, so the step takes 5.
+Each further check that names the job adds 105 s, so the step of a job that two checks name takes 7.
+A job that no check names stops in the first step, within its first minute.
+A step that reaches its bound ends as failed, and `continue-on-error` keeps its job going.
+Each calling job's `timeout-minutes` holds its slowest whole run in runs 48768618271, 48751106000, 48100652686, 48093092750, 48090141828, 48025534996, 49077581312, 49229496302, 48952209070, 49283526911 and 49256431579, and 5 minutes more; text-checks has the least room, 572 s of its 900 s at most.
+Some jobs' limits are the sum of their steps' own bounds, with no room for this one: there the step's bound holds only while the other steps end well within theirs, as they did in every run read.
 
 ## Run go test without -v
 
@@ -137,4 +165,6 @@ A check of `.dispatch/spec` names only a job whose go test lines pass no `-v` an
 Under `-v`, the test binary runs with `-test.v=true`, and Go's own converter turns a line a test prints, such as `--- PASS: <name>`, into a `pass` event of that test.
 So no reporter can tell that pass from a real one.
 The doc of `packages/envoy/internal/dispatch/specgraph/gotest.go#ReadGoTestJSON` says the same, as the reader's stated limit.
-Some Go test jobs run a step with `-v` today, no check names such a job, and no rule refuses one, so whoever adds a check reads the job's go test lines first.
+A Bazel run is the same: rules_go's wrapper gives the test binary `-test.v=test2json` and then the configuration's test arguments, so a `--test_arg=-test.v` wins.
+`TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) refuses a check whose job has no step of this action, whose `run:` lines pass go test a `-v` or a `-test.v`, or one of whose Bazel configurations in `.github/ci/configurations.json` passes `-test.v` as a test argument.
+It does not read a flag that a script or `xargs` adds to a go test.

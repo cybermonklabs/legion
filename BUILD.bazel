@@ -420,6 +420,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//bazel:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//tools/bazelci/configurations:__pkg__",
     ],
 )
@@ -646,6 +647,7 @@ filegroup(
     ),
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

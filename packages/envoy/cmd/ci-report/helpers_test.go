@@ -34,11 +34,16 @@ const otherSHA = "0123456789abcdef0123456789abcdef01234567"
 // oidcEnv is a stand-in of GitHub's OIDC token request, which a job with `id-token: write` holds
 // and `agent-secrets result-grant` drops: runReporter sets it in every run, so the reporter's own
 // guard is what keeps it from every call of the dispatch command. Each value is a stand-in of
-// this test's, built as name and value.
+// this test's, built as name and value; a test of the token's renewal names a URL of its own
+// (tokenEndpoint.env), and the request's bearer is requestBearer.
 var oidcEnv = []string{
 	envVar("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.example.test/request"),
-	envVar("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "a-stand-in-of-the-request-credential"),
+	envVar("ACTIONS_ID_TOKEN_REQUEST_TOKEN", requestBearer),
 }
+
+// requestBearer is the stand-in of the bearer of GitHub's OIDC token request,
+// ACTIONS_ID_TOKEN_REQUEST_TOKEN, which tokenEndpoint takes alone.
+const requestBearer = "a-stand-in-of-the-request-credential"
 
 // envVar is the environment entry that sets name to value.
 func envVar(name, value string) string { return name + "=" + value }

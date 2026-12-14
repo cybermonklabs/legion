@@ -50,7 +50,14 @@ body: |-
   is no check of the job gets a line that says why. `ci-report` and `spec-check checks` take
   `--caller-workflow <file>` beside `--check-run-name` and `--workflow`: the workflow file a
   `pull_request_review` run entered through, whose job that calls `ci.yaml` starts the check
-  run's name.
+  run's name. Where `DISPATCH_RESULTS_TOKEN` holds a JWT, the job's own GitHub Actions token,
+  `ci-report` asks GitHub's token endpoint (`ACTIONS_ID_TOKEN_REQUEST_URL`, with
+  `ACTIONS_ID_TOKEN_REQUEST_TOKEN` as its bearer) for a new token of the audience
+  `DISPATCH_RESULTS_AUDIENCE` names before each call that the token it holds would not outlast by a
+  call's bound (75 s) and 30 s, writes `::add-mask::<token>` on standard error, and presents the new
+  token from then on; a result grant's placeholder is never renewed. Where that request fails, the
+  check gets no call, and its line has `exit` -1, `stored` false and a `why` that names the token
+  endpoint; a later check's call asks again. No dispatch command gets either request variable.
   The composite action `.github/actions/dispatch-results` reports a job's results with the
   job's own GitHub Actions token, at its check run's `head_sha`, and installs Bun and tries to join
   the tailnet only for a job some check names. A failed Tailscale join prints a notice and still

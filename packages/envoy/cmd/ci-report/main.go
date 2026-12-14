@@ -69,9 +69,10 @@
 //
 // It prints one JSON line on standard output for each check of the job, in the tree's order, and
 // then, for an outcomes file, one for each listed id that is no check of the job, in the file's:
-// {"check","test","outcome","exit","result_id","why"}, and "stored" on the line of a check that
-// got a call. exit is the command's exit status, -1 when it could not start or a signal ended it,
-// and null for a check with no call. stored says whether the call stored the result. result_id is
+// {"check","test","outcome","exit","result_id","why"}, and "stored" on the line of each check due
+// a call. exit is the command's exit status, -1 when it could not start, a signal ended it or the
+// call was not made for want of a new token (below), and null for a check due no call. stored says
+// whether the call stored the result. result_id is
 // the id of the stored result, the one part of a stored call's output that it reads and prints,
 // since Dispatch answers the row itself (`dispatch results --project`). A write that landed with its
 // answer lost, which the command prints as {"landed_without_answer":"<code>"} with exit 0, is a
@@ -85,18 +86,29 @@
 // whatever it holds), is a failed call whose why names the code, and it is never read as a stored
 // result: it may be stored, and a second run of the step is safe, since Dispatch keeps each
 // result. Each why holds "[redacted]", the dispatch command's own mark for a token it took out of a
-// text, in place of each copy of the value of DISPATCH_RESULTS_TOKEN, the job's own GitHub Actions
-// token or the result grant's placeholder, that the command printed (withoutToken): the runner
-// masks the token in the log alone, and the action keeps each line in a file too.
+// text, in place of each copy that the command printed of each value DISPATCH_RESULTS_TOKEN held in
+// the run, the job's own GitHub Actions token, each new one (below), or the result grant's
+// placeholder (jobToken.redact): the runner masks a token in the log alone, and the action keeps
+// each line in a file too.
 //
 // The action gives the reporter's environment, and so each dispatch command it runs, the job's
 // own GitHub Actions OIDC token in DISPATCH_RESULTS_TOKEN, which the command presents as its
-// bearer, and DISPATCH_URL. Run under `agent-secrets result-grant` instead, which trades the
+// bearer, and DISPATCH_URL. That token lives five minutes, and a run of many calls, or of calls that
+// wait out the retries of their bound, outlasts it: so before each call that the token held, read
+// as a JWT, would not outlast by callBound and renewMargin, the reporter asks GitHub's token
+// endpoint of the job, ACTIONS_ID_TOKEN_REQUEST_URL with ACTIONS_ID_TOKEN_REQUEST_TOKEN as its
+// bearer, for a new
+// token of the audience the action gives it in DISPATCH_RESULTS_AUDIENCE, the config's, writes
+// `::add-mask::<token>` on standard error, and hands the new token to that call and every later one
+// (jobToken.forCall). Where that request fails, the check gets no call, its line has exit -1,
+// stored false and a why that names the token endpoint and the cause, and a later check's call asks
+// again. Run under `agent-secrets result-grant` instead, which trades the
 // job's own GitHub token for the placeholder of a result grant, the variable holds that
-// placeholder, with the settings of the broker's airlock proxy, and the airlock puts the run's
-// results token in its place. The reporter reads no broker setting and makes no exchange: it hands
-// its environment to the command as it is, less ACTIONS_ID_TOKEN_REQUEST_URL and
-// ACTIONS_ID_TOKEN_REQUEST_TOKEN (oidcRequest), which the command does not read. Under the airlock,
+// placeholder, which reads as no JWT and is never renewed, with the settings of the broker's
+// airlock proxy, and the airlock puts the run's results token in its place. The reporter reads no
+// broker setting and makes no exchange: it hands its environment to the command as it is but for
+// a new token, less ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN (oidcRequest),
+// which the command does not read. Under the airlock,
 // the grant lasts at most 15 minutes from
 // the step's start, and the airlock refuses each write after its end with its code GRANT_NOT_LIVE,
 // at the CONNECT and inside an open tunnel, which the command prints as the airlock_refused
@@ -119,7 +131,8 @@
 // "ci-report: ", ending with "<n> checks of <dir> at <sha> name job <job>; <n> results written,
 // <n> calls failed", or, for a check run that maps to no job, with the line that says why.
 //
-// It exits as help names: 0 when each call stored its result, 1 when a call failed or a line could
+// It exits as help names: 0 when each call stored its result, 1 when a call failed or was not made
+// for want of a new token, or a line could
 // not be written, and 2, with no call, for arguments it does not take, a commit it cannot read, a
 // spec directory, a report, an outcomes file or a workflow file it cannot read, and a tree that
 // Judge refuses or that
@@ -137,6 +150,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -179,7 +193,8 @@ Exit status:
   0  each call stored its result, or no check of the job had a test that ran or a listed
      outcome, or the check run maps to no job
   1  a call of the dispatch command failed, or a line could not be written on standard
-     output: each result stored before it stays stored, and no later check gets a call
+     output: each result stored before it stays stored, and no later check gets a call;
+     a call not made for want of a new token of the job is a failed call
   2  no call was made: an argument it does not take, a workflow file it cannot read, or a
      commit, a spec directory, a report, an outcomes file or a tree of spec files that it
      cannot read, that is over a bound of the spec set, or that the graph logic refuses`
@@ -191,8 +206,8 @@ const prefix = "ci-report: "
 // commitSHA is the form of the commit a result is for, as Dispatch takes it: 40 lowercase hex.
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// checkLine is the JSON line printed for one check. Stored is set on the line of each check that
-// got a call, so a reader tells a failed call that exited 0 from a write that landed with its id
+// checkLine is the JSON line printed for one check. Stored is set on the line of each check due a
+// call, so a reader tells a failed call that exited 0 from a write that landed with its id
 // unknown without reading Why.
 type checkLine struct {
 	Check    string `json:"check"`
@@ -308,11 +323,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		named = len(planned)
 	}
 	calls := caller{cli: cli, project: *project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
-	written, failed, token := 0, 0, os.Getenv(resultsToken)
+	token := newJobToken(os.Getenv, http.DefaultClient)
+	written, failed := 0, 0
 	for _, p := range planned {
 		l := checkLine{Check: p.Check, Test: p.Test, Outcome: p.Outcome, Why: p.Why}
 		if specreport.Recorded(p.Outcome) {
-			code, id, why, stored := calls.record(p)
+			code, id, why, stored := -1, "", "", false
+			if env, err := token.forCall(calls.env, time.Now(), stderr); err != nil {
+				why = err.Error()
+			} else {
+				calls.env = env
+				code, id, why, stored = calls.record(p)
+			}
 			l.Exit, l.ResultID, l.Stored = &code, id, &stored
 			if why != "" {
 				l.Why = why
@@ -323,7 +345,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				failed++
 			}
 		}
-		l.Why = withoutToken(l.Why, token)
+		l.Why = token.redact(l.Why)
 		if err := writeLine(stdout, l); err != nil {
 			say(stderr, "%s: the line cannot be written: %s; no later check gets a call; %d results written, %d calls failed", p.Check, err, written, failed)
 			return 1
@@ -513,11 +535,10 @@ const callWaitDelay = 5 * time.Second
 
 // oidcRequest names the variables of GitHub's OIDC token request, which the action's step holds
 // in a job with `id-token: write`, and which `agent-secrets result-grant` gives its command
-// neither of (oidcRequestVars in packages/envoy/cmd/cipher). The reporter drops them, so the
-// dispatch command gets neither whatever runs the reporter. The command writes with DISPATCH_URL
-// and DISPATCH_RESULTS_TOKEN, the token the action asked GitHub for, and reads neither of these
-// (packages/envoy-client/src/dispatch-config.ts), and without them it cannot ask GitHub for
-// another token.
+// neither of (oidcRequestVars in packages/envoy/cmd/cipher). The reporter reads them alone, to ask
+// for a new token of the job (jobToken), and drops them, so the dispatch command gets neither
+// whatever runs the reporter: the command writes with DISPATCH_URL and DISPATCH_RESULTS_TOKEN and
+// reads neither of these (packages/envoy-client/src/dispatch-config.ts).
 var oidcRequest = []string{"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
 
 // callEnv is environ, the reporter's environment, without the variables oidcRequest names.
@@ -627,14 +648,15 @@ func printed(stderr, stdout string) string {
 
 // resultsToken names the variable that holds the job's results credential, its own GitHub Actions
 // token or the result grant's placeholder, which the reporter hands to each dispatch command in
-// its environment, and with which the command writes.
+// its environment, with a new token of the job in place of one that would not outlast a call
+// (jobToken), and with which the command writes.
 const resultsToken = "DISPATCH_RESULTS_TOKEN"
 
-// redacted is what a why holds in place of the value of resultsToken: the dispatch command's own
+// redacted is what a why holds in place of a value of resultsToken: the dispatch command's own
 // mark for a token it took out of a text (REDACTED in packages/envoy-client/src/excerpt.ts).
 const redacted = "[redacted]"
 
-// withoutToken is why with redacted in place of each copy of token, the value of resultsToken.
+// withoutToken is why with redacted in place of each copy of token, a value of resultsToken.
 // An empty token is why as it is: an empty text is no credential, and strings.ReplaceAll would
 // put redacted between every two characters.
 func withoutToken(why, token string) string {

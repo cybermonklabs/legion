@@ -626,6 +626,8 @@ jobs:
   envoy-go-race-docs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
+    # The job runs no Bazel, so no remote cache: id-token: write is for its results step, which
+    # asks GitHub for the job's own token to read its claims and to write.
     permissions: *bazel-cache
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
     secrets:

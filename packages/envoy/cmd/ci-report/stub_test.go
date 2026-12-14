@@ -255,8 +255,8 @@ func (s stub) calls(t *testing.T) []call {
 }
 
 // equalCall reports whether two calls have the same arguments and standard input and reached the
-// command with the same ACTIONS_ID_TOKEN_* variables. The token is TestAWhyHoldsNoResultsToken's
-// to read.
+// command with the same ACTIONS_ID_TOKEN_* variables. The token is for the tests of the token to
+// read: TestAWhyHoldsNoResultsToken and those of token_test.go.
 func equalCall(a, b call) bool {
 	return slices.Equal(a.args, b.args) && a.stdin == b.stdin && slices.Equal(a.oidc, b.oidc)
 }

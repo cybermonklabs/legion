@@ -20,7 +20,9 @@ package api
 //ci:reads packages/envoy-client/bin/dispatch.ts resultsActionFakeBun runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command, for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs under Bun, imports src/dispatch-cli.ts
 //ci:reads .github/workflows/ci.yaml resultsActionWorkflows reads it under ../../../../../.github/workflows, the file whose jobs' secrets TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds
-//ci:reads .github/workflows/ci-job-*.yaml resultsActionWorkflows reads each under ../../../../../.github/workflows, the called files whose steps that call the action TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to their secret, their if:, their continue-on-error and their place before the ci-ok report step
+//ci:reads .github/workflows/ci-job-*.yaml resultsActionWorkflows reads each under ../../../../../.github/workflows, the called files whose steps that call the action TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to their secret, their if:, their continue-on-error, their timeout-minutes and their place before the ci-ok report step, and whose jobs it maps each go check's job to
+//ci:reads .dispatch/spec/*.yaml resultsActionSpecDir joins ../../../../../.dispatch/spec, whose checks with the runner go TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to a job that has a step of the action and passes no -v
+//ci:reads .github/ci/configurations.json resultsActionConfigurations joins ../../../../../.github/ci/configurations.json, whose Bazel configurations of each go check's job TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to passing no -test.v
 //ci:builds packages/envoy ./cmd/spec-check ./cmd/ci-report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob builds both commands, whose binaries the action's steps run
 
 import (
@@ -65,13 +67,16 @@ type resultsActionSuite struct {
 // among them, it never reaches Bun's install or the join and writes nothing; a check run that two
 // jobs of its file can make maps to no job, and its notice names that refusal; once a check names
 // the job, a config that is empty, is no JSON object or lacks a field the run needs fails naming
-// it and no value; a write the route refuses, or a call that stored no
+// it and no value; a write token near its exp is renewed for the config's audience before each
+// call; a write the route refuses, or a call that stored no
 // result, is an error annotation that names the check and why; each run that read its token
 // prints one notice of the run the token names, after the token's mask; the secret
 // DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from ci.yaml's job that calls
-// its file, and no other secret but the remote cache's does; and each step of the action in those
-// files runs unless the run was cancelled, never fails its job, and is the step just before its
-// job's ci-ok report step, or its job's last.
+// its file, and no other secret but the remote cache's does; each step of the action in those
+// files runs unless the run was cancelled, never fails its job, has its own timeout-minutes, and
+// is the step just before its job's ci-ok report step, or its job's last; and each check of the
+// repository's .dispatch/spec whose runner is go names a job that carries that step and passes its
+// Go tests no -v or -test.v, in its run: lines or its Bazel configurations.
 func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(resultsActionPath)
@@ -148,6 +153,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 
 	t.Run("a report from the leg envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go with its test's verdict", s.writesALegsReport)
 	t.Run("a failed Tailscale join still posts each result to the configured url and prints a notice", s.writesPastAFailedJoin)
+	t.Run("a write token near its exp is renewed for the config's audience before each call, and each result is written", s.renewsAWriteTokenNearItsExp)
 	t.Run("a failed write masks both the raw url and the normalized url its error prints", s.masksBothURLsOfAFailedWrite)
 	t.Run("outcomes from the same leg write each listed check of envoy-go / envoy-go with the verdict its outcome gives", s.writesALegsOutcomes)
 	t.Run("the job envoy-go (alone) writes its own check and none of envoy-go / envoy-go", s.writesTheAloneJobsCheck)
