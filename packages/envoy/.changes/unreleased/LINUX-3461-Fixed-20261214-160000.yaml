@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `loadgen engine-limits`' route drive measures the agent edit of a spec at the 1 MiB document
+  limit through all its batches. Its edits swap the spec's revision token between r1 and r2, so
+  each keeps the spec's size; before, the edit from r9 to r10 added a byte, Dispatch refused it
+  413 CAP_EXCEEDED, and every later edit found no token.
+time: 2026-12-14T16:00:00Z
+custom:
+  Issue: LINUX-3461

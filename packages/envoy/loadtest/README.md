@@ -1050,6 +1050,7 @@ It sends `GET /api/v1/settings/repo-projects` too, which the busiest hour sent b
 It opens the live socket as a dashboard tab does, subscribes to the event feed and waits for the feed's start.
 The other writes are each other write of that hour, of the issue, the spec, the asks, the comment, the direct message, the claim, the person's marks, the step, plan and design records, the results, the deploys and the project, each sent `-route-write-samples` times (default 10) after its first request.
 A write that takes a fresh object, such as an answer or a decline, takes one the drive made before the batch.
+The spec's agent edits swap its revision token between `r1` and `r2`, so each edit changes the spec and keeps its size: at the document limit, an edit from `r9` to `r10` would add a byte, and Dispatch refuses it `413 CAP_EXCEEDED`.
 A write of the generated document (an upload, a new issue, a project document, a file round trip) sends the whole document each time, and ten such writes of 1 MiB already take minutes.
 The person routes send `Dispatch-Trees: 1`, as the web app does.
 Each route's first request is measured alone, as the rows above are.
