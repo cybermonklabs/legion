@@ -3,6 +3,8 @@ package boot
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 )
 
 // WithoutKind is withoutKind for the package's external test files (boot_test), which drive
@@ -52,5 +54,28 @@ func TestABuildWithoutTheGoogleProviderReadsNoGoogleAccount(t *testing.T) {
 	}
 	if _, err := ParseAccount("BROKER_API_ACCOUNTS", "listener="+account, account); err == nil || err.Error() != refusal.Error() {
 		t.Errorf("ParseAccount(%s) without the google provider = %v, want %q", account, err, refusal)
+	}
+}
+
+// TestOnlyThePodProvidersKindIsAPodsKind holds the rule a proof-frontier entry of
+// BROKER_NATS_SERVICES and the NATS auth service admit a pod's account by (IsPodKind): the whole
+// build takes the kubernetes kind alone, never the empty kind or another provider's, and a build
+// made with -tags cipher_no_kubernetes takes no kind at all, so an account of no kind is refused
+// there too.
+func TestOnlyThePodProvidersKindIsAPodsKind(t *testing.T) {
+	others := []identity.Kind{"", "google", "github"}
+	if !IsPodKind("kubernetes") {
+		t.Fatal("IsPodKind(kubernetes) is false in the whole build, want true")
+	}
+	for _, kind := range others {
+		if IsPodKind(kind) {
+			t.Errorf("IsPodKind(%q) is true in the whole build, want true for kubernetes alone", kind)
+		}
+	}
+	withoutKind(t, "kubernetes")
+	for _, kind := range append(others, "kubernetes") {
+		if IsPodKind(kind) {
+			t.Errorf("IsPodKind(%q) is true without the kubernetes provider, want false for every kind", kind)
+		}
 	}
 }
