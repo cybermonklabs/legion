@@ -10,29 +10,19 @@ exports_files(
 )
 
 # The stall-notice-envoy files internal/mergestate's tests read: the model and its instances,
-# which the replays run, and the README and the manifest, which the README check compares.
+# which the replays run, the namespace trace module the canonical-discovery replay runs, and the
+# README and the manifest, which the README check compares.
 # keep
 filegroup(
     name = "stall_notice_envoy",
     srcs = [
         "manifest.json",
         "stall-notice-envoy/README.md",
+        "stall-notice-envoy/namespace_replay.qnt",
         "stall-notice-envoy/stall_notice_envoy.qnt",
         "stall-notice-envoy/stall_notice_envoy_checks.qnt",
     ],
     visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
-)
-
-# The stall-notice-envoy files cmd/dispatch's canonical-discovery replay runs. It holds no more, as
-# each file here reaches the Dispatch server's test target and the jobs that target selects.
-# keep
-filegroup(
-    name = "stall_notice_envoy_namespace",
-    srcs = [
-        "stall-notice-envoy/namespace_replay.qnt",
-        "stall-notice-envoy/stall_notice_envoy.qnt",
-    ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

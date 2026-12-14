@@ -332,7 +332,7 @@
         {
           "name": "canonical-replay",
           "module": "packages/envoy",
-          "package": "./cmd/dispatch",
+          "package": "./internal/mergestate",
           "run": "^TestMergeStateCanonicalDiscoveryAgreesWithTheModel$"
         },
         {

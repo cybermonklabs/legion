@@ -28,11 +28,10 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 25
       # The unit ci.yaml's first job answers formal_models from: the Go comparisons the manifest
-      # names (their packages and every package they import, but for cmd/dispatch's, which only its
-      # own files reach), the airlock's Lean model build, and the job's step target, which holds the
-      # manifest, every file of each model's directory, each code path a model lists and the files
-      # the steps read. No step runs it with bazel test: the models command runs every model, one leg
-      # each, once Bazel reaches any of them.
+      # names (their packages and every package they import), the airlock's Lean model build, and
+      # the job's step target, which holds the manifest, every file of each model's directory, each
+      # code path a model lists and the files the steps read. No step runs it with bazel test: the
+      # models command runs every model, one leg each, once Bazel reaches any of them.
       CONFIGURED_GROUP: formal-models/formal-models
     outputs:
       models: ${{ steps.select.outputs.models }}

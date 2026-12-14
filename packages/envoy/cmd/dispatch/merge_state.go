@@ -3,15 +3,11 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -45,9 +41,11 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 			}
 			return bucket, nil
 		},
-		GitHub:      appMergeStates{github},
-		Log:         logger,
-		NewResolver: func() mergestate.RepositoryResolver { return newMergeRepositoryResolver(github) },
+		GitHub: appMergeStates{github},
+		Log:    logger,
+		NewResolver: func() mergestate.RepositoryResolver {
+			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
+		},
 	}
 	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: reader.Pass}, nil
 }
@@ -74,81 +72,22 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 	return mergestate.ParseAnswer(owner, repo, numbers, body)
 }
 
-// repositoryCatalog supplies authoritative names to one discovery pass.
-// A subject is lossy: a dot and an underscore can name the same topic, never the same lookup.
-type repositoryCatalog interface {
-	ReadInstallations(context.Context) ([]githubapp.Installation, error)
-	ReadInstallationRepositoriesByID(context.Context, int64) ([]string, error)
-}
+// appRepositoryCatalog reads the App's installations and their repositories fresh, for a
+// discovery pass (mergestate.NewRepositoryResolver).
+type appRepositoryCatalog struct{ client *githubapp.Client }
 
-type catalogRepositories struct {
-	names []string
-	err   error
-}
-
-type mergeCatalogSnapshot struct {
-	source          repositoryCatalog
-	installations   []githubapp.Installation
-	installationErr error
-	loaded          bool
-	repositories    map[int64]catalogRepositories
-}
-
-func (s *mergeCatalogSnapshot) ReadInstallations(ctx context.Context) ([]githubapp.Installation, error) {
-	if !s.loaded {
-		s.installations, s.installationErr = s.source.ReadInstallations(ctx)
-		s.loaded = true
-	}
-	return s.installations, s.installationErr
-}
-
-func (s *mergeCatalogSnapshot) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	if result, ok := s.repositories[id]; ok {
-		return result.names, result.err
-	}
-	if s.repositories == nil {
-		s.repositories = make(map[int64]catalogRepositories)
-	}
-	names, err := s.source.ReadInstallationRepositoriesByID(ctx, id)
-	s.repositories[id] = catalogRepositories{names: names, err: err}
-	return names, err
-}
-
-func newMergeRepositoryResolver(catalog repositoryCatalog) mergestate.RepositoryResolver {
-	snapshot := &mergeCatalogSnapshot{source: catalog}
-	return func(ctx context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
-		return resolveMergeRepository(ctx, snapshot, p)
-	}
-}
-
-func resolveMergeRepository(ctx context.Context, catalog repositoryCatalog, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
-	installations, err := catalog.ReadInstallations(ctx)
+func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {
+	installations, err := c.client.ReadInstallations(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ownerTopic := contracts.SanitizeSubjectSegment(p.Owner)
-	repoTopic := contracts.SanitizeSubjectSegment(p.Repo)
-	var matches []mergestate.PullRequest
-	for _, installation := range installations {
-		if !strings.EqualFold(contracts.SanitizeSubjectSegment(installation.AccountLogin), ownerTopic) {
-			continue
-		}
-		repositories, err := catalog.ReadInstallationRepositoriesByID(ctx, installation.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, name := range repositories {
-			owner, repo, ok := strings.Cut(name, "/")
-			if ok && strings.EqualFold(contracts.SanitizeSubjectSegment(owner), ownerTopic) && strings.EqualFold(contracts.SanitizeSubjectSegment(repo), repoTopic) {
-				canonical := mergestate.PullRequest{Owner: owner, Repo: repo, Number: p.Number}
-				if !slices.Contains(matches, canonical) {
-					matches = append(matches, canonical)
-				}
-			}
-		}
+	read := make([]mergestate.Installation, len(installations))
+	for i, installation := range installations {
+		read[i] = mergestate.Installation{ID: installation.ID, AccountLogin: installation.AccountLogin}
 	}
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("merge-state topic %s/%s resolves to no installed repository", p.Owner, p.Repo)
-	}
-	return matches, nil
+	return read, nil
+}
+
+func (c appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
+	return c.client.ReadInstallationRepositoriesByID(ctx, id)
 }

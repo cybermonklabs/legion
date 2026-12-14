@@ -10,6 +10,7 @@ go_library(
         "move.go",
         "reader.go",
         "record.go",
+        "resolver.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/mergestate",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -25,6 +26,7 @@ go_library(
 go_test(
     name = "mergestate_test",
     srcs = [
+        "canonical_replay_test.go",
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",
         "delivery_review_test.go",
@@ -36,6 +38,7 @@ go_test(
         "number_review_test.go",
         "replay_receipt_test.go",
         "replay_test.go",
+        "resolver_test.go",
         "retention_review_test.go",
         "retirement_review_test.go",
         "review_test.go",

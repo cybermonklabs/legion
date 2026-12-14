@@ -1,4 +1,4 @@
-package main
+package mergestate
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/modelreplay"
 )
@@ -45,22 +44,22 @@ func TestMergeStateCanonicalDiscoveryAgreesWithTheModel(t *testing.T) {
 	}
 }
 
-type canonicalReplaySubscribers struct{ subject mergestate.PullRequest }
+type canonicalReplaySubscribers struct{ subject PullRequest }
 
-func (s canonicalReplaySubscribers) Sessions(p mergestate.PullRequest) []string {
-	if mergestate.Topic(p) == mergestate.Topic(s.subject) {
+func (s canonicalReplaySubscribers) Sessions(p PullRequest) []string {
+	if Topic(p) == Topic(s.subject) {
 		return []string{"s1"}
 	}
 	return nil
 }
-func (s canonicalReplaySubscribers) Subscriptions() ([]mergestate.Subscription, error) {
-	return []mergestate.Subscription{{PullRequest: s.subject, Sessions: []string{"s1"}}}, nil
+func (s canonicalReplaySubscribers) Subscriptions() ([]Subscription, error) {
+	return []Subscription{{PullRequest: s.subject, Sessions: []string{"s1"}}}, nil
 }
 
 type canonicalReplayGitHub struct{ reads map[string]string }
 
-func (g *canonicalReplayGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
-	if err := mergestate.CheckNumbers(numbers); err != nil {
+func (g *canonicalReplayGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
+	if err := CheckNumbers(numbers); err != nil {
 		return nil, err
 	}
 	canonical := owner + "/" + repo
@@ -74,9 +73,9 @@ func (g *canonicalReplayGitHub) MergeStates(_ context.Context, owner, repo strin
 		return nil, fmt.Errorf("queried repository outside the catalog: %s", canonical)
 	}
 	g.reads[id] = canonical
-	out := map[string]mergestate.Answer{}
+	out := map[string]Answer{}
 	for _, n := range numbers {
-		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head0", Base: "main", Mergeable: mergestate.Conflicting}
+		out[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head0", Base: "main", Mergeable: Conflicting}
 	}
 	return out, nil
 }
@@ -128,16 +127,16 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	if err := mergestate.Open(t.Context(), client, 1); err != nil {
+	if err := Open(t.Context(), client, 1); err != nil {
 		t.Fatal(err)
 	}
-	bucket := &mergestate.Bound{Client: client}
-	subject := mergestate.PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	bucket := &Bound{Client: client}
+	subject := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
 	now := time.Unix(100, 0)
-	listener := &mergestate.Listener{Bucket: bucket, Subscribers: canonicalReplaySubscribers{subject}, Publisher: client, Now: func() time.Time { return now }}
+	listener := &Listener{Bucket: bucket, Subscribers: canonicalReplaySubscribers{subject}, Publisher: client, Now: func() time.Time { return now }}
 	github := &canonicalReplayGitHub{reads: map[string]string{}}
-	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
-		return newMergeRepositoryResolver(&mergeCatalog{repositories: repositories})
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() RepositoryResolver {
+		return NewRepositoryResolver(&mergeCatalog{repositories: repositories})
 	}}
 	consumer, err := client.JS().PullSubscribe(contracts.LegacyAgentSubject("s1"), "canonical-replay", nats.DeliverNew(), nats.ManualAck())
 	if err != nil {
@@ -155,7 +154,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 			reader.Pass(t.Context())
 		case "applyPass": // Reader.Pass applies its answers before returning.
 		case "tick":
-			now = now.Add(mergestate.ScanInterval)
+			now = now.Add(ScanInterval)
 		case "publishNamespace":
 			err = listener.PublishPending(t.Context())
 		case "deliverNamespace":
@@ -170,7 +169,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 				if e := json.Unmarshal(message.Data, &envelope); e != nil {
 					return e
 				}
-				var payload mergestate.Payload
+				var payload Payload
 				if e := json.Unmarshal([]byte(envelope.Payload), &payload); e != nil {
 					return e
 				}
@@ -216,7 +215,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 				if e = json.Unmarshal(message.Data, &envelope); e != nil {
 					return e
 				}
-				var payload mergestate.Payload
+				var payload Payload
 				if e = json.Unmarshal([]byte(envelope.Payload), &payload); e != nil {
 					return e
 				}

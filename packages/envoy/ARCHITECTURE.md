@@ -41,6 +41,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `internal/mergestate`: persistent merge-state read obligations and per-session conflict identities, shared by the listener and Dispatch.
   Head and base webhooks, new subscription discovery and listener readiness owe reads; live interest bounds retries.
   Dispatch claims and batches the reads through the configured GitHub App client, and the listener publishes confirmed conflicts through each session's durable consumer.
+  `NewRepositoryResolver` resolves a topic's lossy subject to every installed repository the subject spells, over a catalog that Dispatch reads fresh, so its replay against the model compiles no Dispatch server.
   The `envoy_merge_state` bucket has no expiry and stays separate from CI observations.
   `natsgrant` and `infra/` grant its key-value calls with the other listener buckets, and the purge of `KV_envoy_merge_state`, which retires a key's old generation, to listener grants alone.
 

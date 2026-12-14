@@ -29,7 +29,7 @@ The native command's anchored `--skip` leaves the following rows out of the unit
 
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads;
 
-- the four Go tests of the stall-notice-envoy model that `tests/models/manifest.json` names: `TestMergeStateAgreesWithTheModel`, `TestMergeStateClaimClockAgreesWithTheModel` and `TestMergeStateReadmeClaimsMatchTheManifest` in `internal/mergestate`, and `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` in `cmd/dispatch`.
+- the four Go tests of the stall-notice-envoy model that `tests/models/manifest.json` names, all in `internal/mergestate`: `TestMergeStateAgreesWithTheModel`, `TestMergeStateClaimClockAgreesWithTheModel`, `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` and `TestMergeStateReadmeClaimsMatchTheManifest`.
   Three of them run the pinned Quint, which only leg 5 installs, and each reads the model's files.
   formal-models runs all four through the models command (`models run stall-notice-envoy`), with the tools it installs, so each runs once;
 

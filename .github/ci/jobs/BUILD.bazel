@@ -1045,9 +1045,7 @@ job_steps_test(
 # - the airlock's axioms script, and the models command's Go sources, module files and the root
 #   workspace it runs a model's Go comparison under.
 # The unit's Go comparison targets (fixturelock_test, mergestate_test, proxyrules_airlock_test and
-# proxyrules_fuzz_test) hold the closure of each package a comparison compiles. cmd/dispatch's
-# comparison is held by that package's files alone: the closure of dispatch_test is nearly the
-# whole Dispatch server, and the merge group runs this job on every tree.
+# proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
 go_srcs(
     name = "formal_models_go_srcs",
     deps = ["//tools/models/cmd/models"],

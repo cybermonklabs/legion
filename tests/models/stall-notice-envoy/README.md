@@ -421,11 +421,13 @@ name (`.github/ci-notes/ci-job-envoy-go.md`), and the formal-models job runs the
 models command with the tools installed.
 At `ci` the depth runs as two legs side by side, each under the five-minute limit: `quint` runs
 the typecheck, the Quint tests, the simulator and TLC with every planted fault, and `go-tests`
-runs these Go tests. The CI leg starts with no Go build cache, and compiling `cmd/dispatch`'s
-test binary beside the TLC runs took the single job past five minutes.
+runs these Go tests. The CI leg starts with no Go build cache, so the Go tests live in
+`internal/mergestate`: a test in `cmd/dispatch` compiles the whole Dispatch server, which took one
+job past five minutes beside the TLC runs.
 
 `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` replays operational namespace traces
-through the production resolver, `Reader.Pass`, listener, real stream and session consumer.
+through the production resolver (`mergestate.NewRepositoryResolver`, which Dispatch's reader runs
+over the App's fresh catalog), `Reader.Pass`, listener, real stream and session consumer.
 It compares actual GraphQL repository targets, stored copies and receipts for both ambiguous
 matches. The planted wrong-target transition changes the addresses used by real modeled reads;
 its trace must fail the Go comparison at `readPass`. Separate namespace regressions also check
