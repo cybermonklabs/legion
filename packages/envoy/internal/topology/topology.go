@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Requester sends one request of the JetStream API and returns its answer, as *nats.Conn's
@@ -22,6 +24,29 @@ import (
 // under its connection's inbox prefix (nats.CustomInboxPrefix).
 type Requester interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+// CountedIn is conn as the Requester Apply and Check send through, with each request they send
+// counted in bank (docs/architecture.md, "JetStream API requests"): a raw request of the caller
+// topology, counted at its send and its answer, whose returned error is one operation of that
+// caller. Each request goes through conn as it would uncounted. A nil bank counts nothing.
+func CountedIn(bank *bus.JetStreamAPIBank, conn Requester) Requester {
+	return counted{Requester: conn, bank: bank}
+}
+
+// counted is a Requester whose requests count in bank (CountedIn).
+type counted struct {
+	Requester
+	bank *bus.JetStreamAPIBank
+}
+
+// apiBankOf is the bank conn counts in: CountedIn's, and nil for any other Requester, which counts
+// nothing.
+func apiBankOf(conn Requester) *bus.JetStreamAPIBank {
+	if c, ok := conn.(counted); ok {
+		return c.bank
+	}
+	return nil
 }
 
 // jsAPI is the prefix of every JetStream API subject.
@@ -65,14 +90,20 @@ const requestTimeout = 5 * time.Second
 
 // request sends body on subject through conn, bounded by requestTimeout within ctx, and decodes
 // the answer into answer, unless answer is nil. An answer that holds an error object returns it as
-// an *APIError.
-func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
+// an *APIError. It is the one sender of Apply's and Check's requests, so a Requester that counts
+// (CountedIn) counts each at this send and its answer, and what it returns as one operation.
+func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) (err error) {
+	bank := apiBankOf(conn)
+	defer func() { countOperation(bank, err) }()
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	attempt := bank.RawAttempt(bus.CallerTopology, subject)
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {
+		attempt.Refused(err)
 		return err
 	}
+	attempt.Answered(msg.Data, msg.Header)
 	var failed struct {
 		Error *APIError `json:"error"`
 	}
@@ -89,6 +120,23 @@ func request(ctx context.Context, conn Requester, subject string, body []byte, a
 		return fmt.Errorf("decode the answer on %s: %w", subject, err)
 	}
 	return nil
+}
+
+// countOperation counts err, what request returned, as one operation of the caller topology in
+// bank: an *APIError a coded error by its error code, or by its status where it has none, any other
+// error a returned error, and none a success.
+func countOperation(bank *bus.JetStreamAPIBank, err error) {
+	var answer *APIError
+	switch {
+	case err == nil:
+		bank.OperationSucceeded(bus.CallerTopology, bus.OperationAPI)
+	case errors.As(err, &answer) && answer.ErrCode != 0:
+		bank.OperationCodedError(bus.CallerTopology, bus.OperationAPI, int(answer.ErrCode))
+	case answer != nil && answer.Code != 0:
+		bank.OperationCodedError(bus.CallerTopology, bus.OperationAPI, answer.Code)
+	default:
+		bank.OperationReturnedError(bus.CallerTopology, bus.OperationAPI)
+	}
 }
 
 // rawConfig is a stream's or a consumer's configuration as nats-server returns it: each JSON key

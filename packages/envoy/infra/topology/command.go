@@ -13,6 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -35,6 +37,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   --help prints this help.
   ENVOY_CONSUMER_NAMES: unset or fixed makes declared consumers; fresh leaves their creation to
     Dispatch. Any other value is a usage error.
+  ENVOY_METRICS_ADDR: when set, the address its JetStream API counts are served on, at
+    /metrics, from before it connects until it exits.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
 `
 
@@ -42,8 +46,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
 const admissionInterval = 10 * time.Second
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
-// exit code. It reads the consumer-name mode once through the caller's environment lookup before
-// connecting, so concurrent calls need not change the process environment.
+// exit code. It reads the consumer-name mode and ENVOY_METRICS_ADDR once through the caller's
+// environment lookup before connecting, so concurrent calls need not change the process
+// environment. Each request Apply and Check send counts in the run's one JetStream API bank
+// (reconcile.CountedIn), which it serves on ENVOY_METRICS_ADDR, when that is set, before it
+// connects.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	word := ""
 	if len(args) > 0 {
@@ -100,6 +107,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if value == reconcile.FreshNames.String() {
 		names = reconcile.FreshNames
 	}
+	met, apiBank := apiMetrics()
+	server, err := metrics.Serve(met, getenv("ENVOY_METRICS_ADDR"))
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	if server != nil {
+		defer server.Close()
+	}
 
 	// A publish denied by the grant gets an asynchronous permissions error, not a JetStream
 	// reply. End that request with its refusal rather than leaving it waiting for a reply.
@@ -116,8 +132,9 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 1
 	}
 	defer conn.Close()
+	requests := reconcile.CountedIn(apiBank, conn)
 	if word == "apply" {
-		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
+		changes, err := reconcile.Apply(work, requests, topology.Declared(), names)
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -127,7 +144,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		}
 		return 0
 	}
-	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
+	differences, owed, err := reconcile.Check(work, requests, topology.Declared(), names)
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
 	}
@@ -142,6 +159,17 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 1
 	}
 	return 0
+}
+
+// apiMetrics is the registry the command serves on ENVOY_METRICS_ADDR: the run's one lifetime and
+// the JetStream API bank its requests count in, both made before it connects.
+func apiMetrics() (*metrics.Registry, *bus.JetStreamAPIBank) {
+	process := metrics.NewProcessIdentity()
+	met := metrics.New()
+	metrics.RegisterProcessLifetime(met, process)
+	bank := bus.NewJetStreamAPIBank(process)
+	bank.Register(met)
+	return met, bank
 }
 
 // connect reads the chosen credential on each attempt. File errors name the flag and system

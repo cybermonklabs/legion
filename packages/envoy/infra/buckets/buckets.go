@@ -304,17 +304,27 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 		fmt.Fprintf(stderr, "envoy-infra buckets: %v\n", err)
 		return 2
 	}
-	if breakGlass {
-		return breakGlassCreate(stdout, stderr, natsURL, operator, buckets, replicas)
-	}
-	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
+	if !breakGlass && len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		fmt.Fprintln(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too")
 		return 2
+	}
+	met, apiBank := apiMetrics()
+	server, err := metrics.Serve(met, os.Getenv("ENVOY_METRICS_ADDR"))
+	if err != nil {
+		fmt.Fprintf(stderr, "envoy-infra buckets: %v\n", err)
+		return 1
+	}
+	if server != nil {
+		defer server.Close()
+	}
+	if breakGlass {
+		return breakGlassCreate(stdout, stderr, natsURL, operator, buckets, replicas, apiBank)
 	}
 	f.run, f.http, f.pid = run, client, os.Getpid()
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets"), bus.WithEnvironment(operatorEnvironment), bus.WithInboxPrefix(InboxPrefix))
+	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets"), bus.WithEnvironment(operatorEnvironment), bus.WithInboxPrefix(InboxPrefix),
+		bus.WithJetStreamAPIBank(apiBank))
 	if nc == nil {
 		return 1
 	}
@@ -461,8 +471,11 @@ func breakGlassUsage(flags *flag.FlagSet, action string, breakGlass bool, operat
 // member answering to apply the create, and answers bus.ErrBucketExists, opening, raising and
 // updating nothing, for a bucket another client made after the read: found by its own lookup, or
 // in the answer to its create. The run then stops there, refused, and creates no bucket after it.
-func breakGlassCreate(stdout, stderr io.Writer, natsURL, operator string, buckets []string, replicas int) int {
-	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets-break-glass"), bus.WithEnvironment(operatorEnvironment))
+//
+// Its connection counts its JetStream API requests in bank, the run's one bank, as the normal
+// path's does.
+func breakGlassCreate(stdout, stderr io.Writer, natsURL, operator string, buckets []string, replicas int, bank *bus.JetStreamAPIBank) int {
+	nc := connect(stderr, natsURL, bus.WithName("envoy-infra-buckets-break-glass"), bus.WithEnvironment(operatorEnvironment), bus.WithJetStreamAPIBank(bank))
 	if nc == nil {
 		return 1
 	}

@@ -183,6 +183,7 @@ const (
 	CallerStreamSubjects
 	CallerMCPBridge
 	CallerTail
+	CallerTopology
 	CallerOther
 )
 
@@ -206,6 +207,7 @@ var callerNames = [...]string{
 	CallerStreamSubjects:   "stream_subjects",
 	CallerMCPBridge:        "mcp_bridge",
 	CallerTail:             "tail",
+	CallerTopology:         "topology",
 	CallerOther:            metrics.Other,
 }
 
