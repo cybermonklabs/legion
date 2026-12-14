@@ -4,6 +4,7 @@ body: |-
     Such a push was cleared with no reread; git's native transport still sent the object the hook was given, so nothing unread was sent.
     The reread reads the refs the sources can match with one git for hundreds of sources, not one or two gits for each, so a push of thousands of refs takes about as long through the hook as before the reread.
     The refusal now says the source ref moved after git named it to the hook, not during the checks.
+    A push from inside a bare repository to a local path is now cleared as local: git sets `GIT_IMPLICIT_WORK_TREE=0` in that hook's environment, a name the hook did not know, so such a push ran the whole leak guard.
 time: 2026-12-14T18:52:57Z
 custom:
     Issue: leakguard-local-path-reread
