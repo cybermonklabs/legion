@@ -295,8 +295,8 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 			if got := len(rig.conn.Prompts()); got != prompts {
 				t.Fatalf("the same session received %d prompts, want %d without a repeated task", got, prompts)
 			}
-			// The worker now waits for its plugin's resume reminder, and its ready says why it
-			// was given nothing.
+			// The worker waits for its plugin's resume reminder, and its ready says why it was
+			// given nothing.
 			rig.gaveNoTask(workflow.ReadyNoTaskCompleted)
 		})
 	}
