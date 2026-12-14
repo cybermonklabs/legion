@@ -83,10 +83,9 @@ func requireEdgeSources(t *testing.T, stage string, edges []model.GraphEdge, wan
 
 // A3: a saved claim whose serves attribute names a requirement is a link named serves from the
 // claim's block to the requirement, listed and queried by that name, and is the only link the
-// pointer makes: neither the claim nor its document lists a mentions edge beside it.
-func TestASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// pointer makes: neither the claim nor its document lists a mentions edge beside it. It runs
+// under TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	issue, _ := pointerSpec(t, handler)
 	specRef := "dispatch://" + issue.Key + "/spec"
@@ -194,9 +193,8 @@ func TestAPointerAndAProseCitationOfOneTargetAreTwoEdges(t *testing.T) {
 // twice by an unpinned and a pinned value, which refs.pointerPairs counts as one target. That case
 // comes first, on a claim with no link yet: two equal pairs there are one insert writing one new
 // row twice, which the store refuses, while against a link already stored they change nothing.
-func TestABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// It runs under TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "ACME")
 	issue := createSpecIssue(t, handler, "ACME", ":::requirement{#r1}\nA requirement.\n:::\n\n:::requirement{#r2}\nAnother requirement.\n:::\n")
@@ -236,10 +234,8 @@ func TestABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
 // The graph lists a pointer's edge only while its target has a type the attribute allows, and no
 // other edge stands in for it while it is hidden; the document-level outgoing read lists the
 // citation whatever the target's type (D7). A target retyped back, or deleted and restored, is
-// listed again.
-func TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+// listed again. It runs under TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
+func testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	// BlockPointerSchema(nil)'s claim: a serves pointer at requirements alone.
 	seedPointerAttribute(t, database, "claim", "serves", []string{"requirement"})

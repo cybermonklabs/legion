@@ -3624,8 +3624,8 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // next attempt through. Each wait is logged by settle as a wait, never as an Error at every
 // attempt; controllerHolds says which of them turn into a warning.
 //
-// Each publish is a hint and no proof to the controller's plugin, which reads the notice back from
-// the daemon under the key its delivery names (api's controllerNoticeRead).
+// The controller's plugin shows each publish to the session as Envoy delivered it; the daemon's
+// read of a published notice (api's controllerNoticeRead) still answers a caller that asks.
 // Before each publish the outbox records the notice as it will deliver it
 // for the daemon's project (store.RetainControllerNotice), since the row is gone once the publish
 // finishes it; a record that fails leaves the row to its retry, publishing nothing.

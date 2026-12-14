@@ -873,7 +873,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		if delivery := runtime.SendDelivery(frame.ID); delivery != "" {
 			event := PromptResult{
 				Claim: c.claim, DeliveryID: paneuser.CutText(delivery), SendID: paneuser.CutText(frame.ID), AgentInvoked: frame.AgentInvoked,
-				Status: frame.Status, Error: paneuser.CutText(frame.Reason()),
+				Status: frame.Status, Error: paneuser.CutText(frame.Reason()), TurnSequence: frame.TurnSequence,
 			}
 			if frame.Error != nil {
 				// Oh My Pi's error object, not the message alone: the structured members are what
