@@ -721,7 +721,8 @@ test("S8: Reply stores a reply in an ask's thread that opens with indented code 
   await expect(again.field, "the Reply box after a reload").toHaveValue("");
 });
 
-// SLOW(>=2s): Seeds the writing world, asks back from the Inbox card's menu, and reads the comment.
+// SLOW(>=2s): Seeds the writing world, asks back with the Inbox card's split action, and reads the
+// comment.
 test("S9: Ask back stores a question back that opens with indented code as written", async ({
   page,
 }) => {
@@ -1076,7 +1077,7 @@ test("W8: Reply sends no reply in an ask's thread of whitespace alone, and sends
   expect(sent[0]?.input).toHaveProperty("body", "word");
 });
 
-// SLOW(>=2s): Seeds the writing world, and presses the Inbox card menu's Ask back.
+// SLOW(>=2s): Seeds the writing world, and presses the Inbox card's split action, Ask back.
 test("W9: Ask back sends no question back of whitespace alone, and sends a word as written", async ({
   page,
 }) => {

@@ -28,7 +28,7 @@ import {
   type ReplyTarget,
 } from "./composer-model";
 import { WRITTEN_ELSEWHERE_WORDS } from "./composer-words";
-import type { HeldSend } from "./held-sends";
+import { type HeldSend, heldText } from "./held-sends";
 import {
   type Address,
   addressWords,
@@ -203,8 +203,8 @@ export function mountDraft({
       held.status === "refused" &&
       edit !== undefined &&
       (offeredBesideComment(held.request, held.refusal)
-        ? !readsAsSent(edit.body, held.request)
-        : changedUnder(held.request, held.request.edit?.base, edit.body))
+        ? !readsAsSent(edit.body, heldText(held))
+        : changedUnder(heldText(held), held.request.edit?.base, edit.body))
     ) {
       return { ...fresh, changed: held.draft.draft };
     }
@@ -364,13 +364,13 @@ export interface KeptDrafts {
    *  draft, and Discard drops it with that. A stopped send, which the composer's host hands it
    *  (`stoppedAside`), is offered first, then the newest draft (`keptForOtherWords`). */
   readonly offered: OfferedDraft | undefined;
-  /** Offers `draft` beside the comment's body, which the field takes (`changed`): an edit's save
-   *  `sent` that Dispatch refused because another save, or an index of its blocks, changed the
-   *  comment after the editor read it (409 `PRECONDITION_FAILED`), or an edit an older build kept
-   *  that the comment does not hold, which the composer's read of the comment brings up to date,
-   *  or whose read failed or was stopped. An edit whose save would save what the comment reads
-   *  (`readsAsSent`) offers nothing, and goes back in the field. */
-  readonly offerRefused: (draft: SentDraft, sent: SentRequest) => void;
+  /** Offers `held`'s draft beside the comment's body, which the field takes (`changed`): the text
+   *  of an edit whose save Dispatch refused because another save, or an index of its blocks,
+   *  changed the comment after the editor read it (409 `PRECONDITION_FAILED`), or of an edit an
+   *  older build kept that the comment does not hold, which the composer's read of the comment
+   *  brings up to date, or whose read failed or was stopped (`heldText`). A draft whose save would
+   *  save what the comment reads (`readsAsSent`) offers nothing, and goes back in the field. */
+  readonly offerRefused: (held: Pick<SentRequest, "draft" | "trimsBody">) => void;
   /** Use it here for a draft kept for another reply (`goneAway`), while `awayTakes` says
    *  `"here"`: puts it in the field, under the channel's own seed as a draft that arrives at this
    *  address takes it, and forgets it where it was kept. From here on it is the draft of the
@@ -890,14 +890,14 @@ export function useKeptDrafts({
     },
     keptAway,
     offered,
-    offerRefused: (draft, sent) => {
-      if (edit === undefined || readsAsSent(edit.body, sent)) {
-        replaceDraft(draft);
+    offerRefused: (held) => {
+      if (edit === undefined || readsAsSent(edit.body, held)) {
+        replaceDraft(held.draft);
         return;
       }
       // The refused send keeps the edit, as it keeps any refusal's draft, and the field shows the
       // comment as the page has it until its read of the comment brings the newer body.
-      setChanged(draft);
+      setChanged(held.draft);
       replaceDraft({ body: edit.body });
     },
     takeAway: (away) => {

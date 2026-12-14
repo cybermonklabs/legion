@@ -552,6 +552,44 @@ test("a 409 on a save the build before kept reads the trimmed text it saved as t
   }
 });
 
+// The build before this one sent an ask's question trimmed. An ask it kept that Dispatch refused
+// is sent again by its Retry as that build would send it, trimmed, and one this build kept goes
+// as written.
+test("a Retry of a refused ask the build before kept sends its question trimmed, and of one this build kept as written", async () => {
+  const tab = keptTab();
+  const createAsk = spyOn(api, "createAsk")
+    .mockRejectedValueOnce(new ApiError(422, { code: "INVALID", error: "no" }))
+    .mockRejectedValueOnce(new ApiError(422, { code: "INVALID", error: "no" }))
+    .mockReturnValue(Promise.withResolvers<never>().promise);
+  const question = "  Which way?\n";
+  const nameOf = (sendKey: string): MutationKey => ["comment-composer", sendKey];
+  try {
+    const pressed = heldOf(tab).held;
+    for (const sendKey of ["ask-before", "ask-this"]) {
+      pressed.send(nameOf(sendKey), {
+        ...request,
+        draft: { body: question, replacement: "" },
+        kind: "ask",
+        sendKey,
+      });
+    }
+    await settle();
+    keptByTheBuildBefore(tab, "ask-before");
+    const page = heldOf(tab);
+    page.writes.resume("alice");
+    await settle();
+    for (const sendKey of ["ask-before", "ask-this"]) retryHeld(page.held, nameOf(sendKey));
+    await settle();
+    expect(createAsk.mock.calls.slice(2).map(([, input]) => input.question)).toEqual([
+      question.trim(),
+      question,
+    ]);
+  } finally {
+    createAsk.mockRestore();
+    tab.close();
+  }
+});
+
 /** A kept edit as the build before every save carried a revision reads it (git c3c2dfd1), and
  *  so as a page of a build that saved edits over `PATCH /api/v1/comments/{id}` loaded over this
  *  tab - a rollback, or that build's assets still cached - reads it: the comment's id alone, or

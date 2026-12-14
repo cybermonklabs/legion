@@ -660,7 +660,7 @@ export function waitsBesideComment(refusal: unknown): boolean {
 }
 
 /** Whether `refusal`, which ended `request`, an edit, leaves its text beside the comment whatever
- *  body the page holds yet, unless the comment reads as the edit would save it (`readsAs`): the
+ *  body the page holds yet, unless the comment reads as the edit would save it (`readsAsSent`): the
  *  edit waits beside the comment as it reads now (`waitsBesideComment`), or it is one an older
  *  build kept, which any other refusal - its read of the comment failed, or the reader stopped
  *  it - ends before the page can tell whether that build's save landed, so nothing of it may be
