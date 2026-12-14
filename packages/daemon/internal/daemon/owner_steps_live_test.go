@@ -175,6 +175,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		if status, body := l.complete(implementer, completion); status != http.StatusOK {
 			t.Fatalf("the implementer's one call finishing its step of %s = %d %s, want 200", oneCall, status, body)
 		}
+		implementer.endTurn()
 		l.waitPhase(phase.Testing)
 		record, err := l.handoffRecorded(oneCall, "implement", implementer.session, completion.Report)
 		if err != nil {
@@ -212,7 +213,6 @@ func TestOwnerStepsLive(t *testing.T) {
 		if _, err := l.handoffRecorded(oneCall, "implement", implementer.session, changed.Report); err == nil {
 			t.Fatalf("control: the check of the record passed on the changed report, which Dispatch refused")
 		}
-		implementer.endTurn()
 		l.note("control: the same completion again: %d %s; with another report: %d %s; %s holds the one record the first call wrote",
 			status, strings.TrimSpace(body), changedStatus, strings.TrimSpace(changedBody), oneCall)
 	})

@@ -524,6 +524,7 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		if !outcome.OK {
 			t.Fatalf("the %s tool's one handoff_complete finishing %s's implementing step %s, want it taken", host, issue, outcome)
 		}
+		implementer.endTurn()
 		l.waitPhase(phase.Testing)
 		record, err := l.handoffRecorded(issue, "implement", implementer.session, report)
 		if err != nil {
@@ -565,7 +566,6 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		if _, err := l.handoffRecorded(issue, "implement", implementer.session, changed); err == nil {
 			t.Fatalf("control: the check of the record passed on the changed report, which Dispatch refused")
 		}
-		implementer.endTurn()
 		l.note("control: the %s tool's same completion again %s; with another report %s; %s holds the one record the first call wrote", host, again, other, issue)
 	})
 	var declared api.WaitView
