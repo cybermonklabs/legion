@@ -427,6 +427,9 @@ export interface RereadRequest {
   /** Whether the host is compacting the session now: a request then reads nothing and adds
    *  nothing (`rereadRecords`). */
   readonly compacting: boolean;
+  /** Whether the daemon holds this session's controller registration: a request before it reads
+   *  nothing, records nothing and adds nothing (`rereadRecords`). */
+  readonly registered: boolean;
   /** The read of the records closed since `since` and the open ones (`readOpenRecords` with its
    *  client and project bound), run only when the request reads them again. */
   readonly read: (since: string) => Promise<RecordsRead>;
@@ -465,10 +468,12 @@ function anchorOf(messages: readonly unknown[]): unknown {
  * failed). The read takes the records closed since the last read that answered: this process's,
  * else the one the branch records, else `FIRST_READ_LOOKBACK_MS` back. A request that is not the
  * main loop's (a side turn, the handoff prompt, a conversion up to a compaction's cut, or any
- * request while the host compacts) reads nothing, records nothing and adds no message: it
- * converts the conversation the main loop's requests sent, so with their re-read messages at the
- * same places it repeats their bytes up to its own new messages, as the provider's prompt cache
- * needs. Undefined when the request carries no re-read message.
+ * request while the host compacts), and any request made before the daemon answers the session's
+ * registration (a resumed controller's side turn while its claim registers), reads nothing,
+ * records nothing and adds no message: it converts the conversation the main loop's requests
+ * sent, so with their re-read messages at the same places it repeats their bytes up to its own new
+ * messages, as the provider's prompt cache needs. Undefined when the request carries no re-read
+ * message.
  */
 export async function rereadRecords(
   request: RereadRequest,
@@ -498,6 +503,7 @@ export async function rereadRecords(
     for (const reread of after.get(index) ?? []) rebuilt.push(userTextMessage(reread.text));
   }
   if (
+    !request.registered ||
     isSideTurn(messages) ||
     isHandoffPrompt(messages) ||
     request.compacting ||

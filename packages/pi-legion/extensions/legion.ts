@@ -1068,17 +1068,23 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   /**
-   * The re-read's messages for one request of the controller's own session, or undefined for any
-   * other session, a `task` subagent's included, and for a project with no Dispatch key. Its reads
-   * run under one client bounded at `REREAD_DEADLINE_MS`, as `readOpenRecords` bounds them, since
-   * the host holds the request for this handler.
+   * The re-read's messages for one request of a controller's session, or undefined for any other
+   * session, a `task` subagent's included, and for a project with no Dispatch key. A controller
+   * process's session gets them from its first request, and a session that took the controller
+   * over by hand once it registers (`isClaimedSession`). Until the daemon answers the session's
+   * registration, a request rebuilds only the re-read messages the session recorded and reads
+   * nothing (`registered`): a resumed controller's side turn, such as a person's BTW from
+   * Dispatch, can go out before then. Its reads run under one client bounded at
+   * `REREAD_DEADLINE_MS`, as `readOpenRecords` bounds them, since the host holds the request for
+   * this handler.
    */
   const rereadControllerRecords = async (
     messages: readonly unknown[],
     context: SessionContext
   ): Promise<unknown[] | undefined> => {
     const sessionID = context.sessionManager.getSessionId();
-    if (subagentEvent(context) || !controllerSession.isClaimedSession(sessionID)) return undefined;
+    const registered = controllerSession.isClaimedSession(sessionID);
+    if (subagentEvent(context) || !(registered || controllerProcess(process.env))) return undefined;
     const project = process.env.LEGION_PROJECT?.trim().toUpperCase();
     if (project === undefined || project === "") return undefined;
     return await rereadRecords(
@@ -1086,6 +1092,7 @@ export default function legionExtension(pi: PiApi): void {
         messages,
         branch: context.sessionManager.getBranch?.() ?? [],
         compacting: await hostCompacting(sessionID),
+        registered,
         read: async (since) => {
           try {
             const client = await sessionDispatchClient({

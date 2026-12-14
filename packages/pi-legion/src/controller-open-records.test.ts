@@ -153,12 +153,16 @@ function session(
 ) {
   const memory: RereadMemory = { text: undefined, due: true, readAt: undefined };
   const since: string[] = [];
-  const reread = (sent: readonly unknown[], options: { readonly compacting?: boolean } = {}) =>
+  const reread = (
+    sent: readonly unknown[],
+    options: { readonly compacting?: boolean; readonly registered?: boolean } = {}
+  ) =>
     rereadRecords(
       {
         messages: sent,
         branch,
         compacting: options.compacting ?? false,
+        registered: options.registered ?? true,
         read: (from) => {
           since.push(from);
           return readOpenRecords(dispatch.client, PROJECT, from, { now: () => clock.now });
@@ -522,6 +526,36 @@ describe("the re-read in a model request", () => {
     expect(await s.reread(conversation, { compacting: true })).toEqual(kept);
     expect(dispatch.calls).toHaveLength(calls);
     expect(s.branch).toHaveLength(entries);
+  });
+
+  // A resumed controller's process can make a request before the daemon answers its registration:
+  // a person's BTW from Dispatch runs a side turn then.
+  test("a request before the session's registration carries each re-read message sent where it went, and reads and records nothing", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const clock = { now: START };
+    const ended = session(dispatch, clock, [messageEntry(user(1))]);
+    const reread = userTextMessage(lastReread(await ended.reread([user(1)])));
+    ended.branch.push(messageEntry(assistant(2)), messageEntry(user(3)));
+    clock.now = START + HOUR;
+    const resumed = session(dispatch, clock, ended.branch);
+    const calls = dispatch.calls.length;
+    const entries = ended.branch.length;
+    const conversation = [user(1), assistant(2), user(3)];
+    expect(await resumed.reread(conversation, { registered: false })).toEqual([
+      user(1),
+      reread,
+      assistant(2),
+      user(3),
+    ]);
+    const unrecorded = session(dispatch, clock, [messageEntry(user(1))]);
+    expect(await unrecorded.reread([user(1)], { registered: false })).toBeUndefined();
+    expect(dispatch.calls).toHaveLength(calls);
+    expect(ended.branch).toHaveLength(entries);
+    expect(unrecorded.branch).toHaveLength(1);
+    // The read stays due, so the first request after the registration reads the records.
+    expect(resumed.memory.due).toBe(true);
+    await resumed.reread(conversation);
+    expect(dispatch.calls.length).toBeGreaterThan(calls);
   });
 
   test("a message another handler added for the request alone anchors nothing, and the re-read is rebuilt after it", async () => {
