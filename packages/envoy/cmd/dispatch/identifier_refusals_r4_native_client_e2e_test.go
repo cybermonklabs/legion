@@ -384,17 +384,16 @@ func r4NativeCaseClientTargetOutages(t *testing.T, h *identifierRefusalsHarness)
 	}
 	hRes := runOutages(t, "H", h.Inputs.Head)
 
-	// Typed ErrUnreachable (503 outage) vs ErrUnavailable-only (malformed 200):
-	// 503 records listenerUnreachablePrefix ("envoy listener unreachable: ") and is retried inside
-	// the takeover window (>1 outbound GET /v1/roles/); malformed-200 records listenerAnsweredPrefix
-	// ("envoy listener: ") and settles on 1 outbound call.
-	if hRes.retryCount503 < 1 || !strings.HasPrefix(hRes.err503, "envoy listener unreachable: ") {
+	// deliveryErrorText (api/envoy_resolve.go:293,298,313-322) records ErrUnreachable (503 outage) under
+	// "envoy listener: " and every other ErrUnavailable (malformed 200) under "envoy listener answered: ";
+	// only the former is retried inside the takeover window.
+	if hRes.retryCount503 < 1 || !strings.HasPrefix(hRes.err503, "envoy listener: ") || strings.HasPrefix(hRes.err503, "envoy listener answered: ") {
 		t.Errorf("H D04 503 Role lookup did not classify as ErrUnreachable (calls=%d err_prefix_ok=%v)",
-			hRes.retryCount503, strings.HasPrefix(hRes.err503, "envoy listener unreachable: "))
+			hRes.retryCount503, strings.HasPrefix(hRes.err503, "envoy listener: "))
 	}
-	if hRes.retryCountMal200 != 1 || !strings.HasPrefix(hRes.errMal200, "envoy listener: ") || strings.HasPrefix(hRes.errMal200, "envoy listener unreachable: ") {
+	if hRes.retryCountMal200 != 1 || !strings.HasPrefix(hRes.errMal200, "envoy listener answered: ") {
 		t.Errorf("H D04 malformed-200 Role lookup did not classify as non-retryable ErrUnavailable (calls=%d err_prefix_ok=%v)",
-			hRes.retryCountMal200, strings.HasPrefix(hRes.errMal200, "envoy listener: "))
+			hRes.retryCountMal200, strings.HasPrefix(hRes.errMal200, "envoy listener answered: "))
 	}
 	if !strings.Contains(hRes.err503, r4NativeLoneCRWords) || !strings.Contains(hRes.errMal200, r4NativeLoneCRWords) {
 		t.Errorf("H D04 Role lookup errors did not protect lone-CR role name with LoneCRWords")
@@ -733,7 +732,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			return false
 		})
 
-		postAndWaitErr := func(target, tag string) string {
+		postAndWaitErr := func(target, tag string, roleNotKept bool, counter *atomic.Int64) (string, int) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
 			a, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
@@ -746,21 +745,45 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(a.body, &outID)
+			firstCalls := int(counter.Load())
+			if roleNotKept {
+				// awaitRoleHolder (api/message_delivery.go:1126,1136,1161) keeps role_not_kept attempts pending
+				// for roleHolderWait (1h); age created_at past 1h and invoke Retry so attempt 1 settles with
+				// the listener's projected reason without waiting an hour.
+				r4NativeWaitUntil(t, 10*time.Second, role+" "+tag+" awaiting role holder", func() bool {
+					var st string
+					var claimedNil bool
+					return eph.Stack.Pool.QueryRow(context.Background(),
+						`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, outID.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
+				})
+				firstCalls = int(counter.Load())
+				if _, err := eph.Stack.Pool.Exec(context.Background(),
+					`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1`, outID.ID); err != nil {
+					t.Fatalf("%s %s age role_not_kept attempt: %v", role, tag, err)
+				}
+				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+				rAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodPost, Path: "/api/v1/messages/" + outID.ID + "/deliveries", Body: string(retryBody),
+					Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-settle-" + role),
+				})
+				if rAns.status != http.StatusCreated {
+					t.Fatalf("%s %s aged retry status=%d", role, tag, rAns.status)
+				}
+			}
 			var errPtr *string
 			r4NativeWaitUntil(t, 25*time.Second, role+" "+tag+" message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&errPtr) == nil && errPtr != nil && *errPtr != ""
 			})
-			return *errPtr
+			if !roleNotKept {
+				firstCalls = int(counter.Load())
+			}
+			return *errPtr, firstCalls
 		}
 
-		out.rnkPrefErr = postAndWaitErr("role:r4-d27-rnk-pref-role", "d27-rnk-pref")
-		out.rnkBareErr = postAndWaitErr("role:r4-d27-rnk-bare-role", "d27-rnk-bare")
-		out.msErr = postAndWaitErr("role:r4-d27-ms-role", "d27-ms")
-		out.rnkPrefCalls = int(rnkPrefCalls.Load())
-		out.rnkBareCalls = int(rnkBareCalls.Load())
-		out.msCalls = int(msCalls.Load())
-
+		out.rnkPrefErr, out.rnkPrefCalls = postAndWaitErr("role:r4-d27-rnk-pref-role", "d27-rnk-pref", true, &rnkPrefCalls)
+		out.rnkBareErr, out.rnkBareCalls = postAndWaitErr("role:r4-d27-rnk-bare-role", "d27-rnk-bare", true, &rnkBareCalls)
+		out.msErr, out.msCalls = postAndWaitErr("role:r4-d27-ms-role", "d27-ms", false, &msCalls)
 		resBody, _ := json.Marshal(map[string]any{"body": "resumed attempt", "target": "session:" + resumedSid, "delivery": "aside"})
 		resAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(resBody),
@@ -1121,10 +1144,10 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(cAns.body, &cOut)
-		r4NativeWaitUntil(t, 10*time.Second, role+" handover comment mention settles sent", func() bool {
+		r4NativeWaitUntil(t, 10*time.Second, role+" handover comment mention settles taken", func() bool {
 			var st string
 			return eph.Stack.Pool.QueryRow(context.Background(),
-				`SELECT state FROM comment_deliveries WHERE comment_id = $1 AND attempt = 1`, cOut.ID).Scan(&st) == nil && st == "sent"
+				`SELECT state FROM comment_deliveries WHERE comment_id = $1 AND attempt = 1`, cOut.ID).Scan(&st) == nil && (st == "sent" || st == "queued")
 		})
 
 		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {

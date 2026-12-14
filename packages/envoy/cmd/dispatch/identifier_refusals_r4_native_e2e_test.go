@@ -1516,6 +1516,27 @@ func r4NativeCaseSlotDSend(t *testing.T, h *identifierRefusalsHarness) {
 				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(mAns.body, &mOut)
+			// Native role-marked send answers 404 code=role_not_kept, which awaitRoleHolder
+			// (api/message_delivery.go:1126,1136,1161) keeps pending for roleHolderWait (1h);
+			// age created_at past 1h and invoke Retry so attempt 1 settles with the listener's refusal.
+			r4NativeWaitUntil(t, 10*time.Second, role+" role-marked send awaiting role holder", func() bool {
+				var st string
+				var claimedNil bool
+				return eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, mOut.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
+			})
+			if _, err := eph.Stack.Pool.Exec(context.Background(),
+				`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1`, mOut.ID); err != nil {
+				t.Fatalf("%s age role-marked send attempt: %v", role, err)
+			}
+			retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+			retryAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/messages/" + mOut.ID + "/deliveries", Body: string(retryBody),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-retry-" + role),
+			})
+			if retryAns.status != http.StatusCreated {
+				t.Fatalf("%s retry aged role-marked send status=%d", role, retryAns.status)
+			}
 			var mPtr, rPtr *string
 			r4NativeWaitUntil(t, 10*time.Second, role+" role-marked send message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
@@ -1836,10 +1857,11 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 			bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
 			bustest.ProvisionURL(t, directNATS, 1)
 			eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
-				Role:    role + "-d06-disp",
-				Input:   input,
-				Rig:     h.Rig,
-				NATSURL: directNATS,
+				Role:     role + "-d06-disp",
+				Input:    input,
+				Rig:      h.Rig,
+				NATSURL:  directNATS,
+				ExtraEnv: map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "200ms"},
 			})
 			defer eph.stop(t)
 			issueKey := r4NativeCreateIssue(t, eph.Stack, "D06 Dispatch attempt "+role)
