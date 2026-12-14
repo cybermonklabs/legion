@@ -128,6 +128,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			step, _ := stepAt(t, entry.Place)
 			owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
 			if owes(s.Owed, r.Claim, entry) {
+				owe.Resent = true
 				st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
 			} else {
 				st.owe(EffectOweEntry, owe)
@@ -226,6 +227,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
+		if row.Record != "" {
+			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
+				Entry: entry.Entry, Record: row.Record}})
+		}
 		st.settleAttestations()
 		return st.s, st.effects
 	}
@@ -296,6 +301,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
 	} else {
+		if t.Line[t.At].Lost != "" {
+			worked.Result = ResultPassed
+			st.stopLost(ti, t.At+1, worked)
+			return
+		}
 		t.At++
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.enter(t, false, carried, "", ended)
@@ -332,6 +342,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		return
 	}
+	if t.Line[target-1].Lost != "" {
+		st.stopLost(ti, target, worked)
+		return
+	}
 	from := t.At
 	t.At, t.Pass = target, t.Pass+1
 	var tells []Effect
@@ -343,6 +357,23 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	for _, e := range tells {
 		st.emit(e)
 	}
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+}
+
+// stopLost stops the task at index ti where it stands, since the step at lost, the place its move
+// reaches, is one no role may start (the engine's stopLostRole): its owed tasks are mooted as task
+// stopped, its owner is told the step and the role in a task-stopped notice whose wait opens, and
+// the step it left ends as worked says, the move's end.
+func (st *stepping) stopLost(ti int, lost int64, worked StepRecord) {
+	t := st.s.Tasks[ti]
+	step := t.Line[lost-1]
+	t.State, t.StoppedReason = TaskStopped, step.Lost
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
+	stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
+		Role: step.Role, Phase: t.Line[t.At-1].Phase, Why: lostStopWords(t.ID, st.s.Issue, step.Lost)}})
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
+		Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
