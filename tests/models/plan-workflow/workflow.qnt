@@ -1631,7 +1631,8 @@ module workflow {
   // The steps that hold a stale pass: a recorded pass on a target not done yet, at a read that does not hold
   // the target's head. Each caller of `staleStep` reads it once for the state and passes it down.
   pure def stepsWithStalePass(w: WorkflowState): Set[int] = w.passes
-    .filter(v => phaseAt(w, v.target, v.runId) != Done and
+    .filter(v => v.stepRun == w.graph.runs.get(task(w, v.step)) and
+      phaseAt(w, v.target, v.runId) != Done and
       not(headAt(w, v.target, resolvedRun(w, v.target, v.runId)).subseteq(v.rd))).map(v => v.step)
     .union(w.info.steps.filter(s => w.sst.get(s) == Reported and w.rep.get(s).runs.keys().exists(j =>
       resolvedRun(w, j, w.rep.get(s).runs.get(j)) != w.rep.get(s).runs.get(j))))
