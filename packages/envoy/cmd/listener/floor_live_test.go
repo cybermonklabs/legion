@@ -139,20 +139,21 @@ func (r *floorLive) read(t *testing.T, what string, listener *censusListener) fl
 // floorListRead has listener's census read the consumer list once, from a list taken after the
 // call, and waits until that read and the floor counting at it are done: the census passes
 // census-before-fetch after it. The census is held at census-before-fetch first, where no read of
-// the list is in flight, and the clock moves there. So the one read the release brings due is made
-// after the step before the call, and no later move of the clock owes a read that a step after the
-// call could count as its own.
+// the list is in flight, and the clock moves there. So the read the release brings due is made
+// after the step before the call, and this call's move of the clock owes no read that a step after
+// it could count as its own. The pass is awaited from a sequence read once the count rose: a read
+// that fails counts nothing and is made again after the next pass, which must not end the wait.
 func floorListRead(t *testing.T, listener *censusListener) {
 	t.Helper()
 	fetch, _ := listener.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	listener.Control.Advance(t, 5*time.Minute)
 	reads, _ := listener.Sample(t, listenertest.CensusListReadsSeries)
-	after := listener.Control.Seq(t)
 	listener.Control.Release(t, fetch.ID)
 	testwait.Until(t, "the census of "+listener.machineID+" to read the consumer list once released", func() (float64, bool) {
 		got, _ := listener.Sample(t, listenertest.CensusListReadsSeries)
 		return got, got > reads
 	})
+	after := listener.Control.Seq(t)
 	listener.Control.Await(t, after, "the census of "+listener.machineID+" to pass census-before-fetch after its read of the consumer list", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusBeforeFetch
 	})
