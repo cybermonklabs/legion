@@ -750,12 +750,12 @@ func updateShapes() []countedShape {
 
 // Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
-	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 774.875, most: 773.443359375, pastMost: 1016.4742062500001, bytesPastMost: 3441.3816089285715, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
+	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 774.875, most: 773.443359375, pastMost: 1098.47420625, bytesPastMost: 2998.9083946428577, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
 	"replacing every other block/Update":                         {512, countedReading{past: 935.3646763392857, most: 934.33740234375, pastMost: 3219.6424363392857, bytesPastMost: 10297.287132857144, targetC: 0.5508, bytesTargetC: 2.0466}},
-	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1865.7566964285713, most: 1863.7724609375, pastMost: 2465.0463972098214, bytesPastMost: 7071.8543, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
-	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1178.205357142857, most: 1176.337890625, pastMost: 1361.8663154436383, bytesPastMost: 4652.445022767857, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
-	"seeding a quote of rules/Update":                            {128, countedReading{past: 337, most: 341.53125, pastMost: 440.5528521484375, bytesPastMost: 2235.7545124999997, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
-	"seeding paragraphs/Update":                                  {128, countedReading{past: 769, most: 770.78125, pastMost: 887.4410120605468, bytesPastMost: 3911.47883125, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
+	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1865.7566964285713, most: 1863.7724609375, pastMost: 2564.0463972098214, bytesPastMost: 6087.122157142857, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
+	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1178.205357142857, most: 1176.337890625, pastMost: 1479.8663154436383, bytesPastMost: 3825.2307370535714, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
+	"seeding a quote of rules/Update":                            {128, countedReading{past: 337, most: 341.53125, pastMost: 471.55285214843747, bytesPastMost: 1978.0402267857144, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
+	"seeding paragraphs/Update":                                  {128, countedReading{past: 769, most: 770.78125, pastMost: 972.4410120605469, bytesPastMost: 3269.1395455357147, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
 }
 
 // alternatingAllowance is how many items a block Update may reach replacing every other block
