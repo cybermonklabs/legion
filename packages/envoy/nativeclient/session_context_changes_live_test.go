@@ -122,6 +122,12 @@ func held(w *testnats.Withheld) bool {
 func TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService(t *testing.T) {
 	t.Parallel()
 	token, topics, authority := largeRegistration(t)
+	// The retry after the lost commit answer is answered from the registration it committed, whose
+	// pair another request saved; catch-up places a saved pair under the mailbox identity now only
+	// where ENVOY_MAILBOXES was created more than S, its clock skew, before the pair, and the rig
+	// creates the stream about a second before it. The service, the servers and the test share one
+	// clock, so S is 0 here: this test proves the change's parts and its one change id, and the
+	// strict registration-pair test proves catch-up's answer under the default S.
 	r := newLiveRigForToken(t, token, true, catchup.ClockSkewSetting+"=0s")
 	tail := r.store(1)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())

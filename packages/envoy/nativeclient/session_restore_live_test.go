@@ -590,9 +590,11 @@ func TestLibsVRestoreMoveARolledBackOrLostPositionPassesHandledCopiesAsRepeats(t
 		t.Parallel()
 		// The service answers the restarted session's registration from the registration in force,
 		// whose saved pair it places under the mailbox identity now only where ENVOY_MAILBOXES was
-		// created more than S before the pair. The rig creates the stream about a second before the
-		// pair, so under the default S of five minutes it answers unavailable for ever. The service,
-		// the servers and the test share one clock, so S is 0.
+		// created more than S, catch-up's clock skew, before the pair. The rig creates the stream
+		// about a second before the pair, so under the default S of five minutes it answers
+		// unavailable for ever. The service, the servers and the test share one clock, so S is 0
+		// here: this row proves the client's repeats after a lost position, and the strict
+		// registration-pair test proves catch-up's answer under the default S.
 		r := newLiveRig(t, true, catchup.ClockSkewSetting+"=0s")
 		r.position()
 		host := r.durableHost()
