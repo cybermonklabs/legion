@@ -134,12 +134,18 @@ admission to close. The architect:
 2. extends your issue's spec in place, writing each open question as an ask block for you to
    answer;
 3. decides how many pull requests deliver the work best, and files any child issues that takes;
-4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, releases the children with their dependencies;
+4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, sets each child `todo` with its dependencies;
 5. decides what to do when a phase gets stuck, a review round cap is reached, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
 
 The architect writes no code. A child issue runs the steps its own plan names, or the default
 steps, as its root does, with a pull request of its own, inside the same tree.
+
+The architect sets each child `todo` with the `legion` tool's `set_child_todo`, one call per child.
+The answer says whether the child runs a phase now and, when it does not, why it cannot start, as
+`legion state` shows it in the child's `why`. The architect writes no other status on a child: a
+child closes from its merge and its checks, Legion sets back an architect's status on a child, and
+the controller or you cancel, defer or redistribute a child.
 
 Size pull requests to deliver the work most efficiently and reliably, with no preference on their number.
 Each round tests a large pull request whole again; one failure holds all the work, and the request merges late.
@@ -262,10 +268,10 @@ The shared key records identity, but does not implement arbitrary cross-role ses
 The owner writes the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
-starts: for a child, before `release_children` releases it, since a released child can start its
-first step in the next admission pass, which runs within one rest and one pass of the release (the
+starts: for a child, before `set_child_todo` sets it `todo`, since a child set `todo` can start its
+first step in the next admission pass, which runs within one rest and one pass of the call (the
 rest is twice the summed duration of the passes that began since the last rest ran out, and at
-least two seconds), so a plan given after the release comes too late.
+least two seconds), so a plan given after the call comes too late.
 Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
@@ -1225,7 +1231,7 @@ from its architect.
 
 ## The retro after a close
 
-An issue can close before its retro. An architect can end a child with `done`, and you can close
+An issue can close before its retro. A person or the controller can end a child with `done`, and you can close
 an issue, also one that waited in `backlog`, `icebox` or `triage`. When an issue that Legion
 started closes and its last run had no retro, Legion runs that retro after the close. An issue
 counts as started when its own first phase, or the first phase of an issue beneath it, started.

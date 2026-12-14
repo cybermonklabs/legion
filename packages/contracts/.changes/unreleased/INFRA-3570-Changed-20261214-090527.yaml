@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    `LegionChildTodoResponse` is added for `POST /legion/v1/children/todo`, which takes
+    `LegionChildRequest`, with its golden `child-todo.json` and the entry fixture
+    `contracts/20261214063424_child-todo-replaces-release.json`. `LegionWaveReleaseRequest`,
+    `LegionWaveReleaseResponse` and the golden `wave-release.json` are removed with their route. The rule of
+    `end-child-rule.json` is the new rule for ending a child, and the fixture holds `rule` alone.
+    `daemonApiRecords().answers` leaves out the row of an answer an entry retired by removing its record.
+time: 2026-12-14T09:05:27Z
+custom:
+    Issue: INFRA-3570

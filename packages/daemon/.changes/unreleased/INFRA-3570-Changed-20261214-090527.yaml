@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+    An architect sets one child of its tree todo with `POST /legion/v1/children/todo` (`set_child_todo`,
+    `grantId` and `issue`). The daemon writes a triage, backlog or icebox child todo at its own reading
+    of it and writes nothing for a child already todo or running. It answers the child, its Dispatch
+    status, whether it runs a phase, and why it cannot start (the record's `why`). It refuses an issue
+    outside the tree or not under a sub-architect's own issue, the tree root (`CHILD_REQUIRED`), a done
+    child (`CHILD_DONE`), a child under a done ancestor (`PARENT_CLOSED`) and a child whose parent it
+    has not recorded (`PARENT_NOT_RECORDED`: set that parent todo first). `POST /legion/v1/waves/release`
+    (`release_children`) answers every call `410 ROUTE_REMOVED`. `rerun_child` refuses a child under a
+    done ancestor with `409 PARENT_CLOSED` in place of `TREE_LINGERING`, and no route refuses
+    `CHILD_UNDER_ACCEPTED_PARENT`. The daemon sets back every status write of a session of the tree on a
+    child, the owning architect's done, backlog, icebox or triage included: a child closes from its merge
+    and its checks, and the controller or a person cancels, defers or redistributes it. The table
+    `child_release_retries` is dropped (migration 20261214065846, whose header holds the way back), and
+    the `child-release-stalled` notice is gone. Daemon API contract entry
+    `20261214063424_child-todo-replaces-release`.
+time: 2026-12-14T09:05:27Z
+custom:
+    Issue: INFRA-3570

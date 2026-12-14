@@ -121,10 +121,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A role requests a phase move through `handoff_complete`, `request_backward_move` or its architect's `sign_off`; the workflow also acts on the named GitHub review and merge events (`internal/workflow/engine.go`).
 
 - `sessionStatusWrite` in `internal/workflow/engine.go` sets back a tree session's lifecycle-status write and an outside session's write on a running root.
-  An owning architect may end or park a child it owns; a person's move or the daemon's own status write can take a running tree out of the workflow.
+  The owning architect's write on a child is set back too: a child closes from its merge and its checks, or by the controller or a person. A person's move or the daemon's own status write can take a running tree out of the workflow.
 
-- The API requires an architect grant for `release_children`, `rerun_child`, `sign_off` and `close_root`, so a sub-owner cannot take them.
-  `release_children` and `rerun_child` reach only issues below that architect's own issue (`internal/api/architect.go`).
+- The API requires an architect grant for `set_child_todo`, `rerun_child`, `sign_off` and `close_root`, so a sub-owner cannot take them.
+  `set_child_todo` and `rerun_child` reach only issues below that architect's own issue (`internal/api/architect.go`); their rules are pure steps in `internal/childstep`.
 
 - The design gate belongs to the tree root, never a child: `register_gate` refuses a child issue.
   Each gated step names its own document: `spec` the primary document and `criteria` the Verification document (`internal/config/keytable.go`).

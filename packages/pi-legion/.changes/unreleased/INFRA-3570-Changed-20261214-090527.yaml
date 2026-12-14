@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The `legion` tool's `release_children` is replaced by `set_child_todo` (`issue`), one call per child.
+    Its answer says whether the child runs a phase and, when it does not, why it cannot start. The
+    description gives the new rule for ending a child: an architect writes no status on a child, the
+    daemon sets such a write back, and the controller (`escalate`) or a person cancels, defers or
+    redistributes a child. The daemon stand-in of the skill scenarios answers `POST /legion/v1/children/todo`.
+time: 2026-12-14T09:05:27Z
+custom:
+    Issue: INFRA-3570

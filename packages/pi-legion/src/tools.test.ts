@@ -123,7 +123,7 @@ function recordingDaemon(options: {
   const calls: Array<readonly [string, object | undefined]> = [];
   const routes = [
     "gateRegister",
-    "waveRelease",
+    "childTodo",
     "phaseBackward",
     "phaseRetry",
     "signOff",
@@ -272,7 +272,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "register_gate",
         "register_plan",
         "stop_task",
-        "release_children",
+        "set_child_todo",
         "request_backward_move",
         "retry_or_escalate",
         "escalate",
@@ -3948,7 +3948,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_gate",
       "register_plan",
       "stop_task",
-      "release_children",
+      "set_child_todo",
       "request_backward_move",
       "retry_or_escalate",
       "escalate",

@@ -24,5 +24,5 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 
 ## Working with Legion
 
-- **The architect above you moves your issue and each sibling.** It writes their status, releases them and restarts them, and Legion refuses such a move from you. So send each such request to it, with its reason and any refusal.
+- **The architect above you sets your issue and each sibling todo,** and runs them again. Legion refuses such a call from you. So send each such request to it, with its reason and any refusal.
 - **In `skill://brainstorming`,** never run `dispatch request-approval`.
