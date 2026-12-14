@@ -580,15 +580,27 @@ func TestACatchUpThatLeavesAnItemWithNoLeadingParagraphIsRepairedOnEitherProcess
 
 // Two processes that each apply the other's half of one merge before either's repair is stored
 // each repair it: the item holds two empty leading paragraphs on both, its words, mark and checked
-// state as they were, and both repairs are recorded.
+// state as they were, and both repairs are recorded. B's catch-up relays its batch only once its
+// repair is stored, so it runs beside the test until B's appends pass the gate.
 func TestTwoProcessesEachRepairOneMerge(t *testing.T) {
 	t.Parallel()
 	r := openRepairPair(t, "[ ] ")
 	r.gateB.hold()
-	catchUp(t, r.taskB, r.room)
+	caughtUp := make(chan error, 1)
+	go func() {
+		_, err := r.taskB.catchUpRoom(context.Background(), r.taskB.store.Pool, r.room, r.taskB.srv.GetDoc(r.room))
+		caughtUp <- err
+	}()
+	testwait.Until(t, "B's repair to wait at the gate", func() (int32, bool) {
+		waiting := r.gateB.waiting.Load()
+		return waiting, waiting > 0
+	})
 	catchUp(t, r.taskA, r.room)
 	waitForLandedAppends(t, r.taskA, r.room)
 	r.gateB.release()
+	if err := <-caughtUp; err != nil {
+		t.Fatal(err)
+	}
 	waitForLandedAppends(t, r.taskB, r.room)
 	catchUp(t, r.taskA, r.room)
 	catchUp(t, r.taskB, r.room)
