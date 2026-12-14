@@ -1806,8 +1806,8 @@ func (f *lookIDFixture) lookReports(n int, verdict string) int {
 
 // ---- step `task ends with its look` --------------------------------------------------------------
 
-// taskEndsWithItsLook is c-task-ends, each part on a daemon and a check of its own. Parts 1 to 5
-// send look 1's task to the tester, the turn match failing for it, and end look 1 one of five
+// taskEndsWithItsLook is c-task-ends, each part on a daemon and a check of its own. Parts 1, 2, 4
+// and 5 send look 1's task to the tester, the turn match failing for it, and end look 1 one of four
 // ways; each passes when no text of the ended look reaches the tester's connection after the look
 // ended, and the task of the next look, with its own number and look id, reaches the connection
 // and is the claim's pending task. Part 6 is the next look's task taking the place of an
@@ -1821,7 +1821,7 @@ func (f *lookIDFixture) lookReports(n int, verdict string) int {
 // rows the same move of a twin with no open check queues. A last part, which no check numbers, is
 // the ready after a fresh session.
 //
-// At the base commit the parts the check's negative control names run: parts 2, 3 and 4 fail at
+// At the base commit the parts the check's negative control names run: parts 2 and 4 fail at
 // next-look, the start row of the next look waiting on `a delivery is already pending` behind the
 // ended look's task, which the daemon sends again; part 8 at report, 409 CHECK_NOT_OPEN, since the
 // re-entry closed the check; part 9 at close-line, the new check written over the old one; and
@@ -2783,7 +2783,7 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // What the way back does is the guide's section "Rolling back the release whose look report gives
 // its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id and a new
 // task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. After the way back,
-// the seed of parts 1, 2, 3, 5, 6 and 8 leaves the check with no look id (seedOlder says where
+// the seed of parts 1, 2, 6 and 8 leaves the check with no look id (seedOlder says where
 // such a check comes from), so where those parts leave a look open the boot finds it with no look
 // id of its own. Part 7's seed leaves the check with the look id of the check a later merge
 // replaced. Parts 4 and 9 keep the id the way back kept in their seed (lookIDSeed.keepsID) and

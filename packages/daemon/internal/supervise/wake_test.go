@@ -424,7 +424,7 @@ func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T)
 	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
 	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
 
-	err := h.postTo(second, RequestSuspend{Claim: secondToken, Reason: "the operator drains the daemon", By: SuspendedByDaemon})
+	err := h.postTo(second, RequestSuspend{Claim: secondToken, Reason: "the daemon drains the issue", By: SuspendedByDaemon})
 
 	if suspensionHeld(err) || err != nil {
 		t.Fatalf("the suspension of a waiting claim answered %v, want nil: the claim decides it while its wake waits", err)

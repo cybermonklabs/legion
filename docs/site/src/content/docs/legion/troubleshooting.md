@@ -1195,9 +1195,10 @@ legion claims forget-session --config legion.yaml --operator-token-file operator
 
 The daemon does not read or change the session database, so the old session row remains. A root
 that was parked should be re-admitted after this command, not retried by hand; its next workflow
-start spawns a fresh session. To replace a session of a claim that is still live, suspend it first;
-the command refuses every live claim and any `--session` that does not equal the recorded session.
-The resumed claim starts fresh with its pending task.
+start spawns a fresh session. To replace a session of a claim that is still live, stop it first
+(`legion claims stop`), then retry it (`legion claims retry`), or do both with
+`legion claims retry --fresh-session`; the command refuses every live claim and any `--session`
+that does not equal the recorded session. The retried claim starts fresh with its pending task.
 
 To see why the launches failed, read the failed role's lines of the `roles` container's log in the
 issue's pod. The launcher prefixes each role's lines with the role's name:

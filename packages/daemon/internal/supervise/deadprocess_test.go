@@ -230,7 +230,7 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 //
 // What runs is the take-back of the dead turn and the stop, in that order (suspendOverADeadProcess,
 // letProcessGoFor): the task goes back unconfirmed under its id, the process is let go, the claim
-// is suspended by whoever asked, and nothing is charged.
+// is suspended by the daemon, and nothing is charged.
 func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	held := h.pending().ID
@@ -244,7 +244,7 @@ func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	h.wantState(StateSuspended)
 	c := h.claim()
 	if c.Locator != nil || c.SuspensionHeld || c.SuspendedBy != SuspendedByDaemon {
-		t.Fatalf("the suspended claim is %+v, want its process let go, nothing held, and the operator named as the source", c)
+		t.Fatalf("the suspended claim is %+v, want its process let go, nothing held, and the daemon named as the source", c)
 	}
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)

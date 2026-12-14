@@ -44,9 +44,9 @@
 #                                  refused CHECK_LOOK_NOT_OPEN, while the same report with the next
 #                                  look's id is taken
 #   task ends with its look        c-task-ends: the task of a look the turn match fails for ends
-#                                  with its look — ended by its report, its bound, an operator's
-#                                  hold the next look's start meets, a claim failed once its prompt
-#                                  failures ran out, or the check of a later merge (parts 1 to 5) —
+#                                  with its look — ended by its report, its bound, a claim failed
+#                                  once its prompt failures ran out, or the check of a later merge
+#                                  (parts 1, 2, 4 and 5) —
 #                                  and the next look's task takes its place, also behind an
 #                                  acknowledged prompt whose turn starts late (part 6); the check of
 #                                  a root reopened inside its linger (part 7) and of a child that

@@ -1066,10 +1066,10 @@ func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
 		{name: "a claim in a turn", reach: func(h *harness) { h.reach(StateWorking) }, state: StateWorking},
 		{name: "a launch waiting for its agent", reach: func(h *harness) { h.launch() }, state: StateLaunching},
 		{name: "a claim already suspended", reach: func(h *harness) { suspendedBy(h, SuspendedByReleased) }, state: StateSuspended},
-		{name: "a claim the operator's held suspension holds", reach: func(h *harness) {
+		{name: "a claim the daemon's held suspension holds", reach: func(h *harness) {
 			h.reach(StateWorking)
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the operator drains the daemon"}); !errors.Is(err, ErrSuspendHeld) {
-				h.t.Fatalf("the operator's suspension of a turn = %v, want it held", err)
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the daemon drains the issue"}); !errors.Is(err, ErrSuspendHeld) {
+				h.t.Fatalf("the daemon's suspension of a turn = %v, want it held", err)
 			}
 		}, state: StateWorking, heldBy: SuspendedByDaemon},
 	} {

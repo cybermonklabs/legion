@@ -492,7 +492,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the issue", By: SuspendedByDaemon})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the daemon drains the issue", By: SuspendedByDaemon})
 
 		h.wantState(StateSuspended)
 		if stored := h.store.load(h.token); stored.State != StateSuspended {
@@ -564,7 +564,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		<-started
 		suspended := make(chan error, 1)
 		go func() {
-			suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByDaemon})
+			suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the daemon suspended it", By: SuspendedByDaemon})
 		}()
 		if err := <-cut; err == nil {
 			t.Fatal("the relaunch ran to completion, want it cut short by the suspension")

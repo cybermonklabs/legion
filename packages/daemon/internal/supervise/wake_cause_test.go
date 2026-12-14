@@ -239,7 +239,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
 	// The first message wake, ahead of the other queue's under the share rule, leaves.
-	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByDaemon})
+	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the daemon drains it", By: SuspendedByDaemon})
 
 	// The next turn is the second message wake's, and the one after it the other queue's, whose
 	// timer arms the turn behind it held back.

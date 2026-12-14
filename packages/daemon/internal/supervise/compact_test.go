@@ -1339,17 +1339,17 @@ func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("operator suspend during launch = %v, want ErrSuspendHeld", err)
+	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the daemon suspended it", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("suspend during launch = %v, want ErrSuspendHeld", err)
 	}
 	h.connect()
 	h.register()
 	h.rt.FailSuspend(errors.New("the runtime refused the stop"))
 	if err := h.handle(RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err == nil {
-		t.Fatal("ready with a failed operator suspend succeeded, want the runtime failure")
+		t.Fatal("ready with a failed suspend succeeded, want the runtime failure")
 	}
 	if got := h.claim(); got.State != StateReady || !got.SuspensionHeld {
-		t.Fatalf("after the failed ready-time stop %+v, want ready with the operator hold intact", got)
+		t.Fatalf("after the failed ready-time stop %+v, want ready with the hold intact", got)
 	}
 	h.rt.FailSuspend(nil)
 
@@ -1372,7 +1372,7 @@ func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 	}
 	h.wantState(StateReady)
 	if got := h.claim(); !got.SuspensionHeld || got.SuspensionHeldBy != SuspendedByDaemon || got.Compacting {
-		t.Fatalf("the refused claim holds %v by %q and reports Compacting %v, want the operator's hold and no compaction",
+		t.Fatalf("the refused claim holds %v by %q and reports Compacting %v, want the daemon's hold and no compaction",
 			got.SuspensionHeld, got.SuspensionHeldBy, got.Compacting)
 	}
 

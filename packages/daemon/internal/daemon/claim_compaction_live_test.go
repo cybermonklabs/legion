@@ -1330,23 +1330,6 @@ func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPai
 	r.note("%s at %s is refused %d %s through both doors, word for word: %q", doors.operation, what, status, code, operator)
 }
 
-// refusedThroughEachDoor drives one operation at one claim through both of its doors where the
-// two refusals differ by design: the same status and code through each, each door's own phrases,
-// and none of the controller's naming notToController, a command the controller cannot run.
-func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair, token claim.Token,
-	issue string, role claim.Role, status int, code string, operatorPhrases, controllerPhrases []string, notToController string) {
-	r.t.Helper()
-	operatorStatus, operatorBody := doors.operator(r, token)
-	operator := r.heldRefusal(doors.operation+" at "+what+", through the operator's door", operatorStatus, operatorBody, status, code, operatorPhrases...)
-	controllerStatus, controllerBody := doors.controller(r, issue, role)
-	controller := r.heldRefusal(doors.operation+" at "+what+", through the controller's door", controllerStatus, controllerBody, status, code, controllerPhrases...)
-	if strings.Contains(controller, notToController) {
-		r.t.Fatalf("%s at %s: the controller's door names %q, a command the controller cannot run: %q",
-			doors.operation, what, notToController, controller)
-	}
-	r.note("%s at %s is refused %d %s through each door: the operator's %q, the controller's %q", doors.operation, what, status, code, operator, controller)
-}
-
 // refusedByController drives one request only the controller's door can make and holds its
 // refusal. The operator's door names a claim by its token, so it can name no role at all.
 func (r *claimCompactionLive) refusedByController(what, path string, body api.ClaimRequest, status int, code string, phrases ...string) {

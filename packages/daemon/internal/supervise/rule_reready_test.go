@@ -11,8 +11,8 @@ func TestARereadyCompletesThePendingLaunchTimeHold(t *testing.T) {
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("operator suspend during launch = %v, want ErrSuspendHeld", err)
+	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the daemon suspended it", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("suspend during launch = %v, want ErrSuspendHeld", err)
 	}
 	h.connect()
 	h.register()
@@ -24,6 +24,6 @@ func TestARereadyCompletesThePendingLaunchTimeHold(t *testing.T) {
 	h.must(RequestReady{Claim: testToken, Generation: h.generation(), Session: session})
 	h.wantState(StateSuspended)
 	if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
-		t.Fatalf("the re-ready suspended by %q, want operator", got)
+		t.Fatalf("the re-ready suspended by %q, want the daemon", got)
 	}
 }

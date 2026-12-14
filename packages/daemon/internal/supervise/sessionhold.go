@@ -806,7 +806,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	if holder != session {
 		return nil
 	}
-	// The claim to suspend is the one holding the session id the listener names: a refusal of
+	// The claim to stop is the one holding the session id the listener names: a refusal of
 	// another name (the file's, or a transcript's id) is held by a claim whose process need not
 	// run under that id, and stopping it would change nothing at the listener.
 	whose := "the process registered under it"

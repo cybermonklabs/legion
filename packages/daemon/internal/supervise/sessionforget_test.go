@@ -25,7 +25,7 @@ const stopTool = "the `stop` of the controller's `legion` tool"
 // to that process. The listener is asked once per clear, of the claim's own role; the clear is
 // refused while the listener names the cleared session as the role's holder in any state (live,
 // unresponsive, gone, or lapsed with no state from an older listener), and while the listener
-// gives no answer, and the refusal names the claim to suspend, and how long the wait after it
+// gives no answer, and the refusal names the claim to stop, and how long the wait after it
 // takes. Each such refusal is a wait (ErrForgetWaitsForRole, wait.ErrWaiting), but one of a lookup
 // the listener refuses the same way every time, which is a fault an operator fixes and no wait.
 // It names that claim only when the refused name is the session id the listener names: a
@@ -157,7 +157,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		}
 	})
 	// The rows round 16 of #4220 found missing (#65): a name held for no claim is refused as a
-	// wait naming no claim to suspend; a daemon with no Envoy listener asks nothing and forgets;
+	// wait naming no claim to stop; a daemon with no Envoy listener asks nothing and forgets;
 	// and a store that does not answer the hold refuses with its error, which is no wait and no
 	// refusal of the claim's state, and asks the listener nothing.
 	t.Run("a name held for no claim is refused naming no claim", func(t *testing.T) {

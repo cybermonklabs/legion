@@ -91,7 +91,7 @@ func (t clearRefusedOnce) ClearIssueRelease(ctx context.Context, project, issue 
 // any step that can fail. Here the teardown's last step fails, so its row runs again. That
 // attempt finishes the release whatever happened meanwhile: it asks the runtime nothing, cancels
 // nothing, and records no second release. An attempt that read the mark again would cancel a
-// release whose pod was gone where an operator took a claim over in between, and that cancel would
+// release whose pod was gone where the daemon took a claim over in between, and that cancel would
 // resume the role in a pod that is gone. An attempt with nothing new would take the pod a second
 // time and record a second release.
 func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.T) {
@@ -100,7 +100,7 @@ func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.
 		name     string
 		takeOver bool
 	}{
-		{name: "an operator took a claim over between the attempts", takeOver: true},
+		{name: "the daemon took a claim over between the attempts", takeOver: true},
 		{name: "nothing changed between the attempts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,8 +128,8 @@ func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.
 					taken, rig.marked(t))
 			}
 			if tc.takeOver {
-				if _, err := rig.pool.Exec(ctx, `update claims set suspended_by = 'operator' where token = $1`, string(rig.token)); err != nil {
-					t.Fatalf("take the implementer's claim over as an operator: %v", err)
+				if _, err := rig.pool.Exec(ctx, `update claims set suspended_by = 'daemon' where token = $1`, string(rig.token)); err != nil {
+					t.Fatalf("take the implementer's claim over as the daemon: %v", err)
 				}
 			}
 
@@ -242,10 +242,10 @@ var teardownInterleavings = []struct {
 	// between is what happens between the two attempts of the teardown.
 	between func(t *testing.T, rig *idleRig)
 }{
-	{name: "an operator took a claim over", between: func(t *testing.T, rig *idleRig) {
-		if _, err := rig.pool.Exec(context.Background(), `update claims set suspended_by = 'operator' where token = $1`,
+	{name: "the daemon took a claim over", between: func(t *testing.T, rig *idleRig) {
+		if _, err := rig.pool.Exec(context.Background(), `update claims set suspended_by = 'daemon' where token = $1`,
 			string(rig.token)); err != nil {
-			t.Fatalf("take the implementer's claim over as an operator: %v", err)
+			t.Fatalf("take the implementer's claim over as the daemon: %v", err)
 		}
 	}},
 	{name: "a start of another role was queued", between: func(t *testing.T, rig *idleRig) {

@@ -329,7 +329,7 @@ func TestACancelDeletesTheResumeOfAWakeWhoseClaimTheDaemonTookOver(t *testing.T)
 // kind and the rest of its payload, and the cancel's other starts keep theirs. The store does not
 // import the workflow, so the rule here is a stand-in; the workflow's
 // TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease holds its words.
-func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T) {
+func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimTheDaemonTookOver(t *testing.T) {
 	t.Parallel()
 	for _, paused := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the project runs", true: "the project is paused"}[paused], func(t *testing.T) {
@@ -365,7 +365,7 @@ func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimAnOperatorTookOver(t *testin
 				want = append(want, "architect|||||")
 			}
 			if got := startsOfTheRoot(t, st); !slices.Equal(got, want) {
-				t.Errorf("queued starts after the cancel = %q, want %q: the kept start of the role the operator took over is told in the words of a release that did not finish",
+				t.Errorf("queued starts after the cancel = %q, want %q: the kept start of the role the daemon took over is told in the words of a release that did not finish",
 					got, want)
 			}
 		})
@@ -376,7 +376,7 @@ func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimAnOperatorTookOver(t *testin
 // release's mark, and that makes the teardown one-way. The teardown records the release once the
 // runtime has taken the pod, so a mark that a record names is a release whose pod is gone. A
 // second record answers the row the first wrote, writes nothing and says so (wrote false). The
-// teardown's next attempt is answered ReleaseActs, whatever happened since: here an operator took
+// teardown's next attempt is answered ReleaseActs, whatever happened since: here the daemon took
 // a claim of the release over, which cancels a release whose pod still stands. A cancel of such a
 // mark is refused and leaves the mark as it is.
 func TestARecordedReleaseIsNeverCancelled(t *testing.T) {
@@ -420,7 +420,7 @@ func TestARecordedReleaseIsNeverCancelled(t *testing.T) {
 // (CommitIssueRelease): the runtime takes the pod on that read, and its later steps can fail
 // once the pod is gone, before any record. A committed mark is answered ReleaseActs, marked
 // Committed and not PodTaken, so the teardown asks the runtime again and then records. That holds
-// after an operator took a claim of the release over, which cancels an uncommitted release; a
+// after the daemon took a claim of the release over, which cancels an uncommitted release; a
 // cancel of the committed mark is refused and leaves the mark. A read that does not act commits
 // nothing.
 func TestACommittedReleaseIsNeverCancelled(t *testing.T) {
@@ -453,7 +453,7 @@ func TestACommittedReleaseIsNeverCancelled(t *testing.T) {
 	}
 }
 
-// A runtime read that does not act commits nothing: the release whose claim an operator took over
+// A runtime read that does not act commits nothing: the release whose claim the daemon took over
 // before the runtime asked is cancelled, as a release that no runtime read committed is.
 func TestARuntimeReadThatDoesNotActCommitsNothing(t *testing.T) {
 	t.Parallel()
@@ -483,7 +483,7 @@ func TestARuntimeReadThatDoesNotActCommitsNothing(t *testing.T) {
 // over (dropTakenOverWakes), but a pause's owed launch is no such wake. The stop transaction of a
 // project's pause takes it for a role whose launch the pause owes, and that resume is the record
 // that the pause still owes it, which the pause's resume settles and a cancel does not.
-func TestACancelKeepsThePausesOwedLaunchOfARoleAnOperatorTookOver(t *testing.T) {
+func TestACancelKeepsThePausesOwedLaunchOfARoleTheDaemonTookOver(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -538,7 +538,7 @@ func TestADeliveryWakeTakesNothingForAClaimTheRecordHoldsLive(t *testing.T) {
 }
 
 // The delivery take reads the claim's row `for update`, so it and a write that takes the claim
-// over run one after the other (the class search at 3a255092, entry 51). Here an operator's
+// over run one after the other (the class search at 3a255092, entry 51). Here the daemon's
 // suspension of the released implementer has written the claim's row and not committed when the
 // take runs. The take waits for it, then reads the claim as no longer released and takes
 // nothing. A read with no lock would read the claim as released, take the wake and record a
@@ -554,8 +554,8 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 		t.Fatalf("begin the takeover's transaction: %v", err)
 	}
 	defer func() { _ = takeover.Rollback(ctx) }()
-	if _, err := takeover.Exec(ctx, `update claims set suspended_by = 'operator' where token = $1`, string(releasedToken)); err != nil {
-		t.Fatalf("write the operator's suspension: %v", err)
+	if _, err := takeover.Exec(ctx, `update claims set suspended_by = 'daemon' where token = $1`, string(releasedToken)); err != nil {
+		t.Fatalf("write the daemon's suspension: %v", err)
 	}
 	var holder int32
 	if err := takeover.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
@@ -586,7 +586,7 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 		t.Fatalf("the delivery take after the takeover = %+v, %v; want nothing taken and the claim named not released", got.wake, got.err)
 	}
 	if n := pauseCount(t, st, `select count(*)::int from pod_resumes where issue = $1`, rootIssue); n != 0 {
-		t.Fatalf("pod_resumes holds %d resumes, want none: the operator took the claim over", n)
+		t.Fatalf("pod_resumes holds %d resumes, want none: the daemon took the claim over", n)
 	}
 }
 
@@ -626,7 +626,7 @@ func earlierDaemonsWakes(t *testing.T, st *Store) {
 // carries (record.SuperviseRequest.WakeDetail). A start that an earlier daemon queued carries no
 // detail, so its task cannot be rendered again, and no words are cut out of it either. Each retell
 // leaves its task as it is and logs why: the release's record, a cancel while the project is
-// paused, and a cancel of a role whose claim an operator took over. A cancel while the project
+// paused, and a cancel of a role whose claim the daemon took over. A cancel while the project
 // runs drops that wake, and hands its builder the zero DroppedWake for that role, so the resume
 // carries no task of it, and logs why. The cancel deletes that start, so the line carries its
 // task, which the log then holds and no row does. The architect's start, which carries its
@@ -658,7 +658,7 @@ func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 				t.Fatalf("cancel the release while paused: %v", err)
 			}
 		}, want: []string{architectRetold, implementerKept}, logs: kept},
-		{name: "a cancel of roles an operator took over", act: func(t *testing.T, st *Store) {
+		{name: "a cancel of roles the daemon took over", act: func(t *testing.T, st *Store) {
 			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			rootClaim(t, st, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			if _, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, resumeRow, record.OutOfWorkflow,
@@ -779,7 +779,7 @@ func wakeOfAnotherKindUnderTheMark(t *testing.T, st *Store) string {
 // resume is a backstop's (wakeOfAnotherKindUnderTheMark). Rendered from the resume's kind, the
 // words match nothing, and the task keeps the words of a release that took the pod. Each retell
 // tells the start again from its own kind: the release's record, a cancel while the project is
-// paused, and a cancel of a role an operator took over. A cancel while the project runs drops the
+// paused, and a cancel of a role the daemon took over. A cancel while the project runs drops the
 // wake, and hands its builder the start's own kind (DroppedWake), which the builder renders the
 // task again with (workflow.CancelledWakeTask).
 func TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith(t *testing.T) {
@@ -805,7 +805,7 @@ func TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith(t *testing.T
 				t.Fatalf("cancel the release while paused: %v", err)
 			}
 		}, want: []string{retold}},
-		{name: "a cancel of a role an operator took over", act: func(t *testing.T, st *Store) {
+		{name: "a cancel of a role the daemon took over", act: func(t *testing.T, st *Store) {
 			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			if _, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, resumeRow, record.OutOfWorkflow,
 				ReleaseCancelPause{At: time.Now().UTC(), TakenOverWakeTask: retell}); err != nil {
