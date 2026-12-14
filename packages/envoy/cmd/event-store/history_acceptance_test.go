@@ -423,7 +423,7 @@ func TestHistoryAcceptance(t *testing.T) {
 		}
 	}
 	checkStored("after the kills and the expiry")
-	checkRows(t, dispatch, func(sql string) string { return admin(first, sql) })
+	checkRows(t, dispatch, cuts, func(sql string) string { return admin(first, sql) })
 
 	// Every stored row reaches the other replica.
 	deadline := time.Now().Add(2 * time.Minute)
@@ -479,9 +479,10 @@ func TestHistoryAcceptance(t *testing.T) {
 }
 
 // checkRows compares every stored row with its source: the row as row_to_json reads it, less the
-// body columns of a document version; its write time at milliseconds; and its project and issue,
-// derived here from the source rows by the copy's rules.
-func checkRows(t *testing.T, dispatch *pgx.Conn, query func(string) string) {
+// body columns of a document version and less each field set at or after the row's cut (an event
+// published after it, and a node's attribute whose value tuple is after it); its write time at
+// milliseconds; and its project and issue, derived here from the source rows by the copy's rules.
+func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, query func(string) string) {
 	t.Helper()
 	ctx := context.Background()
 	lookup := func(sql string) map[string][2]string {
@@ -502,6 +503,25 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, query func(string) string) {
 	issues := lookup("SELECT key, project_key, '' FROM issues")
 	artifacts := lookup("SELECT id::text, coalesce(project_key, ''), coalesce(issue_key, '') FROM artifacts")
 	nodes := lookup("SELECT kind || '/' || id, coalesce(attributes ->> 'project', ''), coalesce(attributes ->> 'issue', '') FROM workflow_nodes")
+	setLate := map[string]map[string]bool{}
+	setAt, err := dispatch.Query(ctx, "SELECT from_kind || '/' || from_id, kind, at FROM workflow_tuples WHERE to_kind = 'value'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for setAt.Next() {
+		var node, attribute string
+		var at time.Time
+		if err := setAt.Scan(&node, &attribute, &at); err != nil {
+			t.Fatal(err)
+		}
+		if !at.Before(cuts[legionFamily]) {
+			if setLate[node] == nil {
+				setLate[node] = map[string]bool{}
+			}
+			setLate[node][attribute] = true
+		}
+	}
+	lateCompared := 0
 	sources := map[string]string{
 		"events":              "SELECT id::text, row_to_json(e)::text FROM events e",
 		"legion_observations": "SELECT id::text, row_to_json(o)::text FROM legion_observations o",
@@ -516,7 +536,7 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, query func(string) string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		source := map[string]map[string]any{}
+		source, dropped := map[string]map[string]any{}, map[string]int{}
 		for rows.Next() {
 			var key, text string
 			if err := rows.Scan(&key, &text); err != nil {
@@ -526,9 +546,23 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, query func(string) string) {
 			if err := json.Unmarshal([]byte(text), &row); err != nil {
 				t.Fatal(err)
 			}
-			if table == "artifact_versions" {
+			switch table {
+			case "artifact_versions":
 				for _, column := range []string{"markdown", "content", "search"} {
 					delete(row, column)
+				}
+			case "events":
+				if published, err := time.Parse(time.RFC3339Nano, jsonText(row["published_at"])); err == nil && !published.Before(cuts[dispatchFamily]) {
+					delete(row, "published_at")
+					dropped[key]++
+				}
+			case "workflow_nodes":
+				attributes, _ := row["attributes"].(map[string]any)
+				for attribute := range setLate[key] {
+					if _, held := attributes[attribute]; held {
+						delete(attributes, attribute)
+						dropped[key]++
+					}
 				}
 			}
 			source[key] = row
@@ -588,11 +622,12 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, query func(string) string) {
 				t.Errorf("%s %s: stored at %s, want %s", table, got.SourceID, got.At, wantAt)
 			}
 			compared++
+			lateCompared += dropped[got.SourceID]
 		}
 	}
-	t.Logf("compared %d stored rows with their sources", compared)
-	if compared == 0 {
-		t.Fatal("compared no stored row")
+	t.Logf("compared %d stored rows with their sources, %d fields left out as set after their cut", compared, lateCompared)
+	if compared == 0 || lateCompared == 0 {
+		t.Fatalf("compared %d stored rows and %d fields set after their cut: want some of each", compared, lateCompared)
 	}
 }
 

@@ -94,3 +94,15 @@ INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, 
 SELECT 'step', 'gone-' || n, CASE WHEN n % 2 = 0 THEN 'part_of' ELSE 'role' END, CASE WHEN n % 2 = 0 THEN 'issue' ELSE 'value' END,
        CASE WHEN n % 2 = 0 THEN 'HIST-7' ELSE 'reviewer' END, :'base'::timestamptz + n * interval '17 hours', '{"kind":"session","id":"daemon"}', 0
 FROM generate_series(1, 40) n;
+
+-- Rows written before their cut that change after it: a step node made on the first day gains a
+-- rating on day 21, after the legion cut, as a value tuple records; an event of day 24 is published
+-- on day 26, after the dispatch cut, and one of day 1 the second after it is made.
+UPDATE workflow_nodes SET attributes = attributes || '{"rating":"good"}' WHERE kind = 'step' AND id = 'HIST-1/run-0';
+INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+VALUES ('step', 'HIST-1/run-0', 'rating', 'value', 'good', :'base'::timestamptz + interval '21 days', '{"kind":"session","id":"daemon"}', 0);
+INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at, published_at) VALUES
+  ('HIST-3', 1000, 'comment.created', '{"kind":"session","id":"session-1"}', '{"published":"later"}', true,
+   :'base'::timestamptz + interval '24 days', :'base'::timestamptz + interval '26 days'),
+  ('HIST-3', 1001, 'comment.created', '{"kind":"session","id":"session-1"}', '{"published":"at once"}', true,
+   :'base'::timestamptz + interval '1 day', :'base'::timestamptz + interval '1 day 1 second');

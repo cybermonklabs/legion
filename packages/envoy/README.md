@@ -194,11 +194,25 @@ the server ends an idle session; `HISTORY_URL`, the front door's history route; 
 A table's cut is the publish time of the oldest message `events.bus` holds in the family that
 carries its facts from then on: Dispatch's lanes for the events, handoffs and versions, the
 daemon's state lane for its field changes and steps.
+A row written before its cut can change after it, and the bus carries what changes then, so the
+copy leaves out each field whose own time is at or after the cut: an event's `published_at`, and
+each attribute of a step or plan node whose value tuple, which records when it was set, is at or
+after the cut.
+The other fields that change keep no time of their own, so the moment they changed cannot be known
+and they are copied as they stand at the copy: an event's outbox bookkeeping (`attempt_count`,
+`next_attempt_at`, `published_destinations`, `refused_destinations`, `publish_error`, `owed_keys`,
+`owed_seq`) and an approval's digest Dispatch adds to its payload, and a document version's
+`summary`, `renamed_by_delete`, `accepted_from` and render stamp (`head_version`, `doc_update_row`,
+`document_token`, `renderer_version`).
+The observations, the handoffs and the tuples never change.
 It refuses to start while any captured family has no stored message.
 It reads each table in pages along its key and stores each page in key order, in inserts of at
 most 16 MiB; an insert ClickHouse stops at the history profile's memory or run-time limit, or the
 door refuses for its size, is sent again as two halves.
 A restart reads the highest key stored of each table and goes on after it.
+ClickHouse 26.8 inserts asynchronously by default (`async_insert`), so an insert in flight when the
+copy is killed can still land after the restart read its resume point; the resume then stores those
+rows again, and every reader's `FINAL` collapses them.
 `DISPATCH_TEST_DATABASE_URL` names the Postgres server its acceptance migrates a database on;
 without it the acceptance starts CI's Postgres image.
 

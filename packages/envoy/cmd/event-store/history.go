@@ -96,6 +96,15 @@ const nilUUID = "00000000-0000-0000-0000-000000000000"
 // belongs to no project, issue or document, and references.published when the document its payload
 // names has a project. A session's message or state, and any other event with no owner, is not
 // copied.
+//
+// A row written before the cut can still change after it, and the bus carries what changes then.
+// So the copy leaves out each field whose own time is at or after the cut: an event's published_at,
+// and each attribute of a step or plan node whose value tuple, the record of when the attribute was
+// set, is at or after the cut. The other fields that change keep no time of their own and are
+// copied as they stand at the copy: an event's outbox bookkeeping (attempts, the next attempt,
+// destinations, refusals, owed keys) and a payload Dispatch adds to later (an approval's digest),
+// and a document version's summary, rename and acceptance by a comment and its render stamp. The
+// observations, the handoffs and the tuples never change.
 func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {
 	metadata, err := metadataColumns(ctx, db)
 	if err != nil {
@@ -108,7 +117,8 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 				"(e.issue_key IS NULL AND e.project_key IS NULL AND e.artifact_id IS NULL AND "+
 				"(e.type IN ('priority.updated', 'access_group.changed') OR (e.type = 'references.published' AND referenced.project_key IS NOT NULL))))",
 			historyLine("events", "e.id::text", "e.created_at",
-				"coalesce(e.project_key, i.project_key, ar.project_key, '')", "coalesce(e.issue_key, ar.issue_key, '')", "row_to_json(e)"),
+				"coalesce(e.project_key, i.project_key, ar.project_key, '')", "coalesce(e.issue_key, ar.issue_key, '')",
+				"(to_jsonb(e) - CASE WHEN e.published_at >= $2 THEN 'published_at' ELSE '' END)"),
 			"events e LEFT JOIN issues i ON i.key = e.issue_key LEFT JOIN artifacts ar ON ar.id = e.artifact_id "+
 				"LEFT JOIN artifacts referenced ON referenced.id = CASE WHEN e.type = 'references.published' AND e.payload ->> 'artifact_id' ~ "+
 				"'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (e.payload ->> 'artifact_id')::uuid END",
@@ -129,7 +139,10 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 		name: "workflow_nodes", family: legionFamily, start: "",
 		page: historyPage("n.kind || '/' || n.id", "n.made_at", "true",
 			historyLine("workflow_nodes", "n.kind || '/' || n.id", "n.made_at",
-				"coalesce(n.attributes ->> 'project', '')", "coalesce(n.attributes ->> 'issue', '')", "row_to_json(n)"),
+				"coalesce(n.attributes ->> 'project', '')", "coalesce(n.attributes ->> 'issue', '')",
+				"(to_jsonb(n) || jsonb_build_object('attributes', (SELECT coalesce(jsonb_object_agg(a.key, a.value), '{}') "+
+					"FROM jsonb_each(n.attributes) a WHERE NOT EXISTS (SELECT FROM workflow_tuples v WHERE v.from_kind = n.kind "+
+					"AND v.from_id = n.id AND v.kind = a.key AND v.to_kind = 'value' AND v.at >= $2))))"),
 			"workflow_nodes n", `(n.kind || '/' || n.id) COLLATE "C" > $1::text`, `(n.kind || '/' || n.id) COLLATE "C"`),
 	}, {
 		name: "workflow_tuples", family: legionFamily, numeric: true, start: "0",
