@@ -56,10 +56,11 @@ import type {
   Page,
   Response as PlaywrightResponse,
 } from "@playwright/test";
-
+import { RENDER_SOURCE } from "../web/src/lib/timing-contract";
 import { baseUrl, createArtifactComment, createComment, createMessage, getAsk } from "./api";
 import { responseAttributionHeader } from "./harness-processes";
 import {
+  type AfterEstimate,
   type AskThreadSeen,
   BOUND_MS,
   type BoundEvidence,
@@ -171,6 +172,14 @@ declare global {
         }
       | undefined;
     __probeElements: (Element | null)[];
+    __afterEstimate:
+      | {
+          entries: AfterEstimate["entries"][number][];
+          forcedAt: number;
+          frame: HTMLElement;
+          observer: PerformanceObserver;
+        }
+      | undefined;
     DD_RUM?: DatadogRum;
   }
 }
@@ -871,8 +880,60 @@ async function press(
     resources: state.resources.length,
     responses: session.responses.length,
   });
-  writeFileSync(`${base}.json`, JSON.stringify(record, null, 1));
-  return record;
+  if (mark?.context.render_source !== RENDER_SOURCE.frameBound) {
+    writeFileSync(`${base}.json`, JSON.stringify(record, null, 1));
+    return record;
+  }
+  const explained = { ...record, afterEstimate: await readAfterEstimate(page) };
+  writeFileSync(`${base}.json`, JSON.stringify(explained, null, 1));
+  return explained;
+}
+
+/** After a mark that ended at a frame estimate, and never before one, watches the page's element
+ *  entries live, draws one frame outside every result and keeps watching for 3 s: an entry of the
+ *  result's paint that arrives then was held until that frame. An entry delivered before this
+ *  starts is not seen here. The wait delays the press after it by 3 s. */
+async function readAfterEstimate(page: Page): Promise<AfterEstimate> {
+  await page.evaluate(() => {
+    const entries: AfterEstimate["entries"][number][] = [];
+    const observer = new PerformanceObserver((list) => {
+      const at = performance.now();
+      for (const entry of list.getEntries() as (PerformanceEntry & {
+        element: Element | null;
+        identifier: string;
+        paintTime?: number;
+        presentationTime?: number | null;
+        renderTime: number;
+      })[]) {
+        entries.push({
+          at,
+          connected: entry.element === null ? null : entry.element.isConnected,
+          identifier: entry.identifier,
+          paintTime: entry.paintTime ?? null,
+          presentationTime: entry.presentationTime ?? null,
+          renderTime: entry.renderTime,
+        });
+      }
+    });
+    observer.observe({ type: "element" });
+    const frame = document.createElement("div");
+    frame.style.cssText =
+      "position:fixed;left:0;top:0;width:2px;height:2px;background:#000;z-index:2147483647";
+    document.body.append(frame);
+    window.__afterEstimate = { entries, forcedAt: performance.now(), frame, observer };
+  });
+  // The capture reads, for three seconds after its own frame, three times the open's own
+  // one-second wait for a native entry, any entry of the result that the page still receives.
+  await page.waitForTimeout(3_000);
+  return page.evaluate(() => {
+    const { entries, forcedAt, frame, observer } = window.__afterEstimate as NonNullable<
+      Window["__afterEstimate"]
+    >;
+    observer.disconnect();
+    frame.remove();
+    window.__afterEstimate = undefined;
+    return { entries, forcedAt };
+  });
 }
 
 /** Leaves a row's reading view for the list, below 1280 px, at the row the reader left. */

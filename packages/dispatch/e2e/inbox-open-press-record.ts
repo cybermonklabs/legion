@@ -200,6 +200,19 @@ export interface ProbeRecord {
   }[];
 }
 
+export interface AfterEstimate {
+  /** Page clock of the frame drawn outside the result. */
+  readonly forcedAt: number;
+  readonly entries: readonly {
+    readonly at: number;
+    readonly identifier: string;
+    readonly renderTime: number;
+    readonly paintTime: number | null;
+    readonly presentationTime: number | null;
+    readonly connected: boolean | null;
+  }[];
+}
+
 export interface PressRecord {
   readonly layout: Layout;
   readonly kind: PressKind;
@@ -244,6 +257,10 @@ export interface PressRecord {
   readonly endedAt: number;
   readonly atBound: BoundEvidence | null;
   readonly probe: ProbeRecord | null;
+  /** Only after a mark that is not the result's own paint: the element entries the page received
+   *  in the 3 s after the driver drew one frame outside the result. It says whether the result's
+   *  paint was reported late or never; it decides nothing. */
+  readonly afterEstimate?: AfterEstimate | null;
   /** The selected thread's own GET; the wire name also reads older answered-ask captures. */
   readonly askRead?: AskThreadSeen | null;
   readonly threadRow?: ThreadRowSeen | null;
