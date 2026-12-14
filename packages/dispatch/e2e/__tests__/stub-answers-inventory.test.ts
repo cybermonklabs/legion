@@ -596,8 +596,13 @@ interface RecordedEvent {
   trees?: Record<string, unknown>;
 }
 
-function isClaimReason(event: RecordedEvent, at: string): boolean {
+/** Whether the event's member at `at` is a `reason` the server answers no tree for: an issue claim
+ *  event's reason while it holds one of the words `claimReasons` lists, and an attribution move's
+ *  reason, a fixed description of the deciding input that the event's line draws as characters
+ *  (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
+function isReasonWithoutTree(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
+  if (event.type === "issue.pull_request_attribution_changed") return true;
   if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
   const payload = event.payload as Record<string, unknown> | null;
   return typeof payload?.reason === "string" && claimReasons.has(payload.reason);
@@ -1134,7 +1139,7 @@ export function checkRow6TextTrees(
       checkedCount += 1;
       for (const event of ans.body as RecordedEvent[]) {
         for (const [textPath, text] of eventTextPaths(event.payload, "payload", "payload", [])) {
-          if (isClaimReason(event, textPath)) continue;
+          if (isReasonWithoutTree(event, textPath)) continue;
           if (text === "") {
             if (event.trees !== undefined && Object.hasOwn(event.trees, textPath)) {
               failures.push(
@@ -1577,6 +1582,17 @@ describe("the inventory's display-tree checks cover answer values", () => {
       expect(eventTreeFailures({ ...written, trees: { "payload.reason": tree } })).toEqual([]);
       expect(eventTreeFailures({ ...event, type: "comment.created" }).length).toBeGreaterThan(0);
     }
+  });
+
+  test("an attribution move's reason needs no tree, and the same words on another event do", () => {
+    const event = {
+      id: 1,
+      type: "issue.pull_request_attribution_changed",
+      payload: { reason: "the external link https://github.com/acme/repo/pull/1 on CORE-1" },
+      trees: {},
+    };
+    expect(eventTreeFailures(event)).toEqual([]);
+    expect(eventTreeFailures({ ...event, type: "comment.created" }).length).toBeGreaterThan(0);
   });
 
   test("a tree, a list of trees or an event's tree that no value comparison reads fails", () => {

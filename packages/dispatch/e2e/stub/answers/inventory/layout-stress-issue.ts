@@ -395,6 +395,7 @@ const eventsAnswer = (ids: IdMap) => {
         to: "CORE-1",
         source: "external_link",
         url: "https://github.com/acme/layout-stress/pull/1",
+        reason: "the external link https://github.com/acme/layout-stress/pull/1 on CORE-1",
       },
       { notify: false }
     ),
@@ -509,6 +510,7 @@ export const layoutStressIssueEvents = defineGetEntry(layoutStressState, {
     ...each(eventsAnswer(FIXED).body, "/*/type", "value"),
     ...each(eventsAnswer(FIXED).body, "/*/actor", "value"),
     ...each(eventsAnswer(FIXED).body, "/*/payload/needs", "value"),
+    ...each(eventsAnswer(FIXED).body, "/*/payload/reason", "value"),
     ...trees(eventsAnswer(FIXED).body),
   ],
   minted: [
