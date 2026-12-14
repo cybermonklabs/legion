@@ -42,6 +42,7 @@ import {
   isReceipt,
   observePriorityDelivery,
   PAGE_CONSUMPTION,
+  PRIORITY_WRITE_ANSWER,
   type ReceiptRecord,
   sameInput,
   savePathCalls,
@@ -2449,6 +2450,9 @@ export async function priorityScenario(
   host?: PriorityHost
 ): Promise<PriorityObservation> {
   const on = process === undefined ? {} : { process };
+  const timingA = repaired && scenario.name === "O-B-A-readable-before-timer-commit";
+  let timingAOwn: SaveWrite | undefined;
+  let timingAEnd = -1;
   const fixture = flowFixtures.find((one) => one.key === scenario.fixture);
   let firstPeerAt: number | undefined;
   let holdingWrites = scenario.order === "before-timer";
@@ -2559,7 +2563,7 @@ export async function priorityScenario(
       .toBeGreaterThanOrEqual(count);
   await preparePage(page);
   await page.clock.install();
-  await observePriorityDelivery(page, priority.id);
+  await observePriorityDelivery(page, priority.id, timingA);
   const inRow = scenario.end === "disclosure" || scenario.end === "virtualized";
   if (scenario.end === "virtualized")
     for (let index = 0; index < 45; index++)
@@ -2970,6 +2974,7 @@ export async function priorityScenario(
       stored: await stored(),
     });
     const inputs = (await deliveryRecords(page)).filter(isReceipt);
+    // Receipts are witnessed already; this snapshot binds the input at the immediately following end command.
     const beforeEnd = await consumerProps(page);
     evidence.add("PriorityDescription input immediately before the end command", {
       clock: "page",
@@ -3002,6 +3007,34 @@ export async function priorityScenario(
           "the newer peer's text, reading and exactness are the latest input at the end command"
         ).toEqual([newer?.description, newer?.descriptionTree, newer?.descriptionTreeExact]);
       }
+    }
+    if (timingA) {
+      const receivedB = receipts.at(-1)?.input;
+      expect(
+        receipts.map(({ label }) => label),
+        "Timing A witnesses O then B"
+      ).toEqual(["peer O saved", "peer B saved after O"]);
+      expect(receivedB?.description, "Timing A receives the original B").toBe(base);
+      expect(
+        [beforeEnd?.description, beforeEnd?.descriptionTree, beforeEnd?.descriptionTreeExact],
+        "B's text, reading and exactness are the latest input at the end command"
+      ).toEqual([
+        receivedB?.description,
+        receivedB?.descriptionTree,
+        receivedB?.descriptionTreeExact,
+      ]);
+      expect(
+        inputs.filter((input) => writes.some((write) => write.text === input.description)),
+        "no newer own server text reached the component before the end command"
+      ).toEqual([]);
+      const own = [...pending.values()].filter((write) => write.text === allLocal.at(-1));
+      expect(own, "Timing A has one already-sent own write").toHaveLength(1);
+      timingAOwn = own[0];
+      expect(timingAOwn?.key, "the held own write has its request's idempotency key").toEqual(
+        expect.any(String)
+      );
+      expect(timingAOwn?.text, "the held own text is distinct from B").not.toBe(base);
+      expect(holdingWrites, "Timing A keeps its existing own-write gate closed").toBe(true);
     }
     // Every event before the end command is logged by now, so this count is where settlement starts.
     const settlementEventStart = (await editorEvents(page)).length;
@@ -3052,6 +3085,92 @@ export async function priorityScenario(
         node.scrollTop = node.scrollHeight;
       });
       await expect(editor).toHaveCount(0);
+    }
+    if (timingA) {
+      await expect
+        .poll(
+          async () =>
+            ((await editorEvents(page)) as RecordedEvent[])
+              .slice(settlementEventStart)
+              .some((event) => event.kind === "compositionend"),
+          { message: "Timing A observes compositionend before releasing the held own write" }
+        )
+        .toBe(true);
+      // The native end was observed; entries through it cannot change while the own write remains held.
+      const events = (await editorEvents(page)) as RecordedEvent[];
+      timingAEnd = events.findIndex(
+        (event, index) => index >= settlementEventStart && event.kind === "compositionend"
+      );
+      const settling = events.slice(settlementEventStart, timingAEnd + 1);
+      const draws = settling.filter((event) => DRAWS.has(event.kind));
+      const access = settling.findIndex((event) => event.kind === "setAccess");
+      const drawn = settling.findIndex((event) => DRAWS.has(event.kind));
+      // Only receipts through the observed native end are considered; later entries cannot change that prefix.
+      const received = (await deliveryRecords(page))
+        .filter(isReceipt)
+        .filter((input) => input.order <= timingAEnd);
+      const receivedB = receipts.at(-1)?.input;
+      const unreadable =
+        beforeEnd?.descriptionTree !== undefined && beforeEnd?.descriptionTreeExact === false;
+      evidence.add("Timing A: native-end checkpoint with own write still held", {
+        clock: "page event order; no Node/page timestamp comparison",
+        settlementEventStart,
+        compositionend: { index: timingAEnd, event: events[timingAEnd] },
+        endCommand: { method: "Input.insertText", text: "Composed" },
+        inputAtEndCommand: beforeEnd,
+        latestReceipt: received.at(-1),
+        heldOwnWrite: timingAOwn === undefined ? null : { ...timingAOwn },
+        gateClosed: holdingWrites,
+        events: events.map((event, index) => ({ index, event })).slice(settlementEventStart),
+      });
+      expect(holdingWrites, "the own write remains held through observed compositionend").toBe(
+        true
+      );
+      expect(
+        timingAOwn?.status,
+        "the held own write has not answered at native end"
+      ).toBeUndefined();
+      expect(
+        timingAOwn?.failure,
+        "the held own write has not failed at native end"
+      ).toBeUndefined();
+      expect(
+        (await deliveryRecords(page)).filter((record) => record.kind === PRIORITY_WRITE_ANSWER),
+        "the page received no own answer before the native-end checkpoint"
+      ).toEqual([]);
+      expect(
+        draws,
+        "Timing A has exactly one B settlement draw through compositionend"
+      ).toHaveLength(1);
+      expect(draws[0]?.kind, "settlement draws B in its received form").toBe(
+        unreadable ? "setDocumentJSON" : "setMarkdown"
+      );
+      expect(draws[0]?.args?.[0], "the settlement draw has B's received argument").toEqual(
+        unreadable ? beforeEnd?.descriptionTree : beforeEnd?.description
+      );
+      expect(access, "settlement applies B's access").toBeGreaterThanOrEqual(0);
+      expect(settling[access]?.args?.[0], "access follows B's received exactness").toBe(
+        beforeEnd?.canWrite === true && !unreadable ? "edit" : "read"
+      );
+      expect(drawn, "B is drawn after access is applied").toBeGreaterThan(access);
+      expect(timingAEnd - settlementEventStart, "B is drawn before compositionend").toBeGreaterThan(
+        drawn
+      );
+      expect(events[timingAEnd]?.composing, "the observed end leaves composition").toBe(false);
+      if (receivedB === undefined) throw new Error("Timing A has no witnessed B receipt");
+      for (const input of received.filter((input) => input.order >= receivedB.order))
+        expect(
+          [input.description, input.descriptionTree, input.descriptionTreeExact],
+          "B remains the latest component input through the complete native-end interval"
+        ).toEqual([
+          receivedB.description,
+          receivedB.descriptionTree,
+          receivedB.descriptionTreeExact,
+        ]);
+      expect(
+        events.slice(timingAEnd + 1).filter((event) => DRAWS.has(event.kind)),
+        "no delayed settlement draw precedes release of the own-write gate"
+      ).toEqual([]);
     }
     releaseWrites();
     await page.clock.runFor(SAVE_WAIT);
@@ -3149,11 +3268,12 @@ export async function priorityScenario(
         expect(writes.length, "late compositionend must not repeat a leave save").toBe(count);
     }
     if (repaired && (scenario.end === "commit" || scenario.end === "cancel")) {
+      // All sent writes have answered; this fixes the complete log examined by the final draw assertions.
       const events = (await editorEvents(page)) as RecordedEvent[];
       const draws = events
         .slice(settlementEventStart)
         .filter((event) => event.kind === "setMarkdown" || event.kind === "setDocumentJSON");
-      expect(draws.length).toBeLessThanOrEqual(1);
+      if (!timingA) expect(draws.length).toBeLessThanOrEqual(1);
       if (scenario.newerPeer) {
         const unreadable =
           beforeEnd?.descriptionTree !== undefined && beforeEnd?.descriptionTreeExact === false;
@@ -3378,6 +3498,145 @@ export async function priorityScenario(
       expect(final, "the final independent read keeps the newer peer's text").toBe(
         sources.unreadable
       );
+    if (timingA) {
+      if (timingAOwn === undefined || timingAEnd < 0 || beforeEnd === null)
+        throw new Error("Timing A has no held-own-write/native-end checkpoint");
+      const own = timingAOwn;
+      expect(own.status, "the held own request succeeds after release").toBe(200);
+      expect(own.failure, "the held own request has no transport failure").toBeUndefined();
+      expect(final, "Timing A's final stored text is the own composed text").toBe(own.text);
+      await expect
+        .poll(
+          async () =>
+            (await deliveryRecords(page))
+              .filter(isReceipt)
+              .some((input) => input.order > timingAEnd && input.description === own.text),
+          { message: "the component receives the held own write's later server observation" }
+        )
+        .toBe(true);
+      // The own receipt was observed; no further writer changes this isolated priority during these checks.
+      const latest = await consumerProps(page);
+      if (latest === null) throw new Error("Timing A lost the PriorityDescription consumer");
+      const unreadable =
+        latest.descriptionTree !== undefined && latest.descriptionTreeExact === false;
+      const writable = latest.canWrite === true && !unreadable;
+      await expect
+        .poll(() => accessChrome(editor), {
+          message: "the later observation's access follows its received reading and exactness",
+        })
+        .toMatchObject({ readOnly: String(!writable), editable: String(writable) });
+      if (writable) await expect(editor).not.toHaveAttribute("aria-readonly", "true");
+      else await expect(editor).toHaveAttribute("aria-readonly", "true");
+      if (unreadable) await expect(page.getByText(UNREADABLE, { exact: false })).toBeVisible();
+      // The own input and resulting access have settled; no further writer is active in this isolated row.
+      const events = (await editorEvents(page)) as RecordedEvent[];
+      const records = (await deliveryRecords(page)).filter(
+        (record) => record.order < events.length
+      );
+      const answers = records.filter(
+        (record) => record.kind === PRIORITY_WRITE_ANSWER && record.key === own.key
+      );
+      const answer = answers[0];
+      const parses = records
+        .filter(isConsumption)
+        .filter(
+          (record) =>
+            record.order > (answer?.order ?? events.length) &&
+            record.status === 200 &&
+            record.text === own.text
+        );
+      const inputs = records.filter(isReceipt);
+      const ownInput = inputs.find(
+        (input) =>
+          input.order > timingAEnd &&
+          parses.some((parsed) => parsed.order < input.order && sameInput(input, parsed))
+      );
+      const laterDraws = events
+        .map((event, index) => ({ event, index }))
+        .filter(({ event, index }) => index > timingAEnd && DRAWS.has(event.kind));
+      evidence.add("Timing A: complete post-composition observation checkpoint", {
+        clock: "page event order; write identity comes from the pending request's idempotency key",
+        compositionend: timingAEnd,
+        ownWrite: { ...own },
+        answers,
+        parses,
+        firstDistinctOwnReceipt: ownInput ?? null,
+        latest,
+        laterDraws,
+        stored: final,
+        events: events.map((event, index) => ({ index, event })).slice(timingAEnd + 1),
+      });
+      expect(answers, "one page-observed answer belongs to the held own request").toHaveLength(1);
+      if (answer?.kind !== PRIORITY_WRITE_ANSWER)
+        throw new Error("Timing A has no page-observed own answer");
+      expect(answer.status, "the page receives the held request's successful answer").toBe(200);
+      expect(new URL(answer.url).pathname, "the answer belongs to this priority").toBe(
+        `/api/v1/priorities/${priority.id}`
+      );
+      expect(answer.order, "the own answer follows observed compositionend").toBeGreaterThan(
+        timingAEnd
+      );
+      expect(
+        parses.length,
+        "the page parses the own text after that successful answer"
+      ).toBeGreaterThan(0);
+      expect(ownInput, "the page parse reaches a distinct PriorityDescription input").toBeDefined();
+      if (ownInput === undefined) throw new Error("Timing A has no distinct own-text receipt");
+      expect(ownInput.description, "the later received text is distinct from B").not.toBe(
+        beforeEnd.description
+      );
+      expect(latest.description, "the final component input holds the newer own text").toBe(
+        own.text
+      );
+      expect(
+        laterDraws.filter(({ index }) => index <= ownInput.order),
+        "no draw is permitted between compositionend and the distinct newer component input"
+      ).toEqual([]);
+      expect(
+        laterDraws.length,
+        "at most one later draw is allowed; duplicate receipts grant no additional draw"
+      ).toBeLessThanOrEqual(1);
+      for (const { event, index } of laterDraws) {
+        const input = inputs.filter((input) => input.order < index).at(-1);
+        if (input === undefined) throw new Error("Timing A's later draw has no component receipt");
+        const parsed = parses.find(
+          (parsed) => parsed.order < input.order && sameInput(input, parsed)
+        );
+        expect(
+          parsed,
+          "the draw follows a matching page parse and component receipt"
+        ).toBeDefined();
+        expect(input.description, "B cannot be replayed over the newer own text").toBe(own.text);
+        const inexact = input.descriptionTree !== undefined && input.descriptionTreeExact === false;
+        expect(event.kind, "the later draw follows the latest input's exactness").toBe(
+          inexact ? "setDocumentJSON" : "setMarkdown"
+        );
+        expect(event.args?.[0], "the later draw uses the actual latest received argument").toEqual(
+          inexact ? input.descriptionTree : input.description
+        );
+        const effects = records.find(
+          (record) => record.kind === CONSUMER_EFFECTS && record.order > input.order
+        );
+        expect(effects, "the received input's passive effects finish").toBeDefined();
+        const access = events
+          .slice(input.order + 1, (effects?.order ?? events.length - 1) + 1)
+          .filter((event) => event.kind === "setAccess");
+        expect(
+          access.map((event) => event.args?.[0]),
+          "the later reading receives only the access its input permits"
+        ).toEqual([input.canWrite === true && !inexact ? "edit" : "read"]);
+      }
+      const receivedO = receipts[0]?.input;
+      for (const event of events.filter((event) => DRAWS.has(event.kind))) {
+        expect(event.args?.[0], "O is never drawn, including on the later refetch").not.toEqual(
+          receivedO?.description
+        );
+        if (receivedO?.descriptionTree !== undefined)
+          expect(event.args?.[0], "O's server reading is never drawn").not.toEqual(
+            receivedO.descriptionTree
+          );
+      }
+    }
     return {
       beforeArrival: writes
         .filter((write) => firstPeerAt === undefined || write.at < firstPeerAt)

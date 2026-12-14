@@ -21,8 +21,12 @@ import type {} from "../web/src/features/doc/editor";
  *   applied and before that commit's passive effects run - the description's arrival effect among
  *   them - and `onPostCommitFiberRoot` after they ran.
  *
- * Neither changes what the page does: the parse is the page's own and its promise is handed back
- * unchanged, and the hook only reads. The component is the nearest function component above the
+ * Timing A can also record its held PATCH's answer before the caller continues, using the
+ * request's idempotency key and the same page-event order. The fetch observer returns the
+ * original promise and consumes no response body.
+ *
+ * These observers leave the original parse and fetch promises unchanged; the React hook only
+ * reads. The component is the nearest function component above the
  * `.dispatch-description` box that holds the editor, which only `PriorityDescription` draws, on
  * main as on the repair, and its props are checked for that component's names.
  */
@@ -30,6 +34,7 @@ import type {} from "../web/src/features/doc/editor";
 export const CONSUMER_RECEIPT = "PriorityDescription received props";
 export const CONSUMER_EFFECTS = "PriorityDescription passive effects ran";
 export const PAGE_CONSUMPTION = "page parsed a priorities answer";
+export const PRIORITY_WRITE_ANSWER = "page received a priority write answer";
 
 export interface ComponentName {
   /** The function's name, which a minified build shortens. */
@@ -73,7 +78,13 @@ export interface ConsumptionRecord extends Logged {
   exact: unknown;
   status: number;
 }
-export type DeliveryRecord = ReceiptRecord | EffectsRecord | ConsumptionRecord;
+export interface WriteAnswerRecord extends Logged {
+  kind: typeof PRIORITY_WRITE_ANSWER;
+  key: string | null;
+  url: string;
+  status: number;
+}
+export type DeliveryRecord = ReceiptRecord | EffectsRecord | ConsumptionRecord | WriteAnswerRecord;
 
 export interface ConsumerAttachment {
   hook: "installed" | "foreign";
@@ -93,9 +104,13 @@ type ProbeWindow = typeof window & { __htmlFlowDelivery?: DeliveryProbe };
 
 /** Installs the observer before the page's first script, so React finds the hook as it loads and
  *  every parse of an answer goes through the observer. Called before the page opens. */
-export async function observePriorityDelivery(page: Page, priorityId: string): Promise<void> {
+export async function observePriorityDelivery(
+  page: Page,
+  priorityId: string,
+  observeWriteAnswers = false
+): Promise<void> {
   await page.addInitScript(
-    ({ id, kinds }) => {
+    ({ id, kinds, writeAnswers }) => {
       type Props = Record<string, unknown>;
       type Fiber = {
         type: unknown;
@@ -227,6 +242,34 @@ export async function observePriorityDelivery(page: Page, priorityId: string): P
           onPostCommitFiberRoot: (_renderer: number, root: FiberRoot) => postCommit(root),
         };
       }
+      if (writeAnswers) {
+        const originalFetch = window.fetch;
+        window.fetch = (...args: Parameters<typeof window.fetch>) => {
+          const answer = originalFetch.apply(window, args);
+          const [resource, init] = args;
+          const request = resource instanceof Request ? resource : undefined;
+          const url = new URL(request?.url ?? String(resource), window.location.href);
+          if (
+            (init?.method ?? request?.method ?? "GET").toUpperCase() === "PATCH" &&
+            url.pathname === `/api/v1/priorities/${id}`
+          ) {
+            const key = new Headers(init?.headers ?? request?.headers).get("Idempotency-Key");
+            // The fetch's own continuation precedes the caller's body read without mixing clocks.
+            void answer.then(
+              (response) =>
+                record({
+                  kind: kinds.writeAnswer,
+                  at: Date.now(),
+                  key,
+                  url: url.href,
+                  status: response.status,
+                }),
+              () => undefined
+            );
+          }
+          return answer;
+        };
+      }
       const parse = Response.prototype.json;
       Response.prototype.json = function (this: Response) {
         const body: Promise<unknown> = parse.call(this);
@@ -288,10 +331,12 @@ export async function observePriorityDelivery(page: Page, priorityId: string): P
     },
     {
       id: priorityId,
+      writeAnswers: observeWriteAnswers,
       kinds: {
         receipt: CONSUMER_RECEIPT,
         effects: CONSUMER_EFFECTS,
         consumption: PAGE_CONSUMPTION,
+        writeAnswer: PRIORITY_WRITE_ANSWER,
       },
     }
   );
