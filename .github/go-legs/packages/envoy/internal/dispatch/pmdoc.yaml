@@ -70,6 +70,7 @@
   - TestASearchSnippetKeepsALaterParagraphsLeadingUFEFF  # 0.0 s
   - TestASearchSnippetKeepsAMatchACutLinksDestinationHolds  # 0.0 s
   - TestASearchSnippetKeepsATagTheDeploymentsCtypeReads  # 0.0 s
+  - TestASearchSnippetMarksAMatchInAnImageReferenceReadApartFromItsDefinition  # 0.0 s
   - TestASearchSnippetNotInItsSourceIsReadAlone  # 0.0 s
   - TestASearchSnippetOfABodyCommentIsItsParagraphAndALinksTailIsItsWords  # 0.0 s
   - TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens  # 0.1 s
@@ -79,7 +80,6 @@
   - TestASearchSnippetSetsBackATagOfTheParsersBoundFromEitherServersHeadline  # 0.0 s
   - TestASearchSnippetTheTagsCannotPlaceIsReadAlone  # 0.0 s
   - TestASearchSnippetWhoseBalancingWouldDrawCodeIsTheRunOfBlocksThatHoldsTheCut  # 0.0 s
-  - TestASearchSnippetsMatchInAnImagesAltTextAsksNothingOfTheAnswer  # 0.0 s
   - TestASearchSnippetsRunOfBlocksEndsItsLinesAsTheDisplayReadDoes  # 0.0 s
   - TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks  # 0.0 s
   - TestASecondByteOrderMarkIsText  # 0.0 s

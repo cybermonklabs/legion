@@ -69,8 +69,10 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 		// ends in such a line with no line feed after it, which an API write can carry.
 		{"indented code blocks whose whitespace lines the engine keeps", "> -\n>       code\n>       \n>       note\n>       \n>   \n\nBetween.\n\n- a\n\n          x\n        \n- b\n\nAfter.\n\n          y\n        \n       \nEnd.\n", "> - ```\n>   code\n>\n>   note\n>   ```\n\nBetween.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nAfter.\n\n```\n      y\n    \n   \n```\n\nEnd.\n"},
 		{"an indented code block ending in a whitespace line with no final line feed", "Before.\n\n    code\n    \n    ", "Before.\n\n```\ncode\n\n```\n"},
-		// A run pmdoc's own writer could spell only one segment at a time (noOneSpelling).
-		{"a run written in a spelling for each segment", noOneSpelling, "p \\~\\\\&#x61;*\\~* *x\\~*\U0001FFFE\n"},
+		// A run pmdoc's own writer could spell only one segment at a time (noOneSpelling). Its
+		// closing run after the escaped tilde forms only beside punctuation, and U+1FFFE, whose
+		// reference decodes as U+FFFD, stays as it is, so an empty link stands between them.
+		{"a run written in a spelling for each segment", noOneSpelling, "p \\~\\\\&#x61;*\\~* *x\\~*[]()\U0001FFFE\n"},
 		// The trees pmdoc's own writer could spell only in its last resorts
 		// (TestTheWriterSpellsTreesNoEarlierSpellingReadsBack), each written as the engine reads it.
 		{"a fused run between a bracket and a letter", "*(***&#120;*y***\n", "*(***&#x78;*y***\n"},
@@ -85,6 +87,12 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 		// name such a tree in markdown, since Parse reads every marker as `*`, so this row is the
 		// one spelling their rendering takes (TestAMarksMarkerIsLeftOutOfTheReadBack).
 		{"a bold run over two texts whose marks differ only in a marker", "**ab**\n", "**ab**\n"},
+	}
+	// mainReads holds, for a row whose writing serves older readers, the tree main's reader
+	// (pmdoc.Parse at main fd466c8e) reads that row's want as, measured in a run of that commit. The
+	// row is the one whose writing puts an empty link before U+1FFFE.
+	mainReads := map[string]string{
+		"a run written in a spelling for each segment": `{"type":"doc","content":[{"type":"paragraph","attrs":{"blockId":"9ed30441-ae73-4f75-a5dd-69e2c3abbabc"},"content":[{"type":"text","text":"p ~\\a"},{"type":"text","text":"~","marks":[{"type":"emphasis","attrs":{"marker":"*"}}]},{"type":"text","text":" "},{"type":"text","text":"x~","marks":[{"type":"emphasis","attrs":{"marker":"*"}}]},{"type":"text","text":"\ud83f\udffe"}]}]}`,
 	}
 	markdowns := make([]string, len(rows))
 	docs := make([]*Node, len(rows))
@@ -137,6 +145,17 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 					t.Errorf("Render(Parse(%q)) = %q, want %q", row.markdown, rendering, row.want)
 				}
 			})
+			if reading, ok := mainReads[row.name]; ok {
+				t.Run("5 main's reader reads want as the tree", func(t *testing.T) {
+					older, err := FromJSON([]byte(reading))
+					if err != nil {
+						t.Fatalf("FromJSON(main's reading of %q): %v", row.want, err)
+					}
+					if !older.Equal(doc) {
+						t.Errorf("main's reader reads %q as\n\t%s\nnot\n\t%s", row.want, readingSummary(older), readingSummary(doc))
+					}
+				})
+			}
 		})
 	}
 }
