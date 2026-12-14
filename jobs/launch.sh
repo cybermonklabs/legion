@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# launch.sh: one of the three checks of the textarea list keys (web, browser or compare) in a Job
-# that the deployment's legion-remote-test.sh makes, at an exact pushed commit of the application
-# and an exact commit of the tools branch that holds this directory. It runs where that runner
-# runs, never inside the Job. README.md beside it says what each check runs, writes and exits.
+# launch.sh: one of the three checks of the textarea list keys (web, browser or compare), or one
+# shard of the browser check's rows, in a Job that the deployment's legion-remote-test.sh makes, at
+# an exact pushed commit of the application and an exact commit of the tools branch that holds this
+# directory. It runs where that runner runs, never inside the Job. README.md beside it says what
+# each check runs, writes and exits.
 #
 # The runner checks out --head at /work/src and runs the command this script writes there, as the
 # test user, whose own directory is RUNNER_TEMP (/work/runner-temp; /work itself is root's). That
@@ -36,11 +37,14 @@ options:
   --merge-with SHA  a commit merged into --head before the first step
   --texts REGEX     compare only: compare these texts of the generated set, not the whole set
   --shards N        compare only: collect processes of the head comparison (default 4)
+  --shard I/N       browser only: run shard I of N of the browser rows, 1 <= I <= N (default 1/1,
+                    every row); README.md says which rows each shard runs
   --cpus N --mem NGi --work-disk NGi --expect-secs S --deadline S
                     the Job's size; defaults: web 3, 8Gi; browser 2, 6Gi; compare 4, 10Gi;
                     work disk 20Gi; expected seconds and deadline web 2400, 7200; browser 3300,
                     10800; compare 3600, 21600
-  --title T         the Job's title (default: <kind> <head's first 12>)
+  --title T         the Job's title (default: <kind> <head's first 12>); a browser shard of N > 1
+                    adds " shard I/N"
   --owner LOGIN     the Job's owner label, where the runner cannot read it from the environment
   --dry-run         the runner renders and checks the Job and makes none
 EOF
@@ -51,7 +55,7 @@ refuse() {
   exit 64
 }
 
-kind="" head="" base="" tools="" runner="" namespace="" project="" out="" merge_with="" texts="" shards=""
+kind="" head="" base="" tools="" runner="" namespace="" project="" out="" merge_with="" texts="" shards="" shard=""
 cpus="" mem="" work_disk=20Gi expect_secs="" deadline="" title="" owner="" dry_run=0
 while [ $# -gt 0 ]; do
   case $1 in
@@ -65,7 +69,7 @@ while [ $# -gt 0 ]; do
     continue
     ;;
   --kind | --head | --base | --tools | --runner | --namespace | --project | --out | --merge-with | --texts | --shards | \
-    --cpus | --mem | --work-disk | --expect-secs | --deadline | --title | --owner)
+    --shard | --cpus | --mem | --work-disk | --expect-secs | --deadline | --title | --owner)
     [ $# -ge 2 ] || refuse "$1 needs a value"
     ;;
   *)
@@ -85,6 +89,7 @@ while [ $# -gt 0 ]; do
   --merge-with) merge_with=$2 ;;
   --texts) texts=$2 ;;
   --shards) shards=$2 ;;
+  --shard) shard=$2 ;;
   --cpus) cpus=$2 ;;
   --mem) mem=$2 ;;
   --work-disk) work_disk=$2 ;;
@@ -125,6 +130,15 @@ else
   [ -z "$texts" ] || refuse "--texts is for --kind compare"
   [ -z "$shards" ] || refuse "--shards is for --kind compare"
 fi
+shard_label=""
+if [ "$kind" = browser ]; then
+  shard=${shard:-1/1}
+  [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+    refuse "--shard $shard is no I/N with 1 <= I <= N"
+  [ "$shard" = 1/1 ] || shard_label=" shard $shard"
+else
+  [ -z "$shard" ] || refuse "--shard is for --kind browser"
+fi
 cpus=${cpus:-$default_cpus} mem=${mem:-$default_mem}
 expect_secs=${expect_secs:-$default_expect} deadline=${deadline:-$default_deadline}
 [[ $cpus =~ ^[1-9][0-9]*$ ]] || refuse "--cpus $cpus is no positive whole number"
@@ -135,11 +149,11 @@ for pair in "expect-secs:$expect_secs" "deadline:$deadline"; do
   [[ ${pair#*:} =~ ^[1-9][0-9]*$ ]] || refuse "--${pair%%:*} ${pair#*:} is no positive whole number of seconds"
 done
 [ "$expect_secs" -le "$deadline" ] || refuse "--expect-secs $expect_secs is above --deadline $deadline"
-title=${title:-"$kind ${head:0:12}"}
+title=${title:-"$kind ${head:0:12}"}$shard_label
 
 # The Job's command. The inputs are exported first, each quoted for bash; the rest is fixed text.
-inputs=$(printf 'export JOB_KIND=%q JOB_HEAD=%q JOB_BASE=%q JOB_TOOLS=%q JOB_MERGE_WITH=%q JOB_SHARDS=%q JOB_TEXTS=%q' \
-  "$kind" "$head" "$base" "$tools" "$merge_with" "$shards" "$texts")
+inputs=$(printf 'export JOB_KIND=%q JOB_HEAD=%q JOB_BASE=%q JOB_TOOLS=%q JOB_MERGE_WITH=%q JOB_SHARDS=%q JOB_TEXTS=%q JOB_SHARD=%q' \
+  "$kind" "$head" "$base" "$tools" "$merge_with" "$shards" "$texts" "$shard")
 read -r -d '' bootstrap <<'EOF'
 echo "JOB_INPUTS kind=$JOB_KIND head=$JOB_HEAD base=$JOB_BASE tools=$JOB_TOOLS merge_with=${JOB_MERGE_WITH:-none}"
 [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || { echo 'JOB_STAGE_FAILED tools-fetch: RUNNER_TEMP, the test user directory, is unset or no directory'; exit 90; }
@@ -170,5 +184,5 @@ args=(--ref "$head" --namespace "$namespace" --project "$project" --cpus "$cpus"
 [ "$kind" != browser ] || args+=(--browser)
 [ -z "$owner" ] || args+=(--owner "$owner")
 [ "$dry_run" = 0 ] || args+=(--dry-run)
-printf 'launch.sh: %s at %s%s, tools %s, through %s\n' "$kind" "$head" "${merge_with:+ merged with $merge_with}" "$tools" "$runner" >&2
+printf 'launch.sh: %s%s at %s%s, tools %s, through %s\n' "$kind" "$shard_label" "$head" "${merge_with:+ merged with $merge_with}" "$tools" "$runner" >&2
 exec bash "$runner" "${args[@]}" --sh "$inputs"$'\n'"$bootstrap"

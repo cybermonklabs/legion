@@ -16,6 +16,8 @@ Inputs, from the environment that launch.sh's command sets:
   JOB_MERGE_WITH  a commit merged into JOB_HEAD before the first step, or empty
   JOB_SHARDS      compare.py: the collect processes of the head comparison
   JOB_TEXTS       compare.py: a --texts regex that narrows the head comparison, or empty
+  JOB_SHARD       browser.py: I/N, the shard of the rows that runs, with 1 <= I <= N; empty is 1/1,
+                  every row
   RUNNER_TEMP     the runner's directory of the test user (/work/runner-temp), set for every step
 
 Each step prints `RUN <name>: <command>` and `EXIT <name>: <code>` and writes its output to
@@ -116,7 +118,8 @@ class Job:
     @staticmethod
     def read_inputs(kind):
         env = os.environ
-        inputs = {name: env.get('JOB_' + name.upper(), '') for name in ['kind', 'head', 'base', 'tools', 'merge_with', 'shards', 'texts']}
+        inputs = {name: env.get('JOB_' + name.upper(), '')
+                  for name in ['kind', 'head', 'base', 'tools', 'merge_with', 'shards', 'texts', 'shard']}
         if inputs['kind'] != kind:
             raise Failure('JOB_KIND is ' + repr(inputs['kind']) + ', but this script runs ' + kind, BAD_INPUT)
         for name in ['head', 'base', 'tools']:
@@ -126,6 +129,11 @@ class Job:
             raise Failure('JOB_MERGE_WITH ' + repr(inputs['merge_with']) + ' is no 40-character lower-case commit', BAD_INPUT)
         if kind == 'compare' and not re.fullmatch(r'[1-9][0-9]*', inputs['shards']):
             raise Failure('JOB_SHARDS ' + repr(inputs['shards']) + ' is no positive whole number', BAD_INPUT)
+        if kind == 'browser':
+            inputs['shard'] = inputs['shard'] or '1/1'
+            shard = re.fullmatch(r'([1-9][0-9]*)/([1-9][0-9]*)', inputs['shard'])
+            if not shard or int(shard[1]) > int(shard[2]):
+                raise Failure('JOB_SHARD ' + repr(inputs['shard']) + ' is no I/N with 1 <= I <= N', BAD_INPUT)
         inputs['runner_temp'] = env.get('RUNNER_TEMP', '')
         if not inputs['runner_temp'] or not Path(inputs['runner_temp']).is_dir():
             raise Failure('RUNNER_TEMP, the test user directory the runner sets, is unset or no directory', BAD_INPUT)

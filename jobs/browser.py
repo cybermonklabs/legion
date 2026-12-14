@@ -1,11 +1,16 @@
 """The browser check, in a Job that jobs/launch.sh starts with --kind browser (the runner's
 --browser image, with its Node, Playwright browsers and PostgreSQL binaries).
 
-At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
+JOB_SHARD, I/N (default 1/1, every row), names the rows the run takes: shard I of N of the groups,
+probe groups and control rows (`shard`), with each SAME_RUNNER group whole in one shard. Before
+step 1 the run prints `BROWSER_SHARD {"shard": "I/N", "manifest_rows": <rows of the three
+manifests>, "labels": [...]}`, the label of each row it selected. At the checkout under test
+(/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. eighteen control clients: nopaste and nodrop omit their respective input paths; blank and r14
-   use an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
+2. of eighteen control clients, each that a control row of the shard runs against: nopaste and
+   nodrop omit their respective input paths; blank and r14 use an earlier helper;
+   marker-padding, new-item-marker, reader-boundaries, kept-task-state,
    pre-v90, v87-rule, pre-indented-code, pre-same-line-quote, pre-reader-operation,
    pre-raw-baseline, pre-chain-lift and pre-intent-contract use complete historical helper sets;
    overbroad-indented-code refuses an empty marker after code without reading it;
@@ -14,13 +19,13 @@ At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where
    dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
-5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
-   cases, marker-padding cases, new-item-marker cases, container-boundary cases, the separate
-   key-response rows at 20, 40 and 80 topics, the separate key-response rows on the 40-copy
-   alternating outline and the quoted-chain observation rows) against the checkout's own client:
-   each must pass;
-6. each control row of browser-controls.json against its control client: `expect` 0 must pass
-   and 1 must fail, including the three timing observations with no latency limit.
+5. each group of browser-groups.json and of browser-probe-groups.json in the shard (the tester's
+   kept-task cases, marker-padding cases, new-item-marker cases, container-boundary cases, the
+   separate key-response rows at 20, 40 and 80 topics, the separate key-response rows on the
+   40-copy alternating outline and the quoted-chain observation rows) against the checkout's own
+   client: each must pass;
+6. each control row of browser-controls.json in the shard against its control client: `expect` 0
+   must pass and 1 must fail, including the three timing observations with no latency limit.
 
 Each group and control row is one spec file run by Playwright alone (--workers=1, --retries=0), on
 a database of its own, with the line and JSON reporters. The application's own browser-rows
@@ -29,8 +34,9 @@ the exit and line report. A row that must pass also needs Playwright's JSON repo
 the row's frozen `titles`, each once, each passed: no title missing, skipped, failed, run twice
 or not listed. A fail is exit 1 with each failed test's report naming an assertion's error and no
 test interrupted or unrun. Steps 1-4
-end the run at the first failure; steps 5 and 6 run every row and the run fails when any row did
-not hold. The run prints `BROWSER_RESULT {"failed": [...], "wrong_controls": [...]}` and writes
+end the run at the first failure; steps 5 and 6 run every row of the shard and the run fails when
+any of them did not hold, so its verdict covers the shard's rows alone. The run prints
+`BROWSER_RESULT {"failed": [...], "wrong_controls": [...]}` and writes
 each row's exit, totals, failed tests and verdict to results.json (`rows`), and Playwright's
 output to /work/out/browser/test-results/. lib/job.py says what else the run writes and how it
 exits.
@@ -54,6 +60,13 @@ import job as jobs  # noqa: E402
 GROUPS = json.loads((HERE / 'browser-groups.json').read_text())
 PROBE_GROUPS = json.loads((HERE / 'browser-probe-groups.json').read_text())
 CONTROL_ROWS = json.loads((HERE / 'browser-controls.json').read_text())
+SAME_RUNNER = {
+    # Plan v161 compares the old clients' key-response readings with the current client's, measured
+    # on one machine, so these rows run in one Job under every N.
+    'key-response-timing': ['outline-key-response', 'alternating-key-response', 'quoted-key-response',
+                            'observe-outline-key-response-85c61a7c', 'observe-outline-key-response-e8f39140',
+                            'observe-alternating-key-response-3b38c073'],
+}
 HELPER = 'packages/dispatch/web/src/features/conversation/textarea-list-keys.ts'
 CONTROL_FILE = 'packages/dispatch/web/src/features/conversation/textarea-list-tab.ts'
 HELPER_DIR = 'packages/dispatch/web/src/features/conversation'
@@ -104,15 +117,43 @@ def rows_program():
     return module
 
 
+def shard(name):
+    """The groups and the control rows of shard `name`, `I/N` as lib/job.py checked it. Each row of
+    the three manifests has one position in the order 1/1 runs them (the groups, the probe groups,
+    then the controls), and the row at position p goes to shard p mod N + 1, except that each row of
+    a SAME_RUNNER group goes to the shard of the group's first row. The groups come first in that
+    order and hold most of the run's tests: dealt round-robin they spread over every shard, where
+    contiguous slices would leave them all to the first."""
+    index, count = (int(part) for part in name.split('/'))
+    rows = GROUPS + PROBE_GROUPS + CONTROL_ROWS
+    positions = {row['label']: position for position, row in enumerate(rows)}
+    placed = {}
+    for group, labels in SAME_RUNNER.items():
+        unknown = [label for label in labels if label not in positions]
+        if unknown:
+            raise jobs.Failure('same-runner group ' + group + ' names no row ' + ', '.join(unknown))
+        placed.update(dict.fromkeys(labels, min(positions[label] for label in labels)))
+    chosen = [position for position, row in enumerate(rows) if placed.get(row['label'], position) % count == index - 1]
+    first_control = len(GROUPS) + len(PROBE_GROUPS)
+    return ([rows[position] for position in chosen if position < first_control],
+            [rows[position] for position in chosen if position >= first_control])
+
+
+def control_clients(controls):
+    """The entries of CONTROL_CLIENTS, in their order, that one of `controls` runs against."""
+    dists = {row['dist'] for row in controls}
+    return [client for client in CONTROL_CLIENTS if 'dist-' + client[0] in dists]
+
+
 def helper_modules(paths):
     """Selects direct textarea-list source modules, leaving tests and fixtures out."""
     return sorted(path for path in paths if Path(path).parent.as_posix() == HELPER_DIR
                   and Path(path).match('textarea-list-*.ts') and not path.endswith(('.test.ts', '-fixture.ts')))
 
 
-def build_control_clients(job, dispatch):
+def build_control_clients(job, dispatch, clients):
     modules = helper_modules(path.relative_to(jobs.SRC).as_posix() for path in (jobs.SRC / HELPER_DIR).iterdir())
-    for name, how, what in CONTROL_CLIENTS:
+    for name, how, what in clients:
         full_helpers = how in ('helpers', 'helpers-replace')
         if how == 'commit':
             controls = {HELPER: job.file_at('fetch-control-' + name, what, CONTROL_FILE)}
@@ -255,17 +296,23 @@ def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, ti
 
 
 def body(job):
+    groups, controls = shard(job.inputs['shard'])
+    clients = control_clients(controls)
+    job.state['shard'] = {'shard': job.inputs['shard'], 'manifest_rows': len(GROUPS) + len(PROBE_GROUPS) + len(CONTROL_ROWS),
+                          'labels': [row['label'] for row in groups + controls]}
+    print('BROWSER_SHARD ' + json.dumps(job.state['shard']), flush=True)
+    job.persist()
     verdicts = rows_program()
     src = jobs.SRC
     dispatch = src / 'packages/dispatch'
     job.run('install-head', ['bun', 'install', '--frozen-lockfile'], src)
     job.run('contracts', ['bun', 'run', 'build:contracts'], dispatch)
-    build_control_clients(job, dispatch)
+    build_control_clients(job, dispatch, clients)
     job.run('web-build', ['bun', 'run', 'build:web'], dispatch)
     job.run('harness-server', ['go', 'build', '-o', './dispatch-e2e', './cmd/dispatch'], src / 'packages/envoy')
     server = src / 'packages/envoy/dispatch-e2e'
     job.state['entries'] = {name: verdicts.entry_bundle(dispatch / 'web' / name)
-                            for name in ['dist'] + ['dist-' + client[0] for client in CONTROL_CLIENTS]}
+                            for name in ['dist'] + ['dist-' + client[0] for client in clients]}
     print('ENTRIES ' + json.dumps(job.state['entries']), flush=True)
     pg_dir = Path(job.inputs['runner_temp']) / 'pg'
     pg_dir.mkdir()
@@ -275,9 +322,9 @@ def body(job):
                          'start'], pg_dir)
     copy_probes(job, dispatch)
     job.state['rows'] = {}
-    failed = [group['label'] for group in GROUPS + PROBE_GROUPS
+    failed = [group['label'] for group in groups
               if not run_row(job, verdicts, server, dispatch, group['label'], group['entry'], 'pass', titles=group['titles'])]
-    wrong = [row['label'] for row in CONTROL_ROWS
+    wrong = [row['label'] for row in controls
              if not run_row(job, verdicts, server, dispatch, row['label'], row['entry'], 'pass' if row['expect'] == 0 else 'fail', row['dist'],
                             row.get('titles', []))]
     job.state['verdicts'] = {'failed_groups': failed, 'wrong_controls': wrong}

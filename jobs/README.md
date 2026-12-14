@@ -1,10 +1,10 @@
 # jobs: the remote checks of the textarea list keys
 
-Three checks of Dispatch's textarea list keys, each in one Job: `web`, `browser` and `compare`.
+Three checks of Dispatch's textarea list keys: `web` and `compare`, each in one Job, and `browser`, in one Job per shard of its rows (one Job at `--shard 1/1`, the default).
 The deployment's `legion-remote-test.sh` makes the Job and stores its outputs.
 This directory holds what the Job runs, nothing of the runner: the runner, the namespace and the project are inputs.
 
-`launch.sh` starts one check from the machine where the runner runs.
+`launch.sh` starts one check, or one shard of the browser check, from the machine where the runner runs.
 It tests an exact pushed commit of the application (`--head`) with the scripts of an exact commit of the tools branch (`--tools`), which holds this directory and `zz-compare/`.
 
 ## Inputs
@@ -22,13 +22,14 @@ It tests an exact pushed commit of the application (`--head`) with the scripts o
 | `--merge-with <sha>` | no | a commit merged into `--head` before the first step, such as the base branch's tip |
 | `--texts <regex>` | no, `compare` only | compare only the generated texts whose id matches |
 | `--shards <n>` | no, `compare` only | collect processes of the head comparison (default 4) |
+| `--shard <i>/<n>` | no, `browser` only | run shard i of n of the browser rows, 1 ≤ i ≤ n (default `1/1`, every row); [browser](#browser) says which rows |
 | `--cpus`, `--mem`, `--work-disk`, `--expect-secs`, `--deadline` | no | the Job's size (below) |
-| `--title <text>`, `--owner <login>` | no | passed to the runner |
+| `--title <text>`, `--owner <login>` | no | passed to the runner; a browser shard of n > 1 adds ` shard i/n` to the title, its default `<kind> <head's first 12>` or the one given |
 | `--dry-run` | no | the runner renders and checks the Job and makes none |
 
-`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, and an `--expect-secs` above `--deadline`.
+`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--shard` outside `browser` or not `i/n` with 1 ≤ i ≤ n, and an `--expect-secs` above `--deadline`.
 
-Default sizes; each is a choice for one run, not a limit on what a check covers:
+Default sizes, for `browser` those of each shard's Job; each is a choice for one run, not a limit on what a check covers:
 
 | Check | CPUs | Memory | Work disk | Expected seconds | Deadline |
 | --- | --- | --- | --- | --- | --- |
@@ -43,7 +44,7 @@ The runner checks out `--head` at `/work/src` and runs the command there as the 
 `/work` itself is root's; the run writes only to the directories the runner gives the test user: `/work/src`, `/work/tmp`, `/work/cache`, `/work/out` (through `--artifacts`) and `RUNNER_TEMP` (`/work/runner-temp`, set for every step).
 The command:
 
-1. exports the inputs as `JOB_KIND`, `JOB_HEAD`, `JOB_BASE`, `JOB_TOOLS`, `JOB_MERGE_WITH`, `JOB_SHARDS` and `JOB_TEXTS`;
+1. exports the inputs as `JOB_KIND`, `JOB_HEAD`, `JOB_BASE`, `JOB_TOOLS`, `JOB_MERGE_WITH`, `JOB_SHARDS`, `JOB_TEXTS` and `JOB_SHARD` (`1/1` when `--kind browser` has no `--shard`, empty for the other kinds);
 2. stops unless `RUNNER_TEMP` names a directory;
 3. fetches `--tools` by its SHA from the repository the runner cloned into `$RUNNER_TEMP/tools`, and stops unless that is the exact commit;
 4. runs `python3 -u $RUNNER_TEMP/tools/jobs/<kind>.py`.
@@ -77,10 +78,30 @@ Each step must exit 0; the first that does not ends the run.
 
 ### browser
 
-Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
+#### Shards
+
+`--shard i/n` runs shard i of n of the browser rows, each shard in a Job of its own; `1/1`, the default, runs every row in one Job, as before shards.
+Every row of `browser-groups.json`, `browser-probe-groups.json` and `browser-controls.json` has one position in one list, those three files in that order and each file in its own order: the order `1/1` runs them in, from position 0.
+Shard i takes the rows at positions i−1, i−1+n, i−1+2n and so on, with one exception: each row of a same-runner group goes to the shard of the group's first row in that list (`shard` in `browser.py`).
+The one same-runner group, `key-response-timing` (`SAME_RUNNER` in `browser.py`, by row label), holds the current client's `outline-key-response`, `alternating-key-response` and `quoted-key-response` and the old clients' `observe-outline-key-response-85c61a7c`, `observe-outline-key-response-e8f39140` and `observe-alternating-key-response-3b38c073`.
+Plan v161 compares the old and current clients' 20-, 40- and 80-topic readings measured on one machine, so these six rows run in one Job under every n.
+The run stops before `install-head` when the group names a label that no manifest holds, so a renamed row cannot leave the group unseen.
+The rows are dealt round-robin, not cut into contiguous slices, because the rows of `browser-groups.json` and `browser-probe-groups.json` come first in the list and hold most of the frozen titles: round-robin spreads them over every shard, where slices would leave them all to the first shard.
+The cost is that most shards build most of the control clients.
+
+A shard builds only the control clients that its own control rows run against (step 2), and always the tested tree's client and the server.
+Before `install-head`, after the checkout and any merge, it prints `BROWSER_SHARD {"shard": "i/n", "manifest_rows": <rows of the three manifests>, "labels": [...]}`, with the label of each row it selected in run order, and keeps that record as `shard` in `results.json`.
+A shard's verdict, its `BROWSER_RESULT`, `RESULT` and exit, covers its own rows alone.
+The browser check passes when, for one n, each of the n shards `1/n` to `n/n` exits 0, all at the same `--head`, `--tools` and `--merge-with` (so their `TESTED` commit and tree are the same), and the union of their `BROWSER_SHARD` labels is every row of the three manifests at that tools commit, each once.
+[Commands](#commands) gives the launches and a check of this rule.
+Choose n so that one shard's run takes less than half of `--deadline`, so that the runner's retry of a lost pod still fits.
+
+#### Steps
+
+Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of the shard.
 
 1. `install-head`, `contracts`.
-2. Eighteen control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Of eighteen control clients, each that a control row of the shard runs against, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -171,7 +192,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    Each sample gets a fresh page and the same two-key warm-up, fresh input, page-clock measurement and value/caret/focus/Undo assertions as its current-client counterpart, but no latency limit.
    `observe-outline-key-response-85c61a7c` uses `dist-pre-reader-operation` (`85c61a7c9833495eb41e67d04e479c1321df1c30`); `observe-outline-key-response-e8f39140` uses `dist-pre-raw-baseline` (`e8f39140b364326075a801a3c4406358cf9fbea8`).
    `observe-alternating-key-response-3b38c073` selects only the two `outline key response on alternating chains, baseline observation: 40 copies, <key>` titles with `dist-pre-chain-lift` (`3b38c0733bad81450ac7569ea781d99db5e4c17a`), `expect` 0 and both titles frozen: the alternating rows' warm-up, fresh input, measurement and assertions, but no latency limit.
-   One browser Job therefore records, on the same runner, the six topic readings of each of those two old clients, the two alternating readings of `3b38c073`, and the current client's six topic and two alternating readings, with a latency limit only on the current client's four readings at 40.
+   The shard that holds the same-runner group `key-response-timing` therefore records, in one Job on one runner, the six topic readings of each of those two old clients, the two alternating readings of `3b38c073`, and the current client's six topic and two alternating readings, with a latency limit only on the current client's four readings at 40.
    Row labels and client bindings identify each log's head; no environment flag can disable the current client's 200 ms assertions.
    The 27 `control-intent-*` rows use `dist-pre-intent-contract` and each select one exact title with an end-anchored grep.
    Each must fail on an assertion, not a timeout or setup error.
@@ -197,7 +218,7 @@ A row that must pass holds on exit 0 when Playwright's JSON report holds exactly
 A title in a start line, log, error or source excerpt does not count: its JSON test outcome must be `expected`, its expected status `passed`, and every recorded result `passed`.
 Every row that must pass, the control rows with `expect` 0 included, carries its `titles` in its manifest, frozen from the specs' identities; a row without them does not hold, and the verdict never reads the expected titles from the tests that ran, so a deleted or renamed test stays a missing title.
 A row that must fail holds on exit 1 with at least one test failed, each failed test's report naming an assertion's error, and no test interrupted or unrun.
-The run prints one `ROW <label> exit=… expect=… held=…` line per row and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows]}`, and fails when either list is not empty.
+The run prints one `ROW <label> exit=… expect=… held=…` line per row of its shard and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows]}`, and fails when either list is not empty.
 
 ### compare
 
@@ -235,7 +256,7 @@ It prints one `KEPT_TASK_OFFENDING {"textId", "cases": [{"id", "scope", "failing
 
 - `--out`: the runner's copy of the Job's log, with every line above, ending `LEGION_REMOTE_TEST_EXIT=<code>`.
 - The runner stores `/work/out` as the run's `artifacts.tar.gz`; its log names the object and its sha256. It holds:
-  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`;
+  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `shard` (the `BROWSER_SHARD` record), `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each built client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`;
   - `logs/<step>.log`, and `logs/postgres.log` for `browser`;
   - `web/contracts-dist/`, `web/web-dist/` for `web`;
   - `browser/test-results/<row>/` for `browser`: Playwright's output, traces of failed tests among it;
@@ -276,18 +297,55 @@ bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
 
 The fixtures and the six negative controls run in this run too; only the head comparison is narrowed.
 
-Before the work is complete, run each check once over everything, the browser check on the head merged with the base branch's tip:
+Before the work is complete, run each check once over everything, the browser check on the head merged with the base branch's tip.
+The browser check runs in n shards, here three, whose Jobs may run at the same time:
 
 ```sh
 bash jobs/launch.sh --kind web --head <head> --base <base> --tools <tools> \
   --runner <runner> --namespace <namespace> --project <project> --out <web log>
-bash jobs/launch.sh --kind browser --head <head> --base <base> --merge-with <base> --tools <tools> \
-  --runner <runner> --namespace <namespace> --project <project> --out <browser log>
+bash jobs/launch.sh --kind browser --shard 1/3 --head <head> --base <base> --merge-with <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <browser log 1>
+bash jobs/launch.sh --kind browser --shard 2/3 --head <head> --base <base> --merge-with <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <browser log 2>
+bash jobs/launch.sh --kind browser --shard 3/3 --head <head> --base <base> --merge-with <base> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out <browser log 3>
 bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
   --runner <runner> --namespace <namespace> --project <project> --out <compare log>
 ```
 
 Read each run's exit from `launch.sh` itself, not through a pipe, and its verdict from the `RESULT` line and `results.json`.
+A shard that ends with no verdict (exit 70) is launched again alone, with the same inputs.
+
+Then, at the root of a checkout of the tools commit, check the browser rule of [Shards](#shards) over the n logs:
+
+```sh
+python3 - <browser log 1> <browser log 2> <browser log 3> <<'EOF'
+import json, sys
+sys.path.insert(0, 'jobs')
+import browser
+
+def last(log, prefix):
+    lines = [line for line in open(log).read().splitlines() if line.startswith(prefix)]
+    assert lines, log + ' has no ' + prefix + 'line'
+    return lines[-1][len(prefix):]
+
+logs = sys.argv[1:]
+inputs = {last(log, 'JOB_INPUTS ') for log in logs}
+assert len(inputs) == 1, 'the shards ran with different inputs'
+assert len({last(log, 'TESTED ') for log in logs}) == 1, 'the shards tested different trees'
+shards = {record['shard']: record['labels'] for record in (json.loads(last(log, 'BROWSER_SHARD ')) for log in logs)}
+assert sorted(shards) == sorted(f'{i}/{len(logs)}' for i in range(1, len(logs) + 1)), 'not the shards 1/n to n/n of one n'
+for name, labels in shards.items():
+    groups, controls = browser.shard(name)
+    assert labels == [row['label'] for row in groups + controls], name + ' ran other rows than its rule gives'
+manifest = [row['label'] for row in browser.GROUPS + browser.PROBE_GROUPS + browser.CONTROL_ROWS]
+assert sorted(label for labels in shards.values() for label in labels) == sorted(manifest), 'the shards do not hold every row once'
+assert all(json.loads(last(log, 'RESULT '))['exit'] == 0 for log in logs), 'a shard did not pass'
+print('BROWSER_SHARDS_PASS ' + str(len(logs)) + ' shards, ' + str(len(manifest)) + ' rows, ' + inputs.pop())
+EOF
+```
+
+It exits 0 and prints `BROWSER_SHARDS_PASS` with the shards' common inputs only when the rule holds; check that those inputs name the tools commit of this checkout.
 
 After the checkout's dependencies are installed, run the narrow verdict smoke in a remote runner Job:
 
