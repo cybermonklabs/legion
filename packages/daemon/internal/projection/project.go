@@ -564,7 +564,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
-				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key])
+				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
 				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
 						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
@@ -1418,7 +1418,31 @@ func reviewerOfTask(rows []record.PhaseRow, runs []record.Run, issue, task strin
 	return row
 }
 
-func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs []record.Run) api.TaskView {
+// stepClaim is the token of the claim that works act, the current step of a task of the issue key
+// (api.TaskView.Claim): the claim of the step's open run among open, the issue's open runs
+// (record.RunOfStep), where it is a claim of project (record.Run.ClaimOf); else the claim a start
+// of the step takes, its agent's claim name (record.RunningStep.RunsAsAgent) or, where that names
+// none, its role's own (record.StepRunClaim). "" where neither spells a token of project.
+func stepClaim(project, key string, act record.RunningStep, open []record.Run) claim.Token {
+	if run, found := record.RunOfStep(open, key, act); found {
+		if token, ours := run.ClaimOf(project); ours {
+			return token
+		}
+	}
+	var token claim.Token
+	var err error
+	if act.RunsAsAgent != "" {
+		token, err = claim.AgentToken(project, key, act.RunsAsAgent)
+	} else {
+		token, err = claim.NewToken(project, key, act.Role)
+	}
+	if err != nil {
+		return ""
+	}
+	return token
+}
+
+func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
@@ -1438,7 +1462,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	}
 	switch task.State {
 	case record.TaskRunning, record.TaskHeld, record.TaskStopped:
-		view.Role, view.Agent = string(act.Role), string(act.Agent)
+		view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
 	}
 	if task.State == record.TaskHeld {
 		view.HoldReason = string(task.HoldReason)

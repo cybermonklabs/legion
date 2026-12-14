@@ -464,6 +464,7 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-208-implementer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1247,
@@ -602,6 +603,7 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-210-implementer",
           "holdReason": "escalated",
           "counts": {
             "pass": 1,
@@ -687,6 +689,7 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-211-implementer",
           "counts": {
             "pass": 0,
             "rounds": 1
@@ -998,6 +1001,7 @@
           "position": 4,
           "role": "reviewer",
           "agent": "reviewer",
+          "claim": "legion-legion-legion-218-reviewer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1251,
@@ -1157,6 +1161,7 @@
           "position": 4,
           "role": "reviewer",
           "agent": "reviewer",
+          "claim": "legion-legion-legion-219-reviewer",
           "pullRequest": {
             "repo": "zeta/tools",
             "number": 642,
@@ -1281,6 +1286,7 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-220-implementer",
           "counts": {
             "pass": 0,
             "rounds": 0
@@ -1339,6 +1345,7 @@
           "branch": "legion/LEGION-240",
           "position": 2,
           "role": "checker",
+          "claim": "legion-legion-legion-240-checker",
           "counts": {
             "pass": 0,
             "rounds": 0
@@ -1417,6 +1424,7 @@
           "branch": "legion/LEGION-241",
           "position": 2,
           "role": "checker",
+          "claim": "legion-legion-legion-241-checker",
           "holdReason": "escalated",
           "counts": {
             "pass": 0,

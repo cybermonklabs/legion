@@ -105,6 +105,7 @@
           "position": 4,
           "role": "reviewer",
           "agent": "reviewer",
+          "claim": "legion-legion-legion-208-reviewer",
           "counts": {
             "pass": 0,
             "rounds": 0

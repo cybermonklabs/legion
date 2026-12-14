@@ -273,6 +273,7 @@
           "position": 2,
           "role": "implementer",
           "agent": "implementer",
+          "claim": "legion-legion-legion-211-implementer",
           "counts": {
             "pass": 0,
             "rounds": 0

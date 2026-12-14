@@ -1187,7 +1187,10 @@ type Issue struct {
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
 // counts. A task that has not started names no place, and a branch only once one was given to it.
-// Needs is empty when it has none.
+// Needs is empty when it has none. Claim is the token of the claim that works the task's current
+// step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
+// not Agent's where the step is of another role than its agent's own (record.PlaceAgents), and a
+// worker finds the task of its own step by it (packages/pi-shared/src/handoff-record.ts, stepCopy).
 type TaskView struct {
 	ID            string           `json:"id"`
 	State         string           `json:"state"`
@@ -1198,6 +1201,7 @@ type TaskView struct {
 	Position      int              `json:"position,omitempty"`
 	Role          string           `json:"role,omitempty"`
 	Agent         string           `json:"agent,omitempty"`
+	Claim         claim.Token      `json:"claim,omitempty"`
 	HoldReason    string           `json:"holdReason,omitempty"`
 	StoppedReason string           `json:"stoppedReason,omitempty"`
 	Wait          string           `json:"wait,omitempty"`

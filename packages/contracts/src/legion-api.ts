@@ -581,6 +581,10 @@ const legionTaskView = z.object({
   position: z.number().int().positive().optional(),
   role: nonEmptyString.optional(),
   agent: nonEmptyString.optional(),
+  /** The token of the claim that works the task's current step, by which a worker finds the task
+   * of its own step: `agent` is the plan's name, which is not that claim's where the step is of
+   * another role than its agent's own. */
+  claim: nonEmptyString.optional(),
   holdReason: nonEmptyString.optional(),
   stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
@@ -3877,7 +3881,7 @@ const ISSUE_RECORD_READS = [
   // The same wait view is read by id in the owed and declare_wait answers.
   "waits[].id",
   "tasks",
-  "tasks[].agent",
+  "tasks[].claim",
   "tasks[].state",
   "tasks[].wait",
   "tasks[].branch",
