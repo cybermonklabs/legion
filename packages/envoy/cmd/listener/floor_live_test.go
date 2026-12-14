@@ -496,12 +496,42 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	run.require(t, "after the positions", holder)
 	step("the positions")
 
-	// The gap: the holder stops on a quiet stream and its pin lapses, and the server pins no
-	// other listener until a message is stored. While no listener holds the pin the standby
-	// serves no position sample, and the committed totals alone; once the next stored message
-	// pins it, its reads count the floors that passed in the gap, each message once, over as many
-	// reads as the counting takes to reach the stream's last sequence.
+	// The move: the census's pin moves from the holder to a listener started beside it while both
+	// run. The holder waits before its fetch while the run clears the durable's pin, as a move of
+	// its leader does, and the other listener gains the pin with the next stored message; the
+	// released holder's fetch is then answered 423, a loss of its hold. From that loss on the former
+	// holder serves no position sample, before any read of the consumer list of its own, and the
+	// committed totals still, while the new holder serves the server's positions. The two then
+	// trade places for the gap.
 	standby := startCensusListener(t, uri, "floor-a", env...)
+	const lostAtFetch = "answered that it no longer pins"
+	lostBefore := strings.Count(holder.Output.Lines(lostAtFetch), "\n")
+	fetch, _ := holder.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
+	run.wire.unpinned(t)
+	run.takeOver(t, standby)
+	seq = holder.Control.Seq(t)
+	holder.Control.Release(t, fetch.ID)
+	holder.Control.Await(t, seq, "the former holder to pull again once the pin moved", func(event listenertest.Event) bool {
+		return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusBeforeFetch
+	})
+	testwait.Until(t, "the former holder "+holder.machineID+" to log the loss of its hold at its fetch", func() (int, bool) {
+		lost := strings.Count(holder.Output.Lines(lostAtFetch), "\n")
+		return lost, lost == lostBefore+1
+	})
+	if served := servedPositions(t, holder); len(served) != 0 {
+		t.Fatalf("the move: the former holder %s still serves the positions %v after the pin moved to %s, which serves %v", holder.machineID, served, standby.machineID, servedPositions(t, standby))
+	}
+	run.require(t, "the move: the former holder", holder)
+	t.Logf("the move: %s", run.requirePositions(t, standby))
+	run.require(t, "the move: the new holder", standby)
+	holder, standby = standby, holder
+	step("the move")
+
+	// The gap: the holder stops on a quiet stream and its pin lapses, and the server pins no
+	// other listener until a message is stored. While no listener holds the pin the standby, the
+	// holder before the move, serves no position sample, and the committed totals alone; once the
+	// next stored message pins it, its reads count the floors that passed in the gap, each message
+	// once, over as many reads as the counting takes to reach the stream's last sequence.
 	between := rig.storeN(t, floorWakeSubject, 2)
 	run.wire.caughtUp(t)
 	kept = run.read(t, "the gap: before the holder stops", holder)
