@@ -382,8 +382,8 @@ func (r *r4PreparedRosterRun) rows(table string, s *r4PreparedStack) {
 		) r`)
 }
 
-// reads is one step's every copy of the roster: the v1 and v2 agents lists, the v2 agent states
-// of every admitted session, and the stored route_roster row after them.
+// reads is one step's every copy of the roster: the v1 and v2 agents lists, the v1 and v2 agent
+// states of every admitted session, and the stored route_roster row after them.
 func (r *r4PreparedRosterRun) reads(step string, s *r4PreparedStack) {
 	r.read(step+"|v1", s, "/api/v1/agents")
 	r.read(step+"|v2", s, "/api/v2/agents")
@@ -392,6 +392,7 @@ func (r *r4PreparedRosterRun) reads(step string, s *r4PreparedStack) {
 		query.Add("id", id)
 	}
 	r.read(step+"|states", s, "/api/v2/agents/states?"+query.Encode())
+	r.read(step+"|states-v1", s, "/api/v1/agents/states?"+query.Encode())
 	r.rows(step+"|route_roster", s)
 }
 
@@ -463,7 +464,7 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 
 // r4PreparedRosterTagged names the agents answers the conditional-read layer may tag.
 func r4PreparedRosterTagged(answerName string) bool {
-	return strings.HasSuffix(answerName, "|v1") || strings.HasSuffix(answerName, "|v2") || strings.HasSuffix(answerName, "|states")
+	return strings.HasSuffix(answerName, "|v1") || strings.HasSuffix(answerName, "|v2") || strings.HasSuffix(answerName, "|states") || strings.HasSuffix(answerName, "|states-v1")
 }
 
 // r4PreparedBodyTag is the tag Dispatch's conditional-read layer derives for an answer: the quoted
@@ -520,6 +521,7 @@ func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
 	}
 	for _, route := range []struct{ name, path string }{
 		{"v1", "/api/v1/agents"}, {"v2", "/api/v2/agents"}, {"states", "/api/v2/agents/states?" + query.Encode()},
+		{"states-v1", "/api/v1/agents/states?" + query.Encode()},
 	} {
 		plain := s.call(t, credPersonalPerson, http.MethodGet, route.path, "", nil)
 		tag := plain.header.Get("ETag")

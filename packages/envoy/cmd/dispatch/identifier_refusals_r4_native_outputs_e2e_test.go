@@ -2820,11 +2820,14 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			if readBack != tc.errText {
 				t.Errorf("%s D36 %s rewrote historical events.publish_error", role, tc.name)
 			}
-			var copyPublished, copyUnsettled, copyWaits bool
+			// Whether the copy's next attempt is still ahead of the read depends on when the read lands
+			// in the outbox's claim and wait windows, so the case reads whether the outbox took and
+			// rescheduled the copy past its creation, which the seed set them equal at.
+			var copyPublished, copyUnsettled, copyRescheduled bool
 			var copyAttempts int
 			if err := eph.Stack.Pool.QueryRow(context.Background(), `
-				SELECT published, attempt_count, settled_at IS NULL, next_attempt_at > clock_timestamp()
-				FROM comment_fallback_copies WHERE comment_id = $1`, commentByCtrl[tc.name]).Scan(&copyPublished, &copyAttempts, &copyUnsettled, &copyWaits); err != nil {
+				SELECT published, attempt_count, settled_at IS NULL, next_attempt_at > created_at
+				FROM comment_fallback_copies WHERE comment_id = $1`, commentByCtrl[tc.name]).Scan(&copyPublished, &copyAttempts, &copyUnsettled, &copyRescheduled); err != nil {
 				t.Fatalf("%s read D36 held fallback copy %s: %v", role, tc.name, err)
 			}
 			var deliveryStates string
@@ -2836,7 +2839,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			state[tc.name] = map[string]any{
 				"event_unpublished": eventUnpublished, "event_attempts": float64(eventAttempts),
 				"copy_published": copyPublished, "copy_attempts": float64(copyAttempts),
-				"copy_unsettled": copyUnsettled, "copy_waits": copyWaits, "mention_deliveries": deliveryStates,
+				"copy_unsettled": copyUnsettled, "copy_rescheduled": copyRescheduled, "mention_deliveries": deliveryStates,
 			}
 		}
 		probes := map[string]int64{}
