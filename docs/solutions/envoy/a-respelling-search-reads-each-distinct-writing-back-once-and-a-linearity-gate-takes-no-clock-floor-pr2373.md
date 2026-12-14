@@ -27,7 +27,7 @@ Extends docs/solutions/envoy/a-writer-that-checks-its-output-by-reading-it-back-
   no spelling to the growth test, and a test that fails when one writing is read twice under the
   same reader (`readBackObserver`).
 - **Never floor a timing in `growthVerdict`.** A coarse clock (gVisor's 10 ms step) is solved by
-  `cputest.Measure`, which runs an operation enough times to fill its window. A floor on top of it
+  `cputest.MeasureThread`, which runs an operation enough times to fill its window. A floor on top of it
   reads a 1 ms sample as 10 ms and lets a quadratic regression through with up to ten times its
   bound. If a linear-time test fails only in a pod, look at how it measures, not at its verdict.
 

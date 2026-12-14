@@ -1,5 +1,5 @@
 kind: Changed
-body: Updated the ygo dependency to v1.55.1-legion.19, adding an opt-in split readiness-check callback used by document sync tests.
+body: Updated the ygo dependency to v1.55.1-legion.20, adding an opt-in split readiness-check callback used by document sync tests and keeping guarded-apply scratch out of ordinary transactions.
 time: 2026-12-09T22:53:00.000000000Z
 custom:
     Issue: pr8529

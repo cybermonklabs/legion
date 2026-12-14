@@ -66,7 +66,8 @@ var countedWalkPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/a
 
 // countedWalkBuild is this process's one counted test binary (countedWalkBinary): the first test
 // that counts builds it, into a directory of the process's own that TestMain removes once every
-// test has ended (removeCountedWalkBuild), and each test that counts runs its walks in it.
+// test has ended (removeCountedWalkBuild), and each test that counts runs in it: the walks of the
+// list of terms and the level-two judgment (levelTwoJudgmentWalk).
 var countedWalkBuild struct {
 	once   sync.Once
 	dir    string
@@ -236,7 +237,7 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	t.Parallel()
 	name := os.Getenv(countedWalkEnv)
 	if name == "" {
-		t.Skipf("%s is unset: the walks of the list of terms run this test in their counted test binary", countedWalkEnv)
+		t.Skipf("%s is unset: the walks of the list of terms and the level-two judgment run this test in their counted test binary", countedWalkEnv)
 	}
 	n, err := strconv.Atoi(os.Getenv(countedWalkSizeEnv))
 	if err != nil || n < 1 {

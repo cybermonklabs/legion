@@ -80,8 +80,8 @@ const apiTestParallelism = 8
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
 // binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
 // databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
-// broker harness wraps the run. Once the tests end it removes the counted test binaries for
-// walks of the list of terms and level-two judgments.
+// broker harness wraps the run. Once the tests end it removes the counted test binary that the
+// walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -89,7 +89,6 @@ func TestMain(m *testing.M) {
 	}
 	code := storetest.Main(m)
 	removeCountedWalkBuild()
-	removeCountedJudgmentBuild()
 	os.Exit(code)
 }
 

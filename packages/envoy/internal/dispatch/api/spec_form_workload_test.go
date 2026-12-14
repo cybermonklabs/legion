@@ -1,20 +1,12 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -22,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingQueryer is q with a count of the statements a judgment sends through it, each statement
@@ -57,10 +48,12 @@ const levelTwoWorkGrowth = 6
 // judgment (specFormOf) of a document of four times as many statements sends as many statements to
 // the database, so it reads the database once for the document and not once for each text, and
 // its work grows less than levelTwoWorkGrowth times, so it does no work for each pair of texts.
-// Coverage counters count the API, the form and its non-standard-library dependencies, and the
-// standard-library scan and sort helpers. Each child opens the parent's settled database without
-// a document service or background workers. The setup-only count is subtracted from the count
-// of setup plus one judgment; no clock decides the result. The SQL count bounds database work.
+// The work is the statements the judgment executes in the API and in the standard-library scan
+// and sort helpers, counted in the walks' counted test binary (countedWalkPackages); the form's own
+// work table counts its parsing (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each
+// counted run opens the parent's settled database without a document service or background
+// workers, and the run that only opens its input is subtracted from the run that also judges; no
+// clock decides the result. The SQL count bounds database work.
 // Both sizes stand under the root before either is judged. The race build counts no work, as the
 // walks of the list of terms do (raceEnabled): the plain run that api_norace_test makes of it does.
 // Through the request route, the broken document of 301 statements is refused, and the clean one
@@ -69,7 +62,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 	t.Parallel()
 	var binary string
 	if !raceEnabled {
-		binary = countedJudgmentBinary(t)
+		binary = countedWalkBinary(t)
 	}
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	served := tree.deps.SpecForm
@@ -134,7 +127,13 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 						countedJudgmentNameEnv + "=spec.md",
 					}
 					want := fmt.Sprintf("findings=%d statements=%d", findings[count], statements[count])
-					work[count] = countedJudgmentWork(t, binary, count, want, fixture)
+					built := countedWalkRun(t, binary, levelTwoJudgmentWalk, count, false, "built", fixture)
+					judged := countedWalkRun(t, binary, levelTwoJudgmentWalk, count, true, want, fixture)
+					if judged <= built {
+						t.Fatalf("the counted judgment of %d statements executed %d statements, no more than the %d of the run that only opened its input",
+							count, judged, built)
+					}
+					work[count] = judged - built
 				}
 				smallWork, largeWork := work[small], work[large]
 				grows := float64(largeWork) / float64(smallWork)
@@ -197,233 +196,4 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 	if sent[4] != sent[1] || sent[7] != sent[1] {
 		t.Errorf("the judgment sent %v statements for 1, 4 and 7 approved documents under its root, want one count for all three", sent)
 	}
-}
-
-// countedJudgmentBuild is separate from the list-walk build: judging must also count parsing,
-// STE and goldmark, without adding their work to the list-walk controls.
-var countedJudgmentBuild struct {
-	once   sync.Once
-	dir    string
-	binary string
-	failed string
-}
-
-func countedJudgmentBinary(t *testing.T) string {
-	t.Helper()
-	build := &countedJudgmentBuild
-	build.once.Do(func() {
-		packages, err := countedJudgmentPackages(testwait.Context(t))
-		if err != nil {
-			build.failed = err.Error()
-			return
-		}
-		dir, err := os.MkdirTemp("", "dispatch-counted-judgment-")
-		if err != nil {
-			build.failed = fmt.Sprintf("make the directory of the counted judgment binary: %v", err)
-			return
-		}
-		build.dir = dir
-		binary := filepath.Join(dir, "api.test")
-		out, err := countedWalkOutput(testwait.Context(t), []string{"CGO_ENABLED=0"}, "go",
-			"test", "-c", "-race=false", "-vet=off", "-cover", "-covermode=atomic",
-			"-coverpkg="+strings.Join(packages, ","), "-o", binary, ".")
-		if err != nil {
-			build.failed = fmt.Sprintf("build the counted judgment binary: %v; its output:\n%s", err, out)
-			return
-		}
-		build.binary = binary
-	})
-	if build.failed != "" {
-		t.Fatal(build.failed)
-	}
-	return build.binary
-}
-
-// Resolve the form's dependency graph from the module root. Driver counters would count
-// connection-pool goroutines rather than the judgment; SQL statements are counted separately.
-func countedJudgmentPackages(ctx context.Context) ([]string, error) {
-	listed, err := countedWalkOutput(ctx, []string{"CGO_ENABLED=0"}, "go", "-C", "../../..",
-		"list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./internal/dispatch/specform")
-	if err != nil {
-		return nil, fmt.Errorf("list the judgment's counted packages: %w; its output:\n%s", err, listed)
-	}
-	packages := slices.Clone(countedWalkPackages)
-	for line := range strings.SplitSeq(listed, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "github.com/jackc/pgx") || strings.HasPrefix(line, "github.com/jackc/puddle") {
-			continue
-		}
-		if !slices.Contains(packages, line) {
-			packages = append(packages, line)
-		}
-	}
-	for _, required := range []string{
-		"github.com/sjawhar/envoy/internal/dispatch/specform",
-		"github.com/sjawhar/envoy/internal/dispatch/specform/ste",
-		"github.com/yuin/goldmark",
-	} {
-		if !slices.Contains(packages, required) {
-			return nil, fmt.Errorf("go list -deps omitted %s from the judgment's counted packages: %q", required, packages)
-		}
-	}
-	return packages, nil
-}
-
-func removeCountedJudgmentBuild() {
-	if countedJudgmentBuild.dir != "" {
-		_ = os.RemoveAll(countedJudgmentBuild.dir)
-	}
-}
-
-func countedJudgmentWork(t *testing.T, binary string, n int, want string, fixture []string) uint64 {
-	t.Helper()
-	built := countedJudgmentRun(t, binary, n, false, "built", fixture)
-	walked := countedJudgmentRun(t, binary, n, true, want, fixture)
-	work, err := judgmentWorkDifference(built, walked)
-	if err != nil {
-		t.Fatalf("the counted judgment of %d statements: %v", n, err)
-	}
-	return work
-}
-
-func judgmentWorkDifference(built, walked uint64) (uint64, error) {
-	if built == 0 || walked <= built {
-		return 0, fmt.Errorf("judgment work must be positive: built=%d walked=%d, want walked > built > 0", built, walked)
-	}
-	return walked - built, nil
-}
-
-func countedJudgmentRun(t *testing.T, binary string, n int, walking bool, want string, fixture []string) uint64 {
-	t.Helper()
-	dir := t.TempDir()
-	judge := "0"
-	if walking {
-		judge = "1"
-	}
-	env := append([]string{
-		countedWalkEnv + "=" + levelTwoJudgmentWalk,
-		countedWalkSizeEnv + "=" + strconv.Itoa(n),
-		countedWalkJudgeEnv + "=" + judge,
-		"GOCOVERDIR=" + dir,
-	}, fixture...)
-	what := fmt.Sprintf("the counted judgment of %d statements (judge=%s)", n, judge)
-	// Test binaries flush through -test.gocoverdir, not the runtime's GOCOVERDIR exit hook.
-	// Do not request a text profile here: readJudgmentCoverDir checks the raw files first.
-	out := countedWalkCommand(t, what, env, binary, "-test.run=^TestCountedWorkOfOneWalkOfTheList$",
-		"-test.count=1", "-test.gocoverdir="+dir)
-	wantLine := countedWalkMark + countedWalkLine(levelTwoJudgmentWalk, n, judge, want)
-	matched := false
-	for line := range strings.SplitSeq(out, "\n") {
-		if line == wantLine {
-			matched = true
-			break
-		}
-	}
-	if !matched {
-		t.Fatalf("%s did not write %q: it ran nothing or judged another path:\n%s", what, wantLine, out)
-	}
-	total, busiest, err := readJudgmentCoverDir(dir)
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	t.Logf("%s: total=%d busiest=%d", what, total, busiest)
-	return total
-}
-
-// Stay below half of the 32-bit counter range, as the form's counted-work wrap guard does.
-const countedJudgmentBlockLimit = 1 << 31
-
-func checkJudgmentCoverDir(dir string) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	meta, counters := 0, 0
-	for _, entry := range entries {
-		name := entry.Name()
-		isMeta, isCounter := strings.HasPrefix(name, "covmeta."), strings.HasPrefix(name, "covcounters.")
-		if !isMeta && !isCounter {
-			continue
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("%s: coverage entry %q is not a regular file", dir, name)
-		}
-		if isMeta {
-			meta++
-		} else {
-			counters++
-		}
-	}
-	if meta != 1 || counters != 1 {
-		return fmt.Errorf("%s: want exactly one covmeta.* and one covcounters.* file, got %d metadata and %d counter files", dir, meta, counters)
-	}
-	return nil
-}
-
-func readJudgmentCoverDir(dir string) (total uint64, busiest uint64, err error) {
-	if err := checkJudgmentCoverDir(dir); err != nil {
-		return 0, 0, err
-	}
-	profile, err := os.CreateTemp("", "dispatch-judgment-profile-")
-	if err != nil {
-		return 0, 0, err
-	}
-	defer os.Remove(profile.Name())
-	if err := profile.Close(); err != nil {
-		return 0, 0, err
-	}
-	cmd := exec.Command("go", "tool", "covdata", "textfmt", "-i="+dir, "-o="+profile.Name())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return 0, 0, fmt.Errorf("convert judgment coverage in %s: %w; its output:\n%s", dir, err, out)
-	}
-	file, err := os.Open(profile.Name())
-	if err != nil {
-		return 0, 0, err
-	}
-	defer file.Close()
-	return parseJudgmentCoverProfile(file)
-}
-
-var judgmentCoverBlockPattern = regexp.MustCompile(`^.+:[1-9][0-9]*\.[1-9][0-9]*,[1-9][0-9]*\.[1-9][0-9]*$`)
-
-func parseJudgmentCoverProfile(r io.Reader) (total uint64, busiest uint64, err error) {
-	lines := bufio.NewScanner(r)
-	if !lines.Scan() {
-		if err := lines.Err(); err != nil {
-			return 0, 0, fmt.Errorf("read judgment coverage header: %w", err)
-		}
-		return 0, 0, fmt.Errorf("judgment coverage is missing the mode: atomic header")
-	}
-	if header := lines.Text(); header != "mode: atomic" {
-		return 0, 0, fmt.Errorf("judgment coverage needs mode: atomic, got %q", header)
-	}
-	lineNumber := 1
-	for lines.Scan() {
-		lineNumber++
-		line := lines.Text()
-		fields := strings.Fields(line)
-		if len(fields) != 3 || !judgmentCoverBlockPattern.MatchString(fields[0]) {
-			return 0, 0, fmt.Errorf("judgment coverage line %d is malformed: %q", lineNumber, line)
-		}
-		statements, stmtErr := strconv.ParseUint(fields[1], 10, 64)
-		count, countErr := strconv.ParseUint(fields[2], 10, 64)
-		if stmtErr != nil || countErr != nil || fields[1][0] == '+' || fields[2][0] == '+' {
-			return 0, 0, fmt.Errorf("judgment coverage line %d has invalid statements or count: %q", lineNumber, line)
-		}
-		if count >= countedJudgmentBlockLimit {
-			return 0, 0, fmt.Errorf("judgment coverage block %s ran %d times, at or above the wrap guard %d", fields[0], count, countedJudgmentBlockLimit)
-		}
-		if count != 0 && statements > (^uint64(0)-total)/count {
-			return 0, 0, fmt.Errorf("judgment coverage total overflows at line %d: %q", lineNumber, line)
-		}
-		total += statements * count
-		busiest = max(busiest, count)
-	}
-	if err := lines.Err(); err != nil {
-		return 0, 0, fmt.Errorf("read judgment coverage blocks: %w", err)
-	}
-	if total == 0 {
-		return 0, 0, fmt.Errorf("judgment coverage counts zero statements")
-	}
-	return total, busiest, nil
 }
