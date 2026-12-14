@@ -272,6 +272,9 @@ type Engine struct {
 	// mark because the backfill could not prove their sign-off (logUnprovedStart), each counted
 	// once its move has committed. The daemon builds one engine at each boot.
 	unprovedStarts atomic.Int64
+	// coreEvents is the workflow core's runner the handlers raise the core's events through
+	// (UseCoreEvents), nil for an engine no runner was built over.
+	coreEvents CoreEvents
 }
 
 var _ intake.Handler = (*Engine)(nil)
@@ -405,8 +408,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchApprovalMoved(ctx, tx, fact)
 	case intake.DispatchAskRestored:
 		return e.dispatchAskRestored(ctx, tx, fact)
-	case intake.HandoffComplete:
-		return e.handoff(ctx, tx, fact)
 	case intake.DefectReport:
 		return e.defectReport(ctx, tx, fact)
 	case intake.DefectWithdrawal:

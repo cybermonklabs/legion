@@ -394,7 +394,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, &pr, !fact.ForCompletion)
+	kind := "opened"
+	if reopened {
+		kind = "reopened"
+	}
+	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pullRequestEventKey(kind, pr, fact.UpdatedAt), pr, !fact.ForCompletion)
 }
 
 // logOpenedBeside logs, at the commit of the open of pr, one line that names pr and each other open
@@ -421,16 +425,20 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 	return nil
 }
 
-// ownPullRequestReady moves s's task, which stands in implementing, on its implementer's
-// completion (heldImplementationReady) where pr is that task's own pull request (ownOfTask).
-// Another pull request on the branch, and a linked pull request, move nothing
-// (dispatch://INFRA-5910 decision 5).
-func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
-	own, err := e.ownOfTask(ctx, tx, s, *pr)
-	if err != nil || !own {
+// ownPullRequestReady raises the workflow core's pull_request event of pr under key for s's task,
+// which stands in implementing: the core moves the task on its implementer's held completion where
+// pr is that task's own pull request (ownOfTask) at that completion's commit, and tells the
+// architect of another head where tells. Another pull request on the branch, and a linked pull
+// request, move nothing (dispatch://INFRA-5910 decision 5).
+func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, key string, pr record.PullRequest, tells bool) error {
+	if e.coreEvents == nil {
+		return nil
+	}
+	own, err := e.ownOfTask(ctx, tx, s, pr)
+	if err != nil {
 		return err
 	}
-	return e.heldImplementationReady(ctx, tx, s, pr, tells)
+	return e.coreEvents.PullRequest(ctx, s.issue.Key, key, s.taskID.String(), pr, own, tells)
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's
@@ -460,9 +468,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // the branch to the recorded head, still names the push its move took, by its sender, while a head
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
-// implementing a head that arrives at the commit the implementer's held completion reports is the
-// pull request that completion waited for, and a head it moves to at any other commit moves
-// nothing and is told to the architect (heldImplementationReady).
+// implementing the head is the workflow core's pull_request event (ownPullRequestReady): at the
+// commit the implementer's held completion reports it moves the task on, and a head it moves to at
+// any other commit moves nothing and is told to the architect.
 //
 // A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
 // (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
@@ -527,7 +535,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
 	case phase.Implementing:
-		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
+		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pullRequestEventKey("synchronize", *pr, fact.UpdatedAt), *pr, moved)
 	}
 	return intake.Result{}, nil
 }
@@ -1855,8 +1863,8 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 // tellPullRequestAtAnotherHead tells issue's architect, under pullRequestMissing's kind, that the
 // completion its implementer's row holds waits on a pull request at its own commit while pr, the
 // pull request the record holds open for the issue, stands at another head: the issue stays in
-// implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
-// unread). The reason names both heads and the topic of this task's recorded implementer, and
+// implementing (handoff's hold of a completion applied with GitHub unread). The reason names both
+// heads and the topic of this task's recorded implementer, and
 // says what moves the task on in a way the `legion` tool takes, which
 // holds an implementing round's record to the commit the workspace stands on, `@-`, and that
 // commit to the branch at origin: where the pull request's head holds the completion's commit,
