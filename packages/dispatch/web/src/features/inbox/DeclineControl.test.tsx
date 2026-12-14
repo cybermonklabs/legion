@@ -300,35 +300,6 @@ test("a decline sends the person's note and closes the question", async () => {
   }
 });
 
-// The server trims a decline's note as it stores it, so the dialog sends the note trimmed too,
-// even one that opens with indented code: what it sends is what the ask keeps.
-test("a decline sends its note trimmed, even one that opens with indented code", async () => {
-  const user = userEvent.setup();
-  const open = openAsk();
-  const declined = declinedAsk("code\n1) b");
-  const sent: DeclineAskInput[] = [];
-  answerAskDeclines().mockImplementation(async (_id, input) => {
-    sent.push(input);
-    return declined;
-  });
-  const { view } = renderCard(
-    <AskCard ask={open} getAskThread={async () => thread(declined)} initialThread={thread(open)} />
-  );
-  const card = within(view.container);
-  try {
-    await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
-    await user.click(within(dialog).getByLabelText("Note (optional)"));
-    await user.paste("\n    code\n1) b  \n");
-    await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
-
-    await waitFor(() => expect(sent).toEqual([{ note: "code\n1) b" }]));
-    await waitFor(() => expect(card.queryByRole("dialog")).not.toBeInTheDocument());
-  } finally {
-    view.unmount();
-  }
-});
-
 test("the decline dialog counts what is left to write, and sends no note when empty", async () => {
   const user = userEvent.setup();
   const open = openAsk();

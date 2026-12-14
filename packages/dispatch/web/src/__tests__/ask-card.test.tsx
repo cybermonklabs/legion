@@ -913,7 +913,7 @@ test("AskCard submits on Ctrl+Enter but not on plain Enter", async () => {
 
     await waitFor(() =>
       expect(submitted).toEqual([
-        { selected: [], text: "Take the third path\n", expected_edited_at: null },
+        { selected: [], text: "Take the third path", expected_edited_at: null },
       ])
     );
   } finally {

@@ -7,9 +7,10 @@ export function answerAskInput(
   text: string,
   replacing?: AskAnswer
 ): AnswerAskInput {
+  const trimmedText = text.trim();
   return {
     selected: [...selected],
-    ...(text.trim() === "" ? {} : { text }),
+    ...(trimmedText === "" ? {} : { text: trimmedText }),
     expected_edited_at: ask.edited_at,
     ...(replacing === undefined ? {} : { expected_answer_at: replacing.at }),
   };

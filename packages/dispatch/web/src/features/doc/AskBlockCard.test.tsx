@@ -793,7 +793,7 @@ test("a decision with no options answers in words alone", async () => {
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]).toEqual([
       "ask-1",
-      { expected_edited_at: null, selected: [], text: " Go. " },
+      { expected_edited_at: null, selected: [], text: "Go." },
       keyedAttempt,
     ]);
   } finally {

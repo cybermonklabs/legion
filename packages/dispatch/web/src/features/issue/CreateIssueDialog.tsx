@@ -120,6 +120,7 @@ export function CreateIssueDialog({
     available[0]?.key ??
     "";
   const trimmedTitle = title.trim();
+  const trimmedSpec = spec.trim();
   // What the draft still lacks, which refuses Create and Create anyway alike; a create already
   // in flight is the other thing that holds them, and that one is each button's `busy`.
   const refusal =
@@ -129,7 +130,7 @@ export function CreateIssueDialog({
       mutation.mutate({
         project: selectedProject,
         title: trimmedTitle,
-        ...(spec.trim() === "" ? {} : { spec }),
+        ...(trimmedSpec === "" ? {} : { spec: trimmedSpec }),
         ...(force ? { force } : {}),
       })
     );
