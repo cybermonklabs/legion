@@ -254,7 +254,26 @@ async function seedDrawerBands(targetRows: 1 | 2): Promise<DrawerBandSeed> {
   for (const [priority, titles] of [
     [0, ["Anchor", "Bridge", "Cedar"]],
     [1, targetRows === 1 ? ["Willow"] : ["Garnet", "Willow"]],
-    [2, ["Fjord", "Glass", "Harbor"]],
+    // The drawer draws every row but the open one as a 56 px short row, so the band under the
+    // target holds enough of them for the drawer to keep its scroll offset once the target's
+    // open card leaves; with three, the list fits the drawer and the offset can only fall to 0.
+    [
+      2,
+      [
+        "Fjord",
+        "Glass",
+        "Harbor",
+        "Inlet",
+        "Juniper",
+        "Kestrel",
+        "Lantern",
+        "Meadow",
+        "Nimbus",
+        "Orchard",
+        "Pebble",
+        "Quarry",
+      ],
+    ],
   ] as const) {
     const rows: string[] = [];
     for (const title of titles) {
@@ -346,6 +365,7 @@ async function focusDrawerTarget(page: Page, seed: DrawerBandSeed) {
   await expect(page.getByTestId("inbox-pane")).toHaveCount(0);
   const row = surface.locator(`li[data-inbox-row="${seed.targetId}"]`);
   await expect(row).toHaveCount(1);
+  await openDrawerRow(page, seed.targetId);
   await expect(row.getByTestId(`ask-${seed.targetId}`)).toBeVisible();
   await surface.evaluate((aside, id) => {
     const target = aside.querySelector(`[data-inbox-row="${id}"]`);
@@ -381,7 +401,7 @@ async function drawerProofShot(page: Page, testInfo: TestInfo, name: string) {
 for (const targetRows of [1, 2] as const) {
   const company = targetRows === 1 ? "alone in its band" : "though a second row shares its band";
 
-  // SLOW(>=2s): seven or eight seeded asks, a focused-card screenshot and a hand-on held until focus is checked.
+  // SLOW(>=2s): sixteen or seventeen seeded asks, a focused-card screenshot and a hand-on held until focus is checked.
   test(`the Inbox drawer lets a row the reader hands on go once the hand-on lands, ${company}`, async ({
     browser,
   }, testInfo) => {
@@ -429,7 +449,7 @@ for (const targetRows of [1, 2] as const) {
     }
   });
 
-  // SLOW(>=2s): seven or eight seeded asks, two remote ownership writes and screenshots before and during the focus hold.
+  // SLOW(>=2s): sixteen or seventeen seeded asks, two remote ownership writes and screenshots before and during the focus hold.
   test(`the Inbox drawer keeps a row another session's write drops under the reader's focus until the focus leaves, ${company}`, async ({
     browser,
   }, testInfo) => {
