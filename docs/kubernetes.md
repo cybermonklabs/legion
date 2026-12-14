@@ -3139,13 +3139,14 @@ The record is keyed by the pod's uid, so it says nothing of a role recorded in a
 
 A route change the plugin calls adds a contract entry (`CONTRIBUTING.md`), so the release that carries it speaks a new contract number.
 The daemon brings that contract in place without replacing an issue pod or requiring a runbook step ("Contract discipline" below).
-At its first boot on the new contract it relaunches only its managed controller at once.
-A worker in a turn keeps that turn: one whose turn began before the boot or works a task is relaunched when that turn ends.
+A new entry relaunches no session: the daemon serves every plugin at or above its serving floor (`PluginFloor` in `packages/daemon/internal/api/version.go`), and only a release that raises the floor makes a running session stale.
+At its first boot on a raised floor it relaunches only its managed controller at once where that controller is in no turn.
+A session in a turn keeps that turn, the managed controller's included: the controller is relaunched when its turn ends, and a worker whose turn began before the boot or works a task is relaunched when that turn ends.
 Every other worker moves to the current plugin with the next task the daemon hands it, and that task reaches the new process in the same prompt as the record of the relaunch.
 Each relaunch asks the claim nothing and uses the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and keeps an issue pod and its disk.
 The relaunched role loads the release's published plugins installed in its pod.
 The pacing holds these launches only where `worker_wakes_per_minute` sets a rate; the managed controller is exempt.
-Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
+No relaunch cuts a turn.
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image before its idle release, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](#contract-discipline))
 — each issue pod below the floor is then replaced by its update round, once every role the round asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
@@ -3775,13 +3776,15 @@ An entry's number is 275 plus its place in the order in which `main` merged the 
 A section of this guide about a release that adds a contract entry names the entry by its id, never by a number, and the operator reads that entry's number in the build they run with `legion version --contracts`.
 Each claim records the contract its process registered with as `pluginContract`.
 A role's `pi-legion` declares the contract it was built against in the manifest its pack step writes (`packages/pi-legion/AGENTS.md`).
-A claim whose recorded contract differs from the daemon's own, or is unrecorded, moves to this daemon's plugin by being relaunched onto it.
+A claim whose recorded contract is below the daemon's serving floor (`PluginFloor`, the oldest plugin contract it still serves), above the daemon's own, or unrecorded, is stale, and moves to this daemon's plugin by being relaunched onto it.
+A claim at or above the floor and not above the daemon's own contract is served as it is, its answers shaped by the contract it speaks: a new contract entry moves the daemon's contract and not the floor, so it relaunches no session.
+A release raises the floor, by naming its own entry there, only when it stops serving an older plugin.
 The daemon serves a ready, idle or working stale claim's calls until that relaunch, except its registration, which raises the relaunch at once and is refused (below).
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
-At a new contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with the next task the daemon hands it.
+When a session is stale, the daemon relaunches its managed controller at once out of a turn and at the end of a turn it is in, a worker in a turn when that turn ends, and an idle worker with the next task the daemon hands it.
 The boot pass and each orphan sweep post only the managed controller and a claim in a turn that began before this daemon process started or carries a confirmed task (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon.go`, `RelaunchesWithoutATask` in `internal/supervise/`).
-A turn a message or a catch-up starts after the daemon's start raises no relaunch, and that claim moves with its next task.
+Any other worker's turn that a message or a catch-up starts after the daemon's start raises no relaunch, and that claim moves with its next task.
 An idle stale claim's next task raises its relaunch instead of being sent to the old process (`sendPending`, `StaleTask`).
 The new process receives that task in the same prompt as the record of the relaunch.
 A stale claim costs one wake, the relaunch itself, paced only where a rate is set, which keeps a worker's issue pod and its disk.
@@ -3789,7 +3792,7 @@ A worker in a turn keeps that turn, since its relaunch waits for the turn's end 
 A boot takes every claim an earlier daemon left in a plugin update round out of it (`endPluginRounds` in `packages/daemon/internal/daemon/daemon.go`), which releases the task that round was holding back.
 The pod update round is untouched by all this: it replaces a pod and its disk, so it still asks each role it waits for, before the pod goes, to push its work, let its subagents and background jobs finish or stop them and push what they made, and it ends at its bound whatever the roles answer ("Pinning a release that drops what a running pod still uses" above).
 
-Where `worker_wakes_per_minute` sets a rate, these relaunches share the daemon's wake pacing with every launch and catch-up.
+Where `worker_wakes_per_minute` sets a rate, these relaunches share the daemon's wake pacing with every launch.
 With no rate set, a relaunch runs when it is raised.
 No separate gate or credit bounds the stale-plugin lane.
 The lane's turn-end relaunch waits under `plugin-refresh`, while a relaunch a task or registration raises uses `launch`.
@@ -3798,9 +3801,9 @@ Its `claimsToRefresh` counts what the lane still has to relaunch without a task:
 An idle or ready stale claim is not counted, since its next task relaunches it.
 A relaunch held for a turn's end holds no wake in `wakesWaiting`, so the count can be nonzero while that list is empty.
 
-The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push.
+The project controller's own stale claim is relaunched at once where the lane finds it in no turn, and at the end of a turn it is in, as every working session's is.
 Its wake is exempt from the pacing altogether.
-A registration that still differs from the daemon's raises a relaunch at once too, under the plain `launch` kind, because it is that one claim's own launch.
+A registration below the floor raises a relaunch at once too, under the plain `launch` kind, because it is that one claim's own launch.
 Its agent is refused in words and its process exits on the refusal, so no running turn could lose anything.
 That launch is paced where a rate is set, like any other nonexempt launch.
 
@@ -3866,14 +3869,14 @@ Under `runtime: tmux` a relaunch is always possible regardless:
 the pane resumes on the host's own `pi-legion`, which the boot gate already holds to the daemon's contract, so there is no install to source a pair for.
 A Claude Code pane is exempt from nothing there:
 its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` names, whose MCP configuration and plugin argument every launch writes afresh, so a relaunch rereads that directory and brings the worker up on whatever it holds now, exactly as an Oh My Pi pane comes back on the plugin installed on the daemon's host.
-Such a pane follows the same rule as any other pane: the daemon-managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+Such a pane follows the same rule as any other pane: the daemon-managed controller at once out of a turn, a session in a turn when that turn ends, and an idle session with its next task.
 
-A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon relaunches this process onto the current plugin now; a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
+A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon relaunches this process onto the current plugin now; a session on a plugin contract below this daemon's floor that does not register again is served until the daemon's next task to it, which relaunches it` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
 A ready, idle or working stale claim's other calls are served as a current claim's are, including while its task's relaunch waits in the pacing.
 A stale claim registered and not yet ready is refused with `…: the daemon is relaunching this process onto the current plugin`.
 A claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}`, logged `api: refused a call from a process on another plugin contract`.
 The daemon-managed controller keeps that refusal while it is in no turn, since its relaunch is already under way.
-The operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
+The operator's own controller instead gets `…: run legion controller start from the release built with this daemon` when its recorded contract is below the floor, since there is no pod for the daemon to relaunch it in; `legion controller start` itself still holds the operator's plugin to the daemon's own contract, since it starts a new session.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod's idle release, or until the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
@@ -11030,18 +11033,17 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **The pace of the wakes the daemon causes** is off unless a deployment sets `worker_wakes_per_minute` in `legion.yaml`.
   With no key, or a value of 0, every wake leaves when it is due.
-  A positive rate bounds the wakes the daemon causes a minute: the role processes it starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`).
+  A positive rate bounds the wakes the daemon causes a minute: the role processes it starts and relaunches (`internal/wakepace`); a task or a notice to a session that already runs is never paced.
   `worker_wake_burst` (1 by default) is how many wakes may leave at once before that rate holds the next one back.
   A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
-  The rate is a ceiling and not the rate a wave keeps:
-  each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
+  A wave keeps that rate: each paced wake is let out exactly one interval after the one before it.
   The pod-update round rate is a separate bound: `pod_update_rounds_per_minute` bounds new rounds, not wakes ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
 
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
   The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
   The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
-  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
+  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
   Each queue is ordered by the rank of the wake's issue (`Rank`, `issueRank` in `internal/daemon/owed_work.go`): its priority band, the priority Dispatch resolves the issue to, P0 first and an issue of none after P3, or one band where the project's stored rank decision says `board_rank_alone`, then its own board rank; wakes of one rank keep the order they joined in, and a wake whose rank the daemon could not read goes after every ranked one.
@@ -11074,7 +11076,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
-  The estimate counts each turn ahead at the limiter's mean spacing (`Limiter.Pace`): the interval plus the mean of the jitter, which is a uniform draw from zero to one interval, so one and a half intervals at a burst of 1, from the first turn of a fresh limiter on; before dispatch://INFRA-8048 it counted the interval alone, so every `dueAt` of a wave was about a third early and each later read named a later moment.
+  The estimate counts each turn ahead at the limiter's interval (`Limiter.Interval`), the exact spacing of its paced releases.
   A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the first queue while it waits in the second moves it later.
   A returned kept place can also move the estimate.
 
@@ -11092,7 +11094,7 @@ each issue's pod (every role of it alike) and the image probe's.
     For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
     `laterThanDue` measures how much later than that the wake's work started.
     The daemon reads its clock as the work starts rather than at the pacing's let-out.
-    Besides the jitter, `passedBy` and `leftAhead` explain the difference.
+    `passedBy` and `leftAhead` explain the difference.
     They count wakes that went ahead after that join and wakes ahead that gave their place up, respectively.
     For a returned kept place, these four fields describe the wait at its return, not its original join.
 
@@ -11102,15 +11104,6 @@ each issue's pod (every role of it alike) and the image probe's.
     A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
-
-  - A `catch-up` names `row` right after `claim`: the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
-    A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
-    It names `letOutAt` but no `joinedAt`, since its notice records no join.
-
-  - At its start, the daemon writes `wake: restored a held catch-up into the pacing` for each held catch-up that its restore gives a place in the pacing, or, with no rate set, makes due at once.
-    The line names the `row`, its `issue` and `heldFrom`, the moment the row's hold began.
-    It comes before `legion daemon started`, and the catch-up's `supervise: wake ran` line names the same `row`, so a reader of a restart's log can tell the wakes the restart inherited from the ones it caused.
-    A row that a newer catch-up dropped before its join writes none.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

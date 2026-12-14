@@ -76,7 +76,7 @@ func TestAStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
 				t.Fatal("the stop did not clear the charged death")
 			}
 			// Stay stopped beyond the old turn: the kept position spends no turn.
-			h.clock.Advance(2 * (wakeInterval + wakePart))
+			h.clock.Advance(2 * wakeInterval)
 			pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst.
 			queue := wakepace.Second
 			if tc.charged || tc.ownFirst {
@@ -131,7 +131,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	if !original.Estimate().IsZero() {
 		t.Fatal("the stopped launch still occupies the pacing queue")
 	}
-	h.clock.Advance(2 * (wakeInterval + wakePart))
+	h.clock.Advance(2 * wakeInterval)
 	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst after the old turn.
 	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
 	h.mustPostTo(younger, MessageMarked{Claim: secondToken, At: h.clock.Now()})
@@ -225,7 +225,7 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 			// Let the pacer win, while the machine has not handled its wake event yet.
 			// Binding none models that event still waiting in the supervisor's inbox.
 			returned.Bind(nil)
-			h.clock.Advance(wakeInterval + wakePart)
+			h.clock.Advance(wakeInterval)
 			if _, out := returned.Let(); !out {
 				t.Fatal("the returned place did not have its turn")
 			}
@@ -253,7 +253,7 @@ func TestAKeptPlaceReturnedToAnIdlePacerKeepsItsOldJoinTime(t *testing.T) {
 	h.must(RequestSpawn{Claim: h.token})
 	joined := waitingPlace(t, h.m).JoinedAt()
 	h.must(RequestStop{Claim: h.token, By: AskedByController})
-	h.clock.Advance(2 * (wakeInterval + wakePart))
+	h.clock.Advance(2 * wakeInterval)
 	waited := h.clock.Now().Sub(joined)
 	h.must(RequestRetry{Claim: h.token})
 	h.wantStarts(h.token, 1)
@@ -354,7 +354,7 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 	place := waitingPlace(t, h.m)
 	joined := place.JoinedAt()
 
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	if _, out := place.Let(); out || place.Queue() != wakepace.Second {
 		t.Fatal("the launch did not wait out the turn ahead of it in the second queue")
 	}
@@ -393,7 +393,7 @@ func releasedKeptPlace(t *testing.T, h *harness, restore func()) time.Time {
 	}
 	// Let the pacer win, while the machine has not handled its wake event yet.
 	returned.Bind(nil)
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	if let, out := returned.Let(); !out || !let.KeptPlace || !let.JoinedAt.Equal(joined) {
 		t.Fatalf("the restored place's let-out = %+v, out %t; want the kept position let out before the event", let, out)
 	}
@@ -531,13 +531,13 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 	h.wantStarts(h.token, 0)
 
 	// Up to just before the relaunch, then a place joins behind a refilled burst spent, and waits.
-	h.advance(testProbe - wakePart)
+	h.advance(testProbe - wakeInterval/2)
 	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst.
 	younger := pacer.Join(wakepace.Second, wakepace.Rank{})
 	if _, out := younger.Let(); out {
 		t.Fatal("the younger place was let out at its join; it must wait for the comparison")
 	}
-	h.advance(wakePart)
+	h.advance(wakeInterval / 2)
 
 	wantFreshPlaceBehind(t, h, younger, joined, "the refused write's rebuild", keptAfter)
 }

@@ -76,6 +76,7 @@ func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *s
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
+		PluginFloor:    24,
 	}
 	all := make([]*supervise.Machine, 0, len(claims))
 	for _, c := range claims {

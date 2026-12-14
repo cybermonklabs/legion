@@ -185,7 +185,7 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 // deps where it is built. The burst is the pace the wake lines name.
 func pacedUntilParked(h *harness) (park func()) {
 	const burst = 64
-	limiter := wakepace.New(1, burst, nil)
+	limiter := wakepace.New(1, burst)
 	clock := h.supervisor.deps.Clock
 	pacer := supervise.NewPacer(limiter, clock)
 	h.supervisor.deps.WakePace = supervise.WakePace{Pacer: pacer, Interval: limiter.Interval(), Rate: 1, Burst: burst}
@@ -263,7 +263,7 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	park()
 	m, _ := h.supervisor.Machine(token)
 	stale := m.Claim()
-	stale.PluginContract = DaemonAPIVersion() - 1
+	stale.PluginContract = PluginFloor() - 1
 	if err := h.store.PutClaim(h.ctx, stale); err != nil {
 		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
 	}

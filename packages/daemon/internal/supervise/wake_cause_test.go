@@ -147,7 +147,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 }
 
 // TestAPacedWakeLogsEachCauseOfItsWait runs with a captured logger and the harness's
-// fake clock over one pacer at a burst of 1 and a fixed jitter of half an interval:
+// fake clock over one pacer at a burst of 1:
 //
 //   - A launch of the other queue joins behind the first claim's, which took the burst's one turn
 //     at once: its join line names the claim, the queue, the turns ahead of it, its due time and
@@ -165,7 +165,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 //     cause: the pause's stop by its event's kind (kindOf), and the recheck by the refusal it met.
 //
 // The negative control is the join line removed (wakeQueued), or the pass or leave count dropped
-// from the wake ran line (WakeRanFields): the test fails on the missing line or field. A drop
+// from the wake ran line (wakeRanFields): the test fails on the missing line or field. A drop
 // line's cause named by the Go type of its event (fmt's %T) fails on the pause's stop, which then
 // names supervise.RequestSuspend rather than request_suspend.
 func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
@@ -184,7 +184,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	var hold atomic.Int64
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
+		limiter, clock := wakepace.New(wakeRate, 1), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 			clock.At(at.Add(time.Duration(hold.Load())), f)
 		})
@@ -257,7 +257,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	wantTime(t, ran, "dueAtJoin", field(t, otherJoin, "due").Time())
 	wantInt(t, ran, "passedBy", 2)
 	wantInt(t, ran, "leftAhead", 1)
-	if got, want := field(t, ran, "laterThanDue").Duration(), wakeInterval+wakePart; got != want {
+	if got, want := field(t, ran, "laterThanDue").Duration(), wakeInterval; got != want {
 		t.Fatalf("the wake ran line names laterThanDue=%s, want %s: two passes less one leave is one turn later", got, want)
 	}
 	if late, held := ran.attr("turnLate"); held {
@@ -305,7 +305,7 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 	var inline atomic.Bool
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock.(*fakeClock)
+		limiter, clock := wakepace.New(wakeRate, 1), d.Clock.(*fakeClock)
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 			if !inline.Load() {
 				clock.At(at, f)
@@ -321,10 +321,10 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 		d.Paused = flag.Paused
 	})
 	// The first claim's launch takes the burst's one turn at once, so the next launch's join
-	// reserves a turn of its own: an interval and the jitter's part after now.
+	// reserves a turn of its own: an interval after now.
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
-	turn := h.clock.Now().Add(wakeInterval + wakePart)
+	turn := h.clock.Now().Add(wakeInterval)
 
 	m := h.machineFor(wakeClaim(token, StateQueued))
 	if held {

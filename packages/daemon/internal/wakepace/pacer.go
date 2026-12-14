@@ -13,8 +13,8 @@ import (
 type Queue int
 
 const (
-	// Second is the queue of every paced wake nothing marks: a rule resume, a catch-up, a
-	// displaced relaunch. It is the zero value, so a wake goes ahead only when its caller says it
+	// Second is the queue of every paced wake nothing marks: a rule resume, a displaced
+	// relaunch. It is the zero value, so a wake goes ahead only when its caller says it
 	// must.
 	Second Queue = iota
 	// First is the queue of the wakes that must not wait behind a backlog: the merger's start
@@ -32,7 +32,7 @@ const firstRun = 3
 // String is the queue's name in a log line: "message" for First and "other" for Second. "message"
 // is the first queue's name in the log, whichever wake waits there — the merger's start after the
 // owner's sign-off and the relaunch after a charged death as well as a message wake — and the
-// line a first-queue wake writes names that wake's reason beside it (supervise's WakeRanFields).
+// line a first-queue wake writes names that wake's reason beside it (supervise's wakeRanFields).
 func (q Queue) String() string {
 	switch q {
 	case First:
@@ -384,12 +384,12 @@ func (p *Pacer) wait(pl *Place) {
 }
 
 // dueAfter is the moment the pacer estimates for the place with turns turns ahead of it: the
-// pending turn plus one turn of the limiter's pace for each (Limiter.Pace). It is the one
+// pending turn plus one of the limiter's intervals for each (Limiter.Interval). It is the one
 // statement of the estimate, which a place's join takes (wait) and every later read recomputes
 // (Estimate), so the due time a join logs and the one a state read shows cannot drift apart. The
 // caller holds mu.
 func (p *Pacer) dueAfter(turns int) time.Time {
-	return p.pending.Add(time.Duration(turns) * p.limiter.Pace())
+	return p.pending.Add(time.Duration(turns) * p.limiter.Interval())
 }
 
 // letOut lets pl out at now, turns turns after its original join and late after the moment the
@@ -729,7 +729,7 @@ func (pl *Place) Waited() (passed, left int) {
 // before anything can let the place out: whether it waited, and for a place that did, the turns
 // the share rule gave ahead of it and the moment those turns made its estimate. It is the due time
 // a caller logs for the join and against which its run is later measured (supervise's wakeQueued
-// and wakeRan, the daemon's catch-up let-out). A read after Join cannot stand in for it: the
+// and wakeRan). A read after Join cannot stand in for it: the
 // pending turn's timer may run before Join returns, on the joining goroutine or on another, and a
 // place let out then estimates its let-out moment, which is not the moment its join was given,
 // and reads as one the burst let out at once though it waited a turn.
@@ -752,9 +752,8 @@ func (pl *Place) Joined() Joined {
 
 // Estimate is the moment the place is let out: its let-out moment once it is, and while it waits,
 // the pending turn plus what one turn of the limiter costs for each turn the share rule, played
-// over the queues as they stand, gives ahead of it. A turn costs the limiter's pace, the interval
-// and the mean of its jitter (Limiter.Pace), because the estimate is read by an operator as the
-// moment a role starts.
+// over the queues as they stand, gives ahead of it. A turn costs the limiter's interval
+// (Limiter.Interval).
 //
 // It holds while the queues stand; a Join, a returned kept place, a Mark or a Leave moves it, and
 // so does a turn whose timer comes late. The daemon logs each where it can see it: a join's own

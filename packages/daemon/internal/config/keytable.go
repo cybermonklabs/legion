@@ -378,7 +378,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_wakes_per_minute", RequiredBy: "no",
-			Description: "A bound on how many wakes a minute the daemon causes — the role processes it starts, and the tasks and notices it queues to wake a session that already runs. The pacing is off unless this key is set: with no key, or `0`, nothing is paced; a value below 0 is refused.",
+			Description: "A bound on how many wakes a minute the daemon causes: the role processes it starts. The pacing is off unless this key is set: with no key, or `0`, nothing is paced; a value below 0 is refused. Where it is set, each paced wake leaves exactly one interval after the one before it.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerWakesPerMinute = v }),
 		},
 		{

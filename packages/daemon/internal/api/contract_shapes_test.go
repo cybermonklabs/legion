@@ -264,7 +264,9 @@ const sandboxSettingsBlock = `    sandbox:
 // serving-down of a value is for; a status write the daemon owes Dispatch; a repository cache
 // whose health read failed; the project's last pause, which a state carries only while no pause
 // stands, where pausedState carries the one that stands and populatedState carries neither
-// (contract 178); and the settings of a tmux deployment (shapeSettingsFile). Every key of these
+// (contract 178); an architect whose launch the daemon holds out of the pacing for its failed
+// launches, the one architect's claim view of these bodies that carries a `wake`; and the
+// settings of a tmux deployment (shapeSettingsFile). Every key of these
 // is a key the state route writes, so the records describe each of them, the settings keys no
 // reader types apart (withoutUntypedSettings), and a serving-down that forgets one is caught
 // where a thinner sample would pass.
@@ -315,6 +317,8 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 				Repo:          "acme/widgets",
 				DefaultBranch: "main",
 				Workers:       map[claim.Role]PhaseView{},
+				Architect: &ClaimView{State: string(supervise.StateQueued),
+					Wake: &WakeView{Kind: supervise.WakeLaunchHeld, DueAt: time.Date(2026, 9, 22, 9, 40, 0, 0, time.UTC)}},
 				// The other kind of wait: a person has the root's registered spec to review, so
 				// the wait names the version and the document rather than an ask.
 				WaitingOn: &WaitingOnView{

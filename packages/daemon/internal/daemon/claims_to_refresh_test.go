@@ -214,7 +214,7 @@ func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *s
 func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	stale := api.DaemonAPIVersion() - 1
+	stale := api.PluginFloor() - 1
 	started := time.Now()
 	before, after := started.Add(-time.Hour), started.Add(time.Minute)
 	inTurn := func(start time.Time) func(*supervise.Claim) {
@@ -339,7 +339,7 @@ func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
 	var claims []supervise.Claim
 	for _, issue := range []string{deployed, planned} {
 		c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateWorking)
-		c.PluginContract, c.LastTurnStart = api.DaemonAPIVersion()-1, started.Add(-time.Hour)
+		c.PluginContract, c.LastTurnStart = api.PluginFloor()-1, started.Add(-time.Hour)
 		claims = append(claims, c)
 	}
 	putPreviousRun(t, cfg, previousRun{
@@ -408,7 +408,7 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 	issue := cfg.Project + "-1"
 	started := time.Now()
 	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateWorking)
-	c.PluginContract, c.LastTurnStart = api.DaemonAPIVersion()-1, started.Add(-time.Hour)
+	c.PluginContract, c.LastTurnStart = api.PluginFloor()-1, started.Add(-time.Hour)
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
 
 	ctx := store.WithTransactionTracking(context.Background())

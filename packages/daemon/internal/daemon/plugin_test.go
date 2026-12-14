@@ -63,6 +63,7 @@ func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*superv
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     contract,
+		PluginFloor:        contract,
 		PluginRelaunchable: relaunchable,
 		Started:            time.Now(),
 	}
@@ -186,8 +187,9 @@ func seedStaleBoot(t *testing.T, cfg config.Config) staleBoot {
 	return seed
 }
 
-// At a boot on a new plugin contract the daemon relaunches the controller it manages at once, holds
-// the relaunch of a session in a turn that began before the boot for that turn's end, and
+// At a boot on a new plugin contract the daemon relaunches the controller it manages, found out of
+// a turn, at once, holds the relaunch of a session in a turn that began before the boot for that
+// turn's end, and
 // relaunches no idle session: an idle session moves to the current plugin with the next task the
 // daemon hands it. Driven through a real daemon boot over claims seeded in the store, read by the
 // lines the relaunches write.
@@ -894,7 +896,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	}
 	issue := cfg.Project + "-1"
 	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
-	c.PluginContract, c.Locator = api.DaemonAPIVersion()-1, pluginTestLocator(c.Token)
+	c.PluginContract, c.Locator = api.PluginFloor()-1, pluginTestLocator(c.Token)
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
 	st, err := store.Open(context.Background(), cfg.PostgresDSN)
 	if err != nil {
@@ -911,6 +913,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		PluginFloor:    api.PluginFloor(),
 		Worker:         store.ForConcurrentWorker,
 	}
 	listener, err := stream.Listen(supervising, "tcp://127.0.0.1:0",

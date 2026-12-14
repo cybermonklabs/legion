@@ -35,7 +35,7 @@ func staleProbers(t *testing.T, n int) []supervise.Claim {
 		}
 		claims = append(claims, supervise.Claim{
 			Token: token, Project: project, Tree: issue, Issue: issue, Role: "prober", Generation: 1,
-			State: supervise.StateIdle, Session: "ses_" + issue, PluginContract: api.DaemonAPIVersion() - 1, Locator: pluginTestLocator(token),
+			State: supervise.StateIdle, Session: "ses_" + issue, PluginContract: api.PluginFloor() - 1, Locator: pluginTestLocator(token),
 		})
 	}
 	return claims

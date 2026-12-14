@@ -301,11 +301,11 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 		// The wake pacing's park replaces the gate's (waitOnMachine). No event of the
 		// table raises a second launch over a claim whose launch waits at the gate, so the case
 		// parks that wake where a decision would (insideDecision), on a place of a pacer of its own
-		// whose turn is an hour away, behind the one place that pacer's bucket lets out at once;
+		// whose turn is a minute away, behind the one place that pacer's bucket lets out at once;
 		// the test never reaches that turn.
 		{name: "another park", state: StateLaunching, ended: "failed launch", cut: func(h *harness, r *podRole) error {
 			return h.insideDecision(r.m, func() error {
-				pacer := NewPacer(wakepace.New(1, 1, func(time.Duration) time.Duration { return time.Hour }), h.clock)
+				pacer := NewPacer(wakepace.New(1, 1), h.clock)
 				pacer.Join(wakepace.Second, wakepace.Rank{})
 				place := pacer.Join(wakepace.Second, wakepace.Rank{})
 				if _, out := r.m.bindWake(place); out {

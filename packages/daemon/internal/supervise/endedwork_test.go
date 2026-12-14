@@ -138,7 +138,7 @@ func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
 			h.reportActivity("subagent", "async-job")
-			h.m.deps.PluginContract = 25
+			h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
 			stale, at := h.generation(), h.clock.Now()
 
 			tc.relaunch(h)
@@ -412,7 +412,7 @@ func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
 		h.reportActivity("subagent")
-		h.m.deps.PluginContract = 25
+		h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
 		stale, at := h.generation(), h.clock.Now()
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
@@ -831,7 +831,7 @@ func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 		t.Fatalf("the task after the relaunch is %+v, want it sent and not yet in a turn", p)
 	}
 	h.reportActivity("async-job")
-	h.m.deps.PluginContract = 25
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
 	stale, at := h.generation(), h.clock.Now()
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
@@ -1241,7 +1241,7 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 			{name: "a stale-plugin relaunch", end: func(h *harness) {
 				// The harness's register() walk records h.deps's contract, so the relaunched
 				// process comes up on the contract this daemon now speaks.
-				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
+				h.deps.PluginContract, h.deps.PluginFloor, h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25, 25, 25
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 			}, cause: endStalePlugin},
 			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},

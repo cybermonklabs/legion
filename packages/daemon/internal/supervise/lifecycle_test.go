@@ -244,7 +244,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		}},
 		{"a stale plugin found once launches are allowed again", func(h *harness, store *epochStore) Event {
 			store.reserved = false
-			h.m.deps.PluginContract = 25
+			h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
 			return StalePlugin{Claim: h.token, Trigger: "sweep"}
 		}},
 	}

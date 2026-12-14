@@ -592,8 +592,8 @@ func (o outsideOrder) walk(t *testing.T) {
 	want("a repeated report", turnEnd.see(h), notHeld(h, task), outsideEndQueued(h), o.deathStands(h, read), deathUnjudged(h, ended))
 
 	// A relaunch charged no death waits in the second queue, where at D1 the wake queueAhead
-	// parked waits ahead of it, and that wake's turn's jitter puts the relaunch's turn past the
-	// moment its view names: the clock moves on to that turn as the pacer gives it (advanceToTurn).
+	// parked waits ahead of it: the clock moves on to the relaunch's turn as the pacer gives it
+	// (advanceToTurn).
 	h.wantWaitingWake(WakeLaunch)
 	h.advanceToTurn(h.m)
 	resume := h.wantCalls("Resume", 1)[0]

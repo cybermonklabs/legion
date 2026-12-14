@@ -172,25 +172,23 @@ func (w *waveTurn) endTurn() {
 }
 
 // awaitLaunchAtItsTurn moves the clock on from timer to timer until the claim's next launch runs
-// (advanceUntil), and requires the launch no earlier than the pace allows from the turn of head,
-// the wake at the head of the same read of the queue (turnSpread). before is how many launches of
-// that claim the runtime had already been asked for, since a claim of a fleet's wave can be
-// launched more than once.
-func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake, head api.WakeWaiting, before int) {
+// (advanceUntil), and requires the launch no earlier than the moment the state named for it, the
+// pacer's estimate for its place. before is how many launches of that claim the runtime had
+// already been asked for, since a claim of a fleet's wave can be launched more than once.
+func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake api.WakeWaiting, before int) {
 	t.Helper()
 	clock.advanceUntil(func() bool { return rt.launchesOf(wake.Claim) > before })
 	testwait.Eventually(t, fmt.Sprintf("the launch of %s at its turn, estimated at %s", wake.Claim, wake.DueAt), func() bool {
 		return rt.launchesOf(wake.Claim) > before
 	})
-	earliest := wake.DueAt.Add(-turnSpread(wake.DueAt, head.DueAt))
 	launches := rt.launches()
 	for i := len(launches) - 1; i >= 0; i-- {
 		if launches[i].claim != wake.Claim {
 			continue
 		}
-		if launches[i].at.Before(earliest) {
-			t.Fatalf("the launch of %s ran at %s, want it no earlier than %s, turnSpread before the turn the state named, %s",
-				wake.Claim, launches[i].at, earliest, wake.DueAt)
+		if launches[i].at.Before(wake.DueAt) {
+			t.Fatalf("the launch of %s ran at %s, want it no earlier than the turn the state named, %s",
+				wake.Claim, launches[i].at, wake.DueAt)
 		}
 		return
 	}
@@ -355,7 +353,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		}
 		for _, wake := range waiting {
 			before := rt.launchesOf(wake.Claim)
-			awaitLaunchAtItsTurn(t, clock, rt, wake, waiting[0], before)
+			awaitLaunchAtItsTurn(t, clock, rt, wake, before)
 		}
 	}
 	if done := launched(); done != len(wave) {

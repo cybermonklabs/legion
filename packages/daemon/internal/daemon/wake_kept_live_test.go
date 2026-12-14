@@ -29,6 +29,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	launch := func(n int, name string, priority liveDispatchPriority, first bool) *pacingWake {
 		return r.pacedWake(n, name, priority, first, supervise.WakeLaunch, r.unfinished)
 	}
+	// The boot places its launches in First first, in rank and then token order, and the fresh
+	// bucket's one burst lets the first place out at once: this launch, the top rank's lowest token.
+	burst := launch(100, "the sole burst launch", own, true)
 	var older []*pacingWake
 	for i := 101; i <= 103; i++ {
 		older = append(older, launch(i, fmt.Sprintf("older First launch %d", i), levels[i-101], true))
@@ -67,10 +70,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		r.root(n, levels[i%len(levels)], c)
 		live[n] = c
 	}
-	catchChild := r.catchUpFamily(601, 602, ordinary)
-	row := r.catchUp(second[len(second)-1].issue)
-	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
-		second[len(second)-1].issue, pacingSecond, row)
 	r.boot()
 	address := waveStreamAddress(t, r.logs)
 	for _, held := range append(append(slices.Clone(refreshTurns), markedTurn), heldTurn) {
@@ -123,9 +122,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	h2 := r.deathWake("First join after charged relaunch H2", live[404], false)
 	h3 := r.deathWake("First join after charged relaunch H3", live[405], false)
 
-	// A running child's todo opens its next run. Its architect's real start raises a new held
-	// catch-up after the boot, unlike seeded held rows, which boot restores before any launch.
-	laterCatch := r.laterCatchUp(catchChild, r.key(601))
 	laterRefresh := r.laterPluginRefresh(heldTurn)
 	var afterStopped, afterFresh, afterOperator []*pacingWake
 	for _, w := range append(append(slices.Clone(second), operatorStopped), refreshes...) {
@@ -155,7 +151,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	r.controllerAction(controller, "/legion/v1/claims/fresh-session", fresh)
 	fresh.waiting = false
 	freshRestart := r.expect("controller fresh-session replacement launch",
-		pacingKey{claim: fresh.key.claim, kind: supervise.WakeLaunch}, fresh.issue, pacingSecond, 0)
+		pacingKey{claim: fresh.key.claim, kind: supervise.WakeLaunch}, fresh.issue, pacingSecond)
 	freshRestart.joinedAt, freshRestart.joinTurn, freshRestart.kept = fresh.joinedAt, fresh.joinTurn, true
 	r.checkpoint("stop/retry and fresh-session returned at their old places")
 	if bootEstimates[fresh.key].After(bootEstimates[stopped.key]) {
@@ -164,9 +160,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	if bootEstimates[fresh.key].After(bootEstimates[operatorStopped.key]) {
 		afterOperator = append(afterOperator, freshRestart)
 	}
-	afterStopped = append(afterStopped, laterSecond, laterCatch, laterRefresh)
-	afterFresh = append(afterFresh, laterSecond, laterCatch, laterRefresh)
-	afterOperator = append(afterOperator, laterSecond, laterCatch, laterRefresh)
+	afterStopped = append(afterStopped, laterSecond, laterRefresh)
+	afterFresh = append(afterFresh, laterSecond, laterRefresh)
+	afterOperator = append(afterOperator, laterSecond, laterRefresh)
 
 	// The operator restarts a stopped phase worker at its old place. Retrying a launch that
 	// still waits instead runs it immediately, without moving the clock or consuming a turn.
@@ -250,10 +246,8 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	r.before(operatorStopped, afterOperator...)
 	r.before(freshRestart, afterFresh...)
 	for i, later := range [][]*pacingWake{afterStopped, afterFresh, afterOperator} {
-		for _, kind := range []supervise.WakeKind{supervise.WakePluginRefresh, supervise.WakeCatchUp} {
-			if !slices.ContainsFunc(later, func(w *pacingWake) bool { return w.key.kind == kind && w.out != nil }) {
-				t.Fatalf("restored Second launch %d has no later let-out of kind %s", i, kind)
-			}
+		if !slices.ContainsFunc(later, func(w *pacingWake) bool { return w.key.kind == supervise.WakePluginRefresh && w.out != nil }) {
+			t.Fatalf("restored Second launch %d has no later let-out of kind %s", i, supervise.WakePluginRefresh)
 		}
 	}
 	if markedRefresh.out == nil || markedRefresh.out.queue != pacingFirst {

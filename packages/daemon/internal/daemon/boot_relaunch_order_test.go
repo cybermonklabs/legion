@@ -49,7 +49,7 @@ const bootRigProbe = testWakeInterval / 2
 
 // bootRig is a boot's supervisor over n claims a previous daemon left launching with no process,
 // each holding a task, handed back newest-owed first, whose launches one pacer paces over one
-// limiter at the pace these tests chose, with no jitter, on a clock the test moves. Each of
+// limiter at the pace these tests chose, on a clock the test moves. Each of
 // restored is restored beside them, after them in claims.
 type bootRig struct {
 	t      *testing.T
@@ -106,7 +106,8 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
+		PluginFloor:    api.PluginFloor(),
+		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst), clock),
 	}
 	r.pacer = r.sup.deps.WakePace.Pacer
 	t.Cleanup(r.sup.stop)

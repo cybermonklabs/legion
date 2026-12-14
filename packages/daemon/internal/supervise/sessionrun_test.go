@@ -165,12 +165,12 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.dies()
 		h.wantEnds(1)
 
-		// The relaunched process registers on an older plugin, and the machine relaunches it
+		// The relaunched process registers on a plugin below the floor, and the machine relaunches it
 		// onto the current one, charging nothing.
 		resumes, spawns := h.startsSoFar()
 		h.connect()
 		if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1}); err == nil {
+			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginFloor - 1}); err == nil {
 			t.Fatal("the stale registration was accepted, want it refused and relaunched")
 		}
 		h.wantResumedSince(resumes, spawns, session)
