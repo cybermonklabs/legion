@@ -527,6 +527,8 @@ type r4PreparedStack struct {
 	env     map[string]string
 	noNATS  bool
 	harness *identifierRefusalsHarness
+	// releaseNoNATS ends the publication hold (r4HoldEffects) of a stack started without NATS.
+	releaseNoNATS func()
 }
 
 // r4PreparedHookProxy forwards each request to the listener unless its hook answers it. A hook
@@ -646,6 +648,15 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	}
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
+	// A stack without a listener of its own leaves its delivery attempts as they start, and one
+	// without NATS publishes nothing, until the case restarts it with NATS.
+	if listener == nil {
+		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
+	}
+	if stack.noNATS {
+		stack.releaseNoNATS = r4HoldEffects(pool, r4HeldPublication)
+		t.Cleanup(stack.releaseNoNATS)
+	}
 	nc, err := natsgo.Connect(natsURL)
 	if err != nil {
 		t.Fatalf("%s connect NATS: %v", label, err)

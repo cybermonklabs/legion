@@ -6,13 +6,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,9 +87,7 @@ type identifierR4Window struct {
 }
 
 // beginR4Window opens a request's window on the database at pool just before the request, after
-// the case's own seeding. Neither snapshot waits for the stack to settle as the core's quiesce
-// does: an R4 case holds deliveries pending, cuts NATS or holds a listener read on purpose, which
-// that settle would wait out until it fails, so each window reads the tables as they stand.
+// the case's own seeding.
 func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label}
@@ -92,21 +95,46 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 	return w
 }
 
-// end closes the window just after the request and answers the request's delta: each table that
-// holds a row the window inserted, updated or deleted, and no other, so a table one side's schema
-// lacks is no difference unless a row of it changed.
+// r4WindowSettleBound is how long a window's end waits for the request's own rows to settle. The
+// coverage counts loop folds its delta rows every 10 s (embedqueue.RunCounts).
+const r4WindowSettleBound = r4PreparedWait
+
+// end closes the window once every row the window wrote that a worker carries on has reached the
+// state it settles in (r4SettleRules), save the effects the stack holds on purpose as the window
+// ends (r4HoldEffects), whose held state is what is compared. It answers the window's delta: each
+// table that holds a row the window inserted, updated or deleted, and no other, so a table one
+// side's schema lacks is no difference unless a row of it changed. A row that does not settle
+// within r4WindowSettleBound fails the case, named by its table and a digest of its key. Every row
+// a window's comparison or single-build oracle (identifierOwnWriteProblems) reads passes through
+// here.
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
-	delta, err := identifierRequestEffectsDelta(w.before, w.snapshot(t))
-	if err != nil {
-		t.Fatalf("%s R4 window delta: %v", w.label, err)
-	}
-	for table, rows := range delta.Tables {
-		if len(rows) == 0 {
-			delete(delta.Tables, table)
+	deadline := time.Now().Add(r4WindowSettleBound)
+	for {
+		after := w.snapshot(t)
+		delta, err := identifierRequestEffectsDelta(w.before, after)
+		if err != nil {
+			t.Fatalf("%s R4 window delta: %v", w.label, err)
 		}
+		for table, rows := range delta.Tables {
+			if len(rows) == 0 {
+				delete(delta.Tables, table)
+			}
+		}
+		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
+		if len(waits) == 0 {
+			return delta
+		}
+		r4PreparedPoll(t, w.label+" R4 window's own rows settling", time.Until(deadline), func() (string, bool) {
+			var unsettled []string
+			for _, wait := range waits {
+				if !wait.settled(t, w.pool) {
+					unsettled = append(unsettled, wait.name)
+				}
+			}
+			return strings.Join(unsettled, ", "), len(unsettled) == 0
+		})
 	}
-	return delta
 }
 
 func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
@@ -117,6 +145,135 @@ func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
 		t.Fatalf("%s R4 window snapshot: %v", w.label, err)
 	}
 	return snap
+}
+
+// r4Held names the asynchronous request effects a case holds on purpose on a stack, which a
+// window's end then does not wait for.
+type r4Held uint8
+
+const (
+	// r4HeldPublication: the outbox does not publish (no NATS for the process).
+	r4HeldPublication r4Held = 1 << iota
+	// r4HeldDeliveries: the listener's answers are shaped, cut or absent, so attempts stay as the
+	// case left them.
+	r4HeldDeliveries
+)
+
+var (
+	r4HoldsMu sync.Mutex
+	r4Holds   = map[*pgxpool.Pool]map[r4Held]int{}
+)
+
+// r4HoldEffects records that the case holds held on the stack whose database is at pool, until
+// release.
+func r4HoldEffects(pool *pgxpool.Pool, held r4Held) (release func()) {
+	r4HoldsMu.Lock()
+	defer r4HoldsMu.Unlock()
+	if r4Holds[pool] == nil {
+		r4Holds[pool] = map[r4Held]int{}
+	}
+	r4Holds[pool][held]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r4HoldsMu.Lock()
+			defer r4HoldsMu.Unlock()
+			r4Holds[pool][held]--
+		})
+	}
+}
+
+func r4HeldOf(pool *pgxpool.Pool) r4Held {
+	r4HoldsMu.Lock()
+	defer r4HoldsMu.Unlock()
+	var held r4Held
+	for kind, count := range r4Holds[pool] {
+		if count > 0 {
+			held |= kind
+		}
+	}
+	return held
+}
+
+// r4SettleRule is how a row a worker carries on settles: unsettled reads the row as the window
+// left it, and settled is the SQL condition, on that row as it stands, of its settled state; a row
+// the worker deletes as it settles it (gone) settles once it is gone.
+type r4SettleRule struct {
+	held      r4Held
+	unsettled func(row map[string]any) bool
+	settled   string
+	gone      bool
+}
+
+// r4SettleRules are the request effects a worker carries on after the request answers: the
+// outbox's publication of an event (a pending event, or one backing off to a later attempt, is not
+// in flight, as for the core's settle), a delivery attempt's end, the search queue's indexing and
+// the coverage counts' fold.
+var r4SettleRules = map[string]r4SettleRule{
+	"events": {held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
+		unsettled: func(row map[string]any) bool {
+			published, has := row["published_at"]
+			payload, _ := row["payload"].(map[string]any)
+			return has && published == nil && payload["pending"] != true
+		}},
+	"message_deliveries":     {held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending},
+	"comment_deliveries":     {held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending},
+	"search_items_queue":     {gone: true},
+	"search_coverage_deltas": {gone: true},
+}
+
+func r4DeliveryPending(row map[string]any) bool { return row["state"] == "pending" }
+
+// r4SettleWait is one row a window's end waits for, named by its table and a digest of its key.
+type r4SettleWait struct {
+	name   string
+	query  string
+	values []any
+}
+
+func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
+	t.Helper()
+	var settled bool
+	if err := pool.QueryRow(context.Background(), wait.query, wait.values...).Scan(&settled); err != nil {
+		t.Fatalf("read whether %s settled: %v", wait.name, err)
+	}
+	return settled
+}
+
+// r4UnsettledRows is each row of delta, as after holds it, that a worker has yet to carry on, of
+// an effect the stack does not hold.
+func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held) []r4SettleWait {
+	var waits []r4SettleWait
+	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
+		rule, ok := r4SettleRules[table]
+		pk := after.Rows[table].PrimaryKey
+		if !ok || held&rule.held != 0 || len(pk) == 0 {
+			continue
+		}
+		for _, row := range delta.Tables[table] {
+			image, _ := row.Columns["after"].(map[string]any)
+			if image == nil || (!rule.gone && !rule.unsettled(image)) {
+				continue
+			}
+			var where []string
+			var values []any
+			for _, column := range pk {
+				text, ok := identifierLeafText(image[column])
+				if !ok {
+					continue
+				}
+				values = append(values, text)
+				where = append(where, fmt.Sprintf("%s::text = $%d", pgx.Identifier{column}.Sanitize(), len(values)))
+			}
+			from := pgx.Identifier{"public", table}.Sanitize() + " where " + strings.Join(where, " and ")
+			query := "select not exists (select 1 from " + from + ")"
+			if !rule.gone {
+				query = "select coalesce((select " + rule.settled + " from " + from + "), true)"
+			}
+			waits = append(waits, r4SettleWait{name: fmt.Sprintf("%s row #%s", table, sha256HexString(row.Key)[:12]), query: query, values: values})
+		}
+	}
+	return waits
 }
 
 // r4ObserveWindow puts a window's delta on the observed answer name of obs, which the case's
@@ -248,17 +405,125 @@ func readColumnDefaults(ctx context.Context, pool *pgxpool.Pool) (map[string]map
 	return defaults, nil
 }
 
+// identifierDefaulted answers a column's constant default where a row's stored value of it can be
+// the schema's and not the handler's: the default as the stack's own schema holds it
+// (readColumnDefaults), of a column the build at commit never writes (identifierBuildWrites).
+func identifierDefaulted(t *testing.T, pool *pgxpool.Pool, commit string) func(table, column string) (string, bool) {
+	t.Helper()
+	defaults, err := readColumnDefaults(context.Background(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(table, column string) (string, bool) {
+		def, ok := defaults[table][column]
+		if !ok || identifierBuildWrites(t, commit, table)[column] {
+			return "", false
+		}
+		return def, true
+	}
+}
+
+var identifierBuildWritesSeen sync.Map
+
+// identifierBuildWrites is each column of table that the build at commit's own source writes: one
+// an INSERT into table names in its column list, or an UPDATE of table, or an INSERT's ON CONFLICT
+// DO UPDATE, sets, in any Go or SQL file of packages/envoy/internal/dispatch and
+// packages/envoy/cmd/dispatch but tests, migrations' trigger functions among them. A statement
+// whose table name and keyword stand on different lines, or a column list built at run time, is not
+// read.
+func identifierBuildWrites(t *testing.T, commit, table string) map[string]bool {
+	t.Helper()
+	if seen, ok := identifierBuildWritesSeen.Load(commit + "\x00" + table); ok {
+		return seen.(map[string]bool)
+	}
+	name := `(?:public\.)?"?` + regexp.QuoteMeta(table) + `"?`
+	output := identifierBuildGit(t, commit, "grep", "-h", "-i", "-E", "-A40",
+		`(insert[[:space:]]+into|update)[[:space:]]+(public\.)?"?`+regexp.QuoteMeta(table)+`"?([^a-z0-9_]|$)`, commit, "--",
+		"packages/envoy/internal/dispatch", "packages/envoy/cmd/dispatch", ":(exclude)*_test.go")
+	written := map[string]bool{}
+	insertRe := regexp.MustCompile(`(?is)insert\s+into\s+` + name + `\s*\(([^)]*)\)`)
+	setRe := regexp.MustCompile(`(?is)(?:update\s+` + name + `(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?|do\s+update)\s+set\s+(.*?)(?:\bwhere\b|\breturning\b|\bfrom\b|` + "`" + `|;|$)`)
+	setColumnRe := regexp.MustCompile(`(?is)(?:^|,)\s*(?:\(([^)]*)\)|"?([a-z_][a-z0-9_]*)"?)\s*=`)
+	for _, chunk := range strings.Split(output, "\n--\n") {
+		for _, match := range insertRe.FindAllStringSubmatch(chunk, -1) {
+			for _, column := range strings.Split(match[1], ",") {
+				written[strings.ToLower(strings.Trim(strings.TrimSpace(column), `"`))] = true
+			}
+		}
+		for _, match := range setRe.FindAllStringSubmatch(chunk, -1) {
+			for _, set := range setColumnRe.FindAllStringSubmatch(match[1], -1) {
+				for _, column := range strings.Split(set[1]+","+set[2], ",") {
+					if column = strings.ToLower(strings.Trim(strings.TrimSpace(column), `"`)); column != "" {
+						written[column] = true
+					}
+				}
+			}
+		}
+	}
+	identifierBuildWritesSeen.Store(commit+"\x00"+table, written)
+	return written
+}
+
+// identifierBuildGit runs git on the repository the test runs in, with no configuration of the
+// user's or the system's, to read the build at commit's own source. git grep's exit 1, no line
+// found, answers nothing.
+func identifierBuildGit(t *testing.T, commit string, args ...string) string {
+	t.Helper()
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the test's directory: %v", err)
+	}
+	home := t.TempDir()
+	cmd := exec.Command("git", append([]string{"-C", here}, args...)...)
+	cmd.Dir = home
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && args[0] == "grep" && exit.ExitCode() == 1 && stderr.Len() == 0 {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read build %s's source: git %s: %v: %s", commit, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out)
+}
+
+// identifierKeyedLayerTables are the tables the keyed layer writes as it stores an answer under a
+// request's Idempotency-Key.
+var identifierKeyedLayerTables = []string{"request_keys", "request_key_steps", "message_send_request_keys"}
+
+// identifierMayChange is the one decision of which tables one request's window may change, for a
+// window judged on its own (identifierOwnWriteProblems): an accepted request the tables the core
+// declares for it (identifierDeclaredTables); a refused one nothing, save the keyed layer's record
+// of its own Idempotency-Key where storesRefusal, the existing rule that a form refused before this
+// release has its 4xx stored. A newly refused lone-CR form stores nothing: its no-row requirement
+// takes in request_keys and its recovery rows.
+func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefusal bool) []string {
+	switch {
+	case ans.status >= 200 && ans.status <= 299:
+		return identifierDeclaredTables(req)
+	case storesRefusal && req.IdempotencyKey != "":
+		return slices.Clone(identifierKeyedLayerTables)
+	}
+	return nil
+}
+
 // identifierOwnWriteProblems judges the rows one request changed in its window (delta) on a stack no
 // other build's window is compared with. Rows change only in may, the tables its caller lets this
-// request change, and each changed row is the request's own: it holds, at any depth, an identifier
-// of the request (a value of its answer, a resource segment of its path or its Idempotency-Key).
-// Each value the request wrote, every column of an added row and each changed column of an updated
-// one, at any depth of a JSON column, is a value of the request's input (its body, query, path,
-// headers and the identities its credential carries) or of its answer (status, body and headers),
-// the request's or the answer's exact bytes, a time or UTC day inside the window (the clock rule),
-// or the column's constant default (defaults, readColumnDefaults), which the schema set and not the
-// request. A problem names its table and column and the row by a digest of its key, never a value.
-func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, defaults map[string]map[string]string) []string {
+// request change (identifierMayChange), and each changed row is the request's own: it holds, at any
+// depth, an identifier of the request (a value of its answer, a resource segment of its path or its
+// Idempotency-Key). Each value the request wrote, every column of an added row and each changed
+// column of an updated one, at any depth of a JSON column, is a value of the request's input (its
+// body, query, path, headers and the identities its credential carries) or of its answer (status,
+// body and headers), the request's or the answer's exact bytes, a time or UTC day inside the window
+// (the clock rule), or, in a row the request added, exactly the column's constant default where
+// defaulted answers one (identifierDefaulted): a column the build itself writes, even with a
+// constant, is the handler's and not the default. A problem names its table and column and the row
+// by a digest of its key, never a value.
+func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, defaulted func(table, column string) (string, bool)) []string {
 	var problems []string
 	target, err := url.Parse(req.Path)
 	if err != nil {
@@ -362,7 +627,11 @@ func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string,
 				if before != nil && jsonEqualExact(before[column], after[column]) {
 					continue
 				}
-				def, hasDef := defaults[table][column]
+				var def string
+				hasDef := false
+				if before == nil && defaulted != nil {
+					def, hasDef = defaulted(table, column)
+				}
 				identifierWrittenValues(column, after[column], func(path string, leaf any) {
 					if !explained(def, hasDef && path == column, leaf) {
 						problems = append(problems, fmt.Sprintf("%s column %s: a value (%T) the request did not set", rowName, path, leaf))
@@ -436,5 +705,60 @@ func identifierWrittenValues(path string, v any, written func(path string, leaf 
 		}
 	default:
 		written(path, node)
+	}
+}
+
+// TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns holds main-control's oracle to the
+// architect's rule for a column's default: a row the request added may hold, in a column the build
+// never writes, exactly that column's constant default; the same constant in a column the build
+// writes is the handler's and fails, a different constant in the defaulted column fails, and an
+// updated row takes no default.
+func TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-9/comments", Body: `{"body":"hi"}`}
+	ans := httpAnswer{status: http.StatusCreated, header: http.Header{}, body: []byte(`{"id":"c-1"}`)}
+	defaulted := func(table, column string) (string, bool) {
+		if table == "comments" && column == "state" {
+			return "open", true
+		}
+		return "", false
+	}
+	judge := func(columns map[string]any) []string {
+		delta := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"comments": {{Key: "id=c-1", Columns: columns}}},
+			Window: identifierTimeWindow{Start: at, End: at.Add(time.Second)},
+		}
+		return identifierOwnWriteProblems(req, nil, ans, delta, []string{"comments"}, defaulted)
+	}
+	added := func(state, pinned any) map[string]any {
+		return map[string]any{"operation": "added", "after": map[string]any{"id": "c-1", "body": "hi", "state": state, "pinned": pinned}}
+	}
+	if problems := judge(added("open", nil)); len(problems) != 0 {
+		t.Fatalf("the default of an unwritten column in an added row must hold: %v", problems)
+	}
+	if problems := judge(added("closed", nil)); len(problems) != 1 || !strings.Contains(problems[0], "column state") {
+		t.Fatalf("a constant other than the default in the defaulted column must fail: %v", problems)
+	}
+	if problems := judge(added("open", false)); len(problems) != 1 || !strings.Contains(problems[0], "column pinned") {
+		t.Fatalf("the default's constant in a column the build writes must fail: %v", problems)
+	}
+	changed := map[string]any{"operation": "changed",
+		"before": map[string]any{"id": "c-1", "body": "hi", "state": "draft"},
+		"after":  map[string]any{"id": "c-1", "body": "hi", "state": "open"}}
+	if problems := judge(changed); len(problems) != 1 || !strings.Contains(problems[0], "column state") {
+		t.Fatalf("an updated row takes no default: %v", problems)
+	}
+}
+
+// r4RequireOwnWrites holds an H-only request's window, which no other build's window is compared
+// with, to the oracle main-control's forms take: only identifierMayChange's tables change, each
+// changed row is the request's own and each value it wrote its own (identifierOwnWriteProblems),
+// with the defaults of s's own build (identifierDefaulted).
+func r4RequireOwnWrites(t *testing.T, label string, s *identifierRoleStack, req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, storesRefusal bool) {
+	t.Helper()
+	defaulted := identifierDefaulted(t, s.Pool, s.Input.DispatchCommit)
+	for _, problem := range identifierOwnWriteProblems(req, r4CredentialIdentities(req.Credential), ans, delta, identifierMayChange(req, ans, storesRefusal), defaulted) {
+		t.Errorf("%s: %s", label, problem)
 	}
 }
