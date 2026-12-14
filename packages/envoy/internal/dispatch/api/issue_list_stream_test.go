@@ -2025,26 +2025,30 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	}
 	largest := corpus.priorities[0]
 
+	// priorityPage is a listing of one priority's issues and nothing else, which priority_members
+	// answers in the listing's order once its fills are done (listPriorityPage), with no stream:
+	// R6 measures it to its last byte.
 	cases := []struct {
 		name         string
 		target       string
 		listenerDown bool
+		priorityPage bool
 	}{
-		{"project", "/api/v1/issues?project=PRD02", false},
-		{"status", "/api/v1/issues?project=PRD02&status=in_progress", false},
-		{"parent", "/api/v1/issues?parent=" + corpus.parents[0], false},
-		{"label", "/api/v1/issues?project=PRD02&label=alpha", false},
-		{"updated_since", "/api/v1/issues?project=PRD02&updated_since=" + moment(listCorpusIssues/2), false},
-		{"closed_since", "/api/v1/issues?project=PRD02&closed_since=" + moment(listCorpusIssues/3), false},
-		{"closed_before", "/api/v1/issues?project=PRD02&closed_before=" + moment(2*listCorpusIssues/3), false},
-		{"priority", "/api/v1/issues?project=PRD02&priority=1", false},
-		{"advances", "/api/v1/issues?advances=" + largest, false},
-		{"own", "/api/v1/issues?advances=" + largest + "&own=true", false},
-		{"moved", "/api/v1/issues?project=PRD02&moved=true&status=backlog", false},
-		{"open", "/api/v1/issues?project=PRD02&open=true", false},
-		{"pinned", "/api/v1/issues?pinned=true", false},
-		{"route_status=unknown", "/api/v1/issues?project=PRD02&route_status=unknown", true},
-		{"empty list", "/api/v1/issues?project=NO_SUCH_PROJECT", false},
+		{"project", "/api/v1/issues?project=PRD02", false, false},
+		{"status", "/api/v1/issues?project=PRD02&status=in_progress", false, false},
+		{"parent", "/api/v1/issues?parent=" + corpus.parents[0], false, false},
+		{"label", "/api/v1/issues?project=PRD02&label=alpha", false, false},
+		{"updated_since", "/api/v1/issues?project=PRD02&updated_since=" + moment(listCorpusIssues/2), false, false},
+		{"closed_since", "/api/v1/issues?project=PRD02&closed_since=" + moment(listCorpusIssues/3), false, false},
+		{"closed_before", "/api/v1/issues?project=PRD02&closed_before=" + moment(2*listCorpusIssues/3), false, false},
+		{"priority", "/api/v1/issues?project=PRD02&priority=1", false, false},
+		{"advances", "/api/v1/issues?advances=" + largest, false, true},
+		{"own", "/api/v1/issues?advances=" + largest + "&own=true", false, false},
+		{"moved", "/api/v1/issues?project=PRD02&moved=true&status=backlog", false, false},
+		{"open", "/api/v1/issues?project=PRD02&open=true", false, false},
+		{"pinned", "/api/v1/issues?pinned=true", false, false},
+		{"route_status=unknown", "/api/v1/issues?project=PRD02&route_status=unknown", true, false},
+		{"empty list", "/api/v1/issues?project=NO_SUCH_PROJECT", false, false},
 	}
 
 	read := func(target string, trees bool) *httptest.ResponseRecorder {
@@ -2080,10 +2084,11 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				if streamed.Code != http.StatusOK {
 					t.Fatalf("streamed GET %s (trees=%v): status=%d body=%.200s", tc.target, trees, streamed.Code, streamed.Body.String())
 				}
+				streams := stream && !tc.priorityPage
 				if lines := accesslogtest.Lines(logged.String()[mark:]); len(lines) != 1 {
 					t.Fatalf("the streamed read wrote %d request lines, want one", len(lines))
-				} else if _, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != (stream) {
-					t.Fatalf("GET %s (trees=%v) wrote a line with stream_fetches %v, want %v (the form %s a stream): %s", tc.target, trees, streamedLine, stream, map[bool]string{true: "is", false: "is not"}[stream], lines[0])
+				} else if _, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != streams {
+					t.Fatalf("GET %s (trees=%v) wrote a line with stream_fetches %v, want %v (the form %s a stream): %s", tc.target, trees, streamedLine, streams, map[bool]string{true: "is", false: "is not"}[streams], lines[0])
 				}
 
 				setIssueStreamBuffered(served, true)
