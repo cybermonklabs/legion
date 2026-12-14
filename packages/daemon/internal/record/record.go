@@ -494,9 +494,9 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue a task of which was sent with
-	// the start of the working copy at the issue's branch (StartAt, the `legion working-copy` line
-	// the send composes), 0 for none. Every
+	// BranchStartedGeneration is the newest generation of the issue in which a turn began of a task
+	// whose acknowledged prompt carried the start of the working copy at the issue's branch
+	// (StartAt, the `legion working-copy` line the send composes), 0 for none. Every
 	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
 	// names that branch until it stands at the issue's generation (workflow's started). Only
 	// Store.MarkBranchStarted writes it, and only raises it,

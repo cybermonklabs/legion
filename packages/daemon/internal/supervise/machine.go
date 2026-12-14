@@ -1748,15 +1748,17 @@ type Deps struct {
 	//
 	// So a send of such a task reads the mark before its prompt, and carries no command where the
 	// mark stands at its task's generation: another role read it, and may have worked in the copy
-	// since. The mark is raised where a turn of a task whose acknowledged prompt carried the
-	// command begins (raiseBranchStart), never at the prompt: Oh My Pi can acknowledge a prompt and
-	// run no turn of it. The write only raises the mark: one made again of a mark that stands
+	// since. The mark is raised once nothing can take back that a turn of a task whose
+	// acknowledged prompt carried the command ran (raiseBranchStart), never at the prompt: Oh My
+	// Pi can acknowledge a prompt and run no turn of it, or answer it busy after a turn of another
+	// input's started. The write only raises the mark: one made again of a mark that stands
 	// changes nothing. A read that fails is the send's failure
 	// (runtime.ErrBranchStartMarkUnavailable): no prompt goes, and the task's next send reads
 	// again; it runs on the send's own goroutine. A write that fails is logged and fails nothing;
-	// it runs in the decision of the turn's start. Both run under the claim-write bound
-	// (Machine.bounded) and write no claim row. Nil reads no mark and writes none: every such task
-	// carries the command.
+	// it runs in the decision that completes the last of the mark's conditions: in practice the
+	// prompt's clean result, or the acknowledgement where the task's turn was settled first. Both
+	// run under the claim-write bound (Machine.bounded) and write no claim row. Nil reads no mark
+	// and writes none: every such task carries the command.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// LaunchStarted reports the actual process start, before the write that records its locator.
@@ -2373,6 +2375,11 @@ type Machine struct {
 	// outstanding keeps it (takeBackPending). It is memory only, and each build from the store
 	// reads it again off the row.
 	restoredDoubt restoredDoubt
+	// confirmingByQuestion is set while confirmByQuestion confirms the pending task: that
+	// confirmation rests on the restart's question, whose doubt it records only once confirmCarrying
+	// has cleared every earlier doubt, so raiseBranchStart, which runs inside confirmCarrying, reads
+	// it here rather than off restoredDoubt.
+	confirmingByQuestion bool
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
 	// (wroteCarried).
@@ -4467,8 +4474,10 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 // across a take-back or a relaunch, and every later send of it carries the command again. A task
 // that replaced it while its send was in flight is marked too, and carries the command a second
 // time, which moves nothing in a working copy already at the branch (workspace.StartAtBranch).
-// Where a turn already confirmed the task, the send still in flight, the issue's mark is raised
-// here (raiseBranchStart). The flag reaches the store with the delivery's next write (unsaved).
+// The issue's mark waits for the task's turn to be settled (raiseBranchStart), and where that was
+// settled before this acknowledgement, which found the task not yet carried (its clean result, or a
+// turn's start that named its delivery with nothing outstanding), it is raised here. The flag
+// reaches the store with the delivery's next write (unsaved).
 func (m *Machine) keepCarried(ctx context.Context, ev PromptAcked) {
 	p := m.claim.Pending
 	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried {
