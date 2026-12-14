@@ -220,22 +220,23 @@ fi
 #                  tarball: <name>`; and `error: lockfile had changes, but lockfile is frozen`.
 #   npm            `npm error code E404` and `npm error code EINTEGRITY` (npm 11.19.1), with npm
 #                  10's `npm ERR!` and E401, E403, E410.
-#   apt            Only where apt has no other URL to try (apt 3.0.3 and 2.8.3): a package
-#                  download's `E: Failed to fetch <url>/pool/…  404  Not Found [IP: …]` (and
-#                  401, 403, 410); an InRelease file's `E: Failed to fetch <url>/InRelease  403
-#                  Forbidden` (and 401, 410; its 404 sends apt to Release); and the line
-#                  `-o Debug::pkgAcquire::Worker=1` prints on stderr for a failed Release file,
-#                  ` <- http:400%20URI%20Failure%0a…`, holding the file's `URI:` and
-#                  `FailReason: HttpError404` (or 401, 403, 410), in either order. A signed
-#                  source whose InRelease and Release both answer 404 prints only `E: The
-#                  repository '<url> <suite> Release' does not have a Release file.`, and so does
-#                  one whose Release answered 503, so each retried update carries that option;
-#                  apt asks for Release only after InRelease answers 404. An index file's failure
-#                  is never one: apt asks for an index at its by-hash URL and then at its plain
-#                  one, and apt 2.8.3 prints `E: Failed to fetch <plain url>  404` where the
-#                  by-hash URL answered 404 and the plain one 503, so neither the `E:` line nor
-#                  a 404 inside the attempt says the answer cannot change. `Hash Sum mismatch` is
-#                  not in it: that is a mirror caught mid-sync, which a later attempt reads whole.
+#   apt            the line `-o Debug::pkgAcquire::Worker=1` prints on stderr for each URI that
+#                  failed, ` <- http:400%20URI%20Failure%0a…`, holding the URI and its
+#                  `FailReason: HttpError404` (or 401, 403, 410), in either order (apt 3.0.3 and
+#                  2.8.3). An apt attempt is an answer no retry changes only when those lines show
+#                  that every URI that failed answered one of the four, it holds no mark of a
+#                  transient fault (`transient` and `refused` below), and it did not end at its
+#                  bound. The `E:` lines decide nothing: apt falls back from an index's by-hash URL
+#                  to its plain one, and from one mirror of a `mirror+file:` source to the next, as
+#                  the Ubuntu sources of GitHub's runners are, and apt 2.8.3 puts the 404 it fell
+#                  back from on the `E:` line when the URI that ended the attempt answered 503; a
+#                  signed source whose InRelease and Release both answer 404 prints only `E: The
+#                  repository '<url> <suite> Release' does not have a Release file.`. So an attempt
+#                  with no per-URI line is never an answer no retry changes, and every retried
+#                  `apt-get`, `update` and `install`, carries that option. A URI that another mirror
+#                  or the plain URL then served is no failure. `Hash Sum mismatch`, which apt
+#                  prints with no per-URI failure, is a mirror caught mid-sync, which a later
+#                  attempt reads whole.
 #   git            `fatal: repository '<url>' not found` (a 404), `fatal: unable to access
 #                  '<url>': The requested URL returned error: 403` (and 401, 404, 410), and the
 #                  two lines of a 401 git can offer no credential for or a refused one. And
@@ -361,7 +362,7 @@ retry_fetch() {
   # npm
   permanent_default=$permanent_default'|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'
   # apt
-  permanent_default=$permanent_default'|^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'
+  permanent_default=$permanent_default'|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'
   # git
   permanent_default=$permanent_default'|^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'
   # sha256sum
@@ -382,6 +383,15 @@ retry_fetch() {
   permanent_default=$permanent_default'|^mise ERROR Failed to install [^ ]+: HTTP status client error \((401|404) [^)]*\) for url \('
   # gcloud install.sh, under CLOUDSDK_CORE_VERBOSITY=debug
   permanent_default=$permanent_default'|^DEBUG: https://dl\.google\.com:443 "GET /dl/cloudsdk/channels/rapid/components-2\.json HTTP/1\.1" (401|403|404|410) [0-9]+$'
+  # The marks of a transient fault, any one of which keeps an attempt from being an answer no retry
+  # changes, whatever else it printed (the header's paragraph on apt says why): apt's own
+  # `Transient-Failure: true`, a mirror caught mid-sync, and any per-URI failure line of
+  # `-o Debug::pkgAcquire::Worker=1` whose FailReason is not `refused`, such as a 5xx, 408 or
+  # 429, a connection or name failure, a timeout or a file of the wrong size. Each inline retry()
+  # of the Dockerfiles greps with the same two texts, which .github/scripts/ci-retry.test.sh
+  # compares with these.
+  local transient='Transient-Failure:%20true|Hash Sum mismatch'
+  local refused='FailReason:%20HttpError(401|403|404|410)(%0a|$)'
 
   if [ "$#" -lt 3 ]; then
     echo "::error::retry_fetch takes <what> <per-attempt bound in seconds> -- <command...>, and got $# argument(s)" >&2
@@ -545,14 +555,20 @@ retry_fetch() {
       printf 'attempt %s exit %s\n' "$attempt" "$status" >> "$CI_RETRY_ATTEMPT_LOG" || true
     fi
     # A failed attempt whose standard error, or the command's own word, names an answer no retry
-    # changes is the last one. The answer is quoted in the `::error::` below, outside every
+    # changes is the last one, unless the attempt ended at its bound (124, or 137 or 143 where
+    # BusyBox's timeout reports the command's own KILL or TERM) or its standard error also holds
+    # a mark of a transient fault. The second grep of the per-URI lines reads its input whole,
+    # with no -q, so the first never dies on a closed pipe, which a caller's pipefail would read
+    # as no transient fault. The answer is quoted in the `::error::` below, outside every
     # block, so each control character of it becomes a space: a lone carriage return there
     # would start a line the runner reads as a command. `|| answer=` keeps a read that fails
     # from ending a caller that has errexit and pipefail on.
     permanent=false
     answer=
     if [ "$status" -ne 0 ]; then
-      if [ -n "$errors" ] && grep -Eiq -e "$pattern" "$errors"; then
+      if [ -n "$errors" ] && [ "$status" -ne 124 ] && [ "$status" -ne 137 ] && [ "$status" -ne 143 ] &&
+        grep -Eiq -e "$pattern" "$errors" && ! grep -Eiq -e "$transient" "$errors" &&
+        ! grep -F 'URI%20Failure' "$errors" | grep -Eiv -e "$refused" > /dev/null; then
         permanent=true
         answer=$(grep -Ei -m 1 -e "$pattern" "$errors" | tr -d '\n' | tr '[:cntrl:]' ' ' | cut -c 1-300) || answer=
       elif [ -n "${CI_RETRY_PERMANENT_ANSWER:-}" ] && [ -s "$CI_RETRY_PERMANENT_ANSWER" ]; then

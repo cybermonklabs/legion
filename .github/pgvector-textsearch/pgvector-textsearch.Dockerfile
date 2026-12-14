@@ -22,18 +22,18 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb
 # packages/daemon/docker/worker.Dockerfile's paragraph THE INLINE retry(), on the bounds
 # .github/docker/browser.Dockerfile gives the same reads: 120 s for the index read and 300 s for
 # the package set. The index read carries `-o APT::Update::Error-Mode=any`, so a failed index read
-# fails the attempt instead of warning past it, and `-o Debug::pkgAcquire::Worker=1`, whose failure
-# line for a Release file holds its status (worker.Dockerfile's paragraph on apt-get update says
-# why). `rm -rf` fetches nothing and stays bare.
-RUN permanent='^E: Failed to fetch [^ ]*/pool/[^ ]+ +(401|403|404|410) |^E: Failed to fetch [^ ]*/InRelease +(401|403|410) |URI%20Failure(%0a.*)?%0aURI:%20[^%]*/Release(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a|$)|URI%20Failure(%0a.*)?%0aFailReason:%20HttpError(401|403|404|410)(%0a.*)?%0aURI:%20[^%]*/Release(%0a|$)'; \
+# fails the attempt instead of warning past it, and both apt calls `-o Debug::pkgAcquire::Worker=1`,
+# whose line for each failed URL holds its status (worker.Dockerfile's paragraph on apt-get update
+# says why). `rm -rf` fetches nothing and stays bare.
+RUN permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
-  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 \
-    && retry 300 "apt-get install" apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18="$PG_VERSION" git ca-certificates \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 build-essential postgresql-server-dev-18="$PG_VERSION" git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
@@ -42,7 +42,7 @@ WORKDIR /src/pg_textsearch
 # its 60 s bound; checkout and compilation stay outside the retry.
 RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
-  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \

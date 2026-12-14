@@ -209,9 +209,9 @@ jobs:
           # green package rate of the same window, 186 kB/s, measured in job 127238648049, even
           # 10 MB needs 54 s. The index read carries `-o APT::Update::Error-Mode=any`, which
           # makes a failed index read fail the command instead of warning and exiting 0: without
-          # it retry_fetch has nothing to retry. It also carries `-o Debug::pkgAcquire::Worker=1`,
-          # whose failure line for a Release file holds its status (ci-retry.sh's apt piece says
-          # why).
+          # it retry_fetch has nothing to retry. Both apt calls carry
+          # `-o Debug::pkgAcquire::Worker=1`, whose line for each failed URL holds its status,
+          # since the runner's sources are a `mirror+file:` list (ci-retry.sh's apt piece says why).
           retry_fetch "apt's package lists" 95 -- \
             sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 >&2
           # Each word is one package name of .github/e2e-scripts.json.
@@ -220,7 +220,7 @@ jobs:
           # and the install without it follows.
           # shellcheck disable=SC2086
           retry_fetch "the proof's apt packages" 125 -- \
-            sudo timeout 120 apt-get install -y --no-install-recommends -d $PACKAGES >&2
+            sudo timeout 120 apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -d $PACKAGES >&2
           # shellcheck disable=SC2086
           sudo apt-get install -y --no-install-recommends $PACKAGES
 

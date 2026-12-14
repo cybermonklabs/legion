@@ -51,12 +51,14 @@ Each run below was against a local Python stand-in on `127.0.0.1` that answered 
 
 ## Captured on this issue's pod on 2026-12-14
 
-Each run used apt 3.0.3 with private `Dir::` options under `/tmp/apt-capture` and `Acquire::Languages "none"`.
-Each `apt-get update` ran as each retried one does, `apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1`; each `apt-install-` run first read the stand-in's index, then ran `apt-get install -y -d --no-install-recommends hello`.
-Each file is the run's standard error alone, the worker's debug lines among it, less the `rm: cannot remove '/var/cache/apt/…'` lines the pod's own `docker-clean` hook printed; apt's `Err:` blocks go to standard output, which no classifier reads.
-The `apt-signed-` runs used one source without `[trusted=yes]`, `deb http://127.0.0.1:<port>/debian bookworm main`, as CI's sources are signed.
-The others used `deb [trusted=yes] …`, since the stand-in signs no Release file; the `apt-by-hash-` runs served a Release that lists one `main/binary-amd64/Packages` under `Acquire-By-Hash: yes`, so apt asks for its by-hash URL first and falls back to the plain one, which is the same with a signed source.
-The same cases under apt 2.8.3 (Ubuntu 24.04, the browser image's base) gave the same debug lines, and one other `E:` line: where the by-hash URL answered 404 and the plain one 503, apt 2.8.3 prints `E: Failed to fetch <plain url>  404  Not Found`, which is why no index file's `E:` line is an answer no retry changes.
+The `apt-` runs that name no other version used apt 3.0.3 with private `Dir::` options under `/tmp/apt-capture` and `Acquire::Languages "none"`; the `apt-noble-` runs did the same with apt 2.8.3 in the browser image (Ubuntu 24.04, the apt of GitHub's runners), from a builds Job.
+Each `apt-get update` ran as each retried one does, `apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1`; each `apt-install-` and `apt-noble-mirror-pool-` run first read the stand-in's index, then ran `apt-get install -y -d --no-install-recommends -o Debug::pkgAcquire::Worker=1 hello`, as every retried install does, except `apt-install-404-no-debug`, which ran without the debug option.
+Each file is the run's standard error alone, the worker's debug lines among it, less the `rm: cannot remove '/var/cache/apt/…'` lines each image's own `docker-clean` hook printed; apt's `Err:` blocks go to standard output, which no classifier reads.
+The `apt-signed-` runs and the `apt-noble-mirror-release-` runs used sources without `[trusted=yes]`, as CI's are; the others used `deb [trusted=yes] …`, since the stand-in signs no Release file.
+The `by-hash-` runs served a Release that lists one `main/binary-amd64/Packages` under `Acquire-By-Hash: yes`, so apt asks for its by-hash URL first and falls back to the plain one, which is the same with a signed source.
+The `mirror-` runs used `deb mirror+file:<list> bookworm main`, the list naming two stand-ins at priorities 1 and 2, as GitHub's runners list their Ubuntu mirrors.
+An attempt is an answer no retry changes only when its per-URI lines show that every URI that failed answered 401, 403, 404 or 410, and it holds no other mark of a transient fault (the `transient` and `refused` patterns of `.github/scripts/ci-retry.sh`): apt 2.8.3 prints `E: Failed to fetch <url>  404  Not Found` for the URL that answered 503 after another answered 404, a by-hash URL or another mirror, and only the 503's debug line tells the two apart.
+So an attempt with no per-URI line, such as `apt-install-404-no-debug`'s, is retried.
 
 | File | Tool | Command |
 | --- | --- | --- |
@@ -67,11 +69,18 @@ The same cases under apt 2.8.3 (Ubuntu 24.04, the browser image's base) gave the
 | `apt-signed-inrelease-403.permanent.stderr` | apt 3.0.3 | `InRelease` answered 403: one request, and `E: Failed to fetch <url>/InRelease  403  Forbidden` |
 | `apt-by-hash-404-503.transient.stderr` | apt 3.0.3 | `InRelease`, `Release.gpg` and the index's by-hash URL answered 404, `Release` 200 and the plain index 503: five requests, and `E: Failed to fetch <plain url>  503  Service Unavailable` |
 | `apt-by-hash-404-mismatch.transient.stderr` | apt 3.0.3 | the same with the plain index served whole but altered: `E: Failed to fetch <plain url>  Hash Sum mismatch` |
-| `apt-by-hash-404-size.transient.stderr` | apt 3.0.3 | the same with the plain index ten bytes short: `File has unexpected size (98 != 108). Mirror sync in progress?` |
-| `apt-by-hash-404-404.transient.stderr` | apt 3.0.3 | the same with the plain index answering 404: an index file's failure, which apt 2.8.3 prints the same way after a plain 503 |
-| `apt-install-404.permanent.stderr` | apt 3.0.3 | the package's `pool/` URL answered 404: one request, and `E: Failed to fetch <url>/pool/…  404  Not Found` |
+| `apt-by-hash-404-size.transient.stderr` | apt 3.0.3 | the same with the plain index ten bytes short: `File has unexpected size (98 != 108). Mirror sync in progress?`, and the plain index's debug line holds `MaximumSizeExceeded` |
+| `apt-by-hash-404-404.permanent.stderr` | apt 3.0.3 | the same with the plain index answering 404: both of the index's URLs answered 404, and no URL anything transient |
+| `apt-noble-by-hash-404-503.transient.stderr` | apt 2.8.3 | the index's by-hash URL answered 404 and its plain one 503: `E: Failed to fetch <plain url>  404  Not Found`, and the plain URL's debug line holds `HttpError503` |
+| `apt-noble-by-hash-404-mismatch.transient.stderr` | apt 2.8.3 | the same with the plain index served whole but altered: `E: Failed to fetch <plain url>  Hash Sum mismatch` |
+| `apt-noble-mirror-pool-404-503.transient.stderr` | apt 2.8.3 | the package's `pool/` URL answered 404 on the first mirror and 503 on the second: one request each, and `E: Failed to fetch <second mirror's url>  404  Not Found [IP: <first mirror>]` |
+| `apt-noble-mirror-pool-404.permanent.stderr` | apt 2.8.3 | the same, both mirrors answering 404 |
+| `apt-noble-mirror-release-404-503.transient.stderr` | apt 2.8.3 | `InRelease` answered 404 on both mirrors, and `Release` 404 on the first and 503 on the second: the Release file's debug lines hold `HttpError404` and `HttpError503` |
+| `apt-noble-mirror-release-404.permanent.stderr` | apt 2.8.3 | the same, `Release` answering 404 on both mirrors |
+| `apt-install-404.permanent.stderr` | apt 3.0.3 | the package's `pool/` URL answered 404: one request, `E: Failed to fetch <url>/pool/…  404  Not Found`, and the URL's debug line holds `HttpError404` |
 | `apt-install-403.permanent.stderr` | apt 3.0.3 | the same, answered 403 |
 | `apt-install-503.transient.stderr` | apt 3.0.3 | the same, answered 503 |
+| `apt-install-404-no-debug.transient.stderr` | apt 3.0.3 | the 404 run without the debug option: the same `E:` line and no per-URI line, so nothing shows how each URI failed |
 
 ## Captured on this issue's pod on 2026-12-06
 
