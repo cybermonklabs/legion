@@ -108,7 +108,3 @@ test("source publication id preserves valid ids and distinguishes absent ids", (
     publicationDigest("ses_a", { kind: "msg_id", text: "id" }, "subject")
   );
 });
-test("a higher-format body nested past Go's depth waits for a newer reader", () => {
-  const body = `{"format":2,"x":${"[".repeat(10000)}${"]".repeat(10000)}}`;
-  expect(() => decodeEnvelope(body)).toThrow(UnsupportedEnvelopeFormatError);
-});

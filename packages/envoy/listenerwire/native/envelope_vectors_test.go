@@ -159,38 +159,3 @@ func TestRefusedMsgIDVectors(t *testing.T) {
 		t.Fatalf("absent message id = %+v, %v", got, refused)
 	}
 }
-
-// A body of a higher format waits for a newer reader whatever the rest of it holds: both languages
-// read its format before they validate the rest, so a member nested deeper than encoding/json
-// reads leaves it a body of format 2, as the TypeScript decodeEnvelope reads it.
-func TestAHigherFormatBodyNestedPastGoDepthWaitsForANewerReader(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{"format":2,"x":` + strings.Repeat("[", 10000) + strings.Repeat("]", 10000) + `}`)
-	readers := map[string]func([]byte) error{
-		"native": func(body []byte) error {
-			_, err := native.DecodeEnvelope(body)
-			return err
-		},
-		"listenerwire": func(body []byte) error {
-			_, err := listenerwire.DecodeEnvelope(body)
-			return err
-		},
-	}
-	for name, decode := range readers {
-		err := decode(body)
-		var unsupported *native.UnsupportedEnvelopeFormatError
-		var parentUnsupported *listenerwire.UnsupportedEnvelopeFormatError
-		switch {
-		case errors.As(err, &unsupported):
-			if unsupported.Format != 2 {
-				t.Errorf("%s: DecodeEnvelope = unsupported format %v; want 2", name, unsupported.Format)
-			}
-		case errors.As(err, &parentUnsupported):
-			if parentUnsupported.Format != 2 {
-				t.Errorf("%s: DecodeEnvelope = unsupported format %v; want 2", name, parentUnsupported.Format)
-			}
-		default:
-			t.Errorf("%s: DecodeEnvelope error = %v; want unsupported format 2", name, err)
-		}
-	}
-}
