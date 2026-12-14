@@ -211,11 +211,12 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Task working copies (`.dispatch/architecture/workspace.md`): Each issue pod provisions one clone that the issue's working copy and every task working copy share.
   `Location` places the clone at `<state>/repos/github.com/<owner>/<repo>` and the issue's working copy at `<state>/workspaces/<owner>/<repo>/<issue>`.
   Every role receives that issue working copy as `LEGION_WORKSPACE`.
-  The shim's `adoptionDir` derives the step's working copy from its branch through `TaskDir`.
+  `legion working-copy` (`cmd/legion/working_copy.go`), which a role runs where the first line of its task names it, derives the task's working copy from its branch through `TaskDir`.
   The issue's own branch uses the issue working copy; another task branch uses a sibling directory named for the lower-case branch without `legion/`.
 
 - Task provisioning (`.dispatch/architecture/workspace.md`): `ProvisionTask` fetches the task's branch and registers its working copy as a jj workspace of the existing clone.
-  Each adoption provisions it again so an interrupted checkout can finish before the step runs.
+  The role's `legion working-copy` runs it for each task on that branch, so an interrupted checkout can finish before the step runs.
+  A task's delivery provisions nothing and changes no working copy.
   Changes to the shared clone take its clone lock.
   Each task checkout holds its own working-copy lock and releases the clone lock before writing files, so another task's checkout need not wait for it.
   The issue's removal discovers and removes every task working copy before its own, in the owner's process: the daemon's with no pane user, or the pane user's bounded workspace helper.

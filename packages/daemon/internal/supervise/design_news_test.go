@@ -178,9 +178,8 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 // restoredUnsentNews is a daemon restarted over a ready claim that holds a task carrying news of
 // the approved design that no acknowledged prompt carried (Delivery.Carried empty): a task queued
 // while the agent's turn ran, with the daemon stopped before that turn ended, or, where prompted
-// says so, one an earlier daemon's send marked Prompted and never sent, its adoption of the working
-// copy refused (runtime.ErrAdoptRefused) or its identity mint failed
-// (runtime.ErrIdentityUnavailable). The restart arms its question over the task (askFirst), as over
+// says so, one an earlier daemon's send marked Prompted and never sent, its prompt refused. The
+// restart arms its question over the task (askFirst), as over
 // every unconfirmed task it restores. The agent's connection is registered, and the agent is in a
 // turn of its own, an Envoy message's, so it answers a prompt busy.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {

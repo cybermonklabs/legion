@@ -270,8 +270,9 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 // A maker runtime whose contract is one below the task-branch-adoption entry and at or above
 // the reviewer-own-clone floor makes the issue's pod on the configured image, on a worker stream
 // of its own, and starts the architect and a stand-in reviewer there, so the template records that
-// maker. The stage uses the issue's own branch and no merged heads: lacking task-branch adoption
-// and merged-head handling therefore holds no launch (taskBranchWaitsForItsPod, mergedHeadsDrift).
+// maker. The stage uses the issue's own branch, names no start at it and no merged heads: lacking
+// `legion working-copy` and merged-head handling therefore holds no launch
+// (workingCopyWaitsForItsPod, mergedHeadsDrift).
 // Then the daemon restarts as a later release configured on another worker image would: the
 // maker and its stream end, so the pod's launchers and shims dial again, and a resumer runtime,
 // with the daemon's own contracts (sandboxContracts) and the same image under another reference

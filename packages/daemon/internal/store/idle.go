@@ -73,8 +73,8 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits for the pod, built before its role or, for a start on a task's own branch, by
-// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
+// A start that waits for the pod, built before its role or, for a start whose role runs
+// `legion working-copy`, by a daemon below that command's entry (pods.StartWaitsForPodSQL, which
 // tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
 // waits for, and only its update round or its release lets it start; the view's
 // WaitingStarts lists the roles, slots and task branches of such starts (readIdleView). The pod
@@ -1357,21 +1357,22 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
 	// its branch is the task branch its row names, "" for the issue's own.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), payload ? 'startAt' from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
 		var role, claimed, branch string
-		if err := row.Scan(&role, &claimed, &branch); err != nil {
+		var startAt bool
+		if err := row.Scan(&role, &claimed, &branch, &startAt); err != nil {
 			return pods.PodWaitingStart{}, err
 		}
 		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
 		if err != nil {
 			return pods.PodWaitingStart{}, err
 		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch, StartAt: startAt}, nil
 	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

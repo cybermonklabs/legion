@@ -639,7 +639,7 @@ func acknowledgeHello(ln net.Listener) chan error {
 // status, and the git and jj the shim has running end with it, each of them in a process group
 // of its own the pane's signal never reaches (internal/procgroup, internal/shim's Run, whose
 // context every command site builds from). Before, the hangup's default action killed the shim
-// outright: the agent was never told, and a save's or an adoption's jj ran on against the clone
+// outright: the agent was never told, and a save's jj ran on against the clone
 // every role of the issue shares until its own budget ended it, up to five minutes after the
 // pane was gone.
 //

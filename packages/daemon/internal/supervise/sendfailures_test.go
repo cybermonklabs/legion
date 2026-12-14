@@ -1,71 +1,62 @@
 package supervise
 
 // A send that never reaches a turn leaves two marks: the claim's prompt budget, which only the
-// far side's own answer about this workspace spends, and the pending task's record of every
-// failed send, which is kept whether the failure was charged or not. These tests pin both
-// (INFRA-1480).
+// far side's own answer spends, and the pending task's record of every failed send, which is kept
+// whether the failure was charged or not. These tests pin both.
 
 import (
-	"context"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// staleLockRefusal is what the shim answers an adoption with when jj is wedged on a git lock
-// another role's container left: the shim's own words, which name the lock and its age.
-const staleLockRefusal = "Command failed (exit 1): jj metaedit: the git lock " +
-	"/legion/workspaces/acme/widgets/legion-480/.git/index.lock was last written 31m ago"
+// providerRefusal is what the agent answers a prompt with when its model provider refused the
+// request: the far side's own words.
+const providerRefusal = "the model provider refused the request: the organization's rate limit was " +
+	"exceeded after 31m of retries"
 
-// staleLockRefusalWithNUL is that same answer with a NUL byte in it, which is what reaches the
-// daemon when the far side's JSON holds a `\u0000`: Oh My Pi decodes it into the `error` string,
-// and the shim relays the wedged command's own bytes whatever they are. PostgreSQL refuses a NUL in
-// text ("invalid byte sequence for encoding \"UTF8\": 0x00"), so the record holds U+FFFD in its
-// place, as every text the daemon stores does (storetext.FarSideError).
-const staleLockRefusalWithNUL = "Command failed (exit 1): jj metaedit: the git lock " +
-	"/legion/workspaces/acme/widgets/legion-480/.git/index.lock\x00 was last written 31m ago"
+// providerRefusalWithNUL is that same answer with a NUL byte in it, which is what reaches the
+// daemon when the far side's JSON holds a `\u0000`: Oh My Pi decodes it into the `error` string.
+// PostgreSQL refuses a NUL in text ("invalid byte sequence for encoding \"UTF8\": 0x00"), so the
+// record holds U+FFFD in its place, as every text the daemon stores does (storetext.FarSideError).
+const providerRefusalWithNUL = "the model provider refused the request: the organization's rate limit was " +
+	"exceeded\x00 after 31m of retries"
 
-// staleLockRefusalWithRawByte is that answer carrying a byte that begins no UTF-8 sequence, as a
-// command whose output is not text at all gives it.
-const staleLockRefusalWithRawByte = "Command failed (exit 1): jj metaedit: the git lock " +
-	"/legion/workspaces/acme/widgets/legion-480/.git/index.lock\xff was last written 31m ago"
+// providerRefusalWithRawByte is that answer carrying a byte that begins no UTF-8 sequence, as a
+// far side whose output is not text at all gives it.
+const providerRefusalWithRawByte = "the model provider refused the request: the organization's rate limit was " +
+	"exceeded\xff after 31m of retries"
 
-// adoptingHarness is a machine whose role has an App identity to adopt its working copy with, at
-// ready with nothing pending: without an Identity the daemon adopts nothing at all (Machine.adopt)
-// and no adoption could fail. Every task sent through it names a phase, because a prompt that is
-// no phase task adopts nothing either (Machine.adopts): the adoption is made for the commits a
-// phase writes, and a message or a reminder would only take the workspace from whichever role is
-// working in it (dispatch://INFRA-714).
-func adoptingHarness(t *testing.T) *harness {
+// refusedPromptLine is the message a send the agent refused is logged under (table.go's refused).
+const refusedPromptLine = "supervise: the agent refused the prompt"
+
+// refusedPrompt is the error a prompt the fake agent refused with reason fails with
+// (fake.Conn.RefusePrompt).
+func refusedPrompt(reason string) string { return reason + ": " + runtime.ErrPromptRefused.Error() }
+
+// readyPhaseHarness is a machine at ready with nothing pending; every task sent through it names
+// a phase.
+func readyPhaseHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
-	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
-	}
-	h.restart()
 	h.reach(StateReady)
 	return h
 }
 
-// The whole split a failed send is charged on, in one table: the prompt budget pays for the two
-// answers the far side gave about this very workspace — a prompt the agent refused and an
-// adoption the shim refused — and for nothing else. A frame the transport lost, either frame, and
-// an App identity the daemon could not mint before any frame left it, say nothing about the
-// workspace or the agent, cost nothing, and are retried for as long as they keep failing. Charging
-// them would retire a healthy worker for its cluster's weather; charging neither of the first two
-// leaves a claim re-sending for ever, which is what held two planning tasks 31 and 33 hours
-// (INFRA-1480).
+// The whole split a failed send is charged on, in one table: the prompt budget pays for the
+// agent's answer that it will not run the prompt, and for nothing that is no answer at all. A
+// prompt the transport lost says nothing about the agent, costs nothing, and is retried for as
+// long as it keeps failing; charging it would retire a healthy worker for its cluster's weather.
 //
-// Each row names its own failure in the log, the uncharged ones included: an operator reading a
-// claim that waits is told whether the prompt was lost on the way or the GitHub App would mint
-// no identity for it, which are looked for in different places.
+// Each row names its own failure in the log, the uncharged one included: an operator reading a
+// claim that waits is told whether the prompt was refused or lost on the way, which are looked
+// for in different places.
 func TestDeliveryBudgets(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -80,33 +71,15 @@ func TestDeliveryBudgets(t *testing.T) {
 	}{
 		{name: "the agent refuses the prompt",
 			fail:    func(h *harness) { h.conn.RefusePrompt("the model provider refused the request") },
-			logged:  `msg="supervise: the agent refused the prompt"`,
+			logged:  `msg="` + refusedPromptLine + `"`,
 			text:    "the model provider refused the request",
 			budgets: Budgets{PromptFailures: 1}},
 		{name: "the transport loses the prompt",
 			fail:   func(h *harness) { h.conn.FailPrompt(errBoom) },
 			logged: `msg="supervise: the prompt was lost to the transport; the delivery waits"`, text: errBoom.Error()},
-		{name: "the shim refuses the adoption",
-			fail:    func(h *harness) { h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal)) },
-			logged:  `msg="supervise: the shim refused to adopt the working copy; the prompt was never sent"`,
-			text:    staleLockRefusal,
-			budgets: Budgets{PromptFailures: 1}},
-		{name: "the transport loses the adoption",
-			fail:   func(h *harness) { h.rt.FailAdoptWorkingCopy(errBoom) },
-			logged: `msg="supervise: the prompt was lost to the transport; the delivery waits"`, text: errBoom.Error()},
-		{name: "the role's App identity cannot be minted",
-			fail: func(h *harness) {
-				h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-					return runtime.GitIdentity{}, errBoom
-				}
-				h.restart()
-				h.reach(StateReady)
-			},
-			logged: `msg="supervise: the role's GitHub App identity could not be minted; the prompt was never sent and the delivery waits"`,
-			text:   errBoom.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := adoptingHarness(t)
+			h := readyPhaseHarness(t)
 			tc.fail(h)
 
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
@@ -121,13 +94,13 @@ func TestDeliveryBudgets(t *testing.T) {
 		})
 	}
 
-	// Refused adoptions spend that budget to its end rather than being re-sent for ever: with the
+	// Refused prompts spend that budget to its end rather than being re-sent for ever: with the
 	// shipped limits (prompt_failure_limit 3, prompt_retire_limit 2) three charges retire the
 	// process and relaunch the session, and the sixth consecutive charge fails the claim, which
-	// `legion state` and the stranded report then name. A failed claim adopts nothing more.
-	t.Run("consecutive refused adoptions end in a failed claim", func(t *testing.T) {
-		h := adoptingHarness(t)
-		h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal))
+	// `legion state` then names. A failed claim is sent nothing more.
+	t.Run("consecutive refused prompts end in a failed claim", func(t *testing.T) {
+		h := readyPhaseHarness(t)
+		h.conn.RefusePrompt(providerRefusal)
 
 		h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing}) // the first charge
 		h.observe(runtime.Alive)                                                              // the second
@@ -143,14 +116,11 @@ func TestDeliveryBudgets(t *testing.T) {
 
 		h.wantState(StateFailed)
 		h.wantBudgets(Budgets{PromptFailures: 3, PromptRetires: 2})
-		// One adoption per send and no seventh: the claim failed where it would otherwise have
-		// asked again, and no prompt ever reached the agent.
-		h.wantCalls("AdoptWorkingCopy", 6)
-		h.wantPrompts(0)
-		if lines := h.logs.lines("level=WARN",
-			`msg="supervise: the shim refused to adopt the working copy; the prompt was never sent"`,
-			staleLockRefusal); len(lines) != 6 {
-			t.Fatalf("logged %d adoption refusals, want one per send naming the shim's own words:\n%s",
+		// One prompt per send and no seventh: the claim failed where it would otherwise have
+		// sent again.
+		h.wantPrompts(6)
+		if lines := h.logs.lines("level=WARN", `msg="`+refusedPromptLine+`"`, providerRefusal); len(lines) != 6 {
+			t.Fatalf("logged %d refusals, want one per send naming the agent's own words:\n%s",
 				len(lines), strings.Join(lines, "\n"))
 		}
 		if p := h.pending(); p.Task != "the task" {
@@ -159,15 +129,14 @@ func TestDeliveryBudgets(t *testing.T) {
 	})
 
 	// The charge is what bounds the re-sends, and the record of the failed send beside it is only
-	// a diagnosis, so a record the store will not take decides nothing about the charge. The write
-	// of that record used to return before the split that charges, and a refused adoption whose
-	// text the store refused was then charged nothing and re-sent with no bound — the very stall
-	// the split exists to end (INFRA-1480). The store refuses the write itself here, rather than
-	// the text being one a UTF8 server rejects, so the claim holds for every reason a write can
-	// fail and not for one encoding's quirk.
-	t.Run("a refused adoption is charged though its record is not written", func(t *testing.T) {
-		h := adoptingHarness(t)
-		h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusalWithNUL))
+	// a diagnosis, so a record the store will not take decides nothing about the charge: a write
+	// of that record that returned before the split that charges would leave a refused prompt
+	// whose text the store refused charged nothing and re-sent with no bound. The store refuses
+	// the write itself here, rather than the text being one a UTF8 server rejects, so the claim
+	// holds for every reason a write can fail and not for one encoding's quirk.
+	t.Run("a refused prompt is charged though its record is not written", func(t *testing.T) {
+		h := readyPhaseHarness(t)
+		h.conn.RefusePrompt(providerRefusalWithNUL)
 
 		// The first send writes its record: this same call queues the task, and a store refusing
 		// every delivery write would refuse the queue's own write and leave no task to re-send.
@@ -213,23 +182,22 @@ func TestDeliveryBudgets(t *testing.T) {
 	})
 
 	// The far side's text reaches the delivery as the daemon keeps any far side's error text
-	// (storetext.FarSideError), in memory as in the store. It is the wedged command's own output,
+	// (storetext.FarSideError), in memory as in the store. It is the far side's own output,
 	// relayed whole, and the column holds a diagnosis rather than a log: each NUL and each byte
 	// that is not UTF-8 reads U+FFFD, and the text is cut to its start. The warning beside the
 	// record carries that same text, and it is the one line of its message however long the text
-	// is: a check that counts refused adoptions by that message counts one. What the cut left out
-	// follows it in the log at Info, in lines one log entry holds, under a message of their own
-	// that names the warning's (farSideErrorInFull, storetext.LogWhole), so nothing is lost and
-	// only moved.
+	// is: a check that counts refusals by that message counts one. What the cut left out follows
+	// it in the log at Info, in lines one log entry holds, under a message of their own that names
+	// the warning's (farSideErrorInFull, storetext.LogWhole), so nothing is lost and only moved.
 	t.Run("the text a failed send records is cleaned and bounded", func(t *testing.T) {
-		// About a megabyte of relayed stderr, as a jj wedged on a lock writes it, ending in a
-		// line the log must still carry and the record must not.
-		hugeRefusal := "Command failed (exit 1): jj metaedit: " +
-			strings.Repeat("the git lock is held by another container; ", 24000) +
+		// About a megabyte of relayed output, ending in a line the log must still carry and the
+		// record must not.
+		hugeRefusal := "the model provider refused the request: " +
+			strings.Repeat("the organization's rate limit was exceeded; ", 24000) +
 			"and this is the last line of the megabyte"
 		for _, tc := range []struct {
 			name string
-			// reason is what the shim's `ok: false` answer carries.
+			// reason is what the agent's refusal carries.
 			reason string
 			// want is the whole text the delivery must hold.
 			want string
@@ -238,8 +206,8 @@ func TestDeliveryBudgets(t *testing.T) {
 			whole string
 		}{
 			{name: "a NUL byte, which PostgreSQL refuses in text",
-				reason: staleLockRefusalWithNUL,
-				want:   adoptRefusal(strings.ReplaceAll(staleLockRefusalWithNUL, "\x00", "\uFFFD")).Error()},
+				reason: providerRefusalWithNUL,
+				want:   refusedPrompt(strings.ReplaceAll(providerRefusalWithNUL, "\x00", "\uFFFD"))},
 			// Not the row above again, and not to be deleted as a duplicate of it: a NUL is valid
 			// UTF-8 and a lone 0xff begins no UTF-8 sequence at all, so the two are refused by
 			// different servers. An SQL_ASCII server takes the 0xff, a UTF8 server — production's
@@ -247,16 +215,16 @@ func TestDeliveryBudgets(t *testing.T) {
 			// encoding refuses the NUL. The record holds valid UTF-8 with no NUL, and this is the
 			// row that reads the first half of that.
 			{name: "a byte that begins no UTF-8 sequence",
-				reason: staleLockRefusalWithRawByte,
-				want:   adoptRefusal(strings.ReplaceAll(staleLockRefusalWithRawByte, "\xff", "\uFFFD")).Error()},
-			{name: "about a megabyte of the wedged command's stderr",
+				reason: providerRefusalWithRawByte,
+				want:   refusedPrompt(strings.ReplaceAll(providerRefusalWithRawByte, "\xff", "\uFFFD"))},
+			{name: "about a megabyte of the far side's output",
 				reason: hugeRefusal,
-				want:   string([]rune(adoptRefusal(hugeRefusal).Error())[:storetext.FarSideErrorRunes-1]) + "…",
-				whole:  adoptRefusal(hugeRefusal).Error()},
+				want:   string([]rune(refusedPrompt(hugeRefusal))[:storetext.FarSideErrorRunes-1]) + "…",
+				whole:  refusedPrompt(hugeRefusal)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				h := adoptingHarness(t)
-				h.rt.FailAdoptWorkingCopy(adoptRefusal(tc.reason))
+				h := readyPhaseHarness(t)
+				h.conn.RefusePrompt(tc.reason)
 
 				h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
 
@@ -272,9 +240,9 @@ func TestDeliveryBudgets(t *testing.T) {
 					t.Fatalf("stored delivery's text = %.300q (held %t), want the recorded text persisted with it",
 						stored.LastSendError, ok)
 				}
-				records := h.records.of(adoptRefusedLine)
+				records := h.records.of(refusedPromptLine)
 				if len(records) != 1 || records[0].level != slog.LevelWarn {
-					t.Fatalf("logged %d records of %q, want the refusal's one warning, however long its text", len(records), adoptRefusedLine)
+					t.Fatalf("logged %d records of %q, want the refusal's one warning, however long its text", len(records), refusedPromptLine)
 				}
 				warned, _ := records[0].attr("error")
 				delivery, _ := records[0].attr("delivery")
@@ -288,9 +256,9 @@ func TestDeliveryBudgets(t *testing.T) {
 					partDelivery, _ := part.attr("delivery")
 					text, _ := part.attr("error")
 					if part.level != slog.LevelInfo || number.Kind() != slog.KindInt64 || number.Int64() != int64(i+1) ||
-						of.String() != adoptRefusedLine || partDelivery.String() != delivery.String() {
+						of.String() != refusedPromptLine || partDelivery.String() != delivery.String() {
 						t.Fatalf("part record %d is %s part %v of %q for delivery %v, want part %d at INFO of %q for delivery %v",
-							i+1, part.level, number, of, partDelivery, i+1, adoptRefusedLine, delivery)
+							i+1, part.level, number, of, partDelivery, i+1, refusedPromptLine, delivery)
 					}
 					whole.WriteString(text.String())
 				}
@@ -319,10 +287,10 @@ func TestDeliveryRecordsItsFailures(t *testing.T) {
 		text    string
 		charged Budgets
 	}{
-		{name: "an adoption the shim refuses, which is charged",
-			fail:    func(h *harness) { h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal)) },
-			succeed: func(h *harness) { h.rt.FailAdoptWorkingCopy(nil) },
-			text:    staleLockRefusal,
+		{name: "a prompt the agent refuses, which is charged",
+			fail:    func(h *harness) { h.conn.RefusePrompt(providerRefusal) },
+			succeed: func(h *harness) { h.conn.FailPrompt(nil) },
+			text:    providerRefusal,
 			charged: Budgets{PromptFailures: 2}},
 		{name: "a prompt the transport loses, which is not",
 			fail:    func(h *harness) { h.conn.FailPrompt(errBoom) },
@@ -330,7 +298,7 @@ func TestDeliveryRecordsItsFailures(t *testing.T) {
 			text:    errBoom.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := adoptingHarness(t)
+			h := readyPhaseHarness(t)
 			tc.fail(h)
 
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
