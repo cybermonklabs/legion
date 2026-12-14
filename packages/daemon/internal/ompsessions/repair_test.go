@@ -234,9 +234,10 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 
 // tracer is a pgx QueryTracer and ConnectTracer on the client's connection configuration, which
 // every connection the helper opens in place of one keeps (Conn.Config answers a copy that holds
-// it): it records each statement the client sends with the backend pid it went to, counts the
-// connections opened, runs its hook, where one is set, before a statement is sent, and its end
-// hook, where one is set, once the statement answered or failed.
+// it): it records each statement the client sends with the backend pid it went to, the connection
+// it went on and how it ended, counts the connections opened, runs its hook, where one is set,
+// before a statement is sent, and its end hook, where one is set, once the statement answered or
+// failed.
 type tracer struct {
 	mu       sync.Mutex
 	sent     []sentTo
@@ -248,15 +249,19 @@ type tracer struct {
 	running string
 }
 
-// sentTo is one statement the client sent, and the backend it went to.
+// sentTo is one statement the client sent: its text, the backend it went to, conn, the number of
+// connections the client had opened since the last take when it sent it (0 on the connection it
+// had then), and err, the statement's error, nil where the server took it.
 type sentTo struct {
-	sql string
-	pid uint32
+	sql  string
+	pid  uint32
+	conn int
+	err  error
 }
 
 func (r *tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.mu.Lock()
-	r.sent = append(r.sent, sentTo{sql: data.SQL, pid: conn.PgConn().PID()})
+	r.sent = append(r.sent, sentTo{sql: data.SQL, pid: conn.PgConn().PID(), conn: r.connects})
 	r.running = data.SQL
 	before := r.before
 	r.mu.Unlock()
@@ -268,6 +273,9 @@ func (r *tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 
 func (r *tracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	r.mu.Lock()
+	if n := len(r.sent); n > 0 {
+		r.sent[n-1].err = data.Err
+	}
 	after, sql := r.after, r.running
 	r.mu.Unlock()
 	if after != nil {
