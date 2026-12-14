@@ -1634,7 +1634,7 @@ func fillTable(t *builder) {
 	// A restored claim whose stored record says its process's end is decided, at boot
 	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing. An end
 	// from outside the pod of a claim that owes no work suspends it instead (letGoOwingNothing).
-	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
+	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised, or let go a claim an end from outside the pod left owing no work", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 

@@ -1221,10 +1221,10 @@ A wake for a role that has an Envoy message waiting, the relaunch of a role whos
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
 `death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
 names none.
-Each queue is ordered by the band of the wake's issue in the waiting line (the priority Dispatch resolves for it, or one band under `board_rank_alone`), then by the issue's own board rank, and wakes of one rank keep their join order.
+Each queue is ordered by the priority band of the wake's issue (the priority Dispatch resolves for it, or one band under `board_rank_alone`), then by the issue's own board rank, and wakes of one rank keep their join order.
 That is not the order Dispatch gives the waiting line: Dispatch ranks only issues that wait for a slot, so a running issue takes no band it would inherit from an issue it blocks, and no delivery rank.
 A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the rate, with a warning line `supervise: an owed start waited past its bound in the wake pacing; it runs now, outside the rate`.
-When a pod goes, only the claims that owe work are relaunched: a worker whose step is open, a wait it declared there included, an architect of an issue in the workflow whose tree runs, and a claim that holds a task its agent has not confirmed. One that owes nothing keeps its session and starts with the daemon's next start of its role.
+When a pod goes, only the claims that owe work are relaunched: the project controller's, a worker whose step is open, a wait it declared there included, an architect of an issue in the workflow whose tree runs, and a claim that holds a task its agent has not confirmed. One that owes nothing keeps its session and starts with the daemon's next start of its role.
 
 A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
 The machine saves its queue, join sequence, original join time and original join turn.
@@ -1244,7 +1244,8 @@ in that interval, including returned kept places. An older kept place can delay 
 The log's `joinedAt` and `turnsWaited` count from the original join.
 
 A daemon restart forgets each waiting wake's place.
-The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in one order, the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work owed after it.
+The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in the rank of their issues and, within one rank, in the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work of its rank owed after it.
+The relaunch of an end from outside the pod that the previous daemon decided is asked first whether its claim still owes work, and a claim that owes nothing keeps its session and is not relaunched.
 At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
 The controller is exempt from the pacing; the other relaunches are paced only where a rate is set.
 The stale-plugin pass posts only the managed controller and stale claims in a turn that began before this daemon process started or carries a confirmed task.

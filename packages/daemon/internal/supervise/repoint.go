@@ -648,14 +648,15 @@ func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
 // relaunchIfOwed ends a displacement and an end from outside the pod (displaced, endedFromOutside)
 // once their take-back has put a task the gone turn was in back to waiting, and writes what the
-// claim got once that is decided. A claim that owes nothing is let go (letGoOwingNothing). Any other
-// is relaunched (replaceProcess), an end from outside the pod writing continuedFromOutsideLine
-// first, with starting, whether the claim's agent was still starting when its pod ended.
+// claim got once that is decided. A claim that owes nothing is let go (letGoOwingNothing), and a
+// held suspension ends in a suspension (replaceProcess, endHeld). Any other claim is relaunched
+// (replaceProcess), an end from outside the pod writing continuedFromOutsideLine first, with
+// starting, whether the claim's agent was still starting when its pod ended.
 func (m *Machine) relaunchIfOwed(ctx context.Context, observation runtime.Observation, ending string, starting bool) error {
 	if let, err := m.letGoOwingNothing(ctx); let {
 		return err
 	}
-	if ending == endFromOutside {
+	if ending == endFromOutside && m.held == nil {
 		m.log.Info(continuedFromOutsideLine, "starting", starting, "detail", observation.Detail)
 	}
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, ending)

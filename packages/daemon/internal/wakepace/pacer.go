@@ -52,8 +52,10 @@ func (q Queue) String() string {
 // goes to the head of First, except that while both queues hold places the turn after three First
 // let-outs in a row goes to the head of Second: First takes three turns in a row and Second the
 // fourth while both wait. The share is between the queues and reads no rank: a first-queue wake of
-// a low rank still goes ahead of a second-queue wake of a high one, since each reason that puts a
-// wake in First (supervise's WakeQueue) is one not to wait behind a backlog of any rank.
+// a low rank still goes ahead of a second-queue wake of a high one. Rank orders the places of one
+// queue among themselves; the share keeps the bound below for every First place, whatever ranks
+// wait in Second, so a high-ranked Second place waits behind lower-ranked First places for at
+// most that bound.
 //
 // A place that enters First — at its Join, a later Mark, or the return of a kept place
 // (KeptPlace.Rejoin) — is let out within k+2+floor(k/3) turns of that entry, whatever Second
@@ -187,8 +189,8 @@ type Let struct {
 	Overdue bool
 }
 
-// Rank is where the issue a wake is for stands among issues, by its band in the waiting line and
-// then its board rank (supervise's Deps.IssueRank), as it stood at the wake's join. A place whose
+// Rank is where the issue a wake is for stands among issues, by its priority band and then its
+// board rank (supervise's Deps.IssueRank), as it stood at the wake's join. A place whose
 // rank was not read goes after every ranked place: a read that failed is no word that the issue
 // ranks above another.
 type Rank struct {

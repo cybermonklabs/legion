@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -237,7 +238,58 @@ func TestAnIdleOwnerWhosePodWentIsRelaunchedAndToldItsAcceptance(t *testing.T) {
 	}
 }
 
-// A relaunch waits in the band of its issue in the waiting line and then at its board rank: under
+// The architect of an issue in the workflow owes work while the issue's tree runs, the tree root's
+// own and a child's alike: the child's tree is its root's, whose lifecycle the workflow opened.
+// Before that lifecycle opens no architect of the tree owes work, and a child that left the
+// workflow owes nothing. A read that took the child's own record for its tree's root, which a
+// child never is, answers that the child's architect owes nothing.
+func TestAnArchitectOwesWorkWhileItsIssueIsInTheWorkflowAndItsTreeRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	w := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION"}
+	parent := "LEGION-1"
+	for _, issue := range []record.Issue{
+		{Key: "LEGION-1", Phase: phase.Implementing, Status: "in_progress"},
+		{Key: "LEGION-2", Parent: &parent, Phase: phase.Implementing, Status: "in_progress"},
+		{Key: "LEGION-3", Parent: &parent, Phase: phase.Implementing, Status: "done"},
+	} {
+		issue.Tree, issue.Project, issue.Title, issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "LEGION-1", "LEGION", issue.Key, "acme/widgets", "acme/widgets", "main"
+		issue.Generation = 1
+		putOutboxIssue(t, pool, records, issue)
+	}
+	owes := func(key string) bool {
+		t.Helper()
+		got, err := w.owesWork(ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Issue: key, Tree: "LEGION-1",
+			Role: claim.RoleArchitect, Generation: 1})
+		if err != nil {
+			t.Fatalf("read whether the architect of %s owes work: %v", key, err)
+		}
+		return got
+	}
+	for _, key := range []string{"LEGION-1", "LEGION-2"} {
+		if owes(key) {
+			t.Fatalf("the architect of %s owes work before its tree's lifecycle opens, want nothing owed", key)
+		}
+	}
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", "LEGION-1", treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of LEGION-1: %v", err)
+	}
+
+	for key, want := range map[string]bool{"LEGION-1": true, "LEGION-2": true, "LEGION-3": false} {
+		if got := owes(key); got != want {
+			t.Errorf("the architect of %s owes work: %t, want %t", key, got, want)
+		}
+	}
+}
+
+// A relaunch waits in the priority band of its issue and then at its board rank: under
 // priority first, the priority Dispatch resolves the issue to (P0 first, an issue of none after P3)
 // and then its board rank; under board rank alone, the board rank alone; an issue the record does
 // not hold is unranked.

@@ -1,11 +1,12 @@
 kind: Changed
 body: >-
   When a pod goes — replaced by the daemon, evicted, or ended from outside — the daemon relaunches
-  only the claims that owe work: an open step that wants the agent, a wait the agent declared there
-  included; the architect of an issue in the workflow whose tree runs; or a task the agent has not
-  confirmed. A claim that owes nothing is let go with its session kept, as the daemon's own
-  suspension, and the daemon's next start of its role starts it. Where `worker_wakes_per_minute`
-  sets a rate, each pacing queue is ordered by the band of the wake's issue in the waiting line (its
+  only the claims that owe work: the project controller's; an open step that wants the agent, a
+  wait the agent declared there included; the architect of an issue in the workflow whose tree
+  runs; or a task the agent has not confirmed. A claim that owes nothing is let go with its session
+  kept, as the daemon's own suspension, and the daemon's next start of its role starts it. Where
+  `worker_wakes_per_minute` sets a rate, each pacing queue is ordered by the priority band of the
+  wake's issue (its
   resolved priority, or one band under `board_rank_alone`), then by its own board rank, wakes of one
   rank keep their join order, and the boot places its relaunches the same way. A start owed for 10
   minutes leaves the pacing at once, outside the rate, and the daemon logs it at warning level with

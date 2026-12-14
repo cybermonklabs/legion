@@ -64,7 +64,7 @@ func (w *workflowRuntime) owesWork(ctx context.Context, c supervise.Claim) (bool
 const noPriorityBand = 4
 
 // issueRank answers supervise's Deps.IssueRank from the record, in one read-only transaction: the
-// rank of the issue keyed key (wakepace.Rank), its band in the waiting line and then its own board
+// rank of the issue keyed key (wakepace.Rank), its priority band and then its own board
 // rank (record.Issue.Rank). The bands are those of the setting the project's stored decision names
 // (record.RankDecision.Setting): under board rank alone every issue is of one band, and otherwise
 // its band is the priority Dispatch resolves for it (record.Issue.AdmissionPriority), P0 first and

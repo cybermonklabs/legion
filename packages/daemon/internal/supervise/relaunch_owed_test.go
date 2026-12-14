@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -186,6 +187,25 @@ func TestAClaimOfAPodThatWentLogsWhetherItIsRelaunched(t *testing.T) {
 				t.Errorf("%s wrote %v, want no line holding %q", want.token, got, line)
 			}
 		}
+	}
+}
+
+// A claim whose held suspension an end from outside its pod ends is suspended, not continued, so it
+// writes no line saying it is continued in its own session. A gate that wrote the continue for every
+// claim it did not let go writes it here too.
+func TestAHeldSuspensionEndedFromOutsideItsPodWritesNoContinue(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
+	}
+
+	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+		EndReading: runtime.PodEndNotOurs}})
+
+	h.wantState(StateSuspended)
+	if lines := h.logs.lines(continuedFromOutsideLine, "claim="+string(testToken)); len(lines) != 0 {
+		t.Fatalf("the held suspension's end wrote %v, want no line saying the claim is continued", lines)
 	}
 }
 
