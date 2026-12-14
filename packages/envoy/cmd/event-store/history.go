@@ -1,0 +1,434 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// `event-store history` copies, once, the rows Dispatch's Postgres wrote before the writer's first
+// stored message into events.dispatch_history_by_issue, each row as its JSON beside its table and
+// id. Its cut for a table is the publish time of the oldest message events.bus holds in the capture
+// family that carries that table's facts after it. It reads the front door's history route only, as
+// the ClickHouse login that route names, and keeps no state of its own: a restart reads, for each
+// table, the highest id it stored and goes on after it.
+
+// historyTarget is ordered by issue first, so one issue's timeline reads its history rows alone.
+const historyTarget = "events.dispatch_history_by_issue"
+
+const historyInsert = "INSERT INTO " + historyTarget + " (source_table, source_id, at, project, issue_key, row) FORMAT JSONEachRow"
+
+const (
+	// historyPageRows is the most rows one Postgres read answers. Each read walks its table's
+	// primary key from the last row read, so it stays well inside the read-only login's statement
+	// timeout however many rows lie after the cut.
+	historyPageRows = 5000
+	// historyRequestBytes is the most body bytes one insert carries: far below the front door's body
+	// limit, and an insert of that size uses a small part of the history profile's fixed memory and
+	// run time, which the copy cannot raise.
+	historyRequestBytes = 16 << 20
+)
+
+// historyTable is one table of Dispatch's Postgres the copy reads.
+type historyTable struct {
+	name string
+	// family is the capture filter whose oldest stored message is this table's cut: the bus carries
+	// the table's facts from then on.
+	family string
+	// numeric marks a bigint id, whose highest stored value is read as a number; every other id is
+	// text that sorts in ClickHouse as its read sorts in Postgres.
+	numeric bool
+	// start is the key before the first row.
+	start string
+	// page reads the rows after the key $1, at most $3 of them, in key order: each row's key and,
+	// for a row written before the cut $2, its line for historyInsert.
+	page string
+}
+
+// historyLine is the SQL of one JSONEachRow line of historyTarget.
+func historyLine(table, id, at, project, issue, row string) string {
+	return fmt.Sprintf(`json_build_object('source_table', '%s', 'source_id', %s, `+
+		`'at', to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS'), 'project', %s, 'issue_key', %s, `+
+		`'row', %s::text)::text`, table, id, at, project, issue, row)
+}
+
+// historyPage is the SQL of a page read: key and the line of a row written before the cut, from
+// the rows after the key $1 in key order.
+func historyPage(key, at, line, from, after, order string) string {
+	return "SELECT " + key + ", CASE WHEN " + at + " < $2 THEN " + line + " END FROM " + from +
+		" WHERE " + after + " ORDER BY " + order + " LIMIT $3"
+}
+
+// historyBodyColumns are the columns of artifact_versions that hold a version's document rather
+// than its metadata: its text, its file bytes and the search vector made from its text.
+var historyBodyColumns = []string{"markdown", "content", "search"}
+
+const nilUUID = "00000000-0000-0000-0000-000000000000"
+
+// historyTables are the tables the copy reads, in the order it copies them. A Dispatch event, a
+// handoff (which appends handoff.recorded) and a document version are published on Dispatch's
+// lanes; the daemon's field changes and its steps reach the bus as its state lane's changes. The
+// columns of artifact_versions are read from the catalogue, so a column a later migration adds is
+// copied unless it is one of historyBodyColumns.
+func historyTables(ctx context.Context, conn *pgx.Conn) ([]historyTable, error) {
+	metadata, err := metadataColumns(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	return []historyTable{{
+		name: "events", family: dispatchFamily, numeric: true, start: "0",
+		page: historyPage("e.id::text", "e.created_at",
+			historyLine("events", "e.id::text", "e.created_at",
+				"coalesce(e.project_key, i.project_key, ar.project_key, '')", "coalesce(e.issue_key, ar.issue_key, '')", "row_to_json(e)"),
+			"events e LEFT JOIN issues i ON i.key = e.issue_key LEFT JOIN artifacts ar ON ar.id = e.artifact_id",
+			"e.id > $1::text::bigint", "e.id"),
+	}, {
+		name: "legion_observations", family: legionFamily, numeric: true, start: "0",
+		page: historyPage("o.id::text", "o.observed_at",
+			historyLine("legion_observations", "o.id::text", "o.observed_at", "o.project", "o.issue_key", "row_to_json(o)"),
+			"legion_observations o", "o.id > $1::text::bigint", "o.id"),
+	}, {
+		name: "handoffs", family: dispatchFamily, start: nilUUID,
+		page: historyPage("h.id::text", "h.created_at",
+			historyLine("handoffs", "h.id::text", "h.created_at", "coalesce(i.project_key, '')", "h.issue_key", "row_to_json(h)"),
+			"handoffs h LEFT JOIN issues i ON i.key = h.issue_key", "h.id > $1::text::uuid", "h.id"),
+	}, {
+		// The node's key is two columns, read as one text key in byte order, which is the order
+		// ClickHouse compares the stored source_id in.
+		name: "workflow_nodes", family: legionFamily, start: "",
+		page: historyPage("n.kind || '/' || n.id", "n.made_at",
+			historyLine("workflow_nodes", "n.kind || '/' || n.id", "n.made_at",
+				"coalesce(n.attributes ->> 'project', '')", "coalesce(n.attributes ->> 'issue', '')", "row_to_json(n)"),
+			"workflow_nodes n", `(n.kind || '/' || n.id) COLLATE "C" > $1::text`, `(n.kind || '/' || n.id) COLLATE "C"`),
+	}, {
+		name: "workflow_tuples", family: legionFamily, numeric: true, start: "0",
+		page: historyPage("t.seq::text", "t.at",
+			historyLine("workflow_tuples", "t.seq::text", "t.at", "coalesce(n.attributes ->> 'project', '')",
+				"coalesce(n.attributes ->> 'issue', CASE WHEN t.to_kind = 'issue' THEN t.to_id END, '')", "row_to_json(t)"),
+			"workflow_tuples t LEFT JOIN workflow_nodes n ON n.kind = t.from_kind AND n.id = t.from_id",
+			"t.seq > $1::text::bigint", "t.seq"),
+	}, {
+		name: "artifact_versions", family: dispatchFamily, start: nilUUID,
+		page: historyPage("v.id::text", "v.created_at",
+			historyLine("artifact_versions", "v.id::text", "v.created_at", "coalesce(ar.project_key, '')",
+				"coalesce(ar.issue_key, '')", "row_to_json(m)"),
+			"artifact_versions v LEFT JOIN artifacts ar ON ar.id = v.artifact_id CROSS JOIN LATERAL (SELECT "+metadata+") m",
+			"v.id > $1::text::uuid", "v.id"),
+	}}, nil
+}
+
+// metadataColumns is the select list of artifact_versions' metadata, every column but
+// historyBodyColumns, each qualified by the alias v.
+func metadataColumns(ctx context.Context, conn *pgx.Conn) (string, error) {
+	rows, err := conn.Query(ctx, `SELECT attname FROM pg_attribute
+		WHERE attrelid = 'artifact_versions'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)
+	if err != nil {
+		return "", fmt.Errorf("read the columns of artifact_versions: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("read the columns of artifact_versions: %w", err)
+	}
+	var list []string
+	for _, name := range names {
+		if !slices.Contains(historyBodyColumns, name) {
+			list = append(list, "v."+pgx.Identifier{name}.Sanitize())
+		}
+	}
+	if len(list) == 0 {
+		return "", errors.New("artifact_versions has no metadata column")
+	}
+	return strings.Join(list, ", "), nil
+}
+
+// historyDoor sends requests to the front door's history route, which signs them in to ClickHouse
+// as the history login.
+type historyDoor struct {
+	url       string
+	tokenFile string
+	client    *http.Client
+}
+
+// doorError is a request the door or ClickHouse refused.
+type doorError struct {
+	status int
+	code   string
+	detail string
+}
+
+func (e *doorError) Error() string {
+	if e.code != "" {
+		return fmt.Sprintf("HTTP %d, ClickHouse code %s: %s", e.status, e.code, e.detail)
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.status, e.detail)
+}
+
+// overBound reports a request too large to run: one the door refused for its body's size, or one
+// ClickHouse stopped at the history profile's memory or run-time limit (MEMORY_LIMIT_EXCEEDED,
+// TIMEOUT_EXCEEDED, TOO_SLOW). A smaller request of the same rows can run.
+func (e *doorError) overBound() bool {
+	return e.status == http.StatusRequestEntityTooLarge || e.code == "241" || e.code == "159" || e.code == "160"
+}
+
+// post sends one request. It reads the projected token file before every request: the token
+// lives at most 600 seconds and the kubelet replaces the file before it expires, while the copy
+// runs longer.
+func (d historyDoor) post(ctx context.Context, params url.Values, body []byte) ([]byte, error) {
+	token, err := os.ReadFile(d.tokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("read the token file: %w", err)
+	}
+	endpoint, err := url.Parse(d.url)
+	if err != nil {
+		return nil, err
+	}
+	endpoint.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, &doorError{status: resp.StatusCode, code: resp.Header.Get("X-ClickHouse-Exception-Code"), detail: strings.TrimSpace(string(detail))}
+	}
+	return io.ReadAll(resp.Body)
+}
+
+func (d historyDoor) query(ctx context.Context, sql string) ([]byte, error) {
+	return d.post(ctx, url.Values{"query": {sql}}, nil)
+}
+
+type history struct {
+	door     historyDoor
+	pageRows int
+	maxBytes int
+	body     []byte
+}
+
+func newHistory(doorURL, tokenFile string) *history {
+	return &history{
+		door:     historyDoor{url: doorURL, tokenFile: tokenFile, client: &http.Client{Timeout: 330 * time.Second}},
+		pageRows: historyPageRows,
+		maxBytes: historyRequestBytes,
+	}
+}
+
+// runHistory is `event-store history`.
+func runHistory(ctx context.Context) error {
+	databaseURL, doorURL, tokenFile := os.Getenv("DISPATCH_DATABASE_URL"), os.Getenv("HISTORY_URL"), os.Getenv("HISTORY_TOKEN_FILE")
+	if databaseURL == "" || doorURL == "" || tokenFile == "" {
+		return errors.New("DISPATCH_DATABASE_URL, HISTORY_URL and HISTORY_TOKEN_FILE are required")
+	}
+	return newHistory(doorURL, tokenFile).run(ctx, databaseURL)
+}
+
+// run reads the cuts, refusing to start while a family has none, and then copies each table
+// through one Postgres connection.
+func (h *history) run(ctx context.Context, databaseURL string) error {
+	cuts, err := h.cuts(ctx)
+	if err != nil {
+		return err
+	}
+	config, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return fmt.Errorf("parse DISPATCH_DATABASE_URL: %w", err)
+	}
+	config.RuntimeParams["application_name"] = "event-store-history"
+	// row_to_json writes each timestamp in the session's zone.
+	config.RuntimeParams["timezone"] = "UTC"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return fmt.Errorf("connect to Dispatch's database: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	tables, err := historyTables(ctx, conn)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if err := h.copyTable(ctx, conn, table, cuts[table.family]); err != nil {
+			return fmt.Errorf("copy %s: %w", table.name, err)
+		}
+	}
+	return nil
+}
+
+// cuts reads, for each capture family, the publish time of the oldest message events.bus holds. A
+// family with none has no cut yet, and the copy refuses to start.
+func (h *history) cuts(ctx context.Context) (map[string]time.Time, error) {
+	var family strings.Builder
+	family.WriteString("multiIf(")
+	for _, filter := range captureFilters {
+		fmt.Fprintf(&family, "startsWith(subject, '%s'), '%s', ", strings.TrimSuffix(filter, ">"), filter)
+	}
+	family.WriteString("'')")
+	body, err := h.door.query(ctx, "SELECT family, toString(toUnixTimestamp64Nano(min(published_at))) AS oldest FROM "+
+		"(SELECT "+family.String()+" AS family, published_at FROM events.bus) WHERE family != '' GROUP BY family FORMAT JSONEachRow")
+	if err != nil {
+		return nil, fmt.Errorf("read the oldest stored message of each family: %w", err)
+	}
+	cuts := map[string]time.Time{}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	for decoder.More() {
+		var row struct{ Family, Oldest string }
+		if err := decoder.Decode(&row); err != nil {
+			return nil, fmt.Errorf("read the oldest stored message of each family: %w", err)
+		}
+		nanos, err := strconv.ParseInt(row.Oldest, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("read the oldest stored message of %s: %w", row.Family, err)
+		}
+		cuts[row.Family] = time.Unix(0, nanos).UTC()
+	}
+	var missing []string
+	for _, filter := range captureFilters {
+		if _, ok := cuts[filter]; !ok {
+			missing = append(missing, filter)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("events.bus holds no message of %s, so the cut, the oldest message the writer stored in each family, does not exist yet; the copy starts once the writer has stored one of each", strings.Join(missing, ", "))
+	}
+	for _, filter := range captureFilters {
+		slog.Info("history cut", "family", filter, "oldest_stored", cuts[filter].Format(time.RFC3339Nano))
+	}
+	return cuts, nil
+}
+
+// lastStored is the key of the last row of table the store holds, or the table's start.
+func (h *history) lastStored(ctx context.Context, table historyTable) (string, error) {
+	highest := "max(source_id)"
+	if table.numeric {
+		highest = "toString(max(toUInt64OrZero(source_id)))"
+	}
+	body, err := h.door.query(ctx, "SELECT "+highest+" AS last FROM "+historyTarget+" WHERE source_table = '"+table.name+"' FORMAT JSONEachRow")
+	if err != nil {
+		return "", fmt.Errorf("read the last row stored: %w", err)
+	}
+	var row struct{ Last string }
+	if err := json.Unmarshal(body, &row); err != nil {
+		return "", fmt.Errorf("read the last row stored: %w", err)
+	}
+	if row.Last == "" || (table.numeric && row.Last == "0") {
+		return table.start, nil
+	}
+	return row.Last, nil
+}
+
+// copyTable stores the rows of table written before cut, from the row after the last one stored,
+// a page at a time, each page's rows in key order. The highest stored key is therefore the end of
+// what is stored.
+func (h *history) copyTable(ctx context.Context, conn *pgx.Conn, table historyTable, cut time.Time) error {
+	after, err := h.lastStored(ctx, table)
+	if err != nil {
+		return err
+	}
+	resumed := after
+	// Postgres keeps microseconds: the cut rounded up keeps every row written before it.
+	before := cut.Truncate(time.Microsecond)
+	if before.Before(cut) {
+		before = before.Add(time.Microsecond)
+	}
+	copied, skipped := 0, 0
+	for {
+		rows, err := conn.Query(ctx, table.page, after, before, h.pageRows)
+		if err != nil {
+			return fmt.Errorf("read a page: %w", err)
+		}
+		var lines []string
+		read := 0
+		for rows.Next() {
+			var key string
+			var line *string
+			if err := rows.Scan(&key, &line); err != nil {
+				rows.Close()
+				return fmt.Errorf("read a page: %w", err)
+			}
+			read++
+			after = key
+			if line == nil {
+				skipped++
+				continue
+			}
+			lines = append(lines, *line)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read a page: %w", err)
+		}
+		if err := h.store(ctx, lines); err != nil {
+			return err
+		}
+		copied += len(lines)
+		if read < h.pageRows {
+			break
+		}
+	}
+	slog.Info("history copied a table", "table", table.name, "cut", cut.Format(time.RFC3339Nano), "resumed_after", resumed,
+		"rows_copied", copied, "rows_at_or_after_the_cut", skipped)
+	return nil
+}
+
+// store inserts lines in order, in requests of at most maxBytes each (a single longer line goes
+// alone).
+func (h *history) store(ctx context.Context, lines []string) error {
+	start, size := 0, 0
+	for i, line := range lines {
+		if i > start && size+len(line)+1 > h.maxBytes {
+			if err := h.insert(ctx, lines[start:i]); err != nil {
+				return err
+			}
+			start, size = i, 0
+		}
+		size += len(line) + 1
+	}
+	if start < len(lines) {
+		return h.insert(ctx, lines[start:])
+	}
+	return nil
+}
+
+// insert sends lines as one insert. Every insert goes with deduplicate_insert=disable, as the
+// writer's do: the table's key collapses a row sent again, and a block Keeper keeps through a
+// restore would drop a page the copy must send again. A request ClickHouse stops at the history
+// profile's limits, or the door refuses for its size, is sent again as two halves, in order.
+func (h *history) insert(ctx context.Context, lines []string) error {
+	body := h.body[:0]
+	for _, line := range lines {
+		body = append(body, line...)
+		body = append(body, '\n')
+	}
+	h.body = body
+	_, err := h.door.post(ctx, url.Values{"query": {historyInsert}, "wait_end_of_query": {"1"}, "deduplicate_insert": {"disable"}}, body)
+	var refused *doorError
+	if errors.As(err, &refused) && refused.overBound() && len(lines) > 1 {
+		slog.Warn("history insert over the profile's bound; sending it as two halves", "rows", len(lines), "bytes", len(body), "error", err)
+		half := len(lines) / 2
+		if err := h.insert(ctx, lines[:half]); err != nil {
+			return err
+		}
+		return h.insert(ctx, lines[half:])
+	}
+	if err != nil {
+		return fmt.Errorf("insert %d rows (%d bytes): %w", len(lines), len(body), err)
+	}
+	return nil
+}

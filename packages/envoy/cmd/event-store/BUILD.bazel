@@ -4,6 +4,7 @@ go_library(
     name = "event-store_lib",
     srcs = [
         "checkpoint.go",
+        "history.go",
         "main.go",
         "writer.go",
     ],
@@ -12,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/natsgrant",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -35,6 +37,9 @@ go_test(
         "forced_order_test.go",
         "grant_test.go",
         "harness_test.go",
+        "history_acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
+        "history_test.go",
+        "historydoor_test.go",
         "observed_test.go",
         "readback_test.go",
         "restore_test.go",

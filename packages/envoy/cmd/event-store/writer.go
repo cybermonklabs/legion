@@ -17,9 +17,16 @@ import (
 
 const streamName = bus.Stream
 
+// The capture families, each a subject filter.
+const (
+	legionFamily   = "notifications.legion.>"
+	dispatchFamily = "notifications.dispatch.>"
+	githubFamily   = "notifications.github.>"
+)
+
 // captureFilters are the subjects the writer stores, as the durable's filters and as the
 // read-back's subject filters.
-var captureFilters = []string{"notifications.legion.>", "notifications.dispatch.>", "notifications.github.>"}
+var captureFilters = []string{legionFamily, dispatchFamily, githubFamily}
 
 // fetchBatch is the most messages one insert carries.
 const fetchBatch = 256

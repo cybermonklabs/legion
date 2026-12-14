@@ -25,12 +25,15 @@ done
 logs="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/event-store-acceptance-XXXXXX")"
 echo "event-store acceptance logs: $logs" >&2
 export EVENTSTORE_LOG_DIR="$logs"
+# The history acceptance migrates its own Dispatch database: on the server DISPATCH_TEST_DATABASE_URL
+# names, or else in CI's Postgres image, which it starts.
+tests='^(TestReplicatedWriterAcceptance|TestHistoryAcceptance)$'
 if [[ -n ${RUNNER_TEMP:-} ]]; then
   mkdir -p "$RUNNER_TEMP/go-test-events"
   events="$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/event-store-XXXXXX")"
   EVENTSTORE_FIRST_URL="http://$first" EVENTSTORE_SECOND_URL="http://$second" EVENTSTORE_COMPOSE_PROJECT="$project" \
-    go test -json -tags eventstorelive -timeout 12m -run '^TestReplicatedWriterAcceptance$' -count=1 . | tee "$events" "$logs/go-test.jsonl"
+    go test -json -tags eventstorelive -timeout 12m -run "$tests" -count=1 . | tee "$events" "$logs/go-test.jsonl"
 else
   EVENTSTORE_FIRST_URL="http://$first" EVENTSTORE_SECOND_URL="http://$second" EVENTSTORE_COMPOSE_PROJECT="$project" \
-    go test -tags eventstorelive -timeout 12m -run '^TestReplicatedWriterAcceptance$' -count=1 -v . | tee "$logs/go-test.log"
+    go test -tags eventstorelive -timeout 12m -run "$tests" -count=1 -v . | tee "$logs/go-test.log"
 fi

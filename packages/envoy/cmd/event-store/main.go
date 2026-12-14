@@ -20,7 +20,15 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx); err != nil {
+	command := run
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "history":
+		command = runHistory
+	case len(os.Args) > 1:
+		fmt.Fprintln(os.Stderr, "usage: event-store [history]")
+		os.Exit(2)
+	}
+	if err := command(ctx); err != nil {
 		slog.Error("event store stopped", "error", err)
 		os.Exit(1)
 	}

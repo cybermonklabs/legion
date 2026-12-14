@@ -105,7 +105,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse
+- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse; `event-store history` copies Dispatch's history from before them once
 
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker, `agent-secrets` and event-store; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
@@ -169,10 +169,29 @@ supersedes `insert_deduplicate`: each table's key collapses a repeat, and a bloc
 through a restore would drop an insert the writer must make again.
 The checkpoint, keyed by the stream's persistent id, serves gap accounting only.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
-Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
+Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario and the history copy's.
 Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
 Run `bash scripts/forced-order.sh ./cmd/event-store/` for its coverage check on a three-member
 cluster whose durable's leader has not stored a message the stream acknowledged.
+
+`event-store history` copies, once, the rows Dispatch's Postgres wrote before the writer's first
+stored message into `events.dispatch_history_by_issue`, each row's `row_to_json` beside its source
+table, id, write time, project and issue: the event log, the daemon's field changes
+(`legion_observations`), the handoffs, the steps (`workflow_nodes` and `workflow_tuples`) and the
+document versions less their text and bytes.
+It reads `DISPATCH_DATABASE_URL`, a read-only login it holds one connection of; `HISTORY_URL`, the
+front door's history route; and `HISTORY_TOKEN_FILE`, the projected token it reads again before
+every request.
+A table's cut is the publish time of the oldest message `events.bus` holds in the family that
+carries its facts from then on: Dispatch's lanes for the events, handoffs and versions, the
+daemon's state lane for its field changes and steps.
+It refuses to start while any captured family has no stored message.
+It reads each table in pages along its key and stores each page in key order, in inserts of at
+most 16 MiB; an insert ClickHouse stops at the history profile's memory or run-time limit, or the
+door refuses for its size, is sent again as two halves.
+A restart reads the highest key stored of each table and goes on after it.
+`DISPATCH_TEST_DATABASE_URL` names the Postgres server its acceptance migrates a database on;
+without it the acceptance starts CI's Postgres image.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

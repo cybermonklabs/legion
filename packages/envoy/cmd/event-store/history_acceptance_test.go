@@ -1,0 +1,585 @@
+//go:build eventstorelive
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg"
+)
+
+// historyTablesCopied are the source tables, each with the SQL of its key and write time and the
+// family whose cut bounds it, read independently of the copy's own statements.
+var historyTablesCopied = []struct{ name, keyAndTime, family string }{
+	{"events", "SELECT id::text, created_at FROM events", dispatchFamily},
+	{"legion_observations", "SELECT id::text, observed_at FROM legion_observations", legionFamily},
+	{"handoffs", "SELECT id::text, created_at FROM handoffs", dispatchFamily},
+	{"workflow_nodes", "SELECT kind || '/' || id, made_at FROM workflow_nodes", legionFamily},
+	{"workflow_tuples", "SELECT seq::text, at FROM workflow_tuples", legionFamily},
+	{"artifact_versions", "SELECT id::text, created_at FROM artifact_versions", dispatchFamily},
+}
+
+// The history copy against Dispatch's migrated schema in PostgreSQL, read through a login that
+// holds the read-only login's settings, and the replicated store behind the stand-in door, signed
+// in as the history login with the history profile's fixed limits and its grants. It refuses to
+// start while a family has no stored message; it is killed after ClickHouse stored an insert and
+// before the copy heard back, and again before an insert reached ClickHouse; its token expires
+// once with no refresh; and every row written before its cut is stored once, with its JSON, its
+// project and its issue. Then a login whose profile holds a smaller memory limit makes ClickHouse
+// stop the copy's inserts, and the copy stores every row anyway.
+func TestHistoryAcceptance(t *testing.T) {
+	first, second := os.Getenv("EVENTSTORE_FIRST_URL"), os.Getenv("EVENTSTORE_SECOND_URL")
+	if first == "" || second == "" {
+		t.Fatal("EVENTSTORE_FIRST_URL and EVENTSTORE_SECOND_URL are required")
+	}
+	ctx := context.Background()
+	start := time.Now()
+	logDir := os.Getenv("EVENTSTORE_LOG_DIR")
+	if logDir == "" {
+		logDir = t.TempDir()
+	}
+
+	client := &http.Client{Timeout: time.Minute}
+	as := func(endpoint, user, password, sql string) (string, error) {
+		c := clickhouse{urls: []string{endpoint}, user: user, password: password, client: client}
+		b, err := c.query(ctx, sql)
+		return strings.TrimSpace(string(b)), err
+	}
+	admin := func(endpoint, sql string) string {
+		t.Helper()
+		out, err := as(endpoint, "test", "test", sql)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return out
+	}
+
+	// The store: the schema loaded by ts_schema with its grants, and the history login with its
+	// profile and grants, on both replicas.
+	schemaFiles := []string{"testdata/schema.sql"}
+	if files := os.Getenv("EVENTSTORE_SCHEMA_FILES"); files != "" {
+		schemaFiles = strings.Split(files, ",")
+	}
+	for _, endpoint := range []string{first, second} {
+		for _, sql := range []string{
+			"CREATE DATABASE IF NOT EXISTS events",
+			"CREATE USER IF NOT EXISTS ts_schema IDENTIFIED BY 'schema'",
+			"GRANT SELECT, CREATE TABLE, CREATE VIEW, DROP VIEW ON events.* TO ts_schema",
+			"GRANT INSERT ON events.bus_items TO ts_schema",
+		} {
+			admin(endpoint, sql)
+		}
+		for _, file := range schemaFiles {
+			schema, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, sql := range strings.Split(string(schema), ";") {
+				if strings.TrimSpace(sql) == "" {
+					continue
+				}
+				if _, err := as(endpoint, "ts_schema", "schema", sql); err != nil {
+					t.Fatalf("%s as ts_schema: %v", file, err)
+				}
+			}
+		}
+	}
+	historyLogin := func(user, memory string) {
+		t.Helper()
+		for _, endpoint := range []string{first, second} {
+			for _, sql := range []string{
+				"CREATE SETTINGS PROFILE OR REPLACE " + user + " SETTINGS max_threads = 4 CONST, max_execution_time = 300 CONST, " +
+					"max_memory_usage = " + memory + " CONST, log_comment = 'events_history' CONST, replace_running_query CONST, " +
+					"apply_patch_parts CONST, apply_deleted_mask CONST, use_query_cache CONST",
+				"CREATE USER OR REPLACE " + user + " IDENTIFIED BY 'history' SETTINGS PROFILE '" + user + "'",
+				"GRANT SELECT ON events.bus TO " + user,
+				"GRANT SELECT, INSERT ON " + historyTarget + " TO " + user,
+			} {
+				admin(endpoint, sql)
+			}
+		}
+	}
+	historyLogin("events_history", "24000000000")
+	admin(first, "TRUNCATE TABLE events.bus SYNC")
+	admin(first, "TRUNCATE TABLE "+historyTarget+" SYNC")
+
+	// Dispatch's database, CI's PostgreSQL with every migration and the seed, and a login with the
+	// read-only login's settings and connection limit.
+	databaseURL := testpg.URL(t)
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	database := strings.TrimPrefix(parsed.Path, "/")
+	reader := "history_reader_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	migrated, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrateStart := time.Now()
+	if err := migrated.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	migrated.Pool.Close()
+	t.Logf("Dispatch's migrations took %s", time.Since(migrateStart).Round(time.Millisecond))
+	dispatchConfig, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatchConfig.RuntimeParams["timezone"] = "UTC"
+	dispatch, err := pgx.ConnectConfig(ctx, dispatchConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dispatch.Close(ctx) }()
+
+	// The legion cut is 20 days into the seed's 30, the dispatch cut 25 days in at a nanosecond
+	// past the microsecond the seed's edge rows straddle.
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	legionCut := base.Add(20 * 24 * time.Hour).Add(123456789 * time.Nanosecond)
+	dispatchEdge := base.Add(25*24*time.Hour + 654321*time.Microsecond)
+	dispatchCut := dispatchEdge.Add(789 * time.Nanosecond)
+	githubCut := base.Add(26 * 24 * time.Hour)
+	seed, err := os.ReadFile("testdata/history-seed.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSQL := strings.NewReplacer(":'base'", "'"+base.Format(time.RFC3339Nano)+"'", ":'dispatch_cut'", "'"+dispatchEdge.Format(time.RFC3339Nano)+"'").Replace(string(seed))
+	if _, err := dispatch.Exec(ctx, seedSQL); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	for _, sql := range []string{
+		"CREATE ROLE " + reader + " LOGIN PASSWORD 'reader' CONNECTION LIMIT 2",
+		"ALTER ROLE " + reader + " SET default_transaction_read_only = on",
+		"ALTER ROLE " + reader + " SET statement_timeout = '30s'",
+		"ALTER ROLE " + reader + " SET lock_timeout = '1s'",
+		"ALTER ROLE " + reader + " SET idle_in_transaction_session_timeout = '60s'",
+		"ALTER ROLE " + reader + " SET idle_session_timeout = '300s'",
+		"GRANT CONNECT ON DATABASE " + pgx.Identifier{database}.Sanitize() + " TO " + reader,
+		"GRANT USAGE ON SCHEMA public TO " + reader,
+		"GRANT SELECT ON ALL TABLES IN SCHEMA public TO " + reader,
+	} {
+		if _, err := dispatch.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The role is the server's, not the database's: it goes before the database does.
+	t.Cleanup(func() {
+		conn, err := pgx.Connect(context.Background(), databaseURL)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		for _, sql := range []string{"DROP OWNED BY " + reader, "DROP ROLE " + reader} {
+			if _, err := conn.Exec(context.Background(), sql); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	readerLogin := *parsed
+	readerLogin.User = url.UserPassword(reader, "reader")
+	readerURL := readerLogin.String()
+
+	// What the copy must store: each row written before its table's cut, read here by key and
+	// time and compared at the nanosecond.
+	cuts := map[string]time.Time{legionFamily: legionCut, dispatchFamily: dispatchCut, githubFamily: githubCut}
+	want := map[string][]string{}
+	total, after := 0, 0
+	for _, table := range historyTablesCopied {
+		rows, err := dispatch.Query(ctx, table.keyAndTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var key string
+			var at time.Time
+			if err := rows.Scan(&key, &at); err != nil {
+				t.Fatal(err)
+			}
+			if at.Before(cuts[table.family]) {
+				want[table.name] = append(want[table.name], key)
+				total++
+			} else {
+				after++
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(want[table.name])
+	}
+	t.Logf("the seed holds %d rows before their cuts and %d at or after them", total, after)
+	if total < 10000 || after == 0 {
+		t.Fatalf("the seed holds %d rows before their cuts and %d after: want at least 10,000 and some after", total, after)
+	}
+
+	// The door, and the command behind it: `event-store history`, built from this package, so the
+	// child is the binary a deployment runs.
+	proxy := func(endpoint string) http.Handler {
+		target, err := url.Parse(endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return httputil.NewSingleHostReverseProxy(target)
+	}
+	door := newStandInDoor(t, proxy(first), "events_history", "history")
+	door.step = 250 * time.Second
+	tokens := newKubelet(t, door)
+	doorServer := httptest.NewServer(door)
+	defer doorServer.Close()
+	binary := filepath.Join(t.TempDir(), "event-store")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build event-store: %v\n%s", err, out)
+	}
+
+	var mu sync.Mutex
+	var child *exec.Cmd
+	var exited chan struct{}
+	runCopy := func(name string, server *httptest.Server, tokenFile string) (string, error) {
+		t.Helper()
+		var output bytes.Buffer
+		cmd := exec.Command(binary, "history")
+		cmd.Env = append(os.Environ(), "DISPATCH_DATABASE_URL="+readerURL, "HISTORY_URL="+server.URL+"/history/", "HISTORY_TOKEN_FILE="+tokenFile)
+		cmd.Stdout, cmd.Stderr = &output, &output
+		done := make(chan struct{})
+		mu.Lock()
+		child, exited = cmd, done
+		mu.Unlock()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		err := cmd.Wait()
+		close(done)
+		if werr := os.WriteFile(filepath.Join(logDir, "history-"+name+".log"), output.Bytes(), 0o644); werr != nil {
+			t.Error(werr)
+		}
+		return output.String(), err
+	}
+	kill := func() {
+		mu.Lock()
+		cmd, done := child, exited
+		mu.Unlock()
+		_ = cmd.Process.Kill()
+		<-done
+	}
+	insertsSeen := 0
+	killAt := func(n int, afterStore bool) {
+		insertsSeen = 0
+		door.setHooks(func(w http.ResponseWriter, forward *http.Request) bool {
+			if !strings.HasPrefix(forward.URL.Query().Get("query"), "INSERT") {
+				return false
+			}
+			insertsSeen++
+			if insertsSeen != n {
+				return false
+			}
+			if afterStore {
+				recorder := httptest.NewRecorder()
+				door.next.ServeHTTP(recorder, forward)
+				if recorder.Code != http.StatusOK {
+					t.Errorf("the insert the copy is killed after was refused: %d %s", recorder.Code, recorder.Body)
+				}
+			}
+			kill()
+			return true
+		}, tokens.refresh)
+	}
+	stored := func(endpoint, final string) map[string][]string {
+		t.Helper()
+		out := admin(endpoint, "SELECT source_table, source_id FROM "+historyTarget+" "+final+" ORDER BY source_table, source_id FORMAT TSV")
+		got := map[string][]string{}
+		for line := range strings.SplitSeq(out, "\n") {
+			if table, id, ok := strings.Cut(line, "\t"); ok {
+				got[table] = append(got[table], id)
+			}
+		}
+		return got
+	}
+	storedCount := func() int {
+		n, _ := strconv.Atoi(admin(first, "SELECT count() FROM "+historyTarget))
+		return n
+	}
+
+	// The refusal: on an empty bus, and with the GitHub family alone missing.
+	if out, err := runCopy("refusal-empty", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no message of "+strings.Join(captureFilters, ", ")) {
+		t.Fatalf("copy on an empty bus = %v, want the refusal naming every family:\n%s", err, out)
+	}
+	insertBus := func(subject string, published time.Time, raw string) {
+		t.Helper()
+		admin(first, fmt.Sprintf("INSERT INTO events.bus (stream, stream_seq, subject, published_at, written_at, raw) VALUES "+
+			"('%s', 1, '%s', fromUnixTimestamp64Nano(%d, 'UTC'), now64(3), '%s')", streamName, subject, published.UnixNano(), strings.ReplaceAll(raw, "'", "\\'")))
+	}
+	// Messages in the shapes of a daemon state transaction and of the Dispatch and GitHub events of
+	// packages/contracts/fixtures/classification; the copy reads only their subjects and times.
+	insertBus("notifications.legion.example.state", legionCut, `{"payload":{"project":"HIST","run":"r1","events":[{"kind":"phase","issue":"HIST-1","value":"implement"}]}}`)
+	insertBus("notifications.legion.example.state", legionCut.Add(time.Hour), `{"payload":{"project":"HIST","run":"r1","events":[]}}`)
+	insertBus("notifications.dispatch.HIST.issue.HIST-2.issue.updated", dispatchCut, `{"payload":{"key":"HIST-2","project":"HIST","issue_key":"HIST-2","type":"issue.updated","seq":3}}`)
+	if out, err := runCopy("refusal-github", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no message of "+githubFamily) || strings.Contains(out, "message of "+legionFamily) {
+		t.Fatalf("copy with no GitHub message = %v, want the refusal naming that family alone:\n%s", err, out)
+	}
+	if n := storedCount(); n != 0 {
+		t.Fatalf("the refused copies stored %d rows", n)
+	}
+	insertBus("notifications.github.example.pr", githubCut, `{"payload":{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_ref":"legion/HIST-3"}}`)
+
+	// Killed after its second insert was stored and before it heard back.
+	killAt(2, true)
+	if _, err := runCopy("killed-after-store", doorServer, tokens.path); err == nil {
+		t.Fatal("the copy killed after an insert was stored exited cleanly")
+	}
+	afterFirstKill := storedCount()
+	// Killed again, as its second insert reached the door and before it reached ClickHouse.
+	killAt(2, false)
+	if _, err := runCopy("killed-before-store", doorServer, tokens.path); err == nil {
+		t.Fatal("the copy killed before an insert was stored exited cleanly")
+	}
+	afterSecondKill := storedCount()
+	if afterFirstKill == 0 || afterSecondKill <= afterFirstKill || afterSecondKill >= total {
+		t.Fatalf("stored %d rows after the first kill and %d after the second, of %d: want each kill mid-copy", afterFirstKill, afterSecondKill, total)
+	}
+	// With no refresh, the token held at the start expires during the copy and the door refuses it.
+	door.setHooks(nil, nil)
+	door.step = 120 * time.Second
+	tokens.write(door.clock())
+	refusedBefore := len(door.refused())
+	out, err := runCopy("expired-token", doorServer, tokens.path)
+	if err == nil || !strings.Contains(out, "HTTP 403") {
+		t.Fatalf("copy with a token never refreshed = %v, want the door's refusal:\n%s", err, out)
+	}
+	if refusals := door.refused()[refusedBefore:]; len(refusals) != 1 || refusals[0] != "the token's time does not cover now" {
+		t.Fatalf("door refusals %q, want one for the expired token", refusals)
+	}
+	if afterExpiry := storedCount(); afterExpiry < afterSecondKill || afterExpiry >= total {
+		t.Fatalf("stored %d rows when the token expired, after %d: want it mid-copy", afterExpiry, afterSecondKill)
+	}
+	// The kubelet refreshes it, and the copy finishes, spanning several token lifetimes.
+	door.step = 250 * time.Second
+	door.setHooks(nil, tokens.refresh)
+	tokens.write(door.clock())
+	writesBefore := tokens.writes
+	if out, err := runCopy("finished", doorServer, tokens.path); err != nil {
+		t.Fatalf("copy: %v\n%s", err, out)
+	}
+	if rotations := tokens.writes - writesBefore; rotations < 2 {
+		t.Fatalf("the kubelet replaced the token %d times during the last copy, want it to outlive at least two tokens", rotations)
+	} else {
+		t.Logf("the last copy outlived %d tokens", rotations)
+	}
+
+	checkStored := func(label string) {
+		t.Helper()
+		got := stored(first, "FINAL")
+		for _, table := range historyTablesCopied {
+			if !slices.Equal(got[table.name], want[table.name]) {
+				t.Errorf("%s: %s holds %d rows, want the %d written before its cut", label, table.name, len(got[table.name]), len(want[table.name]))
+			}
+		}
+		if n := storedCount(); n != total {
+			t.Errorf("%s: %d physical rows, want %d: none lost or doubled", label, n, total)
+		}
+	}
+	checkStored("after the kills and the expiry")
+	checkRows(t, dispatch, func(sql string) string { return admin(first, sql) })
+
+	// Every stored row reaches the other replica.
+	deadline := time.Now().Add(2 * time.Minute)
+	for !reflect.DeepEqual(stored(second, "FINAL"), stored(first, "FINAL")) {
+		if time.Now().After(deadline) {
+			t.Fatal("the second replica does not hold the rows the first holds")
+		}
+		time.Sleep(time.Second)
+	}
+
+	// The history profile is the one in force: a setting it fixes is refused through the door,
+	// and the login reads no other table.
+	for _, sql := range []string{"SELECT 1 SETTINGS log_comment = 'other'", "SELECT 1 SETTINGS max_execution_time = 301", "SELECT count() FROM events.gaps"} {
+		h := newHistory(doorServer.URL+"/history/", tokens.path)
+		if _, err := h.door.query(ctx, sql); err == nil {
+			t.Errorf("%s through the door: answered, want refused", sql)
+		}
+	}
+
+	// A login whose profile holds a smaller memory limit: ClickHouse stops the inserts over it, and
+	// the copy sends each again as halves until every row is stored.
+	tightMemory := os.Getenv("EVENTSTORE_HISTORY_TIGHT_MEMORY")
+	if tightMemory == "" {
+		tightMemory = "12000000"
+	}
+	historyLogin("events_history_tight", tightMemory)
+	admin(first, "TRUNCATE TABLE "+historyTarget+" SYNC")
+	tight := newStandInDoor(t, proxy(first), "events_history_tight", "history")
+	tightTokens := newKubelet(t, tight)
+	tight.afterRequest = tightTokens.refresh
+	tightServer := httptest.NewServer(tight)
+	defer tightServer.Close()
+	if out, err := runCopy("bounded", tightServer, tightTokens.path); err != nil {
+		t.Fatalf("copy under the smaller limit: %v\n%s", err, out)
+	}
+	if codes := tight.exceptionCodes(); !slices.Contains(codes, "241") {
+		t.Fatalf("ClickHouse answered codes %q under the smaller limit, want 241 (MEMORY_LIMIT_EXCEEDED) for an insert over it", codes)
+	}
+	checkStored("under the smaller limit")
+	t.Logf("history acceptance took %s", time.Since(start).Round(time.Second))
+}
+
+// checkRows compares every stored row with its source: the row as row_to_json reads it, less the
+// body columns of a document version; its write time at milliseconds; and its project and issue,
+// derived here from the source rows by the copy's rules.
+func checkRows(t *testing.T, dispatch *pgx.Conn, query func(string) string) {
+	t.Helper()
+	ctx := context.Background()
+	lookup := func(sql string) map[string][2]string {
+		rows, err := dispatch.Query(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string][2]string{}
+		for rows.Next() {
+			var key, a, b string
+			if err := rows.Scan(&key, &a, &b); err != nil {
+				t.Fatal(err)
+			}
+			found[key] = [2]string{a, b}
+		}
+		return found
+	}
+	issues := lookup("SELECT key, project_key, '' FROM issues")
+	artifacts := lookup("SELECT id::text, coalesce(project_key, ''), coalesce(issue_key, '') FROM artifacts")
+	nodes := lookup("SELECT kind || '/' || id, coalesce(attributes ->> 'project', ''), coalesce(attributes ->> 'issue', '') FROM workflow_nodes")
+	sources := map[string]string{
+		"events":              "SELECT id::text, row_to_json(e)::text FROM events e",
+		"legion_observations": "SELECT id::text, row_to_json(o)::text FROM legion_observations o",
+		"handoffs":            "SELECT id::text, row_to_json(h)::text FROM handoffs h",
+		"workflow_nodes":      "SELECT kind || '/' || id, row_to_json(n)::text FROM workflow_nodes n",
+		"workflow_tuples":     "SELECT seq::text, row_to_json(t)::text FROM workflow_tuples t",
+		"artifact_versions":   "SELECT id::text, row_to_json(v)::text FROM artifact_versions v",
+	}
+	compared := 0
+	for table, sql := range sources {
+		rows, err := dispatch.Query(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := map[string]map[string]any{}
+		for rows.Next() {
+			var key, text string
+			if err := rows.Scan(&key, &text); err != nil {
+				t.Fatal(err)
+			}
+			var row map[string]any
+			if err := json.Unmarshal([]byte(text), &row); err != nil {
+				t.Fatal(err)
+			}
+			if table == "artifact_versions" {
+				for _, column := range historyBodyColumns {
+					delete(row, column)
+				}
+			}
+			source[key] = row
+		}
+		out := query("SELECT source_id, toString(at) AS at_text, project, issue_key, row FROM " + historyTarget + " FINAL WHERE source_table = '" + table + "' FORMAT JSONEachRow")
+		decoder := json.NewDecoder(strings.NewReader(out))
+		for decoder.More() {
+			var got struct {
+				SourceID string `json:"source_id"`
+				At       string `json:"at_text"`
+				Project  string `json:"project"`
+				IssueKey string `json:"issue_key"`
+				Row      string `json:"row"`
+			}
+			if err := decoder.Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			var row map[string]any
+			if err := json.Unmarshal([]byte(got.Row), &row); err != nil {
+				t.Fatalf("%s %s: the stored row is no JSON: %v", table, got.SourceID, err)
+			}
+			want := source[got.SourceID]
+			if !reflect.DeepEqual(row, want) {
+				t.Errorf("%s %s: stored row %v, want %v", table, got.SourceID, row, want)
+				continue
+			}
+			project, issue := "", ""
+			switch table {
+			case "events":
+				owner := artifacts[jsonText(want["artifact_id"])]
+				issue = firstNonEmpty(jsonText(want["issue_key"]), owner[1])
+				project = firstNonEmpty(jsonText(want["project_key"]), issues[jsonText(want["issue_key"])][0], owner[0])
+			case "legion_observations":
+				project, issue = jsonText(want["project"]), jsonText(want["issue_key"])
+			case "handoffs":
+				project, issue = issues[jsonText(want["issue_key"])][0], jsonText(want["issue_key"])
+			case "workflow_nodes":
+				project, issue = nodes[got.SourceID][0], nodes[got.SourceID][1]
+			case "workflow_tuples":
+				node := nodes[jsonText(want["from_kind"])+"/"+jsonText(want["from_id"])]
+				project, issue = node[0], node[1]
+				if issue == "" && want["to_kind"] == "issue" {
+					issue = jsonText(want["to_id"])
+				}
+			case "artifact_versions":
+				owner := artifacts[jsonText(want["artifact_id"])]
+				project, issue = owner[0], owner[1]
+			}
+			if got.Project != project || got.IssueKey != issue {
+				t.Errorf("%s %s: stored project %q and issue %q, want %q and %q", table, got.SourceID, got.Project, got.IssueKey, project, issue)
+			}
+			written, err := time.Parse(time.RFC3339Nano, jsonText(firstField(want, "created_at", "observed_at", "made_at", "at")))
+			if err != nil {
+				t.Fatalf("%s %s: %v", table, got.SourceID, err)
+			}
+			if wantAt := written.UTC().Truncate(time.Millisecond).Format("2006-01-02 15:04:05.000"); got.At != wantAt {
+				t.Errorf("%s %s: stored at %s, want %s", table, got.SourceID, got.At, wantAt)
+			}
+			compared++
+		}
+	}
+	t.Logf("compared %d stored rows with their sources", compared)
+	if compared == 0 {
+		t.Fatal("compared no stored row")
+	}
+}
+
+func jsonText(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func firstField(row map[string]any, names ...string) any {
+	for _, name := range names {
+		if v, ok := row[name]; ok {
+			return v
+		}
+	}
+	return nil
+}
