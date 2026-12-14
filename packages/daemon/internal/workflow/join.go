@@ -24,7 +24,9 @@ import (
 // keeps which of them the join has taken and the earliest step a failed one named
 // (record.PlanTask.JoinReported, JoinReturnTo). When each step has reported, the join moves once
 // (settleJoin): on to the step after it where each passed on one head, the pull request's, or back,
-// once, to the earliest step the reports name, carrying every report.
+// once, to the earliest step the reports name, carrying every report. A step of the join sends the
+// work back with its report alone: a move back from one of them is refused (backwardRefusal), since
+// it would return the task before the others reported.
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
 // step after it that the plan joins to it (record.PlanStep.Together), in place order. It is place
@@ -105,34 +107,34 @@ func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
 }
 
 // joinRows is rows, the table of line, with the join of the steps at places first to last moved as
-// joinedTable says.
+// joinedTable says. It changes rows in place and appends to it, since joinedTable owns the table
+// (StoredTableOf builds it afresh for each call).
 func joinRows(rows []Row, line []phase.Phase, first, last int) []Row {
 	lead, leadPlace := line[first-1], placeAt(line, first-1)
 	to, toPlace, effects := phase.Done, placeAt(line, last-1), []EffectKind{EffectNotice}
 	if last < len(line) {
 		to, toPlace, effects = line[last], placeAt(line, last), effectsInto(line[last])
 	}
-	out := make([]Row, 0, len(rows)+(last-first+1)*2)
 	var leads []Row
-	for _, row := range rows {
+	for i := range rows {
+		row := &rows[i]
 		at := row.FromPlace
 		if at.Kind == record.PlaceStep && at.Position >= first && at.Position <= last && stepTrigger(row.Trigger) {
 			if !returnsWork(row.Trigger) {
 				row.To, row.ToPlace, row.Effects = to, toPlace, effects
 			}
 			if at.Position != first {
-				moved := row
+				moved := *row
 				moved.From, moved.FromPlace = lead, leadPlace
 				leads = append(leads, moved)
 			}
 		}
-		out = append(out, row)
 	}
-	return append(out, leads...)
+	return append(rows, leads...)
 }
 
 // stepTrigger says whether trigger is a step's own report (stepRows): every trigger but the
-// gate's opening, the merge and a backward move.
+// gate's opening, the merge and a backward move, which no step of a join makes (backwardRefusal).
 func stepTrigger(trigger TriggerKind) bool {
 	return trigger != TriggerGateOpened && trigger != TriggerPullRequestMerged && trigger != TriggerBackward
 }
@@ -188,15 +190,15 @@ func (s TaskScope) stepsToStart() []TaskScope {
 	return starts
 }
 
-// joinedStep is one step of a join as it reported: its place, its role and its role's phases row,
-// and told, the commit the task of its run named as the head it reads (workFrom). For the reviewer,
-// review and reason are its whole round's outcome and rejection body, including linked pull
-// requests, invalidated says a head or decision needs another review, waiting says only GitHub's
-// merge state holds the round, onItsWay says the review holds an approval while a push is on its
-// way, and told is the task's current head.
+// joinedStep is one step of a join as it reported: its place, its role's phases row, whose Role is
+// the step's role, and told, the head its latest run started at (record.StepStart.StartCommit),
+// else the commit the step the work came from reported (workFrom). For the reviewer, review and
+// reason are its whole round's outcome and rejection body, including linked pull requests,
+// invalidated says a head or decision needs another review, waiting says only GitHub's merge state
+// holds the round, onItsWay says the review holds an approval while a push is on its way, and told
+// is the task's current head.
 type joinedStep struct {
 	place       int
-	role        claim.Role
 	row         record.PhaseRow
 	told        string
 	review      roundOutcome
@@ -210,7 +212,7 @@ type joinedStep struct {
 // approval. An approval that stands on unchanged heads and waits only on GitHub's merge state
 // (waiting) is a pass: GitHub's answer decides when the join may advance, not the review's verdict.
 func (j joinedStep) passed() bool {
-	if j.role == claim.RoleReviewer {
+	if j.row.Role == claim.RoleReviewer {
 		return j.review == roundApproved || j.waiting
 	}
 	return j.row.Verdict == "pass"
@@ -218,9 +220,9 @@ func (j joinedStep) passed() bool {
 
 // head is the commit the step's report is of: the head the reviewer's decision read, and the
 // commit every other role's completion reported, or, for a completion that named none (a handoff
-// record whose body names no readable head), the commit its task named (told).
+// record whose body names no readable head), the head its run started at (told).
 func (j joinedStep) head() string {
-	if j.role == claim.RoleReviewer {
+	if j.row.Role == claim.RoleReviewer {
 		if j.review == roundRejected && (j.row.Decision == nil || j.row.Decision.State != "changes_requested") {
 			return j.told
 		}
@@ -310,11 +312,17 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if err != nil {
 		return err
 	}
-	// A completion that names no commit is of the head its task named: the commit the step the
-	// work came from reported (workFrom), the implementer's handoff commit on the default steps.
-	told := ""
-	if from, ok := w.workFrom(issue.Phase); ok {
-		told = record.PhaseRowOf(rows, claim.Role(from.Role)).HandoffCommit
+	// A completion that names no commit is of the head its run started at, the task's head then
+	// (record.StepStart.StartCommit, written by the run's start, startStep): the head the move into
+	// the join started it on, or the one startJoinedAgain started it on again, so a report of a run
+	// started again on a head a push brought is of that head and not of the head the push left. A
+	// start that named no commit (taskHead names none where the issue's pull request is neither
+	// open nor merged by the issue's own merge) and a step whose start the record does not hold
+	// leave the commit the step the work came from reported (workFrom), the implementer's handoff
+	// commit on the default steps.
+	from := ""
+	if work, ok := w.workFrom(issue.Phase); ok {
+		from = record.PhaseRowOf(rows, claim.Role(work.Role)).HandoffCommit
 	}
 	steps := make([]joinedStep, len(places))
 	var failed []joinedStep
@@ -323,7 +331,11 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		role := phase.RoleFor(w.steps()[at-1])
 		row := record.PhaseRowOf(rows, role)
 		row.Issue, row.Role = issue.Key, role
-		steps[i] = joinedStep{place: at, role: role, row: row, told: told}
+		start, err := e.store.StepStarts(ctx, tx, issue.Key, record.TaskPlace{Kind: record.PlaceStep, Position: at}.StepPlace(w.Task))
+		if err != nil {
+			return err
+		}
+		steps[i] = joinedStep{place: at, row: row, told: cmp.Or(start.StartCommit, from)}
 		if role == claim.RoleReviewer {
 			review = i
 			pulls, err := e.roundPullsOn(ctx, tx, s, pr)
@@ -343,10 +355,6 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			failed = append(failed, steps[i])
 		}
 	}
-	reports := make([]record.PhaseRow, len(steps))
-	for i, step := range steps {
-		reports[i] = step.row
-	}
 	for _, step := range steps {
 		if step.onItsWay {
 			return nil
@@ -360,6 +368,10 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	}
 	if len(stale) > 0 {
 		return e.startJoinedAgain(ctx, tx, s, steps, stale, task.JoinReturnTo, pr)
+	}
+	reports := make([]record.PhaseRow, len(steps))
+	for i, step := range steps {
+		reports[i] = step.row
 	}
 	if len(failed) > 0 {
 		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
@@ -393,7 +405,7 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 	earliest := 0
 	for _, step := range failed {
 		named := target
-		if step.role == claim.RoleTester && kept > 0 {
+		if step.row.Role == claim.RoleTester && kept > 0 {
 			named = kept
 		}
 		if named > 0 && (earliest == 0 || named < earliest) {
@@ -425,10 +437,10 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 	issue, w := s.issue, s.walk
 	said := make([]string, len(steps))
 	for i, step := range steps {
-		said[i] = fmt.Sprintf("step %d (%s) on %s", step.place, step.role, step.head())
+		said[i] = fmt.Sprintf("step %d (%s) on %s", step.place, step.row.Role, step.head())
 	}
 	for _, step := range stale {
-		if step.role == claim.RoleTester {
+		if step.row.Role == claim.RoleTester {
 			kept = 0
 		}
 	}
@@ -436,7 +448,7 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 		if err := e.store.RetractJoinedReport(ctx, tx, issue.Key, issue.Generation, w.Task, step.place, kept); err != nil {
 			return err
 		}
-		if _, err := e.clearHandoff(ctx, tx, issue, w, step.role); err != nil {
+		if _, err := e.clearHandoff(ctx, tx, issue, w, step.row.Role); err != nil {
 			return err
 		}
 	}

@@ -1072,7 +1072,7 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 // for the claim's role (internal/daemon's groupDrift), replaces the pod. The built-in reviewer and
 // every role that is no review role are never refused here, nor is a pod at or above the capability.
 func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.reviewRole {
+	if !l.reviewRole() {
 		return nil
 	}
 	reason, below := r.contracts.ReviewRolesGap(templateContract(s.Spec.PodTemplate.Metadata.Annotations), l.spec.Role)

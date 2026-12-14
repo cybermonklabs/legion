@@ -346,16 +346,16 @@ func Validate(p Plan, d Deployment) []Refusal {
 func joinKeyReasons(t Task, found *reasons) {
 	for _, j := range joins(t.Steps) {
 		named := map[string]int{}
-		var twice []string // each key that two steps of the join name, once
+		var duplicateKeys []string
 		for _, step := range j.steps {
 			if step.Key == "" {
 				continue
 			}
 			if named[step.Key]++; named[step.Key] == 2 {
-				twice = append(twice, step.Key)
+				duplicateKeys = append(duplicateKeys, step.Key)
 			}
 		}
-		for _, key := range twice {
+		for _, key := range duplicateKeys {
 			found.add(joinKey, t.ID, func() string {
 				return fmt.Sprintf("task %s runs the steps %s together, and %d of them name the key %s: the steps of one key are one agent, which does one step at a time.",
 					t.ID, quoted(j.word()), named[key], quoted(key))

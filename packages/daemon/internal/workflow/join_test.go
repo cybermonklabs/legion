@@ -280,9 +280,10 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 // the pull request's, and the acceptance's task names that head with both reports. A tester's
 // pass of another head than the approved one moves nothing: the tester starts again on the
 // approved head, and the join moves on once its pass of that head comes. A pass whose handoff
-// record names no head is of the head its task named, the implementer's handoff commit: it joins
-// an approval of that head, and once the pull request's head has moved it is a pass of the head
-// the pull request left, so the tester starts again on the head the reviewer approved.
+// record names no head is of the head its run started at, the implementer's handoff commit: it
+// joins an approval of that head, and once the pull request's head has moved it is a pass of the
+// head the pull request left, so the tester starts again on the head the reviewer approved
+// (TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt follows that run).
 func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 	t.Parallel()
 	t.Run("a pass and an approval of one head", func(t *testing.T) {

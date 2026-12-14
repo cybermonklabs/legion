@@ -3485,13 +3485,21 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 // the issue's phase for the move's target. two is, where the move names step and more than one
 // earlier place of w's task runs as step, the two of them nearest where the task stands, the lower
 // first (Walk.backwardPlace): the move does not say which, and the refusal names those two and who
-// names one, with request_backward_move and returnTo: the role of the running step of w's task in
-// the phase issue stands in, the one its own role check takes, whether the task stands at a step,
-// its retro or its merge. issue is the copy read for w's task (backwardScope), which stands in that
-// task's own phase, and its running steps are every task's (record.Issue.Running), so a step of
-// another task in that phase is passed over: at step, where every role the deployment defines
-// runs, its role can be another one. A task stands at one place, so this is one role at most. A
-// run with no plan rows has the one step of the task default, w's task (record.RunningOf).
+// names one, with request_backward_move and returnTo: the role of each running step of w's task
+// in the phase issue stands in, the one its own role check takes, whether the task stands at a
+// step, its retro or its merge. issue is the copy read for w's task (backwardScope), which stands
+// in that task's own phase, and its running steps are every task's (record.Issue.Running), so a
+// step of another task in that phase is passed over: at step, where every role the deployment
+// defines runs, its role can be another one. A task stands at one place, so this is one role, or
+// at a join each role of its steps that has not reported. A run with no plan rows has the one step
+// of the task default, w's task (record.RunningOf).
+//
+// A step of a join w's task stands at (Walk.joinedPlace) sends the work back with its own report
+// and never with a move: the join returns the task once, after each of its steps reported, to the
+// earliest step the reports name (settleJoin), and a move from one step would return it before the
+// others reported. So the move of a role that runs such a step is refused, whatever its target,
+// ahead of the readings of the table's rows (served, two), naming the steps of the join and the
+// report that names a step: a tester's fail with returnTo.
 //
 // It is a function of the issue, its walk and the fact alone and reads no pull request, so the
 // rule that a merged change never moves back is none of its readings: backward, which holds the
@@ -3507,6 +3515,16 @@ func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, serve
 	case fact.To == "":
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
 			fact.Requester, issue.Key)
+	case slices.Contains(roles, fact.Requester) && w.joinedPlace(fact.Requester) > 0:
+		places := w.joinAt(w.Place)
+		named := make([]string, len(places))
+		for i, at := range places {
+			named[i] = fmt.Sprintf("%d (%s)", at, w.Steps[at-1].Role)
+		}
+		return fmt.Sprintf("task %s of %s stands at steps %s, which run together: it returns once, after each of them reported, "+
+			"to the earliest step their reports name, so a step of them sends the work back with its own report and not with a move. "+
+			"A tester's fail names that step with returnTo, and a report that names none returns the work to the implementation step before them. "+
+			"The %s's move to %s changed nothing.", w.Task, issue.Key, strings.Join(named, " and "), fact.Requester, fact.To)
 	case len(two) == 2 && len(roles) > 0:
 		return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), "+
 			"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names "+
@@ -3601,16 +3619,18 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if issue.Phase == phase.AwaitingChildren {
 		return e.waitingRefusal(ctx, tx, *issue, w, actBackwardMove, fact.Requester)
 	}
-	// The table is the guard, and it reads three things: the move names a target, a backward row
+	// The table is the guard, and it reads four things: the move names a target, a backward row
 	// of the issue's phase serves that target - anything but an earlier step of the task, at an
-	// earlier phase or at step, has none - and the caller is the role of the task's running step in
-	// that phase (backwardRefusal), not another task's. An empty target is read first, since the row
-	// lookup takes it to match any row.
+	// earlier phase or at step, has none - the caller is the role of the task's running step in
+	// that phase (backwardRefusal), not another task's, and that step is no step of a join, which
+	// sends the work back with its report. An empty target is read first, since the row lookup
+	// takes it to match any row.
 	//
-	// The refusal says which of the three failed, because the three are different mistakes and a
-	// sentence naming only the last had two readers of this file guess wrong on one day: a target
-	// the table does not serve is the caller's own phase misread, while a requester mismatch is a
-	// role acting on a phase that is not its own.
+	// The refusal says which of the four failed, because the four are different mistakes and a
+	// sentence naming only the role had two readers of this file guess wrong on one day: a target
+	// the table does not serve is the caller's own phase misread, a requester mismatch is a role
+	// acting on a phase that is not its own, and a move from a step of a join is a report sent as
+	// a move.
 	//
 	// The table is the one of the issue's walk, so a move back to a phase its task's line does not
 	// hold is served by no row. The move reaches the one place of its task that runs as its target

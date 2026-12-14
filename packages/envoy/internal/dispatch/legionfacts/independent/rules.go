@@ -698,7 +698,7 @@ func planLine(steps []string) []string {
 	line := make([]string, 0, len(steps)+3)
 	line = append(line, phaseDesign)
 	for _, word := range steps {
-		for _, step := range strings.Split(word, stepJoin) {
+		for step := range strings.SplitSeq(word, stepJoin) {
 			role, _, _ := strings.Cut(step, ":")
 			phase, names := stepPhase[role]
 			switch {

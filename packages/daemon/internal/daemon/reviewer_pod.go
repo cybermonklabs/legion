@@ -86,11 +86,15 @@ func newReviewRolePods(rt runtime.Runtime, now func() time.Time, log *slog.Logge
 // machine, deliverHeld from the outbox's one read of the attempt, by the claim's role), so this
 // reads no role's definition. source names the held thing, so each hold ends with its own
 // (release). The plugin's contract does not exempt it. With no live pod, the next launch creates
-// one at this daemon's contract, so nothing waits. A delivery that gets past the role check and
-// does not wait ends its own hold: its pod prepares the commits, or it has no pod, and either way
-// that delivery waits no longer.
+// one at this daemon's contract, so nothing waits. A delivery that does not wait ends its own
+// hold: its role is no review role now (a later version of the plan can change its type), its pod
+// prepares the commits, or it has no pod, and either way that delivery waits no longer.
 func (p *reviewRolePods) waits(c supervise.Claim, reviews bool, source string) error {
-	if p == nil || c.Role == claim.RoleReviewer || !reviews {
+	if p == nil {
+		return nil
+	}
+	if c.Role == claim.RoleReviewer || !reviews {
+		p.release(c.Issue, c.Token, source)
 		return nil
 	}
 	if p.pods != nil && c.Issue != "" {

@@ -436,3 +436,86 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		t.Fatalf("the notice's row is still queued after its delivery, want it finished")
 	}
 }
+
+// A delivery that no longer waits because its role stopped being a review role (a later version of
+// the plan changed its type) ends its own hold, as a delivery whose pod became capable does: a hold
+// the walk no longer reads a wait for must not date or name the claim's wait later.
+//
+// The fault it guards: waits returned before it released when the role was no review role, so the
+// hold stood until the claim retired and dated a later wait of the claim from its moment.
+func TestADeliveryWhoseRoleStoppedReviewingEndsItsHold(t *testing.T) {
+	t.Parallel()
+	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
+	critic := supervise.Claim{Token: mustClaimToken(t, "LEGION-208", "critic"), Issue: "LEGION-208", Role: "critic"}
+	if err := pods.waits(critic, true, supervise.PendingTaskHold); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the review role's task in a pod below the capability = %v, want it held", err)
+	}
+	if err := pods.waits(critic, false, supervise.PendingTaskHold); err != nil {
+		t.Fatalf("the task once its role reviews nothing = %v, want it sent", err)
+	}
+	if holds := pods.held("LEGION-208", "old-pod"); holds != nil {
+		t.Errorf("the holds after the role stopped reviewing = %+v, want none", holds)
+	}
+}
+
+// A conflict notice the workflow no longer owes, and a merge-forward message it no longer
+// delivers, each end their own row's review hold when the outbox finishes them undelivered
+// (conflictRoleMessage, mergeForwardMessage, releaseReviewHold), and the claim's machine's hold of
+// its pending task stands. Each row was held while the critic's pod lacked its recorded review
+// commits; then the workflow stopped owing it (the notice names another generation of the issue;
+// the record holds no pull request for the merge forward).
+//
+// The fault it guards: a finished row that did not release left its hold dating and naming the
+// critic's wait in the pod-update walk after nothing of it was held any more.
+func TestARowTheWorkflowNoLongerOwesEndsItsOwnHold(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name string
+		row  func(critic claim.Token) record.OutboxPayload
+	}{
+		{name: "a conflict notice", row: func(critic claim.Token) record.OutboxPayload {
+			return record.RoleMessage{Role: string(critic), Body: "the pull request conflicts",
+				Conflict: &record.ConflictDelivery{Generation: 99, Phase: phase.Step, Repo: "acme/widgets", Number: 86, Head: "sha-2"}}
+		}},
+		{name: "a merge-forward message", row: func(claim.Token) record.OutboxPayload {
+			return record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+				Base: "main", Phase: phase.Step, PullRequest: 86}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			runner, sup, pool := runnerIn(t, phase.Step, "in_progress", &holderPublisher{}, quietLogger())
+			pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
+			sup.deps.DeliveryWaits, sup.reviewHolds = pods.waits, pods
+			critic := mustClaimToken(t, key, "critic")
+			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, tc.row(critic), time.Now().Add(-time.Minute)))
+			id := noticeRowID(t, pool)
+			running := supervise.Claim{Token: critic, Issue: key, Role: "critic"}
+			for _, source := range []string{outboxHoldSource(id), supervise.PendingTaskHold} {
+				if err := pods.waits(running, true, source); !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the hold of %s = %v, want a capability wait", source, err)
+				}
+			}
+			row := claimedRow(t, runner, id)
+			err := runner.execute(ctx, row)
+			runner.settle(ctx, row, err)
+			if err != nil {
+				t.Fatalf("the row the workflow no longer owes = %v, want it finished undelivered", err)
+			}
+			if _, kept := outboxRowOf(t, pool, id); kept {
+				t.Fatalf("the row is still queued, want it finished")
+			}
+			pods.mu.Lock()
+			holds := maps.Clone(pods.waiting[key].holds)
+			pods.mu.Unlock()
+			if _, stands := holds[reviewHoldKey{token: critic, source: outboxHoldSource(id)}]; stands {
+				t.Errorf("the finished row's hold stands: %+v", holds)
+			}
+			if _, kept := holds[reviewHoldKey{token: critic, source: supervise.PendingTaskHold}]; !kept || len(holds) != 1 {
+				t.Errorf("the holds after the row finished = %+v, want the pending task's alone", holds)
+			}
+		})
+	}
+}
