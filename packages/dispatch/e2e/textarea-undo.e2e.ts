@@ -552,12 +552,10 @@ test("ask answer shared with the margin: an undo in either box takes back the dr
       at("abcde"),
     ]);
     const [inTyped] = await readKeys(page, typed, [undo]);
-    // The other box takes the text the undo in the card's box left.
     await expect(other).toHaveValue(inTyped.value);
     await other.focus();
     const [inOther] = await readKeys(page, other, [undo]);
     await expect(other).toBeFocused();
-    // The card's box takes the text the undo in the other box left.
     await expect(typed).toHaveValue(inOther.value);
     return { inputs: runs.flatMap((run) => run.inputs), undone: [inTyped, inOther] };
   });
