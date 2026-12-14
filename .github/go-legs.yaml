@@ -385,7 +385,7 @@ packages/envoy:
       - internal/bus                            # 458 s
       - internal/store                          # 308 s
       - internal/session                        # 168 s
-      - internal/kvwatch                        # 98 s
+      - internal/kvwatch                        # 56 s; its forced-order matrix 38 s (CI run 49259446283)
       - natscred                                # 32 s
       - internal/testnats
       - internal/kvwatch/kvwatchtest
