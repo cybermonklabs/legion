@@ -1136,7 +1136,9 @@ func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
 	}
 }
 
-func TestJournalRewriteKeepsResponsesAfterAnUnsettledHandover(t *testing.T) {
+// A rewrite keeps, of the responses, the first one of its capture after an unsettled handover,
+// which is all a restart reads of them (ResponseSince), and drops the others, before it and after.
+func TestJournalRewriteKeepsTheFirstResponseAfterAnUnsettledHandover(t *testing.T) {
 	t.Parallel()
 	holds := func(a JournalAttempt) (bool, error) { return a.ID != "unsettled", nil }
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: holds}
@@ -1173,15 +1175,15 @@ func TestJournalRewriteKeepsResponsesAfterAnUnsettledHandover(t *testing.T) {
 			requests = append(requests, record.Request)
 		}
 	}
-	if !reflect.DeepEqual(requests, []uint64{3, 4}) {
-		t.Fatalf("responses kept = %v, want those after the unsettled handover alone", requests)
+	if !reflect.DeepEqual(requests, []uint64{3}) {
+		t.Fatalf("responses kept = %v, want the first after the unsettled handover alone", requests)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
 	j = journalOpen(t, opts)
-	if forwarded, toolUse := j.ResponseSince("capture", unsettled); !forwarded || !toolUse {
-		t.Fatalf("after the rewrite and a restart: forwarded=%t toolUse=%t, want both", forwarded, toolUse)
+	if forwarded, _ := j.ResponseSince("capture", unsettled); !forwarded {
+		t.Fatal("after the rewrite and a restart no response follows the unsettled handover")
 	}
 	decided := journalRow(JournalDecided, "unsettled")
 	decided.Outcome = JournalOutcomeTaken
@@ -1728,4 +1730,90 @@ func (s *journalStore) snapshot() [][]byte {
 		calls[i] = bytes.Clone(call)
 	}
 	return calls
+}
+
+// takenTurn is the records of one Send Claude Code took by its echo in a turn of capture: its
+// handover, its take, its turn's output and two responses, and the seal of that turn.
+func takenTurn(id, capture string, request uint64) []JournalRecord {
+	frame := journalFrame(id)
+	frame.CaptureID = capture
+	attempt := []JournalAttempt{{ID: id, UUID: "attempt-" + id}}
+	first, second := journalResponse(request, true), journalResponse(request+1, false)
+	first.CaptureID, second.CaptureID = capture, capture
+	take := journalRow(JournalTake, id)
+	take.Evidence = JournalEvidenceEcho
+	return []JournalRecord{frame, first, take, {Kind: JournalOutput, Handovers: attempt, MessageID: "msg-" + id}, second,
+		{Kind: JournalSealed, Handovers: attempt}}
+}
+
+// A Send taken by its echo whose turn is sealed is settled for good, though no read of the
+// transcript has seen its row since: a rewrite drops every record of it, so the file and the
+// store's row hold the newest capture's start and the checkpoint alone, however many such Sends
+// came before.
+func TestJournalRewriteDropsEveryTakenSealedTurn(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"})
+	for i := range 50 {
+		journalAppend(t, j, takenTurn(fmt.Sprintf("send-%d", i), "capture", uint64(2*i+1))...)
+	}
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	for where, records := range map[string][]JournalRecord{"file": journalRead(t, opts.Path), "store": sink.stored(t)} {
+		if kinds := journalKinds(records); !slices.Equal(kinds, []JournalKind{JournalCaptureStart, JournalCheckpoint}) {
+			t.Fatalf("after the rewrite the %s holds %v, want the capture's start and the checkpoint alone", where, kinds)
+		}
+	}
+}
+
+// An owed Send stays whole across rewrites, with the start of the capture its handover names and
+// the first response of that capture after it, which bars its replay; every later response of
+// that capture, and every record of the Sends taken and sealed after it under another capture,
+// goes. The journal's size then holds however many turns follow, and a reopened journal still
+// shows a response after the owed handover.
+func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
+	j := journalOpen(t, opts)
+	owed := journalCapable("owed")
+	owed.CaptureID = "old"
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "old"}, owed)
+	handover := j.Records()[1].Seq
+	for request := uint64(1); request <= 3; request++ {
+		response := journalResponse(request, request == 3)
+		response.CaptureID = "old"
+		journalAppend(t, j, response)
+	}
+	journalAppend(t, j, journalRow(JournalOwed, "owed"), JournalRecord{Kind: JournalCaptureStart, CaptureID: "new"})
+	sizes := map[int]int{}
+	for _, turns := range []int{20, 200} {
+		for i := range turns {
+			journalAppend(t, j, takenTurn(fmt.Sprintf("send-%d-%d", turns, i), "new", uint64(10+2*i))...)
+		}
+		if err := j.Rewrite(func(JournalAttempt) (bool, error) { return false, nil }); err != nil {
+			t.Fatal(err)
+		}
+		records := journalRead(t, opts.Path)
+		sizes[turns] = len(records)
+		want := []JournalKind{JournalCaptureStart, JournalHandover, JournalResponse, JournalOwed, JournalCaptureStart, JournalCheckpoint}
+		if kinds := journalKinds(records); !slices.Equal(kinds, want) || records[2].Request != 1 {
+			t.Fatalf("after %d turns the file holds %+v, want %v with the first response after the owed handover", turns, records, want)
+		}
+		if stored := sink.stored(t); !slices.Equal(journalKinds(stored), want) {
+			t.Fatalf("after %d turns the store holds %v, want %v", turns, journalKinds(stored), want)
+		}
+	}
+	if sizes[200] != sizes[20] {
+		t.Fatalf("the journal holds %d records after 200 turns and %d after 20", sizes[200], sizes[20])
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded, _ := journalOpen(t, opts).ResponseSince("old", handover); !forwarded {
+		t.Fatal("the reopened journal lost the response after the owed handover")
+	}
 }

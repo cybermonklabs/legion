@@ -3,7 +3,9 @@ body: |-
   When the take of a frame the Claude Code bridge held its queue behind becomes durable, and no
   other frame holds the queue, the bridge reports each Send it had held behind_undecided again as
   awaiting_take: it now waits behind a running turn in the bridge's own queue. Such a Send leaves
-  the session's held count and keeps its attempt hold until its own take.
+  the session's held count and keeps its attempt hold until its own take. A Send an earlier
+  bridge saved behind an input, which a restart hands over, is reported awaiting_take from the
+  restart on, also where a failed read leaves that input owed.
 time: 2026-12-14T21:17:58Z
 custom:
   Issue: pr7226

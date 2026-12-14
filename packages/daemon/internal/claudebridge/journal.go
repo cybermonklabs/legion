@@ -30,13 +30,15 @@ package claudebridge
 // The journal rewrites itself on OpenJournal and after every 256 appends, with
 // JournalOptions.Holds, and Rewrite rewrites it now with another predicate. A rewrite keeps every
 // record of an unsettled delivery whole, its handover records with their exact stdin line
-// among them, and every output, sealed and failed_write record that names one. It keeps each
-// response record after the handover of an unsettled delivery, each capture_start that the
-// handover of an unsettled delivery names, and the newest capture_start, whose capture may
-// still be running and hand over later. A delivery is settled when the restored transcript
-// holds it (the predicate answers true) or a decided record says taken or not_taken; a replay's
-// decided record (written) and an owed record settle nothing. A held record goes with its
-// settled delivery, and once a withdrawn record names its message.
+// among them, and every output, sealed and failed_write record that names one. Of the response
+// records it keeps, for each handover of an unsettled delivery, the first one of the capture that
+// handover names after it, and drops the rest; it keeps each capture_start that the handover of
+// an unsettled delivery names, and the newest capture_start, whose capture may still be running
+// and hand over later. A delivery is settled for good when the restored transcript holds it (the
+// predicate answers true), a decided record says taken or not_taken, its take is recorded and its
+// turn sealed, or a withdrawn record names its message; a replay's decided record (written) and
+// an owed record settle nothing. A withdrawn record stays. A held record goes with its settled
+// delivery, and once a withdrawn record names its message.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -274,9 +276,10 @@ func checkJournalRecord(r JournalRecord) error {
 }
 
 // ResponseSince reports whether a durable response record of capture captureID follows seq, and
-// whether one of them carried a tool use. Its false proves no response was forwarded only where
-// CaptureStarted holds for that handover's capture; otherwise what was forwarded is unknown. A
-// response of another capture went to another Claude Code process, and says nothing of what
+// whether one of those the journal still holds carried a tool use: a rewrite keeps only the first
+// one after each unsettled handover (keptJournal). Its false proves no response was forwarded only
+// where CaptureStarted holds for that handover's capture; otherwise what was forwarded is unknown.
+// A response of another capture went to another Claude Code process, and says nothing of what
 // reached the one the handover's capture served.
 func (j *Journal) ResponseSince(captureID string, seq uint64) (forwarded, toolUse bool) {
 	j.mu.Lock()
@@ -575,14 +578,23 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 	return owed, waiting
 }
 
-// keptJournal is entries less those of settled deliveries, and less each held record of a message
-// a withdrawn record names, or all of them where holds fails.
+// keptJournal is entries less every record of a delivery settled for good and every response
+// record recovery does not read, or all of them where holds fails. A delivery is settled for good
+// where the restored transcript holds it, a decided record says taken or not_taken, its take is
+// recorded and its turn sealed, or a withdrawn record names its message, and no receipt answer
+// it owes waits (receiptsOwed); the withdrawn record itself stays. Of the response records, each
+// unsettled handover keeps the first one of the capture it names after it, which is all that
+// recovery reads of them (ResponseSince); the start of each capture an unsettled handover names,
+// and the newest start, stay.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
 	}
 	_, waiting := receiptsOwed(entries)
 	decided := make(map[JournalAttempt]bool)
+	taken := make(map[JournalAttempt]bool)
+	sealed := make(map[JournalAttempt]bool)
+	message := make(map[JournalAttempt]string)
 	withdrawn := make(map[string]bool)
 	var order []JournalAttempt
 	for _, entry := range entries {
@@ -593,10 +605,23 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				order = append(order, a)
 			}
 		}
-		if r.Kind == JournalDecided && (r.Outcome == JournalOutcomeTaken || r.Outcome == JournalOutcomeNotTaken) {
-			decided[JournalAttempt{ID: r.ID, UUID: r.UUID}] = true
-		}
-		if r.Kind == JournalWithdrawn {
+		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
+		switch r.Kind {
+		case JournalDecided:
+			if r.Outcome == JournalOutcomeTaken || r.Outcome == JournalOutcomeNotTaken {
+				decided[a] = true
+			}
+		case JournalTake:
+			taken[a] = true
+		case JournalSealed:
+			for _, h := range r.Handovers {
+				sealed[h] = true
+			}
+		case JournalHandover, JournalHeld:
+			if r.Message != "" {
+				message[a] = r.Message
+			}
+		case JournalWithdrawn:
 			withdrawn[r.Message] = true
 		}
 	}
@@ -606,32 +631,30 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		if err != nil {
 			return entries, err
 		}
-		settled[a] = (held || decided[a]) && !waiting[a]
+		over := held || decided[a] || taken[a] && sealed[a] || message[a] != "" && withdrawn[message[a]]
+		settled[a] = over && !waiting[a]
 	}
-	var firstHandover uint64
 	captures := make(map[string]bool)
 	newestCapture := -1
 	for i, entry := range entries {
-		if entry.record.Kind == JournalCaptureStart {
+		r := entry.record
+		switch {
+		case r.Kind == JournalCaptureStart:
 			newestCapture = i
+		case r.Kind == JournalHandover && r.CaptureID != "" && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}]:
+			captures[r.CaptureID] = true
 		}
 	}
-	for _, entry := range entries {
-		if r := entry.record; r.Kind == JournalHandover && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
-			if firstHandover == 0 {
-				firstHandover = r.Seq
-			}
-			if r.CaptureID != "" {
-				captures[r.CaptureID] = true
-			}
-		}
-	}
+	// awaiting is whether an unsettled handover that names the capture has no response of it kept
+	// after it yet; the first one after it answers every such handover before it.
+	awaiting := make(map[string]bool)
 	var kept []journalEntry
 	for i, entry := range entries {
 		r := entry.record
 		switch r.Kind {
 		case JournalResponse:
-			if firstHandover != 0 && r.Seq > firstHandover {
+			if awaiting[r.CaptureID] {
+				awaiting[r.CaptureID] = false
 				kept = append(kept, entry)
 			}
 		case JournalCaptureStart:
@@ -642,9 +665,14 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if !withdrawn[r.Message] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
+		case JournalWithdrawn:
+			kept = append(kept, entry)
 		default:
 			if slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] }) {
 				kept = append(kept, entry)
+				if r.Kind == JournalHandover && r.CaptureID != "" {
+					awaiting[r.CaptureID] = true
+				}
 			}
 		}
 	}

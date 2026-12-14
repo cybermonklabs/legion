@@ -446,10 +446,16 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 // reply. Without that witness, the capture off among such cases, it is undecided and owned. A row
 // with no take is taken. A take is taken with its turn incomplete, its rows kept or lost alike:
 // the head does not hand a stopped instruction over again, though with its rows lost that falls
-// short of recovery by replay until the parent decides. A read that fails keeps it owed. An
-// agent's message in the stop's turn, whose target names no message, is never withdrawn and is
-// decided by its own evidence: with no take, no row and the capture's witness, it is handed over
-// once more, once.
+// short of recovery by replay until the parent decides, also where a tool_use of its turn came
+// before the stop. A read that fails keeps it owed. A crash after the stop's interrupt and before
+// a take of the Send was durable, started or not, leaves the first row's journal: withdrawn late.
+// A Send an earlier bridge answered undecided gets, with its withdrawal, the refusal a stop's
+// withdrawal records, so its client reads one refused receipts line with the stop's words. A
+// response of the stopped turn before the Send's handover (S5e), or the running turn's last line
+// recorded before a Send queued behind it was handed over (Order-queued), proves nothing of the
+// Send; a response after its handover keeps it undecided and owned. An agent's message in the
+// stop's turn, whose target names no message, is never withdrawn and is decided by C1 alone: with
+// no row and the capture's witness it is handed over once more, once, its take recorded or not.
 func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
@@ -457,6 +463,19 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
 	response := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 1, Bytes: 2, Data: []byte("{}")}
 	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-one"}
+	toolUse := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-tool", ToolUseIDs: []string{"toolu_1"}}
+	undecided := JournalRecord{Kind: JournalUndecided, ID: "send", UUID: dispatchUUID}
+	runningLine, err := userLine(sendScript, nil, otherUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Order-queued: the Send waits in Claude Code's queue behind a running turn whose last line
+	// the bridge read and recorded before it handed the Send over.
+	running := []JournalRecord{start,
+		{Kind: JournalHandover, ID: "running", UUID: otherUUID, Message: "dispatch-running", Line: runningLine, ReceiptRequired: true, CaptureID: "capture"},
+		{Kind: JournalTake, ID: "running", UUID: otherUUID, Evidence: JournalEvidenceEcho}, response,
+		{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "running", UUID: otherUUID}}, MessageID: "assistant-running"}}
+	later := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 2, Bytes: 2, Data: []byte("{}")}
 	kept := func(config string) {
 		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 	}
@@ -478,6 +497,12 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		why        string
 	}{
 		{name: "no take, the transcript without it", before: []JournalRecord{start}, after: []JournalRecord{target}, outcome: recoveredWithdrawn},
+		{name: "no take, answered undecided before the stop", before: []JournalRecord{start}, after: []JournalRecord{undecided, target}, outcome: recoveredWithdrawn},
+		{name: "no take, the running turn's last response before its handover", before: []JournalRecord{start, response}, after: []JournalRecord{target},
+			outcome: recoveredWithdrawn},
+		{name: "queued behind the running turn's recorded last line", before: running, after: []JournalRecord{target}, outcome: recoveredWithdrawn},
+		{name: "queued behind the running turn, a response after its handover", before: running, after: []JournalRecord{later, target},
+			outcome: recoveredUndecided, why: "the journal holds output, a failed write or a model response of its capture after its handover"},
 		{name: "no take, the capture off", captureOff: true, after: []JournalRecord{target}, outcome: recoveredUndecided,
 			why: "a stop targeted it, and its absence proves no withdrawal without the capture's witness: its handover names no capture"},
 		{name: "no take and no start of its capture", after: []JournalRecord{target}, outcome: recoveredUndecided,
@@ -497,9 +522,13 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		{name: "no take, its row in the transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: kept, outcome: recoveredTaken},
 		{name: "its take and its rows", before: []JournalRecord{start}, after: []JournalRecord{take, target}, prepare: kept, outcome: recoveredTaken, incomplete: true},
 		{name: "its take, its rows lost", before: []JournalRecord{start}, after: []JournalRecord{take, target}, outcome: recoveredTaken, incomplete: true},
+		{name: "its take and a tool_use of its turn before the stop, its rows lost", before: []JournalRecord{start}, after: []JournalRecord{take, toolUse, target},
+			outcome: recoveredTaken, incomplete: true},
 		{name: "an unreadable transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: unreadable, outcome: recoveredOwed},
 		{name: "an agent's message", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
 			after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
+		{name: "an agent's message with its take, its rows lost", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
+			after: []JournalRecord{take, {Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seed, line := earlierHandover(t, row.before, row.after, func(h *JournalRecord) {
@@ -517,9 +546,23 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 			case recoveredWithdrawn:
 				inbox := r.dialInbox()
 				inbox.writeLine(marked("send", dispatchUUID, sendScript))
-				inbox.withdrawnAnswer("send")
+				// Both plugins render this reason in their bridge-reason reply: "Claude Code did not
+				// run this message: the Legion bridge withdrew it (<reason>). Send it again to run it."
+				if got := inbox.answer(); got.ID != "send" || got.OK || got.Code != "withdrawn" || got.Error != reason {
+					t.Fatalf("answer = %+v, want send withdrawn with the bridge reason %q; the bridge logged:\n%s", got, reason, r.log)
+				}
 				if record := r.journalHolds(JournalWithdrawn, dispatchUUID); record == nil || record.Message != "dispatch-send" || record.Reason != reason {
 					t.Fatalf("the restart recorded no withdrawal of the Send with the stop's words: %+v", record)
+				}
+				if !slices.ContainsFunc(row.after, func(r JournalRecord) bool { return r.Kind == JournalUndecided }) {
+					if record := r.journalHolds(JournalRefused, dispatchUUID); record != nil {
+						t.Fatalf("the restart refused a Send whose client waits for no receipts line: %+v", record)
+					}
+					break
+				}
+				receipts := r.receiptClient("receipts")
+				if got := receipts.receipt("refused", "send", dispatchUUID, 1); got.Error != reason {
+					t.Fatalf("the refused receipts line carries %q, want the stop's words %q", got.Error, reason)
 				}
 			case recoveredTaken:
 				inbox := r.dialInbox()
@@ -571,20 +614,109 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 
 // A claude-envoy 7.3.0 line a stop targeted meaning to withdraw it, with no take, no row and
 // nothing after its handover, gets the stop's withdrawal late, and since that client posts no
-// reply of a withdrawal no stop's answer named, the bridge posts its reply with the stop's words.
+// reply of a withdrawal no stop's answer named, the bridge posts its reply with the stop's words,
+// once. This is the journal a bridge leaves when the line waited in Claude Code's queue, the cancel
+// answered true, and the bridge died before the withdrawal record: the line never runs.
 func TestARestartWithdrawsAnOlderClientsStoppedLineAndRepliesForIt(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	handover, _ := legacyHandover(t, releasedCardMessage, sendScript)
 	held := &fakeHeld{}
 	r := heldRig(t, held, &journalFiles{}, nil, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}, handover,
 		{Kind: JournalStopTarget, ID: handover.ID, UUID: handover.UUID, Message: releasedCardMessage, Reason: reason}}, nil)
-	r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: reason})
+	reply := heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: reason}
+	r.reported(held, reply)
 	if record := r.journalHolds(JournalWithdrawn, handover.UUID); record == nil || record.Message != releasedCardMessage || record.Reason != reason {
 		t.Fatalf("the restart recorded no withdrawal of the Send with the stop's words: %+v", record)
 	}
 	r.quiet()
 	if n := r.writes(releasedCardMessage); n != 0 {
 		t.Fatalf("the stopped 7.3.0 line was handed over %d times", n)
+	}
+	replies := slices.DeleteFunc(slices.Clone(held.taken()), func(c heldCall) bool { return c.method != "WithdrawalReply" })
+	if !slices.Equal(replies, []heldCall{reply}) {
+		t.Fatalf("the bridge posted %d withdrawal replies, want one with the stop's words:\n%s", len(replies), heldCallsString(replies))
+	}
+}
+
+// A3 and c-legacy Restart: a later Send an earlier bridge saved behind an input Claude Code had not
+// decided is handed over once, its exact frame, after the restart, both where the input is left
+// undecided and where a failed read leaves it owed, from the current plugin and from claude-envoy
+// 7.3.0 alike. It waits behind no input this Claude Code leaves undecided, so it is reported
+// awaiting_take, never behind_undecided, and out of the session's count, which the restart reports
+// with the input in it and never 0 before that, until its take clears it. The input itself is
+// never handed over by this restart.
+func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
+	subagentUnreadable := func(config string) {
+		// A directory where a subagent file goes fails the restart's read, not the snapshot's.
+		if err := os.MkdirAll(sidechainFile(config), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		legacy  bool
+		prepare func(config string)
+		mark    JournalKind
+	}{
+		{name: "an undecided input", mark: JournalUndecided},
+		{name: "an input owed by a failed read", prepare: subagentUnreadable, mark: JournalOwed},
+		{name: "a 7.3.0 line behind an undecided input", legacy: true, mark: JournalUndecided},
+		{name: "a 7.3.0 line behind an input owed by a failed read", legacy: true, prepare: subagentUnreadable, mark: JournalOwed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			later := delivery{id: "later", message: releasedLaterMessage, receipts: true}
+			if row.legacy {
+				later = delivery{id: releasedLaterMessage, uuid: heldTag(releasedLaterMessage), message: releasedLaterMessage}
+			} else {
+				line, _ := guardedSend(t, later.id, later.message, 3, sendScript)
+				later.uuid, later.legacy = line["uuid"].(string), line["legacy_uuid"].(string)
+			}
+			frame, err := userLine(sendScript, nil, later.uuid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed, _ := earlierHandover(t, nil, []JournalRecord{{Kind: JournalHeld, ID: later.id, UUID: later.uuid, LegacyUUID: later.legacy,
+				Message: later.message, Line: frame, ReceiptRequired: later.receipts}}, nil)
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
+			target, _ := heldTarget(later)
+			reportOf := func(reason HeldReason) heldCall {
+				if target.byAttempt {
+					return heldCall{method: "Attempt", attempt: target.attempt, reason: reason}
+				}
+				return heldCall{method: "Message", message: target.message, reason: reason}
+			}
+			r.stepEnds()
+			r.waitFor("the later frame handed over once", func() bool { return r.writes(later.uuid) == 1 })
+			if !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(frame, "\n"))) {
+				t.Fatalf("Claude Code did not read the later frame's exact line:\n%s", r.recorded())
+			}
+			calls := r.reported(held, reportOf(HeldAwaitingTake))
+			sessions := slices.DeleteFunc(slices.Clone(calls), func(c heldCall) bool { return c.method != "Session" })
+			if len(sessions) == 0 || sessions[0] != (heldCall{method: "Session", count: 1, reason: HeldUndecidedInput}) {
+				t.Fatalf("the restart's first count was not the input alone, undecided_input:\n%s", heldCallsString(calls))
+			}
+			r.reported(held, reportOf(HeldNone))
+			r.quiet()
+			calls = held.taken()
+			if slices.Contains(calls, reportOf(HeldBehindUndecided)) {
+				t.Fatalf("the restored frame was reported behind_undecided:\n%s", heldCallsString(calls))
+			}
+			for _, c := range calls {
+				if c.method == "Session" && c != (heldCall{method: "Session", count: 1, reason: HeldUndecidedInput}) {
+					t.Fatalf("a count other than the input alone was reported:\n%s", heldCallsString(calls))
+				}
+			}
+			if n := r.writes(later.uuid); n != 1 {
+				t.Fatalf("the later frame was handed over %d times", n)
+			}
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the input was handed over %d times", n)
+			}
+			if r.journalHolds(row.mark, dispatchUUID) == nil {
+				t.Fatalf("the restart recorded no %s mark of the input", row.mark)
+			}
+		})
 	}
 }
 
@@ -2134,6 +2266,75 @@ func TestAReleasedCardOfASendTheBridgeHoldsNoAttemptOfIsDecidedFromDispatchsReco
 			r.quiet()
 			if read := claudeRead(r.recorded()); strings.Contains(read, body) || strings.Contains(read, "message not shown") {
 				t.Fatalf("Claude Code read the withdrawn Send's card or notice:\n%s", read)
+			}
+		})
+	}
+}
+
+// A rewrite drops the Sends settled for good and every response record a restart does not read,
+// and a restart after it decides each attempt it keeps as a restart on the whole journal does: the
+// owed Send with responses of its capture after its handover stays undecided, the Send whose
+// context is lost whole under the capture's witness is handed over once more, once, and no Send
+// taken and sealed is handed over.
+func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
+	handover := func(id, uuid, capture string) JournalRecord {
+		line, err := userLine(sendScript, nil, uuid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return JournalRecord{Kind: JournalHandover, ID: id, UUID: uuid, Message: "dispatch-" + id, Line: line, ReceiptRequired: true, CaptureID: capture}
+	}
+	response := func(capture string, request uint64) JournalRecord {
+		return JournalRecord{Kind: JournalResponse, CaptureID: capture, Request: request, Bytes: 2, Data: []byte("{}")}
+	}
+	whole := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "old", ClaudeVersion: fakeClaudeVersion}, handover("owed", otherUUID, "old"),
+		response("old", 1), response("old", 2), {Kind: JournalOwed, ID: "owed", UUID: otherUUID}, response("old", 3),
+		{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
+	var taken []string
+	for i := range 20 {
+		uuid := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+		attempt := []JournalAttempt{{ID: uuid, UUID: uuid}}
+		taken = append(taken, uuid)
+		whole = append(whole, handover(uuid, uuid, "capture"), response("capture", uint64(2*i+1)),
+			JournalRecord{Kind: JournalTake, ID: uuid, UUID: uuid, Evidence: JournalEvidenceEcho},
+			JournalRecord{Kind: JournalOutput, Handovers: attempt, MessageID: "assistant-" + uuid}, response("capture", uint64(2*i+2)),
+			JournalRecord{Kind: JournalSealed, Handovers: attempt})
+	}
+	whole, line := earlierHandover(t, whole, nil, nil)
+	entries := make([]journalEntry, len(whole))
+	for i, r := range whole {
+		entries[i] = journalEntry{record: r}
+	}
+	kept, err := keptJournal(entries, func(JournalAttempt) (bool, error) { return false, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := make([]JournalRecord, len(kept))
+	for i, entry := range kept {
+		rewritten[i] = entry.record
+	}
+	if len(rewritten) != 6 {
+		t.Fatalf("the rewrite kept %d of %d records, want 6: %v", len(rewritten), len(whole), journalKinds(rewritten))
+	}
+	for name, seed := range map[string][]JournalRecord{"the whole journal": whole, "the rewritten journal": rewritten} {
+		t.Run(name, func(t *testing.T) {
+			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			r.stepEnds()
+			if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+				t.Fatalf("Claude Code read %d frames of the lost Send, want its exact line once:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+			}
+			inbox.writeLine(marked("owed", otherUUID, sendScript))
+			inbox.undecidedAnswer("owed")
+			r.waitFor("the owed Send's undecided mark", func() bool { return r.journalHolds(JournalUndecided, otherUUID) != nil })
+			r.quiet()
+			for _, uuid := range append(taken, otherUUID) {
+				if n := r.writes(uuid); n != 0 {
+					t.Fatalf("attempt %s was handed over %d times", uuid, n)
+				}
+			}
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the lost Send was handed over %d times", n)
 			}
 		})
 	}

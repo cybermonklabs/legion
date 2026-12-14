@@ -53,7 +53,9 @@ import (
 // attemptState is what the durable journal holds of one attempt, and what the restart decided:
 // outcome, and decided once the record of a taken outcome is durable. held is the record of its
 // line saved behind undecided input (JournalHeld). decidedTaken is a restart's decided record of
-// its take, and stopTarget the record of a stop that targeted it (JournalStopTarget).
+// its take, stopTarget the record of a stop that targeted it (JournalStopTarget), and marked
+// whether an owed or undecided record marks it, so that its client holds it until a settled or
+// refused receipts line (receiptsOwed).
 type attemptState struct {
 	handover     *JournalRecord
 	held         *JournalRecord
@@ -62,6 +64,7 @@ type attemptState struct {
 	taken        bool
 	decidedTaken bool
 	refused      int
+	marked       bool
 	output       bool
 	outcome      string
 	decided      bool
@@ -114,6 +117,8 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 		case JournalRefused:
 			s := state(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.refused = max(s.refused, r.Count)
+		case JournalOwed, JournalUndecided:
+			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).marked = true
 		case JournalOutput, JournalFailedWrite:
 			for _, a := range r.Handovers {
 				state(a).output = true
@@ -295,7 +300,7 @@ func (b *bridge) recoverJournal() {
 		return
 	}
 	b.recovered = true
-	b.restoreHeld()
+	restored := b.restoreHeld()
 	if len(open) > 0 {
 		read, err := b.cfg.readForRecovery()
 		for _, a := range open {
@@ -304,6 +309,11 @@ func (b *bridge) recoverJournal() {
 		b.recheckQueue()
 	}
 	b.reportRecovered()
+	// Held only once the restart has reported every attempt it decided, so no count it reports
+	// leaves out an input it has still to report.
+	for _, d := range restored {
+		b.hold(d, HeldAwaitingTake)
+	}
 	b.startQueued()
 }
 
@@ -311,9 +321,13 @@ func (b *bridge) recoverJournal() {
 // behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew. Its
 // line was answered, refused or undecided, so its client sends no other line of it, and only the
 // bridge still delivers it. The hold behind that input lasts until the next start, and this Claude
-// Code holds none of it, so each is handed over once, its exact frame, and held until its take is
-// durable (hold); a marked one keeps its mark, so that take sends its settled line.
-func (b *bridge) restoreHeld() {
+// Code holds none of it, so each is handed over once, its exact frame, also where the input it
+// waited behind stays owed after a failed read: a later restart may then hand that input over
+// after it, since no wait on evidence alone is unbounded. It answers those frames, which the
+// restart holds awaiting their take (HeldAwaitingTake), out of the session's count, since each
+// waits behind no input this Claude Code leaves undecided, until its take is durable (hold); a
+// marked one keeps its mark, so that take sends its settled line.
+func (b *bridge) restoreHeld() []delivery {
 	var saved []*JournalRecord
 	for _, s := range b.attempts {
 		if h := s.held; h != nil && s.handover == nil {
@@ -323,14 +337,13 @@ func (b *bridge) restoreHeld() {
 		}
 	}
 	if len(saved) == 0 {
-		return
+		return nil
 	}
 	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
 	restored := make([]delivery, 0, len(saved))
 	for _, h := range saved {
 		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.Message, line: h.Line, receipts: h.ReceiptRequired, owned: true}
 		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
-		b.hold(d, HeldBehindUndecided)
 		restored = append(restored, d)
 	}
 	b.queue = slices.Insert(b.queue, 0, restored...)
@@ -339,6 +352,7 @@ func (b *bridge) restoreHeld() {
 	if b.native == nil && b.reading == nil {
 		b.readNative()
 	}
+	return restored
 }
 
 // recoverAttempt decides one attempt (C1 to C4) on its newest handover.
@@ -424,8 +438,10 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 // (absenceUnproved), so it never ran, or its turn ended at the stop's interrupt before a model
 // answered it. A bridge that died between the stop's target record and its withdrawal record, or a
 // Claude Code frozen before it read the frame, left it so. The withdrawal is kept as a stop's own is
-// (recordWithdrawal): every later line, card or notice of the Send is answered withdrawn. The
-// current plugin posts the stop's own reply to Dispatch once its line is answered so; for a
+// (recordWithdrawal): every later line, card or notice of the Send is answered withdrawn, and a
+// marked Send's client, which an earlier bridge answered undecided or owed and which holds the
+// Send until a receipts line, gets the refusal a stop's withdrawal records, its attempt's next one.
+// The current plugin posts the stop's own reply to Dispatch once its line is answered so; for a
 // claude-envoy 7.3.0 line, which carries no receipt mark, the bridge posts that client's reply
 // once the record is durable (replyWithdrawals), since the stop's answer never named it.
 func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
@@ -437,7 +453,12 @@ func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 	}
 	b.withdrawnSends[d.message] = reason
 	withdrawal := JournalRecord{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, Message: d.message, Reason: reason}
-	b.record(&journalOp{records: []JournalRecord{withdrawal},
+	records := []JournalRecord{withdrawal}
+	if d.receipts && s.marked {
+		s.refused++
+		records = append(records, JournalRecord{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Reason: reason})
+	}
+	b.record(&journalOp{records: records,
 		durable: func() {
 			if !d.receipts {
 				b.replyWithdrawals([]JournalRecord{withdrawal})
@@ -807,9 +828,12 @@ func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 // behind undecided input, which leaves the attempt as it is (refuseHeld), since an unanswered card
 // would hold back every later delivery of that client; and otherwise no answer until the attempt
 // is decided, at most its bound, which answers the card with it (settleWaiting). A card of a Send a
-// stop withdrew is answered withdrawn again. Any other card is answered from Dispatch's record of
-// its Send's withdrawal (readCardWithdrawal), where the pane names a Dispatch, and handed over as
-// any card is where nothing withdrew it.
+// stop withdrew is answered withdrawn again. A card of a Send of which the loaded snapshot of the
+// transcript holds a row of any attempt (ranAsAttempt) is answered taken: the Send reached Claude
+// Code, whatever attempt of it the journal still holds after its rewrites. A card is sent only once
+// a snapshot is loaded (sendable), and the send asks again (sendNext). Any other card is answered
+// from Dispatch's record of its Send's withdrawal (readCardWithdrawal), where the pane names a
+// Dispatch, and handed over as any card is where nothing withdrew it.
 func (b *bridge) answeredAsCard(d delivery) bool {
 	if !d.derived || d.message != "" {
 		return false
@@ -825,6 +849,12 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 			b.retireHeld(d)
 			b.refusedLine(delivery{id: d.id, uuid: d.uuid, message: message}, false)
 			d.refuse("withdrawn", reason)
+			return true
+		}
+		if b.ranAsAttempt(message) {
+			b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, of which the native transcript holds a row: it is answered taken, and never handed to Claude Code", d.id, message)
+			b.retireHeld(d)
+			d.respond(nil)
 			return true
 		}
 		if b.cfg.Held == nil || d.dispatchRead {
@@ -855,6 +885,20 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 		line.respond(nil)
 	}
 	return true
+}
+
+// ranAsAttempt is whether the loaded snapshot of the transcript holds a row of an attempt of
+// message: every attempt's native UUID is in the family of the message's tag (heldTag).
+func (b *bridge) ranAsAttempt(message string) bool {
+	if b.native == nil {
+		return false
+	}
+	family, ok := familyOf(heldTag(message))
+	if !ok {
+		return false
+	}
+	_, ran := b.nativeFamilies[family]
+	return ran
 }
 
 // cardHoldOf is what the attempt of uuid holds of a card of its message, s being what the journal

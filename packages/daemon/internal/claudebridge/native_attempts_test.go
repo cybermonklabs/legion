@@ -456,6 +456,9 @@ func TestBeforeTheFirstReadAnOlderClientsLineAfterAnExactLineWaitsForTheSnapshot
 // in all but its low 31 bits, is that attempt's write of the message: an older client's line of
 // the legacy UUID is then answered superseded and never written, whether it comes before the first
 // read ends or after the snapshot loads, and whatever the attempt's number, the highest included.
+// claude-envoy 7.3.0's next offer of the message, its card, is answered taken and never written
+// either, though the bridge holds no attempt of the message: the journal may have dropped the
+// attempt whose row the transcript holds.
 func TestAnOlderClientsLineAfterARestartIsSupersededByAnAttemptsRow(t *testing.T) {
 	for _, row := range []struct {
 		name, attempt string
@@ -483,9 +486,16 @@ func TestAnOlderClientsLineAfterARestartIsSupersededByAnAttemptsRow(t *testing.T
 				old.attemptLine("old", dispatchUUID, "", "say the message")
 			}
 			old.refusedAs("old", "superseded")
+			old.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, dispatchUUID, "say the message")))
+			if got := old.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+				t.Fatalf("the card got %+v, want taken; the bridge logged:\n%s", got, r.log)
+			}
 			r.quiet()
 			if n := r.writes(dispatchUUID); n != 0 {
 				t.Fatalf("the bridge wrote the older client's line %d times beside an attempt's row, want never:\n%s", n, r.recorded())
+			}
+			if n := r.writes(heldTag(releasedCardEvent)); n != 0 {
+				t.Fatalf("the bridge wrote the card %d times beside an attempt's row, want never:\n%s", n, r.recorded())
 			}
 		})
 	}
