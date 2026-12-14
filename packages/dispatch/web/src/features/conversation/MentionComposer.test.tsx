@@ -86,7 +86,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_OFFLINE, EDIT_READ_FAILED } from "./composer-words";
+import { COMPOSER_OFFLINE, COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
@@ -3713,7 +3713,7 @@ test("offline, the box a send went from keeps the focus while the send is out pa
     expect(focusedName()).toBe("Comment");
 
     await tick(SEND_DEADLINE_MS + 5_000);
-    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
+    expect(screen.getByText(COMPOSER_WORDS.late.comment)).toBeTruthy();
     expect(composerHeld()).toBe(true);
     expect(focusedName()).toBe("Comment");
 
@@ -4127,8 +4127,8 @@ function renderHostedComposer() {
   return { invalidated, view };
 }
 
-/** What every send says once it is past its deadline: it is still being tried under its key. */
-const stillSending = KEYED_SEND_LATE_TEXT;
+/** What a comment says once it is past its deadline: it is still being tried under its key. */
+const stillSending = COMPOSER_WORDS.late.comment;
 
 // Past its deadline a send is still the server's: a Retry would post it a second time. The
 // composer keeps the draft and the host keeps its Reply, and only the host's Back lets go, so a

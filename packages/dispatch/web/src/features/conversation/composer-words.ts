@@ -4,6 +4,7 @@ import {
   notSentText,
   offlineSurfaceText,
   SEND_KIND_WORDS,
+  stillSendingText,
 } from "../writes/write-words";
 
 /**
@@ -71,7 +72,11 @@ export const COMPOSER_WORDS = {
       },
     },
   },
-  late: KEYED_SEND_LATE_TEXT,
+  /** A send past `SEND_DEADLINE_MS` and still tried, by its kind (`sendKind`). */
+  late: {
+    comment: stillSendingText(SEND_KIND_WORDS.comment.noun, SEND_KIND_WORDS.comment.made),
+    message: KEYED_SEND_LATE_TEXT,
+  },
   refusals: {
     afterCommand: { after: ".", before: "Type the message after " },
     editChanged: "Use your edit or discard it before you save.",

@@ -53,8 +53,8 @@ import {
   expiredRetryNote,
   KEY_HOURS,
   notConfirmedText,
+  SEND_KIND_WORDS,
   STOP_TRYING_LABEL,
-  STOPPED_SEND_WORDS,
   sameKeyRetryNote,
 } from "../web/src/features/writes/write-words";
 import { agentRow, openAgents, plannerSession, seedAgents } from "./agents";
@@ -259,7 +259,7 @@ test("A second selection waits for the margin send [sr-spec-margin-send-pending]
     await says(page, "margin-send-pending", "status", SELECT_AFTER_SENDING);
     await expect(form.locator("blockquote")).toHaveText("quick");
     await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
-    await says(page, "composer-send-late", "status", COMPOSER_WORDS.late);
+    await says(page, "composer-send-late", "status", COMPOSER_WORDS.late.comment);
   } finally {
     release();
   }
@@ -463,12 +463,14 @@ test("A stopped reply stays visible after its parent is deleted [sr-spec-draft-o
   const post = new RegExp(`/api/v1/issues/${issue.key}/comments$`);
   await losePost(page, post, () => button(card, "Send").click());
   await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
-  await says(page, "composer-send-late", "status", COMPOSER_WORDS.late);
+  await says(page, "composer-send-late", "status", COMPOSER_WORDS.late.comment);
   await button(card, STOP_TRYING_LABEL).click();
+  // A margin reply answers a comment, so its composer says the stop in a comment's words.
+  const { made, what } = SEND_KIND_WORDS.comment;
   await queryError(
     page,
     "composer-send-refused",
-    `${STOPPED_SEND_WORDS.unconfirmed} ${sameKeyRetryNote(STOPPED_SEND_WORDS.made)}`
+    `${notConfirmedText(what, made)} ${sameKeyRetryNote(made)}`
   );
   await deleteComment(root.id, { login: "alice" });
   const offer = await live(card, "draft-offer", "status");

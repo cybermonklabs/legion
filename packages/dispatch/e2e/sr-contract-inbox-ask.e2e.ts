@@ -18,6 +18,7 @@ import {
   RETRY_TEXT,
   suppliedMessage,
 } from "../web/src/components/component-words";
+import { CONTROL } from "../web/src/components/control-names";
 import { FILE_UPLOADING_TEXT } from "../web/src/features/artifacts/upload-words";
 import {
   ASK_CARD_WORDS,
@@ -61,6 +62,7 @@ import {
   expiredRetryNote,
   KEYED_SEND_LATE_TEXT,
   notConfirmedText,
+  pendingRefusedText,
   SAME_ADDRESS_SEND_WORDS,
   SEND_KIND_WORDS,
   STOP_TRYING_LABEL,
@@ -85,15 +87,18 @@ import {
 import {
   defineRule,
   definingBlockLink,
+  openAskRecipients,
   openSurface,
   pressMenuItem,
   seedProject,
   seedSurface,
   selectWords,
+  sendAskBack,
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
-import { controlRow, listTrigger, pickFromList } from "./filters";
+import { control, controlRow, listTrigger, pickFromList } from "./filters";
+import { handTo } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard, askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
@@ -113,6 +118,7 @@ import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { openFresh, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, refusePosts, WRITE_REFUSED } from "./sends";
+import { setExpanded } from "./settled";
 import {
   denyClipboard,
   documentedRegions,
@@ -187,6 +193,28 @@ async function alertWithRetry(page: Page, id: string, text: string) {
   return retry;
 }
 
+/** A refusal of a write that Pending changes lists: its row there speaks it as the one alert
+ *  (`sr-shell-pending-refused`), naming the write `label`, so the surface's own line in `scope`
+ *  is plain words - `text` and its Retry, with no role and no `data-sr`. Answers that Retry. */
+async function refusalSpokenByPendingChanges(scope: Locator, text: string, label: string) {
+  const page = scope.page();
+  const line = scope.getByText(text, { exact: true }).locator("..");
+  await expect(line).toBeVisible();
+  await expect(line).not.toHaveAttribute("role");
+  await expect(line).not.toHaveAttribute("data-sr");
+  const words = pendingRefusedText(label, WRITE_REFUSED.error);
+  // Pending changes keeps a refused write's row after the surface's own Retry of it, so an
+  // earlier refusal on the same surface can stand beside this one there.
+  const row = region(pendingWrites(page), "sr-shell-pending-refused").filter({ hasText: words });
+  await expect(row).toBeVisible();
+  await expect(row).toHaveAttribute("role", "alert");
+  await expect(row).toHaveText(words);
+  await sweepLiveRegions(page, `${label}: ${text}`, "sr-shell-pending-refused");
+  const retry = button(line, RETRY_TEXT);
+  await expect(retry).toBeEnabled();
+  return retry;
+}
+
 async function seedIssue(title: string) {
   return createIssue({ project: PROJECT, spec: `${SPEC}\n`, title });
 }
@@ -240,13 +268,15 @@ async function refusedPress(
   }
 }
 
-/** Loses a sent request's answer until the reader stops it or its key expires. */
+/** Loses a sent request's answer until the reader stops it from Pending changes, or its key
+ *  expires where `end` is what the expiry ends in. The reader stops it with a pointer, or with a
+ *  key (`key`) where a pointer press outside the surface would shut it and take its line. */
 async function loseWrite(
   page: Page,
   method: string,
   path: string,
   press: () => Promise<void>,
-  whenExpired?: () => Promise<unknown>
+  end: "pointer" | "key" | (() => Promise<unknown>) = "pointer"
 ) {
   const pattern = `**${path}`;
   const lose = (route: Route) =>
@@ -258,12 +288,13 @@ async function loseWrite(
   );
   await press();
   await lost;
-  if (whenExpired === undefined) {
-    await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
-    await button(pendingWrites(page), STOP_TRYING_LABEL).click();
-  } else {
+  if (typeof end === "function") {
     await page.clock.fastForward(IDEMPOTENCY_KEY_TTL_MS + 1_000);
-    await runClockUntil(page, whenExpired());
+    await runClockUntil(page, end());
+  } else {
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
+    const stop = button(pendingWrites(page), STOP_TRYING_LABEL);
+    await (end === "key" ? stop.press("Enter") : stop.click());
   }
   await page.unroute(pattern, lose);
 }
@@ -381,19 +412,28 @@ async function documentAndApproval(page: Page) {
   expect(keys.at(-1), "Retry asks again under the stopped Approve's key").toBe(stoppedKey);
 }
 
-/** Uses the real clipboard on success, and refuses both of the clipboard's APIs on failure. */
+/** Uses the real clipboard on success, and refuses both of the clipboard's APIs on failure.
+ *  `open` shows a control that a press elsewhere hides, before each press of it. */
 async function copies(
   page: Page,
-  controls: readonly { copy: Locator; id: string; value: string; failed?: string }[]
+  controls: readonly {
+    copy: Locator;
+    id: string;
+    value: string;
+    failed?: string;
+    open?: () => Promise<void>;
+  }[]
 ) {
-  for (const { copy, id, value } of controls) {
+  for (const { copy, id, open, value } of controls) {
     await expect(region(page, id)).toHaveCount(0);
+    await open?.();
     await copy.click();
     await says(page, id, COPIED_TEXT, "status");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   }
   await denyClipboard(page);
-  for (const { copy, id, value, failed = copyFailedText(value) } of controls) {
+  for (const { copy, id, open, value, failed = copyFailedText(value) } of controls) {
+    await open?.();
     await copy.click();
     await says(page, id, failed, "status");
   }
@@ -421,9 +461,11 @@ async function askCopies(page: Page) {
   await page.goto("/");
   const card = await askCard(page, ask.id);
   const head = await askControls(page, ask.id);
-  await card
-    .getByRole("button", { expanded: false, name: new RegExp(THREAD_SESSION.title) })
-    .click();
+  // The session's copy handles stand in the popover the asker's name opens, portalled out of the
+  // card, and a press outside the popover shuts it.
+  const popover = page.getByRole("dialog");
+  const openAsker = () =>
+    setExpanded("the asker's popover", control(card, CONTROL.panelTrigger), "open");
   await copies(page, [
     {
       copy: button(head, `Copy reference ${questionRef}`),
@@ -436,18 +478,21 @@ async function askCopies(page: Page) {
       value: questionRef,
     },
     {
-      copy: button(card, `Copy ${ASK_CARD_WORDS.copy_id_what} ${THREAD_SESSION.session_id}`),
+      copy: button(popover, `Copy ${ASK_CARD_WORDS.copy_id_what} ${THREAD_SESSION.session_id}`),
       id: "sr-inbox-ask-copy-session-id",
+      open: openAsker,
       value: THREAD_SESSION.session_id,
     },
     {
-      copy: button(card, `Copy ${ASK_CARD_WORDS.copy_title_what} ${THREAD_SESSION.title}`),
+      copy: button(popover, `Copy ${ASK_CARD_WORDS.copy_title_what} ${THREAD_SESSION.title}`),
       id: "sr-inbox-ask-copy-session-title",
+      open: openAsker,
       value: THREAD_SESSION.title,
     },
     {
-      copy: button(card, `Copy ${ASK_CARD_WORDS.copy_tmux_what} ${tmuxTarget}`),
+      copy: button(popover, `Copy ${ASK_CARD_WORDS.copy_tmux_what} ${tmuxTarget}`),
       id: "sr-inbox-ask-copy-tmux-target",
+      open: openAsker,
       value: tmuxTarget,
       failed: COPY_FAILED_SELECT_TEXT,
     },
@@ -459,7 +504,7 @@ async function askCopies(page: Page) {
     ["sr-inbox-ask-copy-session-id", `Copy ${ASK_CARD_WORDS.copy_id_what} ${shown.session_id}`],
     ["sr-inbox-ask-copy-session-title", `Copy ${ASK_CARD_WORDS.copy_title_what} ${shown.title}`],
   ] as const) {
-    await button(shownCard, label).click();
+    await button(popover, label).click();
     await says(page, id, COPY_FAILED_SELECT_TEXT, "status");
   }
 }
@@ -530,7 +575,7 @@ async function subscriberReads(page: Page) {
   await setListsState("refilling", { retryAfterSeconds: 1 });
   try {
     await page.goto("/");
-    await askCard(page, ask.id);
+    await openAskRecipients(await askCard(page, ask.id));
     await says(page, "sr-ask-agent-list-refilling", AGENT_LIST_REFILLING, "status");
     await expect(region(page, "sr-inbox-subscribers-error")).toHaveCount(0);
   } finally {
@@ -544,7 +589,7 @@ async function subscriberReads(page: Page) {
     })
   );
   await page.reload();
-  await askCard(page, ask.id);
+  await openAskRecipients(await askCard(page, ask.id));
   await alertWithRetry(page, "sr-inbox-subscribers-error", SUBSCRIBERS_FAILED);
   await expect(region(page, "sr-ask-agent-list-refilling")).toHaveCount(0);
 }
@@ -561,9 +606,9 @@ async function recipientWrites(page: Page) {
   ]);
   await page.clock.install();
   await page.goto("/");
-  const recipients = (await askCard(page, ask.id)).getByRole("region", { name: "Recipients" });
-  await button(recipients, /^Reaches 2/).click();
-  for (const { act, list, path, id, failed, what } of [
+  const recipients = await openAskRecipients(await askCard(page, ask.id));
+  await expect(recipients.getByRole("heading", { name: /^Reaches 2/ })).toBeVisible();
+  for (const { act, list, path, id, failed, what, label } of [
     {
       act: "Unfollow",
       list: "Followers",
@@ -571,6 +616,7 @@ async function recipientWrites(page: Page) {
       id: "sr-inbox-unfollow-refused",
       failed: UNFOLLOW_FAILED,
       what: "the unfollow",
+      label: `${THREAD_SESSION.title} taken off this ask`,
     },
     {
       act: "Unsubscribe",
@@ -579,6 +625,7 @@ async function recipientWrites(page: Page) {
       id: "sr-inbox-unsubscribe-refused",
       failed: UNSUBSCRIBE_FAILED,
       what: "the unsubscribe",
+      label: `${OTHER_SESSION.title} unsubscribed from ${issue.key}`,
     },
   ]) {
     const removeRefusal = await refuseWrite(page, "DELETE", path);
@@ -586,9 +633,10 @@ async function recipientWrites(page: Page) {
     const response = answerTo(page, "DELETE", path);
     await button(page.getByRole("dialog", { name: act }), "Confirm").click();
     expect((await response).status()).toBe(WRITE_REFUSED.status);
-    const retry = await alertWithRetry(page, id, failed);
+    const retry = await refusalSpokenByPendingChanges(recipients, failed, label);
+    await expect(region(page, id)).toHaveCount(0);
     await removeRefusal();
-    await loseWrite(page, "DELETE", path, () => retry.click());
+    await loseWrite(page, "DELETE", path, () => retry.click(), "key");
     await alertWithRetry(page, id, `${notConfirmedText(what, "made")} ${UNKEYED_RETRY_NOTE}`);
   }
 }
@@ -690,7 +738,6 @@ async function askWrites(page: Page) {
   const head = await askControls(page, ask.id);
   const snoozeLabel = `${issue.key}: ${ask.question}`;
   const snooze = listTrigger(head, `Snooze ${snoozeLabel}`);
-  const handTo = listTrigger(card, ASK_HAND_ON_WORDS.hand_to);
 
   for (const { method, path, press, id, fallback } of [
     {
@@ -703,7 +750,7 @@ async function askWrites(page: Page) {
     {
       method: "PUT",
       path: `/api/v1/asks/${ask.id}/asked-of`,
-      press: () => pickFromList(handTo, "bob"),
+      press: () => handTo(card, "bob"),
       id: "sr-ask-hand-on-refused",
       fallback: ASK_HAND_ON_WORDS.failed,
     },
@@ -720,7 +767,7 @@ async function askWrites(page: Page) {
   (await refusePosts(page, `**${clarificationPath}`))();
   await field.fill("Which window should we use?");
   const clarified = answerTo(page, "POST", clarificationPath);
-  await button(card, "Ask back").click();
+  await sendAskBack(card);
   expect((await clarified).status()).toBe(WRITE_REFUSED.status);
   const clarification = "sr-ask-clarification-refused";
   const retry = await alertWithRetry(page, clarification, ASK_FORM_WORDS.clarification_failed);
@@ -741,7 +788,7 @@ async function askWrites(page: Page) {
   );
 
   const decline = ASK_DECLINE_WORDS.decline;
-  await button(card, decline).click();
+  await pressMenuItem(card, "decline");
   const dialog = page.getByRole("dialog", { name: decline });
   const note = dialog.getByLabel(ASK_DECLINE_WORDS.note);
   await referenceFailures(note, "sr-ask-decline-reference-search");
@@ -773,14 +820,15 @@ async function threadReadWrite(page: Page) {
   await page.clock.install();
   await page.goto("/agents");
   await peekTrigger(page).click();
-  const mark = button(drawer(page).locator(`[data-inbox-row="${replyRowId(root)}"]`), "Mark read");
+  const row = drawer(page).locator(`[data-inbox-row="${replyRowId(root)}"]`);
   const path = `/api/v1/me/threads/${root}/read`;
   const unroute = await refuseWrite(page, "PUT", path);
   const marked = answerTo(page, "PUT", path);
-  await mark.click();
+  await button(row, "Mark read").click();
   expect((await marked).status()).toBe(WRITE_REFUSED.status);
   const id = "sr-inbox-thread-read-refused";
-  const retry = await alertWithRetry(page, id, reason);
+  const retry = await refusalSpokenByPendingChanges(row, reason, "Thread marked read");
+  await expect(region(page, id)).toHaveCount(0);
   await unroute();
   await loseWrite(page, "PUT", path, () => retry.click());
   await alertWithRetry(
@@ -853,8 +901,7 @@ test("[sr-inbox-recipients-unsettled] a paused read after Unfollow explains why 
   await followAsk(ask.id, THREAD_SESSION.session_id, sessionActor());
   await page.clock.install();
   await page.goto("/");
-  const recipients = (await askCard(page, ask.id)).getByRole("region", { name: "Recipients" });
-  await button(recipients, /^Reaches /).click();
+  const recipients = await openAskRecipients(await askCard(page, ask.id));
   await button(recipients.getByRole("list", { name: "Followers" }), "Unfollow").click();
   const path = `/api/v1/asks/${ask.id}/followers/${THREAD_SESSION.session_id}`;
   await page.route(`**${path}`, async (route) => {

@@ -17,7 +17,7 @@ import { INBOX_ARRIVAL_MAX_WAIT_MS } from "../web/src/features/inbox/useInboxAnn
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
-import { listTrigger, pickFromList } from "./filters";
+import { barAction, listTrigger, pickFromList } from "./filters";
 import { askCard, inboxList, inboxRow, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, seedCommentThread } from "./inbox-threads";
 import { holdPosts, refusePosts, WRITE_REFUSED } from "./sends";
@@ -216,9 +216,8 @@ test("[sr-inbox-dismiss-refused] [sr-inbox-mark-all-refused] [sr-inbox-mark-all-
   refuseDismiss();
   await alert(page, "sr-inbox-dismiss-refused", dismissRefused(1, WRITE_REFUSED.error));
 
-  const markAll = page.getByRole("button", { exact: true, name: "Mark all read" });
   const refuseMark = await refusePosts(page, READ_ROUTE);
-  await markAll.click();
+  await (await barAction(page, "Mark all read")).click();
   refuseMark();
   await alert(page, "sr-inbox-mark-all-refused", MARK_ALL_REFUSED_TEXT);
   await page.unroute(READ_ROUTE);
@@ -243,7 +242,7 @@ test("[sr-inbox-dismiss-refused] [sr-inbox-mark-all-refused] [sr-inbox-mark-all-
   );
   const held = await holdPosts(page, READ_ROUTE);
   try {
-    await markAll.click();
+    await (await barAction(page, "Mark all read")).click();
     await expect.poll(held.posts).toBe(1);
     await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
     await page.getByRole("button", { exact: true, name: STOP_TRYING_LABEL }).click();

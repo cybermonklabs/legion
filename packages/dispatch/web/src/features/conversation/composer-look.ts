@@ -199,7 +199,7 @@ export function composerFormPresentation(
             message:
               held.request.edit?.olderBuild === true
                 ? KEPT_EDIT_WORDS.checking
-                : (outline?.answers?.late[sendKind(held.request)] ?? COMPOSER_WORDS.late),
+                : (outline?.answers?.late ?? COMPOSER_WORDS.late)[sendKind(held.request)],
             onStop,
             quietTone,
             stopping: held.stopping,
