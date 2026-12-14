@@ -17,10 +17,12 @@ import (
 // c owes work, so that its agent is started again once its pod went (supervise's relaunchIfOwed).
 // It owes work where it is the project controller's, which always has an agent; where it holds a
 // task its agent has not confirmed (supervise.HoldsTask), the task a gone turn was in among them,
-// which that turn's take-back left unconfirmed; and where it runs an open run of its issue's
-// current generation whose step still wants it (record.StepEndCause) with no wait its session
-// declared on that run standing, since the end of such a wait sends the task that starts it. A
-// claim of an issue the record does not hold owes nothing.
+// which that turn's take-back left unconfirmed; where it is the architect of an issue in the
+// workflow whose tree runs (record.TreeRunning), since its acceptance and its notices come to it as
+// notices, which start no stopped agent; and where it runs an open run of its issue's current
+// generation whose step still wants it (record.StepEndCause), a wait it declared there included,
+// since only its own session reports the news that ends that wait. A claim of an issue the record
+// does not hold owes nothing.
 func (w *workflowRuntime) owesWork(ctx context.Context, c supervise.Claim) (bool, error) {
 	if claim.IsController(c.Role, c.Issue, c.Tree) || supervise.HoldsTask(c.Pending) && c.Pending.ConfirmedAt.IsZero() {
 		return true, nil
@@ -31,16 +33,26 @@ func (w *workflowRuntime) owesWork(ctx context.Context, c supervise.Claim) (bool
 		if err != nil || issue == nil {
 			return err
 		}
+		if c.Role == claim.RoleArchitect {
+			if !record.InWorkflow(*issue) {
+				return nil
+			}
+			root := issue
+			if issue.Tree != issue.Key {
+				if root, err = w.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
+					return err
+				}
+			}
+			owes, err = record.TreeRunning(ctx, w.records, tx, *root, w.gatedSteps)
+			return err
+		}
 		run, found, err := w.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, c.Token)
 		if err != nil || !found {
 			return err
 		}
 		cause, err := record.StepEndCause(ctx, w.records, tx, *issue, run)
-		if err != nil || cause != "" {
-			return err
-		}
-		owes = run.Wait == nil || run.Wait.EndedAt != nil || run.Wait.Session != c.Session
-		return nil
+		owes = cause == ""
+		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether %s owes work: %w", c.Token, err)
 	}
