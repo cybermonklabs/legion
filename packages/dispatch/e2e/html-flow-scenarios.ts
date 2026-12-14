@@ -664,22 +664,35 @@ export async function assertWriters(
   );
 }
 
-/** Both writers' bytes for the reported fixture after the native `text/plain` drop of
- *  `sources.words`; a writer change derives its own. */
-const TEXT_DROP_MARKDOWN =
-  "* z\n* a\n\n  * \\*\\*First words\\*\\*\n\n    \\*Second words\\*\n\n\n\n    <pre>\n    code\n    </pre>\n";
+type NativeDropInput = "text" | "html";
+type NativeDropCheckpoint = "drop" | "redo";
 
-/** Immutable main's selection and marks at the same checkpoints of the same native drop. */
-const TEXT_DROP_MAIN = {
-  drop: { from: 13, to: 46, marks: null, effectiveMarks: [] },
-  redo: { from: 48, to: 48, marks: null, effectiveMarks: [] },
-} as const;
+const NATIVE_DROP_MAIN: {
+  head: string;
+  paragraphs: Record<NativeDropInput, ShapeNode[]>;
+  cases: Record<
+    FlowFixture["key"],
+    {
+      loaded: { markdown: string; readBack?: [DocumentShape, DocumentShape] };
+      drops: Record<
+        NativeDropInput,
+        {
+          markdown?: string;
+          selection: Record<
+            NativeDropCheckpoint,
+            Pick<FlowSnapshot, "from" | "to" | "marks" | "effectiveMarks">
+          >;
+        }
+      >;
+    }
+  >;
+} = JSON.parse(
+  readFileSync(new URL("./fixtures/html-flow-native-drop-main.json", import.meta.url), "utf8")
+);
 
 type ShapeNode = { type?: string; attrs?: Record<string, unknown>; content?: ShapeNode[] };
 
-/** `expected` without the empty paragraph at `at` in the node at `path`, and with that node's
- *  looseness left to the reader's default: the only two ways a reading of the dropped text may
- *  differ from the live model, since the writers leave that empty paragraph out. */
+/** The native text slice's one empty paragraph is omitted by both writers. */
 function withoutDroppedEmpty(expected: DocumentShape, path: number[], at: number): DocumentShape {
   const copy = structuredClone(expected) as ShapeNode;
   let holder = copy;
@@ -688,27 +701,52 @@ function withoutDroppedEmpty(expected: DocumentShape, path: number[], at: number
     type: "paragraph",
   });
   holder.content?.splice(at, 1);
-  if (holder.attrs !== undefined) {
-    delete holder.attrs.spread;
-    if (Object.keys(holder.attrs).length === 0) delete holder.attrs;
-  }
   return copy as DocumentShape;
 }
 
-/**
- * The reported fixture after the native drop of `sources.words` as `text/plain` alone. ProseMirror
- * parses its final line feed into a third, empty paragraph, and the drop indicator inserts the
- * slice at the block boundary before the HTML paragraph, as immutable main does, so the item
- * holds both literal word paragraphs, that empty paragraph and the original HTML paragraph. The
- * readings may leave out only that empty paragraph and read the item with default looseness.
- */
-export async function expectOriginalTextDrop(
+export function expectDropRestoration(
+  state: FlowSnapshot,
+  fixture: FlowFixture,
+  evidence: FlowEvidence,
+  when: string
+): void {
+  const baseline = NATIVE_DROP_MAIN.cases[fixture.key].loaded;
+  const written = bothWriters(state);
+  const live = engineReadBack(state.doc, state.markdown);
+  const headless = engineReadBack(state.doc, written.headless);
+  evidence.add(`${when}:loaded baseline`, {
+    head: NATIVE_DROP_MAIN.head,
+    attribution: "exact restoration, not a repaired flow boundary",
+    ...state,
+    ...written,
+    live,
+    headless,
+  });
+  expect(state.markdown, `${when}: immutable main's loaded live bytes`).toBe(baseline.markdown);
+  expect(written.headless, `${when}: immutable main's loaded headless bytes`).toBe(
+    baseline.markdown
+  );
+  if (baseline.readBack !== undefined) {
+    expect(live, `${when}: immutable main's loaded model and live reading`).toEqual(
+      baseline.readBack
+    );
+    expect(headless, `${when}: immutable main's loaded model and headless reading`).toEqual(
+      baseline.readBack
+    );
+  } else {
+    expect(live[1], `${when}: the complete live-writer comparison`).toEqual(live[0]);
+    expect(headless[1], `${when}: the complete headless-writer comparison`).toEqual(headless[0]);
+  }
+}
+
+export async function expectOriginalDrop(
   editor: Locator,
   fixture: FlowFixture,
   evidence: FlowEvidence,
   before: FlowSnapshot,
   when: string,
-  checkpoint: keyof typeof TEXT_DROP_MAIN
+  input: NativeDropInput,
+  checkpoint: NativeDropCheckpoint
 ): Promise<FlowSnapshot> {
   const state = await evidence.capture(editor, when);
   const written = bothWriters(state);
@@ -722,42 +760,40 @@ export async function expectOriginalTextDrop(
     for (const index of path) holder = holder.content?.[index] ?? { type: "missing" };
     return holder;
   };
+  const paragraphs = NATIVE_DROP_MAIN.paragraphs[input];
   const added = (holderAt(state.doc).content ?? [])
-    .slice(at, at + 3)
+    .slice(at, at + paragraphs.length)
     .map((node) => node.attrs?.blockId);
   const known = new Set(blockIds(before.doc));
   expect(
     new Set(added.filter((id) => typeof id === "string" && !known.has(id))).size,
-    `${when}: the three dropped paragraphs carry new block ids of their own`
-  ).toBe(3);
+    `${when}: the dropped paragraphs carry new block ids of their own`
+  ).toBe(paragraphs.length);
   const expected = structuredClone(before.doc) as unknown as ShapeNode;
   let holder = expected;
   for (const index of path) holder = holder.content?.[index] ?? {};
+  holder.attrs = { ...holder.attrs, spread: true };
   holder.content?.splice(
     at,
     0,
-    {
-      type: "paragraph",
-      attrs: { blockId: added[0] },
-      content: [{ type: "text", text: "**First words**" } as ShapeNode],
-    },
-    {
-      type: "paragraph",
-      attrs: { blockId: added[1] },
-      content: [{ type: "text", text: "*Second words*" } as ShapeNode],
-    },
-    { type: "paragraph", attrs: { blockId: added[2] } }
+    ...paragraphs.map((paragraph, index) => ({
+      ...paragraph,
+      attrs: { ...paragraph.attrs, blockId: added[index] },
+    }))
   );
   expect(
     state.doc,
-    `${when}: both literal word paragraphs and the slice's empty paragraph stand before the original HTML paragraph, and nothing else changed`
+    `${when}: the dropped paragraphs precede the unchanged HTML paragraph; only their item's spread changes`
   ).toEqual(expected);
-  expect(state.markdown, `${when}: the live writer's bytes`).toBe(TEXT_DROP_MARKDOWN);
-  expect(written.headless, `${when}: the headless writer's bytes`).toBe(TEXT_DROP_MARKDOWN);
+  const baseline = NATIVE_DROP_MAIN.cases[fixture.key].drops[input];
+  if (baseline.markdown !== undefined) {
+    expect(state.markdown, `${when}: immutable main's live bytes`).toBe(baseline.markdown);
+    expect(written.headless, `${when}: immutable main's headless bytes`).toBe(baseline.markdown);
+  }
   expect(
     { from: state.from, to: state.to, marks: state.marks, effectiveMarks: state.effectiveMarks },
     `${when}: immutable main's selection and marks at this checkpoint`
-  ).toEqual(TEXT_DROP_MAIN[checkpoint]);
+  ).toEqual(baseline.selection[checkpoint]);
   const [liveExpected, liveRead] = engineReadBack(state.doc, state.markdown);
   const [headlessExpected, headlessRead] = engineReadBack(state.doc, written.headless);
   evidence.add(`${when}:canonical comparison`, {
@@ -767,10 +803,10 @@ export async function expectOriginalTextDrop(
     headlessRead,
   });
   expect(liveRead, `${when}: the live reading`).toEqual(
-    withoutDroppedEmpty(liveExpected, path, at + 2)
+    input === "text" ? withoutDroppedEmpty(liveExpected, path, at + 2) : liveExpected
   );
   expect(headlessRead, `${when}: the headless reading`).toEqual(
-    withoutDroppedEmpty(headlessExpected, path, at + 2)
+    input === "text" ? withoutDroppedEmpty(headlessExpected, path, at + 2) : headlessExpected
   );
   return state;
 }

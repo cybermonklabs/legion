@@ -23,8 +23,9 @@ import {
   controlledEmptyCompositionScenario,
   dependencyHistoryScenario,
   editorEvents,
+  expectDropRestoration,
   expectFlow,
-  expectOriginalTextDrop,
+  expectOriginalDrop,
   FlowEvidence,
   type FlowFixture,
   type FlowSnapshot,
@@ -261,12 +262,14 @@ test("native keyboard clipboard and pointer words keep both paragraphs before fl
       "pointer-html",
     ] as const) {
       const run = await openDocument(browser, `${fixture.key}-${input}`, info);
-      const originalTextDrop = fixture.key === "reported" && input === "pointer-text";
+      const droppedInput =
+        input === "pointer-text" ? "text" : input === "pointer-html" ? "html" : undefined;
       let dropped: FlowSnapshot | undefined;
       try {
         await loadFixture(run.page, run.editor, fixture);
         await closeUndoCapture(run.page);
         const originalState = await flowEditorSnapshot(run.editor);
+        expectDropRestoration(originalState, fixture, run.evidence, `${input}: loaded`);
         const original = occurrences(originalState.doc).find((one) => one.value === fixture.html);
         const originalParagraph = htmlParagraph(originalState.doc, original);
         await selectHTML(run.editor, fixture.html);
@@ -292,13 +295,14 @@ test("native keyboard clipboard and pointer words keep both paragraphs before fl
               sources.words,
               input.endsWith("html") ? sources.wordsHTML : undefined
             );
-          if (originalTextDrop)
-            dropped = await expectOriginalTextDrop(
+          if (droppedInput !== undefined)
+            dropped = await expectOriginalDrop(
               run.editor,
               fixture,
               run.evidence,
               originalState,
               input,
+              droppedInput,
               "drop"
             );
           else
@@ -336,20 +340,21 @@ test("native keyboard clipboard and pointer words keep both paragraphs before fl
             )
           ).toBe(true);
         await run.page.keyboard.press("ControlOrMeta+z");
-        await assertWriters(run.editor, fixture, run.evidence, "Undo native words");
-        if (originalTextDrop)
-          expect(
-            (await flowEditorSnapshot(run.editor)).doc,
-            "native Undo restores the complete pre-drop document, ids included"
-          ).toEqual(originalState.doc);
+        const undone = await run.evidence.capture(run.editor, "Undo native words");
+        expect(
+          undone.doc,
+          "native Undo restores the complete pre-input document, ids included"
+        ).toEqual(originalState.doc);
+        expectDropRestoration(undone, fixture, run.evidence, "Undo native words");
         await run.page.keyboard.press("ControlOrMeta+Shift+z");
-        if (originalTextDrop) {
-          const redone = await expectOriginalTextDrop(
+        if (droppedInput !== undefined) {
+          const redone = await expectOriginalDrop(
             run.editor,
             fixture,
             run.evidence,
             originalState,
             "Redo native words",
+            droppedInput,
             "redo"
           );
           expect(

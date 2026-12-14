@@ -1,0 +1,619 @@
+{
+  "head": "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b",
+  "paragraphs": {
+    "text": [
+      {
+        "type": "paragraph",
+        "attrs": {},
+        "content": [
+          {
+            "type": "text",
+            "text": "**First words**"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "attrs": {},
+        "content": [
+          {
+            "type": "text",
+            "text": "*Second words*"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "attrs": {}
+      }
+    ],
+    "html": [
+      {
+        "type": "paragraph",
+        "attrs": {},
+        "content": [
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "strong",
+                "attrs": {
+                  "marker": "*"
+                }
+              }
+            ],
+            "text": "First words"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "attrs": {},
+        "content": [
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "emphasis",
+                "attrs": {
+                  "marker": "*"
+                }
+              }
+            ],
+            "text": "Second words"
+          }
+        ]
+      }
+    ]
+  },
+  "cases": {
+    "reported": {
+      "loaded": {
+        "markdown": "* z\n* a\n\n  * <pre>\n    code\n    </pre>\n"
+      },
+      "drops": {
+        "text": {
+          "markdown": "* z\n* a\n\n  * \\*\\*First words\\*\\*\n\n    \\*Second words\\*\n\n\n\n    <pre>\n    code\n    </pre>\n",
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 46,
+              "marks": null,
+              "effectiveMarks": []
+            },
+            "redo": {
+              "from": 48,
+              "to": 48,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        },
+        "html": {
+          "markdown": "* z\n* a\n\n  * **First words**\n\n    *Second words*\n\n    <pre>\n    code\n    </pre>\n",
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 38,
+              "marks": null,
+              "effectiveMarks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            "redo": {
+              "from": 40,
+              "to": 40,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        }
+      }
+    },
+    "six": {
+      "loaded": {
+        "markdown": "* before\n\n* <div>\n  block six\n  </div>\n  * child six\n\n* after\n",
+        "readBack": [
+          {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": true
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "before"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<div>\nblock six\n</div>"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "bullet_list",
+                        "content": [
+                          {
+                            "type": "list_item",
+                            "attrs": {
+                              "spread": false
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "child six"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "after"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": true
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "before"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<div>\nblock six\n</div>\n* child six"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "after"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "drops": {
+        "text": {
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 46,
+              "marks": null,
+              "effectiveMarks": []
+            },
+            "redo": {
+              "from": 48,
+              "to": 48,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        },
+        "html": {
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 38,
+              "marks": null,
+              "effectiveMarks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            "redo": {
+              "from": 40,
+              "to": 40,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        }
+      }
+    },
+    "seven": {
+      "loaded": {
+        "markdown": "* before\n\n* <custom>\n  block seven\n  </custom>\n  * child seven\n\n* after\n",
+        "readBack": [
+          {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": true
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "before"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<custom>\nblock seven\n</custom>"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "bullet_list",
+                        "content": [
+                          {
+                            "type": "list_item",
+                            "attrs": {
+                              "spread": false
+                            },
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "child seven"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "after"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "doc",
+            "content": [
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": true
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "before"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "html",
+                            "attrs": {
+                              "value": "<custom>\nblock seven\n</custom>\n* child seven"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "after"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "drops": {
+        "text": {
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 46,
+              "marks": null,
+              "effectiveMarks": []
+            },
+            "redo": {
+              "from": 48,
+              "to": 48,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        },
+        "html": {
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 38,
+              "marks": null,
+              "effectiveMarks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            "redo": {
+              "from": 40,
+              "to": 40,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        }
+      }
+    },
+    "last": {
+      "loaded": {
+        "markdown": "* before\n\n* <custom>\n  last seven\n  </custom>\n\n* after\n"
+      },
+      "drops": {
+        "text": {
+          "markdown": "* before\n\n* \\*\\*First words\\*\\*\n\n  \\*Second words\\*\n\n\n\n  <custom>\n  last seven\n  </custom>\n\n* after\n",
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 46,
+              "marks": null,
+              "effectiveMarks": []
+            },
+            "redo": {
+              "from": 48,
+              "to": 48,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        },
+        "html": {
+          "markdown": "* before\n\n* **First words**\n\n  *Second words*\n\n  <custom>\n  last seven\n  </custom>\n\n* after\n",
+          "selection": {
+            "drop": {
+              "from": 13,
+              "to": 38,
+              "marks": null,
+              "effectiveMarks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            "redo": {
+              "from": 40,
+              "to": 40,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        }
+      }
+    },
+    "minimal": {
+      "loaded": {
+        "markdown": "* <pre>\n  code\n  </pre>\n"
+      },
+      "drops": {
+        "text": {
+          "markdown": "* \\*\\*First words\\*\\*\n\n  \\*Second words\\*\n\n\n\n  <pre>\n  code\n  </pre>\n",
+          "selection": {
+            "drop": {
+              "from": 3,
+              "to": 36,
+              "marks": null,
+              "effectiveMarks": []
+            },
+            "redo": {
+              "from": 38,
+              "to": 38,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        },
+        "html": {
+          "markdown": "* **First words**\n\n  *Second words*\n\n  <pre>\n  code\n  </pre>\n",
+          "selection": {
+            "drop": {
+              "from": 3,
+              "to": 28,
+              "marks": null,
+              "effectiveMarks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            "redo": {
+              "from": 30,
+              "to": 30,
+              "marks": null,
+              "effectiveMarks": []
+            }
+          }
+        }
+      }
+    }
+  }
+}

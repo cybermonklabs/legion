@@ -225,6 +225,72 @@ export function separateFlowPrefix(
   return repair && restoreInput(repair, root, splits);
 }
 
+function spreadInsertedParagraphs(
+  before: EditorState,
+  root: Transaction,
+  facts: HtmlFacts,
+  read: FlowReader
+): Transaction | undefined {
+  let repair: Transaction | undefined;
+  for (let index = 0; index < root.steps.length; index++) {
+    const step = root.steps[index]!;
+    if (
+      !(step instanceof ReplaceStep) ||
+      step.from !== step.to ||
+      step.slice.size === 0 ||
+      step.slice.openStart !== 0 ||
+      step.slice.openEnd !== 0 ||
+      !step.slice.content.content.every((node) => node.type.name === "paragraph")
+    )
+      continue;
+    const mapped = inverseBefore(root, index).mapResult(step.from, 1);
+    if (mapped.deletedAcross) continue;
+    const $before = before.doc.resolve(mapped.pos);
+    const paragraph = $before.nodeAfter;
+    if (
+      $before.parent.type.name !== "list_item" ||
+      !htmlOnly(paragraph) ||
+      !keptParagraphBoundary(root, { node: paragraph, pos: mapped.pos })
+    )
+      continue;
+    const atomPos = survivingAtom(root, mapped.pos + 1, paragraph.firstChild!);
+    if (atomPos === undefined) continue;
+    const remaining = root.mapping.slice(index);
+    const $from = root.doc.resolve(remaining.map(step.from, -1));
+    const $to = root.doc.resolve(remaining.map(step.from, 1));
+    if (
+      atomPos !== $to.pos + 1 ||
+      $from.parent.type.name !== "list_item" ||
+      $from.parent !== $to.parent ||
+      !$to.nodeAfter?.eq(paragraph) ||
+      $to.parent.attrs.spread
+    )
+      continue;
+    let words = false;
+    for (let child = $from.index(); child < $to.index(); child++) {
+      const inserted = $from.parent.child(child);
+      if (inserted.type.name !== "paragraph") {
+        words = false;
+        break;
+      }
+      words ||= inserted.children.some((node) => node.isText);
+    }
+    if (!words) continue;
+    const role = facts.roleAt(before, mapped.pos + 1);
+    if (read(before.doc, mapped.pos, role).role !== "flow") continue;
+    repair ??= EditorState.create({
+      schema: before.schema,
+      doc: root.doc,
+      selection: root.selection,
+      storedMarks: root.storedMarks,
+    }).tr;
+    spreadFor(repair, atomPos, read);
+  }
+  if (!repair?.docChanged) return;
+  repair.setSelection(root.selection.map(repair.doc, repair.mapping));
+  return repair.setStoredMarks(root.storedMarks);
+}
+
 function textWasDeleted(root: Transaction, paragraph: ParagraphAt): boolean {
   let deleted = false;
   for (let index = 0; index < root.steps.length; index++) {
@@ -379,6 +445,7 @@ export function flowHtmlBoundaryPlugin(context: HtmlReadingContext): Plugin {
       input.setStoredMarks(state.storedMarks);
       const repair =
         separateFlowPrefix(before, input, facts, read) ??
+        spreadInsertedParagraphs(before, input, facts, read) ??
         removeNewEmptyPrefix(before, input, facts, read);
       return repair?.setMeta(boundaryKey, true);
     },

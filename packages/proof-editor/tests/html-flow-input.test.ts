@@ -333,6 +333,233 @@ for (const undo of ["local", "shared"] as const) {
     });
   }
 
+  for (const [name, value, sublist, source] of [
+    ["kind 6 with sublist", "<div>\nblock\n</div>", true, "flow"],
+    ["kind 7 with sublist", "<custom>\nblock\n</custom>", true, "flow"],
+    ["kind 7 last", "<custom>\nblock\n</custom>", false, "flow"],
+    ["no words control", "<div>\nblock\n</div>", true, "empty"],
+    ["genuine inline control", "<!--\nline\n-->", true, "inline"],
+  ] as const) {
+    for (const input of source === "flow" ? (["text", "HTML"] as const) : (["HTML"] as const)) {
+      test(`whole-paragraph boundary drop preserves the required item spread: ${name}, ${input} (${undo})`, async () => {
+        const engine = await createHeadlessProof();
+        await withMarksEditor(
+          "",
+          ({ handle, view, press }) => {
+            const prefix = source === "inline" ? "Words " : "";
+            handle.setMarkdown(
+              `- Before\n- ${prefix}${value.replaceAll("\n", "\n  ")}${sublist ? "\n\n  - Child" : ""}\n- **Other**\n\nOutside _kept_`
+            );
+            const loaded = htmlAt(view.state.doc);
+            if (prefix) {
+              view.dispatch(view.state.tr.delete(loaded.paragraphPos + 1, loaded.pos));
+            }
+            const itemPos = view.state.doc.resolve(htmlAt(view.state.doc).pos).before(-1);
+            view.dispatch(view.state.tr.setNodeAttribute(itemPos, "spread", false));
+            separateUndoStep(view);
+            const before = view.state.doc;
+            const original = htmlAt(before);
+            const list = before.firstChild!;
+            const originalItem = list.child(1);
+            expect(original.paragraph.childCount).toBe(1);
+            expect(original.node.attrs.value).toBe(value);
+            expect(originalItem.childCount).toBe(sublist ? 2 : 1);
+            expect(originalItem.attrs.spread).toBe(false);
+            const beforeMarkdown = [handle.getMarkdown(), engine.serializeMarkdown(before)];
+            select(view, original.pos);
+            const transfer = new window.DataTransfer();
+            transfer.setData(
+              "text/plain",
+              source === "empty" ? "\n" : "**First words**\n\n_Second words_\n"
+            );
+            if (input === "HTML") {
+              transfer.setData(
+                "text/html",
+                source === "empty"
+                  ? '<p data-pm-slice="1 1 []"></p><p></p>'
+                  : '<p data-pm-slice="1 1 []"><strong>First words</strong></p><p><em>Second words</em></p>'
+              );
+            }
+            const restore = withBlockGeometry(view);
+            const target = view.nodeDOM(original.paragraphPos) as HTMLElement;
+            try {
+              withDomGlobals(["HTMLElement", "CSSStyleRule", "DragEvent"], () => {
+                drag(
+                  view,
+                  "drop",
+                  transfer,
+                  { inside: original.paragraphPos, pos: original.pos },
+                  target.getBoundingClientRect().top
+                );
+              });
+            } finally {
+              restore();
+              Reflect.deleteProperty(view, "posAtCoords");
+            }
+            const after = view.state.doc;
+            const item = after.firstChild!.child(1);
+            const words =
+              source === "empty"
+                ? ["", ""]
+                : input === "text"
+                  ? ["**First words**", "_Second words_", ""]
+                  : ["First words", "Second words"];
+            expect(item.childCount).toBe(words.length + originalItem.childCount);
+            const inserted = item.children.slice(0, words.length);
+            const ids = new Set<string>();
+            before.descendants((node) => {
+              if (node.attrs[BLOCK_ID_ATTR]) ids.add(node.attrs[BLOCK_ID_ATTR]);
+            });
+            for (const [index, paragraph] of inserted.entries()) {
+              const id = paragraph.attrs[BLOCK_ID_ATTR];
+              expect(id).toEqual(expect.any(String));
+              expect(ids.has(id)).toBe(false);
+              ids.add(id);
+              const marks =
+                input === "HTML" && source !== "empty"
+                  ? [expect.objectContaining({ type: index === 0 ? "strong" : "emphasis" })]
+                  : [];
+              expect(paragraph.toJSON()).toEqual({
+                type: "paragraph",
+                attrs: { ...original.paragraph.attrs, [BLOCK_ID_ATTR]: id },
+                ...(words[index]
+                  ? {
+                      content: [
+                        {
+                          type: "text",
+                          text: words[index],
+                          ...(marks.length ? { marks } : {}),
+                        },
+                      ],
+                    }
+                  : {}),
+              });
+            }
+            expect(item.child(words.length).toJSON()).toEqual(original.paragraph.toJSON());
+            expect(item.attrs.spread).toBe(source === "flow");
+            expect(after.toJSON()).toEqual({
+              ...before.toJSON(),
+              content: [
+                {
+                  ...list.toJSON(),
+                  content: [
+                    list.child(0).toJSON(),
+                    {
+                      ...originalItem.toJSON(),
+                      attrs: { ...originalItem.attrs, spread: source === "flow" },
+                      content: [
+                        ...inserted.map((paragraph) => paragraph.toJSON()),
+                        ...originalItem.children.map((node) => node.toJSON()),
+                      ],
+                    },
+                    list.child(2).toJSON(),
+                  ],
+                },
+                before.child(1).toJSON(),
+              ],
+            });
+            expect(view.state.selection.toJSON()).toEqual({
+              type: "text",
+              anchor: 13,
+              head: source === "empty" ? 15 : input === "text" ? 46 : 38,
+            });
+            expect(view.state.storedMarks).toBeNull();
+            expect(view.state.selection.$from.marks().map((mark) => mark.type.name)).toEqual(
+              input === "HTML" && source !== "empty" ? ["strong"] : []
+            );
+            const assertWriters = () => {
+              const markdowns = [handle.getMarkdown(), engine.serializeMarkdown(view.state.doc)];
+              if (source === "empty") return markdowns;
+              const wordBlocks = words.filter(Boolean).map((text, index) => ({
+                type: "paragraph",
+                children: [
+                  input === "HTML"
+                    ? {
+                        type: index === 0 ? "strong" : "emphasis",
+                        children: [{ type: "text", value: text }],
+                      }
+                    : { type: "text", value: text },
+                ],
+              }));
+              for (const markdown of markdowns) {
+                expect(fromMarkdown(markdown).children).toMatchObject([
+                  {
+                    type: "list",
+                    children: [
+                      {
+                        type: "listItem",
+                        children: [
+                          { type: "paragraph", children: [{ type: "text", value: "Before" }] },
+                        ],
+                      },
+                      {
+                        type: "listItem",
+                        ...(source === "flow" ? { spread: true } : {}),
+                        children: [
+                          ...wordBlocks,
+                          { type: "html", value },
+                          ...(sublist
+                            ? [
+                                {
+                                  type: "list",
+                                  children: [
+                                    {
+                                      type: "listItem",
+                                      children: [
+                                        {
+                                          type: "paragraph",
+                                          children: [{ type: "text", value: "Child" }],
+                                        },
+                                      ],
+                                    },
+                                  ],
+                                },
+                              ]
+                            : []),
+                        ],
+                      },
+                      {
+                        type: "listItem",
+                        children: [
+                          {
+                            type: "paragraph",
+                            children: [
+                              { type: "strong", children: [{ type: "text", value: "Other" }] },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  {
+                    type: "paragraph",
+                    children: [
+                      { type: "text", value: "Outside " },
+                      { type: "emphasis", children: [{ type: "text", value: "kept" }] },
+                    ],
+                  },
+                ]);
+              }
+              return markdowns;
+            };
+            const written = assertWriters();
+            expect(view.state.doc.toJSON()).toEqual(after.toJSON());
+            press("Mod-z");
+            expect(view.state.doc.toJSON()).toEqual(before.toJSON());
+            expect([handle.getMarkdown(), engine.serializeMarkdown(view.state.doc)]).toEqual(
+              beforeMarkdown
+            );
+            press("Mod-Shift-z");
+            expect(view.state.doc.toJSON()).toEqual(after.toJSON());
+            expect(view.state.storedMarks).toBeNull();
+            expect(assertWriters()).toEqual(written);
+          },
+          { proofMarks: false, undo }
+        );
+      });
+    }
+  }
+
   test(`emptying words before flow HTML keeps the block in its item (${undo})`, async () => {
     const engine = await createHeadlessProof();
     await withMarksEditor(
