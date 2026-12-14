@@ -419,6 +419,66 @@ func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing
 	}
 }
 
+// The page cursor an attempt lost is written by its retry. ACME-1's log is one page: k1 at 10, k2
+// at 11 and a comment at 12. The first attempt applies k1 and k2, whose transactions raise the
+// cursor to 11, passes over the comment, and its write of the page's last sequence, 12, is held
+// once past the attempt's deadline (a trigger sleeps on it). The retry reads the log after 12, an
+// empty page, and still writes 12, since the store holds 11. Control: with the page cursor written
+// only above how far the boot read before the page, the retry writes nothing and the cursor stays
+// at 11.
+func TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
+		passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2"),
+		passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2"),
+		issueEvent("ACME-1", 12, "comment.created", alice, map[string]any{"id": "comment-12"}),
+	}}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+	})
+	for _, statement := range []string{
+		`create sequence slow_cursor_once`,
+		`create function slow_cursor() returns trigger language plpgsql as $$
+			begin if nextval('slow_cursor_once') = 1 then perform pg_sleep(6); end if; return new; end $$`,
+		`create trigger slow_cursor before update of check_states_seq on issues for each row
+			when (new.check_states_seq = 12) execute function slow_cursor()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("have the store hold the write of cursor 12 once: %s: %v", statement, err)
+		}
+	}
+	// The deadline of each attempt is shorter than the held write and longer than the rest of the
+	// page, also under a loaded suite.
+	w.catchUpRootTimeout = 3 * time.Second
+
+	var failed []string
+	for attempt := 1; ; attempt++ {
+		err := w.catchUpCheckStates(ctx)
+		if err == nil {
+			break
+		}
+		failed = append(failed, err.Error())
+		var transient *dispatch.TransientError
+		if !errors.As(err, &transient) || attempt == stallBound {
+			t.Fatalf("attempt %d of the catch-up = %v; the attempts' errors %q", attempt, err, failed)
+		}
+	}
+	if len(failed) != 1 {
+		t.Fatalf("the catch-up met %d failed attempts, want 1, at the held write of cursor 12: %q; the reads %v", len(failed), failed, client.readsOf("ACME-1"))
+	}
+	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
+		t.Fatalf("ACME-1 holds %v, want %v", got, want)
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 12 {
+		t.Fatalf("ACME-1's durable cursor after the catch-up = %d, want 12, the page's last sequence; the reads %v", got, client.readsOf("ACME-1"))
+	}
+	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>12"}; !slices.Equal(got, want) {
+		t.Fatalf("the reads of ACME-1's log = %v, want %v: the retry reads on after the comment", got, want)
+	}
+}
+
 // The layout of the page rows' log of ACME-1 (pagedStatesLog): statesPage is how many events of an
 // issue's log the daemon's Dispatch client asks for a page (dispatch's eventPageLimit), and it reads
 // a page that many long as one the log may go on past (dispatch.EventPage's More); the log's first
