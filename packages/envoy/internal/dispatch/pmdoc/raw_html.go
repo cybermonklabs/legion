@@ -49,12 +49,12 @@ func rawHTMLCloser(line []byte) int {
 }
 
 // inlineRawHTMLParser is the package's inline raw HTML parser: goldmark's own, wrapped and asked
-// for every kind but an inline HTML declaration (opensDeclaration), which it reads itself
-// (parseDeclaration) as one ast.RawHTML, the node every other inline raw HTML is read as, whose
-// segments are the lines it spans, so the element counter and the weigher charge it as the raw
-// HTML it is (elementWeight) and parse reads its value with segmentsText, the line endings
-// between those lines kept: the engine reads `p <!a\nb> q` as one html node whose value holds the
-// newline.
+// for every kind but an inline HTML declaration (opensDeclaration) and a processing instruction,
+// which it reads itself (parseToCloser) as one ast.RawHTML, the node every
+// other inline raw HTML is read as, whose segments are the lines it spans, so the element counter
+// and the weigher charge it as the raw HTML it is (elementWeight) and parse reads its value with
+// segmentsText, the line endings between those lines kept: the engine reads `p <!a\nb> q` as one
+// html node whose value holds the newline.
 //
 // Every reader configuration swaps it in for goldmark's own parser where that parser stands, by
 // its type (inlineParsers), rather than asking a parser of its own at a `<` before it, so every
@@ -66,16 +66,17 @@ func rawHTMLCloser(line []byte) int {
 // that parser declines, as the engine reads it.
 //
 // Everything else a `<` opens is the wrapped parser's, which is asked for it: a comment (`<!--`),
-// a CDATA section (`<![CDATA[`), a processing instruction, an open or closing tag, and `<!`
-// before anything that is no ASCII letter.
+// a CDATA section (`<![CDATA[`), an open or closing tag, and `<!` before anything that is no ASCII
+// letter. An open tag it declines is read against openTagPattern too (parseOpenTag), so a tag
+// whose unquoted attribute value holds a control character is raw HTML here as to the engine.
 //
 // A construct of a kind that ends at a closer of its own (rawHTMLCloser) is read by walking the
 // lines of its block to that closer, so one whose block holds no such closer is text, as it is to
-// the engine, and the walk that learns so reaches the block's end. The block's record of where it
-// holds no closer of each kind (unclosedRawHTML) refuses every later opener of that kind in that
-// block without walking again, so each block is walked to its end at most once per kind, however
-// many openers of it the block holds: that is the invariant linear_test.go holds the reader and
-// the writer to.
+// the engine, or, for `<?>`, the instruction atom (instructionAtom), and the walk that learns so
+// reaches the block's end. The block's record of where it holds no closer of each kind
+// (unclosedRawHTML) answers every later opener of that kind in that block without walking again,
+// so each block is walked to its end at most once per kind, however many openers of it the block
+// holds: that is the invariant linear_test.go holds the reader and the writer to.
 type inlineRawHTMLParser struct{ parser.InlineParser }
 
 func (p inlineRawHTMLParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
@@ -85,23 +86,31 @@ func (p inlineRawHTMLParser) Parse(parent ast.Node, block text.Reader, pc parser
 		// A tag is read by a pattern anchored at this `<` which reads past another only inside a
 		// quoted attribute value, and everything else by nothing at all, so neither walk crosses
 		// the block and neither is worth a record.
-		return p.InlineParser.Parse(parent, block, pc)
+		html := p.InlineParser.Parse(parent, block, pc)
+		if html == nil && len(line) > 1 && isASCIILetter(line[1]) {
+			html = parseOpenTag(block)
+		}
+		return html
+	}
+	if kind == htmlInstruction && instructionAtomAt(line, true) {
+		return readInstructionAtom(block)
 	}
 	_, segment := block.Position()
 	record := unclosedRawHTMLOf(pc, parent)
 	if record.holdsNoCloser(kind, segment.Start) {
-		return nil
+		return unclosedRead(kind, line, block)
 	}
 	record.walked.Reader = block
 	html := p.parseWalk(parent, &record.walked, pc, kind)
 	record.walked.Reader = nil
 	if html == nil {
-		// Both walks, this parser's over a declaration and the wrapped parser's over the three
-		// kinds it is asked for, take each line of the block whole from this opener until one
-		// holds the kind's closer, so either gives up only where the block holds no such closer
-		// from this offset on, and this is the first offset the block holds none of this kind
-		// from: every later opener of the kind is refused above without walking again.
+		// Each walk, this parser's over a declaration or an instruction and the wrapped parser's
+		// over a comment or a CDATA section, takes each line of the block whole from this opener
+		// until one holds the kind's closer, so it gives up only where the block holds no such
+		// closer from this offset on, and this is the first offset the block holds none of this
+		// kind from: every later opener of the kind is refused above without walking again.
 		record.noCloserFrom(kind, segment.Start)
+		return unclosedRead(kind, line, block)
 	}
 	return html
 }
@@ -111,11 +120,82 @@ func (p inlineRawHTMLParser) Parse(parent ast.Node, block text.Reader, pc parser
 func (p inlineRawHTMLParser) parseWalk(parent ast.Node, walked *walkedLines, pc parser.Context, kind int) ast.Node {
 	switch kind {
 	case htmlDeclaration:
-		return parseDeclaration(walked)
+		return parseToCloser(walked, ">")
+	case htmlInstruction:
+		return parseToCloser(walked, "?>")
 	case htmlNoCloser:
 		return p.InlineParser.Parse(parent, walked.Reader, pc)
 	default:
 		return p.InlineParser.Parse(parent, walked, pc)
+	}
+}
+
+// instructionAtom is the one processing instruction both readers read where CommonMark 0.31 reads
+// none, or reads more: the three bytes `<?>`, right before an empty link (`[]()`), or where the
+// block holds no `?>` after them. goldmark's own parser read every `<?>` as a whole instruction
+// (parseToCloser says why), so the html node `<?>` is a tree stored documents hold and older
+// builds write as `<?>`; the browser editor's engine reads the atom by the same rule
+// (packages/proof-editor's micromark-core-commonmark patch, html-text's instruction). Anywhere
+// else `<?>` opens an instruction that runs to the next `?>`, as CommonMark has it, so
+// each writer writes the empty link right after an html node of value `<?>` that its block writes
+// a `?>` after (separateInstructionAtoms in the Go renderer).
+const instructionAtom = "<?>"
+
+// instructionAtomAt reports whether line, read from its `<`, is the instruction atom: right before
+// an empty link, or, where closerFollows is false, wherever it stands.
+func instructionAtomAt(line []byte, closerFollows bool) bool {
+	if !bytes.HasPrefix(line, []byte(instructionAtom)) {
+		return false
+	}
+	return !closerFollows || bytes.HasPrefix(line[len(instructionAtom):], []byte(emptyLink))
+}
+
+// unclosedRead is what an opener of kind reads as where its block holds no closer of that kind
+// after it: the instruction atom, or nothing.
+func unclosedRead(kind int, line []byte, block text.Reader) ast.Node {
+	if kind == htmlInstruction && instructionAtomAt(line, false) {
+		return readInstructionAtom(block)
+	}
+	return nil
+}
+
+func readInstructionAtom(block text.Reader) ast.Node {
+	_, segment := block.Position()
+	node := ast.NewRawHTML()
+	node.Segments.Append(segment.WithStop(segment.Start + len(instructionAtom)))
+	block.Advance(len(instructionAtom))
+	return node
+}
+
+// parseOpenTag reads an open tag that goldmark's parser declines and CommonMark 0.31 and the
+// engine read (openTagPattern, the pattern the writer's scan reads tags with): one whose unquoted
+// attribute value holds a control character, which goldmark's own pattern excludes. It builds the
+// node as goldmark's parser builds one from its pattern (parseMultiLineRegexp,
+// parser/raw_html.go:122-153 at v1.8.6), one segment for each line the tag spans.
+func parseOpenTag(block text.Reader) ast.Node {
+	startLine, startSegment := block.Position()
+	if !block.Match(openTagPattern) {
+		return nil
+	}
+	node := ast.NewRawHTML()
+	endLine, endSegment := block.Position()
+	block.SetPosition(startLine, startSegment)
+	for {
+		_, segment := block.PeekLine()
+		lineAt, _ := block.Position()
+		start, end := segment.Start, segment.Stop
+		if lineAt == startLine {
+			start = startSegment.Start
+		}
+		if lineAt == endLine {
+			end = endSegment.Start
+		}
+		node.Segments.Append(text.NewSegment(start, end))
+		if lineAt == endLine {
+			block.Advance(end - start)
+			return node
+		}
+		block.AdvanceLine()
 	}
 }
 
@@ -129,24 +209,31 @@ func (r *walkedLines) PeekLine() ([]byte, text.Segment) {
 	return line, segment
 }
 
-// parseDeclaration reads the declaration the block reader is at, which goldmark's parser reads
-// only after an uppercase letter, by the shape of its parseUntil, which is unexported there: each
-// line is taken whole until one holds the `>` the declaration ends at, which the node's last
-// segment stops after. Where no line of the block holds it the reader is put back where it stood
-// and nothing is read.
-func parseDeclaration(block text.Reader) ast.Node {
+// parseToCloser reads the declaration (`<!` and an ASCII letter, closing at `>`) or the processing
+// instruction (`<?`, closing at `?>`) the block reader is at as CommonMark 0.31 and the engine
+// read one: its closer is the first one after the two bytes that open it, over as many lines of
+// the block as it takes, each line taken whole until one holds it, and the node's last segment
+// stops after it. goldmark's parser reads a declaration only after an uppercase letter, and
+// searches an instruction's closer from its `<` (parseUntil, parser/raw_html.go:101-120 at
+// v1.8.6), so it took the `?` of `<?` for its closer's and read `<?>?>` as the instruction `<?>`
+// and the text `?>`. Where no line of the block holds the closer the reader is put back where it
+// stood and nothing is read.
+func parseToCloser(block text.Reader, closer string) ast.Node {
 	savedLine, savedSegment := block.Position()
 	node := ast.NewRawHTML()
+	from := len("<?")
 	for {
 		line, segment := block.PeekLine()
 		if line == nil {
 			break
 		}
-		if index := bytes.IndexByte(line, '>'); index >= 0 {
-			node.Segments.Append(segment.WithStop(segment.Start + index + 1))
-			block.Advance(index + 1)
+		if index := bytes.Index(line[from:], []byte(closer)); index >= 0 {
+			end := from + index + len(closer)
+			node.Segments.Append(segment.WithStop(segment.Start + end))
+			block.Advance(end)
 			return node
 		}
+		from = 0
 		node.Segments.Append(segment)
 		block.AdvanceLine()
 	}

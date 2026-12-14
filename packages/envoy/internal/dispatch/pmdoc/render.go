@@ -26,6 +26,12 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 13 writes an empty link, `[]()`, right after an html node of value `<?>` that its
+// block writes a `?>` after (separateInstructionAtoms), since the parser now reads `<?>` there as
+// the start of an instruction running to that `?>` (instructionAtom). The parser also reads an
+// open tag whose unquoted attribute value holds a control character as raw HTML (parseOpenTag), so
+// the empty link before a first line's html node now keeps such a tag (firstLineHTMLKept).
+//
 // Version 12 writes an empty link, `[]()`, right before an html node that opens a paragraph's or a
 // setext heading's first line where that line would open a block of HTML and the empty link keeps
 // the node one html node of its value (firstLineInline).
@@ -61,7 +67,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 12
+const RendererVersion = 13
 
 type renderer struct {
 	b                bytes.Buffer
@@ -112,6 +118,9 @@ type renderer struct {
 	segments *runSegments
 	// markRuns records delimiter runs beside text for the first writing's flanking check.
 	markRuns []markRun
+	// atomEnds is where each html node of value `<?>` the inline run being written wrote ends in
+	// the markdown (separateInstructionAtoms).
+	atomEnds []int
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,
 	// and footnoteLabel is its label as written, so that the line is read after a reference to it.
 	footnoteLineAt int

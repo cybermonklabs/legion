@@ -62,6 +62,18 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 		{"an inline HTML declaration", "p <!a> q\n", "p <!a> q\n"},
 		{"a label that is nothing but an autolink", "[<https://u.test>](u)\n", "https://u.test\n"},
 		{"an autolink between a label's words", "[a <https://u.test> b](u)\n", "[a ](u)<https://u.test>[ b](u)\n"},
+		// The instruction atom (instructionAtom): `<?>` is one html node right before an empty link
+		// or with no `?>` after it in its block, and an instruction running to that `?>`
+		// otherwise, in both readers, and the writer writes the empty link after an atom its block
+		// writes a `?>` after (separateInstructionAtoms). Then an open tag whose unquoted attribute
+		// value holds a `/` or a control character: one tag to both readers, as to CommonMark.
+		{"an instruction atom before text", "a <?> b\n", "a <?> b\n"},
+		{"an instruction atom, an empty link and a closer", "a <?>[]() b ?> c\n", "a <?>[]() b ?> c\n"},
+		{"an instruction from an atom's bytes to the closer", "a <?>?> b\n", "a <?>?> b\n"},
+		{"an instruction atom and a closer in a heading", "### a <?>[]() b ?>\n", "### a <?>[]() b ?>\n"},
+		{"an instruction atom and a closer in a table cell", "| h |\n| --- |\n| a <?>[]() b ?> |\n", "| h |\n| --- |\n| a <?>[]() b ?> |\n"},
+		{"a tag whose unquoted value holds a slash", "a <div class=a/b> c\n", "a <div class=a/b> c\n"},
+		{"a tag whose unquoted value holds a control character", "a <kbd a=b\x01> c\n", "a <kbd a=b\x01> c\n"},
 		// From indented-code-whitespace-lines.e2e.ts: an indented code block is stored fenced,
 		// holding the whitespace-only lines the engine keeps in it - a line with spaces past the
 		// block's indent stays, one without them drops off its end - and the fencing spreads

@@ -506,6 +506,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.textFrom = from
 	r.openers = r.openers[:0]
 	r.markRuns = r.markRuns[:0]
+	r.atomEnds = r.atomEnds[:0]
 	r.segments.reset(from)
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
@@ -520,15 +521,45 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 		}
 	}
 	if len(escaped) == 0 {
+		r.separateInstructionAtoms(from)
 		return fused
 	}
 	r.b.Truncate(from)
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
+	r.atomEnds = r.atomEnds[:0]
 	r.segments.reset(from)
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	r.escapedOpeners = nil
+	r.separateInstructionAtoms(from)
 	return fused
+}
+
+// separateInstructionAtoms writes the empty link right after each html node of value `<?>` the
+// run wrote (atomEnds) where the run writes a `?>` after it. Both readers read those three bytes
+// as one html node right before an empty link or where no `?>` follows, and as an instruction
+// running to that `?>` otherwise (instructionAtom), so `<?>` and then the text `?>` would read as
+// the one html node `<?>?>`. The run is its block's inline markdown, the lines a reader walks for
+// a closer; a later line's prefix holds no `?>` and stands after a line ending. An atom's own
+// `?>` closes the instruction an earlier one opens, so every atom that ends at or before the
+// start of the last `?>` the run writes needs the empty link, and one search decides them all.
+func (r *renderer) separateInstructionAtoms(from int) {
+	if len(r.atomEnds) == 0 {
+		return
+	}
+	last := from + bytes.LastIndex(r.b.Bytes()[from:], []byte("?>"))
+	for index := len(r.atomEnds) - 1; index >= 0; index-- {
+		at := r.atomEnds[index]
+		if last < at {
+			continue
+		}
+		r.writeSyntax(emptyLink)
+		written := r.b.Bytes()
+		copy(written[at+len(emptyLink):], written[at:len(written)-len(emptyLink)])
+		copy(written[at:], emptyLink)
+		r.shiftOffsets(at-1, len(emptyLink))
+	}
+	r.atomEnds = r.atomEnds[:0]
 }
 
 // angleOpener is a text `<` written as it is: where it stands in the markdown, and the node and
@@ -627,6 +658,10 @@ func (s *rawHTMLScan) opensAt(at int) bool {
 	s.reader.SetPosition(s.line, text.NewSegment(at, s.lines.At(s.line).Stop))
 	line, _ := s.reader.Reader.PeekLine()
 	kind := rawHTMLCloser(line)
+	if kind == htmlInstruction && bytes.HasPrefix(line, []byte(instructionAtom)) {
+		// The atom where no `?>` follows, an instruction to that `?>` where one does.
+		return true
+	}
 	if kind != htmlNoCloser {
 		switch end := s.ends[kind]; {
 		case end == htmlEndNone:
@@ -847,6 +882,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
 			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
+			if value == instructionAtom {
+				r.atomEnds = append(r.atomEnds, r.b.Len())
+			}
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)
@@ -928,9 +966,10 @@ func (r *renderer) endLine(continues bool) {
 }
 
 // shiftOffsets moves by bytes each offset the inline run being written recorded past after - a
-// text `<` written as it is (openers), a delimiter run beside a text (markRuns) and a cut of a run
-// whose segments are recorded (runSegments.shift) - where the writer wrote by more bytes at after.
-// Each is recorded in the order it is written, so those past after are the last ones recorded.
+// text `<` written as it is (openers), a delimiter run beside a text (markRuns), the end of an
+// instruction atom (atomEnds) and a cut of a run whose segments are recorded (runSegments.shift) -
+// where the writer wrote by more bytes at after. Each is recorded in the order it is written, so
+// those past after are the last ones recorded.
 func (r *renderer) shiftOffsets(after, by int) {
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > after; index-- {
 		r.openers[index].at += by
@@ -938,6 +977,9 @@ func (r *renderer) shiftOffsets(after, by int) {
 	for index := len(r.markRuns) - 1; index >= 0 && r.markRuns[index].start > after; index-- {
 		r.markRuns[index].start += by
 		r.markRuns[index].end += by
+	}
+	for index := len(r.atomEnds) - 1; index >= 0 && r.atomEnds[index] > after; index-- {
+		r.atomEnds[index] += by
 	}
 	r.segments.shift(after, by)
 }

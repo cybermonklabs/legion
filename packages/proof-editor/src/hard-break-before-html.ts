@@ -51,7 +51,8 @@
  * that writes as the default does, in their markdown writer's `handlers`. The `root` handler also
  * installs the judgement of `./html-first-line` over the writer's `paragraph` and `heading`
  * handlers (`firstLineHtml`), which keeps inline HTML that opens a textblock's first line from
- * opening a block of HTML.
+ * opening a block of HTML, and the writing of `./instruction-atom`, which writes an empty link
+ * after an html node of value `<?>` that a `?>` follows in its textblock.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -59,6 +60,7 @@ import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { firstLineJudge } from "./html-first-line.js";
+import { instructionAtoms } from "./instruction-atom.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -270,10 +272,12 @@ const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 /** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
  *  on the line a hard break opens (`breakLineHtml`), and installs the judgement of the html nodes
  *  that open a textblock's first line over the writer's `paragraph` and `heading` handlers
- *  (`firstLineHtml`). */
+ *  (`firstLineHtml`) and the writing of the instruction atom (`./instruction-atom`), whose first
+ *  writing of a textblock leaves no html node's writing remembered. */
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
   firstLineHtml.install(node, state);
+  instructionAtoms.install(node, state, () => htmlWritten.delete(state));
   return defaultHandlers.root(node, parent, state, info);
 }
 
@@ -458,9 +462,10 @@ htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
  *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
  *  on the lines hard breaks open, and installs the judgement of the HTML that opens a textblock's
- *  first line (`firstLineHtml`). */
+ *  first line (`firstLineHtml`) and the writing of the instruction atom, whose empty link the
+ *  `html` handler writes after the HTML (`./instruction-atom`). */
 export const hardBreakHandlers = {
   root: rootHandler,
   break: breakBeforeHtmlHandler,
-  html: htmlAfterBreakHandler,
+  html: instructionAtoms.separating(htmlAfterBreakHandler),
 };

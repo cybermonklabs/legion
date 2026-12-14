@@ -1,3 +1,167 @@
+diff --git a/dev/lib/html-text.js b/dev/lib/html-text.js
+index 386199fd79f026cae0c05ea860be519a47dc6960..5c5756627cce3cf4db05ae92a44eb2d1952a25c2 100644
+--- a/dev/lib/html-text.js
++++ b/dev/lib/html-text.js
+@@ -83,7 +83,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+ 
+     if (code === codes.questionMark) {
+       effects.consume(code)
+-      return instruction
++      return instructionOpen
+     }
+ 
+     // ASCII alphabetical.
+@@ -330,6 +330,37 @@ function tokenizeHtmlText(effects, ok, nok) {
+     return declaration
+   }
+ 
++  /**
++   * After `<?`, at `>` or other stuff. `<?>` is the instruction atom: those three bytes alone,
++   * right before an empty link (`[]()`), or where no `?>` follows them. Dispatch's Go reader
++   * reads it so (`instructionAtom` in packages/envoy/internal/dispatch/pmdoc), as goldmark reads
++   * every `<?>`, and Dispatch's writers write the empty link after an atom that a `?>` follows.
++   *
++   * ```markdown
++   * > | a <?>[]() b ?> c
++   *         ^
++   * ```
++   *
++   * @type {State}
++   */
++  function instructionOpen(code) {
++    if (code === codes.greaterThan) {
++      return effects.check(emptyLinkAfterAtom, end, instructionOrAtom)(code)
++    }
++
++    return instruction(code)
++  }
++
++  /**
++   * After `<?`, at a `>` that no empty link follows: an instruction where a `?>` follows, else
++   * the atom.
++   *
++   * @type {State}
++   */
++  function instructionOrAtom(code) {
++    return effects.check(instructionCloserAhead, instruction, end)(code)
++  }
++
+   /**
+    * In instruction.
+    *
+@@ -650,11 +681,9 @@ function tokenizeHtmlText(effects, ok, nok) {
+       return nok(code)
+     }
+ 
+-    if (
+-      code === codes.slash ||
+-      code === codes.greaterThan ||
+-      markdownLineEndingOrSpace(code)
+-    ) {
++    // A `/` is a character of the value, as CommonMark 0.31 and Dispatch's Go reader have it
++    // (`<a href=/b/c>` is one tag): the value ends at whitespace or the `>` alone.
++    if (code === codes.greaterThan || markdownLineEndingOrSpace(code)) {
+       return tagOpenBetween(code)
+     }
+ 
+@@ -781,3 +810,97 @@ function tokenizeHtmlText(effects, ok, nok) {
+     return returnState(code)
+   }
+ }
++
++/** `>[]()`: the end of an instruction atom and the empty link after it. */
++const emptyLinkAfterAtomCodes = [
++  codes.greaterThan,
++  codes.leftSquareBracket,
++  codes.rightSquareBracket,
++  codes.leftParenthesis,
++  codes.rightParenthesis
++]
++
++/** @type {Construct} */
++const emptyLinkAfterAtom = {partial: true, tokenize: tokenizeEmptyLinkAfterAtom}
++
++/** @type {Construct} */
++const instructionCloserAhead = {
++  partial: true,
++  tokenize: tokenizeInstructionCloserAhead
++}
++
++/**
++ * At the `>` of `<?>`: whether an empty link follows it.
++ *
++ * @this {TokenizeContext}
++ *   Context.
++ * @type {Tokenizer}
++ */
++function tokenizeEmptyLinkAfterAtom(effects, ok, nok) {
++  let index = 0
++
++  return start
++
++  /** @type {State} */
++  function start(code) {
++    effects.enter(types.htmlTextData)
++    return inside(code)
++  }
++
++  /** @type {State} */
++  function inside(code) {
++    if (code !== emptyLinkAfterAtomCodes[index]) {
++      return nok(code)
++    }
++
++    effects.consume(code)
++    index++
++
++    if (index === emptyLinkAfterAtomCodes.length) {
++      effects.exit(types.htmlTextData)
++      return ok
++    }
++
++    return inside
++  }
++}
++
++/**
++ * At the `>` of `<?>`: whether a `?>` follows it before the end of the block.
++ *
++ * @this {TokenizeContext}
++ *   Context.
++ * @type {Tokenizer}
++ */
++function tokenizeInstructionCloserAhead(effects, ok, nok) {
++  return start
++
++  /** @type {State} */
++  function start(code) {
++    assert(code === codes.greaterThan, 'expected `>`')
++    effects.enter(types.htmlTextData)
++    effects.consume(code)
++    return inside
++  }
++
++  /** @type {State} */
++  function inside(code) {
++    if (code === codes.eof) {
++      return nok(code)
++    }
++
++    effects.consume(code)
++    return code === codes.questionMark ? questionMark : inside
++  }
++
++  /** @type {State} */
++  function questionMark(code) {
++    if (code === codes.greaterThan) {
++      effects.consume(code)
++      effects.exit(types.htmlTextData)
++      return ok
++    }
++
++    return inside(code)
++  }
++}
 diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
 index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..751a512de58921c916817ecfbb8c854228caa97d 100644
 --- a/dev/lib/label-end.js
@@ -221,6 +385,157 @@ index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..0de401bc8b59d4015292292e490a6f16
  
    /** @type {State} */
    function onBlank(code) {
+diff --git a/lib/html-text.js b/lib/html-text.js
+index a455bb09227fc88e0e72932bdd1a3daa00885910..828330ce2ebdf6582b34c0058bf479c4c0f0ae08 100644
+--- a/lib/html-text.js
++++ b/lib/html-text.js
+@@ -73,7 +73,7 @@ function tokenizeHtmlText(effects, ok, nok) {
+     }
+     if (code === 63) {
+       effects.consume(code);
+-      return instruction;
++      return instructionOpen;
+     }
+ 
+     // ASCII alphabetical.
+@@ -297,6 +297,36 @@ function tokenizeHtmlText(effects, ok, nok) {
+     return declaration;
+   }
+ 
++  /**
++   * After `<?`, at `>` or other stuff. `<?>` is the instruction atom: those three bytes alone,
++   * right before an empty link (`[]()`), or where no `?>` follows them. Dispatch's Go reader
++   * reads it so (`instructionAtom` in packages/envoy/internal/dispatch/pmdoc), as goldmark reads
++   * every `<?>`, and Dispatch's writers write the empty link after an atom that a `?>` follows.
++   *
++   * ```markdown
++   * > | a <?>[]() b ?> c
++   *         ^
++   * ```
++   *
++   * @type {State}
++   */
++  function instructionOpen(code) {
++    if (code === 62) {
++      return effects.check(emptyLinkAfterAtom, end, instructionOrAtom)(code);
++    }
++    return instruction(code);
++  }
++
++  /**
++   * After `<?`, at a `>` that no empty link follows: an instruction where a `?>` follows, else
++   * the atom.
++   *
++   * @type {State}
++   */
++  function instructionOrAtom(code) {
++    return effects.check(instructionCloserAhead, instruction, end)(code);
++  }
++
+   /**
+    * In instruction.
+    *
+@@ -570,7 +600,9 @@ function tokenizeHtmlText(effects, ok, nok) {
+     if (code === null || code === 34 || code === 39 || code === 60 || code === 61 || code === 96) {
+       return nok(code);
+     }
+-    if (code === 47 || code === 62 || markdownLineEndingOrSpace(code)) {
++    // A `/` is a character of the value, as CommonMark 0.31 and Dispatch's Go reader have it
++    // (`<a href=/b/c>` is one tag): the value ends at whitespace or the `>` alone.
++    if (code === 62 || markdownLineEndingOrSpace(code)) {
+       return tagOpenBetween(code);
+     }
+     effects.consume(code);
+@@ -675,4 +707,88 @@ function tokenizeHtmlText(effects, ok, nok) {
+     effects.enter("htmlTextData");
+     return returnState(code);
+   }
++}
++
++/** `>[]()`: the end of an instruction atom and the empty link after it. */
++const emptyLinkAfterAtomCodes = [62, 91, 93, 40, 41];
++
++/** @type {Construct} */
++const emptyLinkAfterAtom = {
++  partial: true,
++  tokenize: tokenizeEmptyLinkAfterAtom
++};
++
++/** @type {Construct} */
++const instructionCloserAhead = {
++  partial: true,
++  tokenize: tokenizeInstructionCloserAhead
++};
++
++/**
++ * At the `>` of `<?>`: whether an empty link follows it.
++ *
++ * @this {TokenizeContext}
++ *   Context.
++ * @type {Tokenizer}
++ */
++function tokenizeEmptyLinkAfterAtom(effects, ok, nok) {
++  let index = 0;
++  return start;
++
++  /** @type {State} */
++  function start(code) {
++    effects.enter("htmlTextData");
++    return inside(code);
++  }
++
++  /** @type {State} */
++  function inside(code) {
++    if (code !== emptyLinkAfterAtomCodes[index]) {
++      return nok(code);
++    }
++    effects.consume(code);
++    index++;
++    if (index === emptyLinkAfterAtomCodes.length) {
++      effects.exit("htmlTextData");
++      return ok;
++    }
++    return inside;
++  }
++}
++
++/**
++ * At the `>` of `<?>`: whether a `?>` follows it before the end of the block.
++ *
++ * @this {TokenizeContext}
++ *   Context.
++ * @type {Tokenizer}
++ */
++function tokenizeInstructionCloserAhead(effects, ok, nok) {
++  return start;
++
++  /** @type {State} */
++  function start(code) {
++    effects.enter("htmlTextData");
++    effects.consume(code);
++    return inside;
++  }
++
++  /** @type {State} */
++  function inside(code) {
++    if (code === null) {
++      return nok(code);
++    }
++    effects.consume(code);
++    return code === 63 ? questionMark : inside;
++  }
++
++  /** @type {State} */
++  function questionMark(code) {
++    if (code === 62) {
++      effects.consume(code);
++      effects.exit("htmlTextData");
++      return ok;
++    }
++    return inside(code);
++  }
+ }
+\ No newline at end of file
 diff --git a/lib/label-end.js b/lib/label-end.js
 index 927808f648bac3803c8149d3b24c97e6def7e103..e87326955606ec400db5ba4b08a77fcb2f856834 100644
 --- a/lib/label-end.js
