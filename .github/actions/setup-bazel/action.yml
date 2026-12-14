@@ -27,9 +27,10 @@ description: >-
   `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads, which no step writes
   yet. Connection addresses never identify a service, and these keys grant no cache eligibility.
 
-  In a job that builds or tests, it allows unprivileged user namespaces, so that the
-  linux-sandbox `.bazelrc` pins under `--config=ci` registers, and fails where the job gets no
-  user namespace, a container job's included, rather than leave Bazel to refuse later.
+  In a job that builds or tests, it allows unprivileged user namespaces, fails where the job gets
+  none, a container job's included, and otherwise turns on the config `--config=ci-sandbox`,
+  defined in `.bazelrc`, for every Bazel command of the job, which runs its sandboxed actions under
+  linux-sandbox.
 
   In a job that builds or tests (`restore-cache` is not 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
@@ -170,11 +171,12 @@ runs:
         echo "common --repository_cache=/tmp/legion-bazel/repository-cache" > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel"
 
-    # Under --config=ci, .bazelrc runs every sandboxed action under linux-sandbox and makes Bazel
+    # .bazelrc's --config=ci-sandbox runs every sandboxed action under linux-sandbox and makes Bazel
     # refuse to start where linux-sandbox is not registered (.github/ci-notes/ci-caches.md#the-sandbox).
     # Bazel registers it only where the job gets unprivileged user namespaces, which Ubuntu 24.04's
     # AppArmor refuses until the sysctl below (a container job reaches the host's sysctl only when its
-    # container is privileged), so the step fails first, and says why, where it cannot get one.
+    # container is privileged), so the step fails first, and says why, where it cannot get one, and
+    # turns the config on for every Bazel command of the job only once it has one.
     - if: inputs.restore-cache != 'false'
       name: Allow linux-sandbox's user namespaces
       shell: bash
@@ -185,6 +187,7 @@ runs:
           echo "::error::setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
           exit 1
         fi
+        echo "build --config=ci-sandbox" >> "$HOME/.bazelrc"
         # linux-sandbox mounts all but an action's own directories read-only. A test that runs go
         # writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
         # GOMODCACHE, which are in each test's key); those writes reach no result, since go keys

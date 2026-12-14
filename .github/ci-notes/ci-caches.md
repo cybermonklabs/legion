@@ -1014,7 +1014,7 @@ These keys invalidate inputs but confer no cache eligibility.
 The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of the `external` that `no-sandbox` or `local` adds, for a target that runs outside the sandbox and still declares every file it reads, and no current target uses it.
 It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too): such a test is never served from the cache.
 A test of a job's server keeps `external` until its target starts that server itself.
-The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`). `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a configuration's flags in `.github/ci/configurations.json` pass them to a test, so a target whose result may be reused reads none.
+The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); a `harness_test` service owner, always `block-network`, takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a configuration's flags in `.github/ci/configurations.json` pass them to a test, so a target whose result may be reused reads none.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
@@ -1024,21 +1024,22 @@ A reused result keeps its undeclared outputs: on a local hit and on a disk-cache
 
 ### The sandbox
 
-Every CI command that runs actions passes `--config=ci`, and under it `.bazelrc` runs Bazel's sandboxed actions under linux-sandbox (`build:ci --spawn_strategy=worker,linux-sandbox,local`).
-`.github/actions/setup-bazel` allows the unprivileged user namespaces it needs, which Ubuntu 24.04's AppArmor refuses until `kernel.apparmor_restrict_unprivileged_userns=0`.
+The config `--config=ci-sandbox`, defined in `.bazelrc`, runs Bazel's sandboxed actions under linux-sandbox (`build:ci-sandbox --spawn_strategy=worker,linux-sandbox,local`).
+`.github/actions/setup-bazel` allows the unprivileged user namespaces it needs, which Ubuntu 24.04's AppArmor refuses until `kernel.apparmor_restrict_unprivileged_userns=0`, and once it has one it writes `build --config=ci-sandbox` to `~/.bazelrc`, so every Bazel command of a CI job runs under it.
+It is a config of its own, not part of `--config=ci`, because a developer runs `--config=ci` too (`docs/testing/running-tests-with-bazel.md`, the plan and list of `bazel-shards`), on machines with no linux-sandbox, where the pin would stop every command at its start.
 linux-sandbox gives each action namespaces of its own, and an action tagged `block-network` a network namespace whose one interface is its own loopback.
 Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner.
 An action tagged `no-sandbox` or `local` runs under `local`.
 linux-sandbox mounts all but an action's own directories read-only, so where `export-go-env` exports `GOCACHE` and `GOMODCACHE`, which `.bazelrc` passes to the tests, `setup-bazel` writes `--sandbox_writable_path` for each to `~/.bazelrc`: a test that runs `go` writes those caches, as it did under processwrapper-sandbox, and go keys each entry by its inputs, so no write reaches a result.
-A read-only mount stops no `connect()` on a socket, so `.bazelrc` also blocks each host socket that reaches past the network namespace, whether or not the runner has it yet (`--sandbox_block_path` accepts a path that does not exist): Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
+A read-only mount stops no `connect()` on a socket, so `--config=ci-sandbox` also blocks each host socket that reaches past the network namespace, whether or not the runner has it yet (`--sandbox_block_path` accepts a path that does not exist): Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
 It blocks them by path rather than hide `/run` under a tmpfs, since `/etc/resolv.conf` links into `/run` and the tests tagged `requires-network` that run in the sandbox resolve names through it.
-The sandbox is a test input: `.bazelrc` passes `test:ci --test_env=LEGION_TEST_SANDBOX=linux-sandbox`, so a result made under another sandbox, where a test can pass that fails under linux-sandbox, is never served to a run under it.
-These lines are the checkout's `.bazelrc`, not `setup-bazel`'s `~/.bazelrc`, so a change to them is a change to the tree; the writable caches stay in `~/.bazelrc`, since their paths are the job's, and the values they take are each test's `GOCACHE` and `GOMODCACHE`.
+The sandbox is a test input: `--config=ci-sandbox` passes `test:ci-sandbox --test_env=LEGION_TEST_SANDBOX=linux-sandbox`, so a result made under another sandbox, where a test can pass that fails under linux-sandbox, is never served to a run under it.
+These lines are the checkout's `.bazelrc`, not `setup-bazel`'s `~/.bazelrc`, so a change to them is a change to the tree; of the sandbox's lines, `~/.bazelrc` holds only the one that turns the config on and the writable caches, since their paths are the job's, and the values they take are each test's `GOCACHE` and `GOMODCACHE`.
 
 Bazel registers linux-sandbox only where it can make those namespaces.
 With no strategy named, it then runs sandboxed actions under processwrapper-sandbox, which ignores `block-network`, and says nothing.
 The pin turns that fallback into a refusal: Bazel 8.9.0 stops before the build with `'linux-sandbox' was requested for explicit default strategies but no strategy with that identifier was registered`.
-`setup-bazel` fails earlier still, in every job where `unshare --user` fails, a container job's included.
+`setup-bazel` fails earlier still, in every job where `unshare --user` fails, a container job's included, and turns the config on only after that check.
 A container job, the browser shards and alone legs, cannot set the host's sysctl, and Docker's defaults refuse linux-sandbox what it needs.
 Their container options in `.github/workflows/dispatch-browser.yaml` add three, and Bazel 8.9.0's own `linux-sandbox` fails in that container without each one (measured in the CI image as uid 1001, each option removed alone):
 
