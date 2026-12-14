@@ -4361,9 +4361,25 @@ func FillScopes(b *store.WriteBatch, dynamic string) {
 		}
 	})
 	t.Run("scoped_request_role_WriteArms_caller_rejected", func(t *testing.T) {
+		who := model.Actor{Kind: "user", ID: "alice"}
+		at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		unscopedSQL, _, err := graphstore.WriteArms(1, []graphstore.Node{graphstore.IssueNode("COPY-1", "", who, at)}, nil, nil)
+		if err != nil {
+			t.Fatalf("unscoped WriteArms: %v", err)
+		}
+		if strings.Contains(unscopedSQL, "graph_block_node_projects_repaired") || strings.Contains(unscopedSQL, "graph_tuple_projects_repaired") {
+			t.Fatalf("unscoped WriteArms unexpectedly emitted project repair arms: %s", unscopedSQL)
+		}
+		scopedSQL, _, err := graphstore.WriteArms(1, []graphstore.Node{graphstore.IssueNode("COPY-1", "COPY", who, at)}, nil, nil)
+		if err != nil {
+			t.Fatalf("scoped WriteArms: %v", err)
+		}
+		if !strings.Contains(scopedSQL, "graph_block_node_projects_repaired") || !strings.Contains(scopedSQL, "graph_tuple_projects_repaired") {
+			t.Fatalf("scoped WriteArms did not emit both project repair arms: %s", scopedSQL)
+		}
 		src := parseControl(t, "internal/dispatch/asks/followers.go", `package asks
 import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
-func queueFollow() { _, _, _ = graphstore.WriteArms(1, nil, nil, nil) }`)
+func queueFollow() { _, _, _ = graphstore.WriteArms(1, []graphstore.Node{{Kind: "issue", ID: "COPY-1", Project: "COPY"}}, nil, nil) }`)
 		reviews := maps.Clone(projectArmReviews)
 		scoped := reviews["asks.queueFollow"]
 		scoped.project, scoped.owner = true, false

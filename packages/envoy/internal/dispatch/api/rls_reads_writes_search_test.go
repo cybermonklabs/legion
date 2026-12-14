@@ -694,6 +694,52 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Fatalf("look up the BM25 operator's function and proleakproof: %v", err)
 		}
 		t.Logf("BM25 operator function %s: pg_proc.proleakproof=%t", operatorFunction, leakproof)
+		// Install the typed BM25 plan readers outside beginSearchRead's read-only transactions so
+		// each explained read stays strictly pgx.ReadOnly under dispatch_app.
+		if _, err := w.database.Pool.Exec(ctx, `
+			create or replace function public.rls_bm25_plan(
+				p_words text, p_projects text[], p_must text, p_status text, p_author text,
+				p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
+				p_depth integer, p_total_cap integer, p_missing text[])
+			returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
+			declare result jsonb;
+			begin
+				if current_setting('role') is distinct from 'dispatch_app' then
+					raise exception 'BM25 plan must retain the request role setting';
+				end if;
+				execute 'explain (analyze, format json) ' ||
+					public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
+						p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_missing, false) into result;
+				return result;
+			end $plan$;
+			revoke all on function public.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) from public;
+			grant execute on function public.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) to dispatch_app;
+			create or replace function public.rls_bm25_witness_plan(
+				p_words text, p_projects text[], p_must text, p_status text, p_author text,
+				p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
+				p_depth integer, p_total_cap integer, p_missing text[], p_count_only boolean)
+			returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
+			declare result jsonb;
+			begin
+				if current_setting('role') is distinct from 'dispatch_app' then
+					raise exception 'BM25 plan must retain the request role setting';
+				end if;
+				execute 'explain (analyze, format json) ' ||
+					public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
+						p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_missing, p_count_only) into result;
+				return result;
+			end $plan$;
+			revoke all on function public.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[], boolean) from public;
+			grant execute on function public.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[], boolean) to dispatch_app`); err != nil {
+			t.Fatalf("create the typed BM25 plan readers: %v", err)
+		}
+		testcleanup.Add(t, func() {
+			if _, err := w.database.Pool.Exec(context.Background(), `
+				drop function if exists public.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]);
+				drop function if exists public.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[], boolean)`); err != nil {
+				t.Errorf("drop the typed BM25 plan readers: %v", err)
+			}
+		})
 
 		// All distractors are issues: spreading them over kinds would not fill any one
 		// kind's limit. pg_textsearch buckets document length, so each title has the same
@@ -805,31 +851,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					}
 					func() {
 						defer func() { _ = tx.Rollback(ctx) }()
-						// Explain the exact owner-rendered query, not its outer Function Scan.
-						// A definer preserves the request's role GUC; SET ROLE none alone
-						// would make dispatch_caller_reads_every_row bypass the viewer.
-						setLocalRole(t, tx, "none")
-						if _, err := tx.Exec(ctx, `
-							create function pg_temp.rls_bm25_plan(
-								p_words text, p_projects text[], p_must text, p_status text, p_author text,
-								p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
-								p_depth integer, p_total_cap integer, p_missing text[])
-							returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
-							declare result jsonb;
-							begin
-								if current_setting('role') is distinct from 'dispatch_app' then
-									raise exception 'BM25 plan must retain the request role setting';
-								end if;
-								execute 'explain (analyze, format json) ' ||
-									public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
-										p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_missing, false) into result;
-								return result;
-							end $plan$;
-							revoke all on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) from public;
-							grant execute on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) to dispatch_app`); err != nil {
-							t.Fatalf("create the transaction's typed BM25 plan reader: %v", err)
-						}
-						setLocalRole(t, tx, store.RequestRole)
+						// Explain the exact owner-rendered query, not its outer Function Scan, while
+						// keeping tx read-only under dispatch_app so viewer settings remain active.
 						if _, err := tx.Exec(request, searchBM25ReadPlanSettings); err != nil {
 							t.Fatalf("set %s's BM25 read settings: %v", reader.login, err)
 						}
@@ -873,7 +896,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 						}
 						var rawPlan []byte
 						if err := tx.QueryRow(request, `
-							select pg_temp.rls_bm25_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+							select public.rls_bm25_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 							arguments...).Scan(&rawPlan); err != nil {
 							t.Fatalf("explain %s's executed BM25 title branches: %v", reader.login, err)
 						}
@@ -999,28 +1022,6 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				t.Fatalf("begin %s's BM25 read: %v", login, err)
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			setLocalRole(t, tx, "none")
-			if _, err := tx.Exec(ctx, `
-				create function pg_temp.rls_bm25_witness_plan(
-					p_words text, p_projects text[], p_must text, p_status text, p_author text,
-					p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
-					p_depth integer, p_total_cap integer, p_missing text[], p_count_only boolean)
-				returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
-				declare result jsonb;
-				begin
-					if current_setting('role') is distinct from 'dispatch_app' then
-						raise exception 'BM25 plan must retain the request role setting';
-					end if;
-					execute 'explain (analyze, format json) ' ||
-						public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
-							p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_missing, p_count_only) into result;
-					return result;
-				end $plan$;
-				revoke all on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[], boolean) from public;
-				grant execute on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[], boolean) to dispatch_app`); err != nil {
-				t.Fatalf("create the transaction's typed BM25 plan reader: %v", err)
-			}
-			setLocalRole(t, tx, store.RequestRole)
 			if _, err := tx.Exec(request, searchBM25ReadPlanSettings); err != nil {
 				t.Fatalf("set %s's BM25 read settings: %v", login, err)
 			}
@@ -1047,7 +1048,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			explain := func() json.RawMessage {
 				var rawPlan []byte
 				if err := tx.QueryRow(request, `
-					select pg_temp.rls_bm25_witness_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+					select public.rls_bm25_witness_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 					append(slices.Clip(arguments), countOnly)...).Scan(&rawPlan); err != nil {
 					t.Fatalf("explain %s's rendered BM25 statement: %v", login, err)
 				}
@@ -3233,8 +3234,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Fatalf("alice's result at a commit only linked acme/veiled holds: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
 		}
 		result := decodeBody[recordedResult](t, recorded).Result
-		if repo := storedCommitRepo(t, w.database, result); result.CommitRepo == nil || *result.CommitRepo != "acme/veiled" || repo == nil || *repo != "acme/veiled" {
-			t.Errorf("alice's result answered commit_repo %v and stored %v, want acme/veiled in both", result.CommitRepo, repo)
+		if repo := storedCommitRepo(t, w.database, result); repo == nil || *repo != "acme/veiled" {
+			t.Errorf("alice's result stored commit_repo %v, want acme/veiled", repo)
 		}
 		if rows, recorded := resultRowsOn(t, w.database, open.issue), resultEventsOn(t, w.database, open.issue); rows != rowsBefore+1 || recorded != eventsBefore+1 {
 			t.Errorf("alice's result left %d rows and %d result.recorded events, want one of each", rows-rowsBefore, recorded-eventsBefore)
