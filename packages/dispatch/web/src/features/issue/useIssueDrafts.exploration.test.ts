@@ -630,6 +630,12 @@ async function explore(): Promise<Exploration> {
     if (trace !== null) closeSync(trace);
   }
   const sampleFingerprint = sample?.hash.digest("hex");
+  // A sample run is reproduced from this line: the seed it printed picks the same sequences.
+  console.log(
+    full
+      ? `useIssueDrafts.exploration: mode=full judged=${judged}`
+      : `useIssueDrafts.exploration: seed=${sampleSeed} mode=sample judged=${judged}`
+  );
   return { broken, judged, sampleFingerprint };
 }
 
