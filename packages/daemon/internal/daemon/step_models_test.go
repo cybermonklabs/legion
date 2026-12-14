@@ -446,6 +446,22 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 	})
 }
 
+// A daemon started through run enables pass marks and its pump answers them.
+func TestABootEnablesStreamPasses(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, nil)
+	r.boot()
+	sup := r.supervisor()
+	if !sup.pumping.Load() {
+		t.Fatal("the daemon served without marking its stream pump running")
+	}
+	select {
+	case <-sup.streamPassed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the daemon marked its stream pump running, but it did not answer a pass mark within 5 seconds")
+	}
+}
+
 // A read of an agent's calls ends at its bound while the daemon's writer to that agent is held. The
 // planner's shim reads 4096 bytes of a prompt just under a frame's limit and then reads nothing. The
 // daemon's write of that prompt stays unfinished, and the completion's read waits behind it. Once
@@ -632,16 +648,19 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 	t.Run("a launch with no connection before the pump runs asks for no mark", func(t *testing.T) {
 		walk := newTotalsWalk(t, nil)
 		walk.sup.pumping.Store(false)
-		asked := make(chan struct{}, 1)
+		asked, release := make(chan struct{}, 1), make(chan struct{})
+		defer close(release)
 		walk.sup.streamPassed = func() <-chan struct{} {
 			asked <- struct{}{}
-			return make(chan struct{})
+			return release
 		}
-		testwait.Receive(t, "the fact's read before the pump runs", walk.reads())
+		returned := walk.reads()
 		select {
 		case <-asked:
 			t.Fatal("the fact asked for a pass mark before the pump runs, which nothing answers")
-		default:
+		case <-returned:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the fact's read did not return within 5 seconds before the pump runs")
 		}
 		walk.unbounded(t)
 	})
